@@ -1,0 +1,346 @@
+import {NativeUiResources,type NativeUiQuadWork} from './native-ui-resource.ts';
+import {NativeHealthHud} from './native-health-hud.ts';
+import {NativeFlashTable,bindNativeMainHudTextures,NATIVE_KOTODAMA_UI_ORDER as ORDER,NATIVE_MAIN_HUD_FILES} from './native-flash-table.ts';
+import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';
+import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';
+import {readLinChoice,type LinInstruction} from '../formats/lin.ts';
+import type {LinMachine} from './lin-machine.ts';
+import {writeNativeScriptFlag} from './native-script-globals.ts';
+import {nativeSpeakerRect} from './dialogue-window.ts';
+import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS} from './native-ui-boot-tables.ts';
+const view=(b:Uint8Array)=>new DataView(b.buffer,b.byteOffset,b.length);
+const uv=(b:Uint8Array,n:number):readonly[number,number]=>{if(n<0||16*n+4>b.length)throw Error('Native HUD BCT outside source');const v=view(b);return [v.getUint16(n*16,true),v.getUint16(n*16+2,true)];};
+/** Known .data initializer, not a successful HUD boot or a synthesized query. */
+export function initializeNativeUiStaticState(g:NativePlayerStartupGlobals){g.external.setUint8(0x2fcf68-NATIVE_PLAYER_STARTUP_BASE,1);}
+/** 116F90's actual selector over82A8FF; zero is not keyboard's return value. */
+export function nativeUiDeviceMode(type:number){return [1,2,6,9].includes(type)?1:[3,5,7,8].includes(type)?0:2;}
+/** 079A90's roots borrow one UI resource owner. All handles and player/HUD
+ * globals are shared with the existing player-state owner, not copied per LIN. */
+export class NativeGameUi<T>{
+ readonly ui:NativeUiResources<T>;readonly health:NativeHealthHud<T>;readonly game:NativeGameState;readonly globals:NativePlayerStartupGlobals;readonly flash:NativeFlashTable;
+ readonly trace:string[]=[];readonly jeno=new Uint8Array(56);readonly level=new Uint8Array(16);readonly monokuma=new Uint8Array(88);readonly handles=new Int32Array(7).fill(-1);
+ jenoUv:Uint8Array|null=null;monokumaUv:Uint8Array|null=null;buttonUv:Uint8Array|null=null;ready=false;
+ kotodamaData:NativeKotodamaReset|null=null;
+ private closed=false;private owned:number[]=[];private pending?:Promise<void>;private device:()=>number;
+ constructor(ui:NativeUiResources<T>,game:NativeGameState,globals:NativePlayerStartupGlobals,flash:NativeFlashTable,device:()=>number){this.ui=ui;this.game=game;this.globals=globals;this.flash=flash;this.device=device;this.health=new NativeHealthHud(ui,game);}
+ private live(){if(this.closed)throw Error('Native UI boot cancelled');}
+ private async load(file:string,kind:number){this.live();const id=await this.ui.load(file,kind);if(this.closed){this.ui.release(id);throw Error('Native UI boot cancelled');}this.owned.push(id);return id;}
+ private r(id:number){return this.ui.get(id);}
+ private choiceHandle=-1;
+ private choice?:{choice:ReturnType<typeof readLinChoice>;machine:LinMachine;wait:number;selected:0|1;phase:'delay'|'opening'|'waiting'|'closing';locked:boolean};
+ private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
+ private nextHelp:number|null=null;
+ get helpStatus(){const help=this.help;return help?{id:help.id,phase:help.phase,handle:help.handle}:null;}
+ /** 09F570/42, slot four of the help overlay table. The normal world
+  * keeps ticking while the ADF80 resource is in flight. */
+ executeHelp(command:LinInstruction){
+  const p=command.operands;
+  if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x42)return undefined;
+  const id=p[2]*256+p[3],open=p[4]*256+p[5]!==0;
+  if(open&&id!==0)throw Error('Native A9400 help binding unavailable: '+id);
+  const current=this.help;
+  if(open){
+   if(current?.phase==='loading'||current?.phase==='ready')throw Error('Native ADF80 help replacement is still preparing');
+   this.globals.dword(0x76a100,1033+id);
+   this.globals.byte(0x76a41c,1);
+   if(!current)this.loadHelp(id);
+   else this.nextHelp=id;
+  }
+  if(current&&current.handle>0&&current.phase!=='closing'&&current.phase!=='release'){
+   this.r(current.handle).seekLabel('fl_out');
+   current.phase='closing';
+  }
+  return {yield:true};
+ }
+ private loadHelp(id:number){
+  const help:NonNullable<NativeGameUi<T>['help']>={id,handle:-1,phase:'loading',releaseTicks:0};
+  this.help=help;
+  void this.ui.load(`help_${String(id).padStart(3,'0')}.pak`,28).then(handle=>{
+   if(this.help!==help||this.closed){this.ui.release(handle);return;}
+   help.handle=handle;help.phase='ready';
+  },error=>{if(this.help===help)help.error=error;});
+ }
+ advanceHelp(){
+  const help=this.help;
+  if(!help)return;
+  if(help.error)throw Error('Native ADF80 help resource preparation failed',{cause:help.error});
+  if(help.phase==='loading')return;
+  const record=this.r(help.handle),g=this.globals,done=!record.bytes[4]||!!record.bytes[6];
+  if(help.phase==='ready'){
+   // A9400 case 0 and A86D0's device-variant bindings for help_000.
+   record.uv('i_bt_circle',200,0);
+   const device=this.device();
+   if(device===1||device===2){
+    const slot=record.textureSlot(device===1?3:4);
+    for(const label of ['i_bt_l','i_bt_r','i_bt_udlr','i_bt_stk_r','i_bt_circle',
+     'i_bt_circle_004','i_bt_circle_003','i_bt_circle_002','i_bt_circle_001','i_bt_circle_000'])record.texture(label,slot);
+    if(device===2){record.uv('i_bt_r',192,182);record.uv('i_bt_l',192,214);}
+   }
+   record.v.setUint32(288,4105,true);
+   record.visible(true);record.seekLabel('fl_in');
+   g.dword(0x76a0fc,help.handle);g.byte(0x76a105,1);
+   help.phase='opening';
+  }else if(help.phase==='opening'&&done){
+   record.seekLabel('fl_wait');
+   g.byte(0x76a41c,0);
+   help.phase='waiting';
+  }else if(help.phase==='closing'&&done){
+   record.visible(false);
+   g.byte(0x76a105,0);
+   help.releaseTicks=5;
+   help.phase='release';
+  }else if(help.phase==='release'&&!--help.releaseTicks){
+   const next=this.nextHelp;
+   this.releaseHelp();
+   if(next!==null){g.dword(0x76a100,1033+next);g.byte(0x76a41c,1);this.loadHelp(next);}
+  }
+ }
+ releaseHelp(){
+  if(this.help&&this.help.handle>0)this.ui.release(this.help.handle);
+  this.help=undefined;this.nextHelp=null;
+  for(const address of [0x76a0fc,0x76a100])this.globals.dword(address,0);
+  for(const address of [0x76a105,0x76a41c])this.globals.byte(address,0);
+ }
+ lastChoice:{selected:0|1;flag:number|null;value:number|null}|null=null;
+ get choiceStatus(){const c=this.choice;return c?{phase:c.phase,selected:c.selected,flag:c.choice.flag}:null;}
+ async prepareChoice(){
+  if(this.choiceHandle>=0)throw Error('Native F2990 choice resource already owned');
+  const id=await this.ui.load('sys_pl.pak',28);
+  try{
+   this.live();
+   const r=this.r(id);
+   for(const [name,index] of [['i_beta',0],['p_sys_pl',3],['p_syso_cursor_yes',1],['p_sys_cursor_no',1],['p_sys_cursor_ok',1]] as const)
+    r.texture(name,r.textureSlot(index));
+   r.v.setInt32(288,4105,true);r.visible(false);
+   this.choiceHandle=id;
+  }catch(error){this.ui.release(id);throw error;}
+ }
+ releaseChoice(){
+  if(this.choice?.locked){
+   this.globals.dword(0x7ebba0,this.globals.readDword(0x7ebba0)&~0x8010);
+   if(this.choice.phase!=='delay')this.globals.dword(0x76075c,this.globals.readDword(0x76075c)&~0x8000000);
+  }
+  this.choice=undefined;
+  if(this.choiceHandle>=0){this.ui.release(this.choiceHandle);this.choiceHandle=-1;}
+ }
+ /** F24A0 resets the display on event exit. The existing lease owns release. */
+ resetChoiceForEventExit(){
+  if(this.choiceHandle<0||!this.globals.readByte(0x2fcf68))return;
+  if(this.choice)throw Error('Native F24A0 event ended while a choice task was active');
+  const r=this.r(this.choiceHandle);
+  r.visible(false);
+  r.seekLabel('fl_stop');
+ }
+ executeChoice(command:LinInstruction,machine:LinMachine){
+  if(command.opcode!==0x7030||command.operands[0]||command.operands[1]!==0x2d)return undefined;
+  if(this.choiceHandle<0||this.choice)throw Error('Native B34B0 choice owner is unavailable');
+  const choice=readLinChoice(machine.file,command);
+  if(choice.flag!==null&&choice.flag>=machine.flags.length*32)throw Error('Native choice flag outside canonical storage');
+  const r=this.r(this.choiceHandle);
+  r.visible(false);
+  r.seekLabel('fl_stop');
+  this.choice={choice,machine,wait:1920,selected:1,phase:'delay',locked:false};
+  this.lastChoice=null;
+  return {yield:true,nextOffset:choice.resumeOffset};
+ }
+ /** B34B0/AF230/AF170 and F31A0/F2F10/F3220 normal two-option route. */
+ updateChoice(delta:number,input:{advance?:boolean;choiceDirection?:number}){
+  const c=this.choice;
+  if(!c)return false;
+  const r=this.r(this.choiceHandle),g=this.globals;
+  if(c.phase==='delay'){
+   if(!c.locked){g.dword(0x7ebba0,g.readDword(0x7ebba0)|0x8010);c.locked=true;}
+   if(c.wait>0){c.wait-=delta;return true;}
+   g.dword(0x76075c,g.readDword(0x76075c)|0x8000000);
+   r.visible(true);r.seekLabel('fl_in');
+   c.phase='opening';
+  }else if(c.phase==='opening'&&r.bytes[6]){
+   if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,0,c.machine.nativeGlobals);
+   c.phase='waiting';
+  }else if(c.phase==='waiting'){
+   if(input.advance){
+    if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,Number(c.selected===0),c.machine.nativeGlobals);
+    this.lastChoice={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
+    r.seekLabel('fl_out');
+    c.phase='closing';
+   }else if(input.choiceDirection)c.selected=input.choiceDirection<0?0:1;
+  }else if(c.phase==='closing'&&r.bytes[6]){
+   r.visible(false);r.seekLabel('fl_stop');
+   g.dword(0x76075c,g.readDword(0x76075c)&~0x8000000);
+   g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x8010);
+   this.choice=undefined;
+   return true;
+  }
+  r.visibleName('p_syso_cursor_yes',c.selected===0);
+  r.visibleName('p_sys_cursor_no',c.selected===1);
+  r.visibleName('p_sys_cursor_ok',false);
+  return true;
+ }
+ choiceText(){
+  const c=this.choice;
+  if(!c||c.phase==='delay')return [];
+  const r=this.r(this.choiceHandle);
+  const prompt=c.choice.prompt.split('\n'),index=prompt.length===2?137:136;
+  return [{index,source:prompt.join('\n')},{index:138,source:c.choice.options[0]},{index:139,source:c.choice.options[1]}].flatMap(({index:textIndex,source})=>{
+   const {name,width}=this.flash.textAnchor(textIndex),pos=r.clipPosition(name);
+   const isPrompt=textIndex===index;
+   return pos?[{sourceText:source,x:isPrompt?0:Math.trunc(pos[0]),y:Math.trunc(pos[1]),width:isPrompt?960:width,bucket:4106}]:[];
+  });
+ }
+ /** 0863E0 restores the ordinary HUD and message roots after an EV return. */
+ resetForPlayEntry(){
+  this.requireReady();
+  const g=this.globals;
+  for(const at of [0x786878,0x786608,0x78687a,0x78687b,0x786880,0x786881,0x78661e])g.byte(at,0);
+  for(const at of [0x786884,0x786888,0x786874])g.dword(at,0);
+  const overlay=g.readDword(0x76a0fc,true);
+  if(overlay>0){g.byte(0x76a105,1);this.r(overlay).visible(true);}
+  if(g.readByte(0x2fcf68)&&this.handles[1]>0){
+   const emergency=this.r(this.handles[1]),action=this.r(this.handles[6]);
+   for(const r of [emergency,action]){r.visible(false);r.seekLabel('fl_stop');}
+   action.v.setFloat32(60,0,true);action.v.setFloat32(64,-156,true);
+   g.byte(0x78660b,0);
+  }
+  this.r(this.ui.protectedHandles[this.game.gameFlags.flags&2?2:0]).seekLabel('fl_stop');
+  if(this.ui.protectedHandles[1]>0)this.r(this.ui.protectedHandles[1]).seekLabel('fl_stop');
+ }
+ /** E3270/E32F0/E3340 use the two atlas placements in the protected name slot. */
+ changeDialogueSpeaker(names:Uint8Array,next:number,previous:number){
+  const r=this.r(this.ui.protectedHandles[1]);
+  if(next<0){r.seekLabel('fl_out');return;}
+  const current=nativeSpeakerRect(names,next),old=previous<0?null:nativeSpeakerRect(names,previous);
+  r.uv('p_msg_name_000',current.x,current.y);
+  if(old)r.uv('p_msg_name_001',old.x,old.y);
+  r.seekLabel(old?'fl_change':'fl_in');
+  r.visible(true);
+ }
+ /** The level HUD may be gone while the protected dialogue bank remains. */
+ eventDialoguePlayback(){
+  const g=this.globals,flags=()=>this.game.gameFlags.flags;
+  const scriptOnly=()=>!!(g.readDword(0x76075c)&0x10000);
+  return {
+   windowReady:()=>scriptOnly()||!!(g.readDword(0x7ebba4)&0x40000000)||this.ui.dialogueWindowReady(flags(),g.readByte(0x2fcf68)!==0),
+   onWindow:(open:boolean)=>{
+    this.live();
+    if(scriptOnly()||open&&(g.readDword(0x7ebba4)&0x40000000))return;
+    this.ui.transitionDialogueWindow(flags(),open);
+   },
+   advanceUiPlayback:()=>{
+    this.live();
+    const enabled=!(g.readDword(0x7ebba4)&0x8000)&&!(g.readDword(0x7ebba0)&0x40000);
+    g.byte(0x2fcf68,Number(enabled));
+    if(enabled){
+     this.ui.advanceDialogueWindow(flags());
+     if(this.ui.protectedHandles[1]>0)this.ui.advanceOwnedResource(this.ui.protectedHandles[1]);
+     if(this.choice&&this.choice.phase!=='delay')this.ui.advanceOwnedResource(this.choiceHandle);
+    }
+   },
+   stageUiGeometry:(consume:(work:readonly NativeUiQuadWork<T>[])=>void)=>{
+    this.live();
+    if(g.readByte(0x2fcf68))this.ui.submitDialogueWindow(flags(),work=>{
+     const staged=[...work];
+     if(this.ui.protectedHandles[1]>0)this.r(this.ui.protectedHandles[1]).appendQuadWork(staged,this.ui.textures);
+     if(this.choice&&this.choice.phase!=='delay')this.r(this.choiceHandle).appendQuadWork(staged,this.ui.textures);
+     consume(staged);
+    });
+    else consume([]);
+   }
+  };
+ }
+ /** D1B70 at the beginning of07F540 uses the existing level root/resource.
+  * This seek is not the subsequent UI texture-work sweep or root destruction. */
+ resetLevelForModeExit(){this.live();if(!this.ready)throw Error('Native D1B70 level root not initialized');this.r(view(this.level).getInt32(8,true)).seekLabel('fl_stop');this.trace.push('D1B70-080490-fl_stop');}
+ /** 07F540 ->CE0E0/D0800/D1CC0/F5EE0. Uses existing root views and bank.
+  * File IO handles at+4 are zero in the restored synchronous load path;
+  * live unmodelled IO or sound IDs remain required dependencies. */
+ releaseForModeExit(){this.resetLevelForModeExit();this.releaseHelp();this.ui.synchronizeTextureDestruction();this.ui.sweepForModeExit();const release=(bytes:Uint8Array,io:number,handle:number)=>{const v=view(bytes);if(v.getInt32(io,true)>0)throw Error('Native10D800 UI root IO owner unavailable');if(v.getInt32(handle,true)>0)this.ui.releaseWithProtection(v.getInt32(handle,true));};for(let i=0;i<3;i++)release(this.jeno,4+4*i,16+4*i);this.jeno.fill(0);this.jenoUv=null;this.trace.push('CE0E0-root-release');this.health.releaseForModeExit();this.trace.push('D0800-root-release');release(this.level,4,8);this.level.fill(0);this.trace.push('D1CC0-root-release');for(let i=0;i<4;i++)release(this.monokuma,4+4*i,20+4*i);const auxiliary=view(this.monokuma).getInt32(80,true);if(auxiliary>=0)this.ui.releaseNativeTexture(auxiliary);this.monokuma.fill(0);this.monokumaUv=null;this.trace.push('F5EE0-root-release');this.ready=false;this.pending=undefined;this.owned=[];this.handles.fill(-1);this.buttonUv=null;}
+ prepare(){if(this.closed)return Promise.reject(Error('Native UI boot disposed'));if(this.ready)return Promise.resolve();return this.pending??=this.boot();}
+ private async boot(){try{
+  await this.health.prepareHealthPrefix();this.live();this.trace.push('079AC2-CFA80-CFED0');
+  this.jeno.fill(0);this.trace.push('CDBE0');const jv=view(this.jeno),jh:number[]=[];for(const [i,[file,kind]]of JENO_FILES.entries()){const id=await this.load(file,kind);jh.push(id);jv.setInt32(16+4*i,id,true);}const jenoUv=await this.ui.read('act_jeno_01fever.bct',18);this.live();this.jenoUv=jenoUv;jv.setUint32(0,4103,true);const jt=this.r(jh[0]).textureSlot(0);
+  for(let i=0;i<54;i++){const r=this.r(jh[i<36?0:i<46?1:2]);r.texture(JENO_NAMES[i],jt);r.uv(JENO_NAMES[i],...uv(this.jenoUv,i<36?(i%12<6?18:19):i-36));}for(let i=0;i<5;i++)this.r(jh[1]).uv(JENO_NAMES[i+36],...uv(this.jenoUv,i));[228,228,192].forEach((n,i)=>this.r(jh[i]).order(n));this.trace.push('CDC30');
+  this.level.fill(0);this.trace.push('D1B90');const lv=await this.load('act_lvup.pak',28);view(this.level).setInt32(8,lv,true);for(const [name,x,y]of LEVEL_BINDINGS){this.r(lv).texture(name,this.r(lv).textureSlot(0));this.r(lv).uv(name,x,y);}this.trace.push('D1BD0');
+  this.monokuma.fill(0);const mv=view(this.monokuma);mv.setInt32(80,-1,true);this.trace.push('F5B00');const mh:number[]=[];for(const [i,[file,kind]]of MONO_FILES.entries()){const id=await this.load(file,kind);mh.push(id);mv.setInt32(20+4*i,id,true);}const monokumaUv=await this.ui.read('act_mnkm_uv.bct',18);this.live();this.monokumaUv=monokumaUv;for(const [name,dest,source,x,y]of MONO_BINDINGS){this.r(mh[dest]).texture(name,this.r(mh[source]).textureSlot(0));this.r(mh[dest]).uv(name,x,y);}MONO_ORDERS.forEach((n,i)=>this.r(mh[i]).order(n));const count=this.r(mh[0]).textureBindings.length/10;mv.setInt32(36,count,true);for(let i=0;i<Math.min(8,count);i++)mv.setInt32(40+i*4,this.r(mh[0]).textureSlot(i),true);const mode=this.device();if(mode===1||mode===2)this.r(mh[0]).swapTextures(0,mode);for(const [name,n]of MONO_UV){this.r(mh[0]).uv(name,...uv(this.monokumaUv,n));this.r(mh[0]).texture(name,this.r(mh[0]).textureSlot(0));}this.trace.push('F5B50');
+  for(const [i,[file,kind]]of NATIVE_MAIN_HUD_FILES.entries())this.handles[i]=await this.load(file,kind);this.r(this.handles[0]).doubleUv(true);bindNativeMainHudTextures(this.flash,this.ui,this.handles);this.trace.push('079B46-main-bindings');const buttonUv=await this.ui.read('bt_ico_uv_pc.bnu',27);this.live();this.buttonUv=buttonUv;this.layoutMain();this.ready=true;this.trace.push('07D0B1-ready');
+ }catch(error){this.dispose();throw error;}}
+ private layoutMain(){const h=this.handles,r=this.r(h[0]),f=this.flash,mode=this.device(),name=(i:number)=>{const n=f.binding(i).name;if(n===null)throw Error('Native079A90 required UI label missing');return n;},set=(row:number,n:number)=>r.uv(name(row),...f.uv(n));
+  if(mode===1||mode===2)r.swapTextures(4,mode===1?8:9);
+  for(let i=0;i<8;i++){const k=ORDER[i];r.uv(`p_ktdm_kanji_${i}_000`,...f.uv(k+26));r.uv(`p_ktdm_kanji_${i}_001`,...f.uv(k+26));r.uv(`p_ktdm_kanji_l_${i}_000`,...f.uv(k+18));r.uv(`p_ktdm_fullname_${i}_000`,...f.uv(k+34));for(let j=0;j<8;j++)r.uv(name(8*i+32+j),j===0?300:j===7?240:0,40);r.visibleName(name(8*i+39),false);}
+  r.texture('alpha_add_ktdm_kanji_power',r.textureSlot(7));r.uv('alpha_add_ktdm_kanji_power',882,882);for(let i=0;i<37;i++)set(103+i,61+i);
+  for(const [label,n]of [['P_ktdm_ui_core_0',98],['p_ktdm_change_circle_0',106],['i_ktdm_ui_line',114],['i_ktdm_ui_main',115],['i_ktdm_ui_tx',116],['i_ktdm_ui_tx_sele',117]] as const)r.uv(label,...f.uv(n));for(const [row,n]of [[99,54],[100,45],[101,44]])set(row,n);[0,32,64].forEach((y,i)=>r.uv(name(96+i),0,y));r.texture('alpha_add_ktdm_kanji_power',r.textureSlot(7));r.uv('alpha_add_ktdm_kanji_power',882,882);
+  const cm=this.r(h[2]);if(mode===1||mode===2)cm.swapTextures(1,mode===1?3:4);cm.texture('i_beta_000',cm.textureSlot(2));cm.texture('p_act_cmnd_tx_000',cm.textureSlot(0));cm.texture('i_mc_bt_circle',cm.textureSlot(1));if(!this.buttonUv||this.buttonUv.length<100)throw Error('Native B9AE0 button UV owner unavailable');const bv=view(this.buttonUv);cm.uv('i_mc_bt_circle',bv.getUint16(96,true),bv.getUint16(98,true));
+  const action=this.r(h[6]);if(mode===1||mode===2){action.swapTextures(0,mode===1?2:4);action.swapTextures(1,mode===1?3:5);}const get=this.r(h[3]);for(const [label,n]of [['i_beta_000',3],['p_icon_000',1],['p_icon_001',1],['p_icon_002',2],['p_icon_003',2],['p_tx_get',0],['p_num_fuchi_s_get_0_batsu',4],['p_num_fuchi_s_get_1_batsu',4],['p_num_fuchi_s_get_2_batsu',4],['p_num_fuchi_s_get_0_0',4],['p_num_fuchi_s_get_1_0',4],['p_num_fuchi_s_get_1_1',4],['p_num_fuchi_s_get_2_0',4],['p_num_fuchi_s_get_2_1',4],['p_num_fuchi_s_get_2_2',4]] as const)get.texture(label,get.textureSlot(n));for(let i=0;i<3;i++)get.uv(`p_num_fuchi_s_get_${i}_batsu`,280,40);
+  const num=this.r(h[4]);for(const label of ['p_num_fuchi_0_000','p_num_fuchi_1_000','p_num_fuchi_1_001','p_num_fuchi_2_000','p_num_fuchi_2_001','p_num_fuchi_2_002','p_num_infinity_0']){num.texture(label,get.textureSlot(4));num.uv(label,label==='p_num_infinity_0'?360:0,0);}const emergency=this.r(h[1]),labels=['p_danger_tx','p_danger_img_0','p_danger_img_1','p_success_tx_0','p_success_tx_1','alpha_add_success_tx_flash_0','alpha_add_success_tx_flash_1'],coords=[[360,0],[0,0],[180,0],[0,566],[0,675],[0,824],[0,924]];labels.forEach((label,i)=>{emergency.texture(label,emergency.textureSlot(0));emergency.uv(label,...coords[i] as [number,number]);});r.order(300);num.order(578);get.order(-64);
+ }
+ requireReady(){this.live();if(!this.ready)throw Error('Native079A90 UI boot not ready');}
+ /** BE790 between 07F2D0 passes. The initial HUD has no live DB8D0
+  * meter or health transition. Stop if an active native branch is reached. */
+ updateStartupHudBetweenPasses(){
+  this.requireReady();
+  const g=this.globals,health=this.health.requireRoot();
+  if(!g.readByte(0x2fcf68))return;
+  const mode=health.v.getInt32(60,true);
+  const anchor=this.r(health.v.getInt32(40,true)).clipPosition('p_zahyo');
+  if(anchor)for(const at of [32,36]){
+   const v=this.r(health.v.getInt32(at,true)).v;
+   v.setFloat32(60,anchor[0],true);v.setFloat32(64,anchor[1],true);
+  }
+  if((mode===3||mode===7)&&!health.bytes[74])throw Error('Native D09A0 HUD size transition owner unavailable');
+  if(g.readByte(0x786615)||g.readByte(0x786616)||g.readByte(0x78661d)||g.readDword(0x301988,true)!==-1)
+   throw Error('Native BE790 active HUD label transition owner unavailable');
+  g.dword(0x30198c,-1);
+ }
+ /** 05E390 reads the SAME save stock/work as LIN and inventory. */
+ hasKotodama(id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');return !!(this.game.work[22]&4)||this.game.stock[id]!==-1;}
+ private kotodamaSelection(selection:number){if(!Number.isInteger(selection)||selection<0||selection>7)throw Error('Native kotodama selection outside0..7');const r=this.r(this.handles[0]);for(let i=0;i<8;i++){const selected=ORDER[i]===selection;for(let j=0;j<3;j++)r.visibleName(`p_ktdm_ui_biri_${i}_${String(j).padStart(3,'0')}`,selected);r.visibleName(`p_ktdm_ui_dot_${i}`,this.hasKotodama(ORDER[i]));r.visibleName(`p_ktdm_kanji_${i}_000`,selected);r.visibleName(`p_ktdm_kanji_l_${i}_000`,selected);}
+  const bytes=Uint8Array.from(KOTODAMA_COLORS.flat()),v=view(bytes),rgb=[v.getInt32(selection*12,true),v.getInt32(selection*12+4,true),v.getInt32(selection*12+8,true)],gradient=[[98,255,0],[0,128,255],[255,0,170],[255,255,0],[255,255,255]];for(let i=0;i<5;i++){const c=selection===5?gradient[i]:rgb;r.color(`p_ktdm_ui_circle_${String(i).padStart(3,'0')}`,Math.trunc(c[2]/2),Math.trunc(c[1]/2),Math.trunc(c[0]/2));}for(const [name,offset]of [['P_ktdm_ui_core_0',98],['p_ktdm_change_circle_0',106]] as const){r.texture(name,r.textureSlot(7));r.uv(name,...this.flash.uv(selection+offset));}
+ }
+ /** C07B0 has an actual early return while786608/work22 hide the UI. */
+ shortcut(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||g.readByte(0x786608)||(this.game.work[22]&2))return;g.word(0x786658,selection);const r=this.r(this.handles[0]);r.seekLabel('fl_shortcut');this.kotodamaSelection(selection);for(const name of ['i_navi_tx_000','i_navi_tx_001','i_navi_tx_002','i_mc_bt_left_right','i_mc_bt_circle','i_mc_bt_cross'])r.visibleName(name,false);this.trace.push('C07B0');}
+ /** BFEA0. No main HUD handle is manufactured here to bypass boot. */
+ initializeKotodama(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const r=this.r(this.handles[0]),num=this.r(this.handles[4]);if(this.game.work[22]&2){r.visible(false);num.visible(false);this.trace.push('BFEA0-hidden');return;}r.visible(true);num.visible(true);r.visibleName('alpha_add_ktdm_kanji_power',!selection&&(!!this.game.bytes[13]||!!(this.game.work[22]&4)));for(let i=0;i<8;i++){const k=ORDER[i];for(let j=0;j<3;j++)r.uv(`p_ktdm_ui_biri_${i}_${String(j).padStart(3,'0')}`,...this.flash.uv(3*(k+22)+j));r.uv(`p_ktdm_ui_dot_${i}`,...this.flash.uv(k+90));}this.shortcut(selection);r.seekLabel('fl_in');num.seekLabel('fl_in');g.byte(0x786614,1);g.byte(0x301990,1);g.word(0x786654,-10);this.trace.push('BFEA0');}
+ /** BF5C0 uses current selection/count, not a synthesized full magazine. */
+ updateCounter(count:number,selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||!g.readByte(0x786614))return;const n=this.r(this.handles[4]);if(this.game.work[22]&2){n.visible(false);return;}n.visible(true);if(g.readByte(0x78661d)){g.word(0x786650,count);return;}if(selection!==g.readWord(0x786658,true)){g.word(0x786658,selection);throw Error('Native C0FC0/C0280 kotodama change animation owner unavailable');}const names=['p_num_fuchi_0_000','p_num_fuchi_1_000','p_num_fuchi_1_001','p_num_fuchi_2_000','p_num_fuchi_2_001','p_num_fuchi_2_002','p_num_infinity_0'];for(const label of names)n.visibleName(label,false);if(count===-2)n.visibleName('p_num_infinity_0',true);else if(count!==-1){const hundreds=Math.trunc(count/100),tens=Math.trunc((count-100*hundreds)/10),ones=count-10*(tens+10*hundreds),digits=hundreds>0?[ones,tens,hundreds]:tens>0?[ones,tens]:[ones],group=digits.length-1;digits.forEach((d,i)=>{const name=`p_num_fuchi_${group}_${String(i).padStart(3,'0')}`;n.visibleName(name,true);n.uv(name,36*d,0);});}this.kotodamaSelection(selection);this.trace.push('BF5C0');}
+ /** C1020 ->C0D40/05E390/05E1D0/05E9D0. */
+ updateInventory(){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||(this.game.work[22]&2))return;const r=this.r(this.handles[0]),save=view(this.game.bytes),patterns=['p_ktdm_kanji_','p_ktdm_kanji_l_','p_ktdm_fullname_'];for(let i=0;i<8;i++){for(const prefix of patterns)r.visibleName(prefix+i+'_000',true);r.visibleName(`p_ktdm_kanji_${i}_001`,true);}for(let i=0;i<8;i++){const id=ORDER[i],has=this.hasKotodama(id),selected=id===save.getInt16(0x12,true),count=this.game.work[22]&4?-2:this.game.stock[id];r.visibleName(`p_ktdm_ui_dot_${i}`,has);r.visibleName(`p_ktdm_num_slash_${i}`,has);for(const prefix of ['p_ktdm_num_','p_ktdm_num_max_'])for(let j=0;j<3;j++)r.visibleName(prefix+i+'_'+String(j).padStart(3,'0'),has);r.visibleName(`p_ktdm_num_infinity_${i}`,has);
+   if(has){if(selected)g.word(0x786658,id);r.visibleName(`p_ktdm_kanji_${i}_000`,selected);r.visibleName(`p_ktdm_kanji_l_${i}_000`,selected);r.visibleName(`p_ktdm_kanji_${i}_001`,!selected);r.visibleName(`p_ktdm_fullname_${i}_000`,selected);if(count!==-2){if(!this.kotodamaData)throw Error('Native05E9D0 kotodama data owner unavailable');const max=this.kotodamaData.maximum(this.game,id),digits=(v:number)=>{const h=Math.trunc(v/100),t=Math.trunc((v-100*h)/10);return [v-10*(t+10*h),t,h];},a=digits(count),b=digits(max);for(let j=0;j<3;j++){r.uv(`p_ktdm_num_${i}_${String(j).padStart(3,'0')}`,24*a[j],40);r.uv(`p_ktdm_num_max_${i}_${String(j).padStart(3,'0')}`,24*b[2-j],40);}r.visibleName(`p_ktdm_num_infinity_${i}`,false);}}
+   if(!has||count===-2){if(!has){for(const prefix of patterns)r.visibleName(prefix+i+'_000',false);r.visibleName(`p_ktdm_kanji_${i}_001`,false);r.visibleName(`p_ktdm_num_infinity_${i}`,false);}r.visibleName(`p_ktdm_num_slash_${i}`,false);for(const prefix of ['p_ktdm_num_','p_ktdm_num_max_'])for(let j=0;j<3;j++)r.visibleName(prefix+i+'_'+String(j).padStart(3,'0'),false);}}
+  for(let i=0;i<8;i++)if(!this.hasKotodama(ORDER[i])){for(const prefix of patterns)r.visibleName(prefix+i+'_000',false);r.visibleName(`p_ktdm_kanji_${i}_001`,false);}this.trace.push('C1020');}
+ /** D0EB0's mode transitions retain its suppression and pending bits. */
+ setHealthMode(mode:number){const h=this.health,old=h.v.getInt32(60,true);if(!h.bytes[79])return;if(old===3||old===5){if(mode===4)return;if(mode===6){const r=this.r(h.v.getInt32(24,true)),label=new TextDecoder().decode(r.bytes.subarray(144,208)).split('\0')[0];if(label!=='fl_jeno_out'){h.v.setInt32(60,6,true);h.v.setUint16(73,1,true);}return;}}if((old!==7&&old!==2)||mode!==0){h.v.setInt32(60,mode,true);if(old!==mode)h.v.setUint16(73,1,true);}}
+ /** D2A60 state 0 advances the selected HUD label before BE520 updates
+  * the regular player health presentation. Active alternate modes have
+  * their own timing and task owners. */
+ advancePlayerHud(params:Uint8Array){
+  this.requireReady();
+  const g=this.globals,h=this.health,r=this.r(this.handles[0]),selection=g.readWord(0x7b9372);
+  const label=(record:typeof r)=>new TextDecoder().decode(record.bytes.subarray(144,208)).split('\0',1)[0];
+  const done=(record:typeof r)=>!record.bytes[4]||!!record.bytes[6];
+  if(g.readDword(0x786874)||g.readByte(0x786880))throw Error('Native D2A60 active HUD transition owner unavailable');
+  if(g.readByte(0x2fcf68)&&selection<=7&&this.handles[0]>=1&&!(this.game.work[22]&2)&&g.readByte(0x786609)!==1){
+   const current=label(r);
+   if(done(r)&&['fl_change_ok','fl_change_cancel','fl_shoot_0'].includes(current))
+    throw Error('Native BFCD0 completed selection transition owner unavailable');
+   const power=!!(g.readByte(0x7b936d)||(this.game.work[22]&4));
+   if(!selection&&power&&done(r)&&current!=='fl_wait_1'&&current!=='fl_change_in')r.seekLabel('fl_wait_1');
+   r.visibleName('alpha_add_ktdm_kanji_power',!selection&&power);
+  }
+  const mode=h.v.getInt32(60,true);
+  if(!h.bytes[72])throw Error('Native CF460 deferred HUD initialization owner unavailable');
+  if(mode!==0&&mode!==2)throw Error('Native D0C40 HUD animation mode unavailable: '+mode);
+  if(mode===0&&h.bytes[73])h.initializePlayerHealth(params,!!g.readByte(0x786609));
+  h.refreshPlayerHealth(!!g.readByte(0x786609));
+  h.refreshBattery(params);
+  if(mode===0){
+   for(const at of [32,36]){const record=this.r(h.v.getInt32(at,true));record.v.setFloat32(68,h.scaleX,true);record.v.setFloat32(72,h.scaleY,true);}
+   if(h.bytes[74])h.v.setInt32(60,2,true);
+  }
+  this.setSmallHud(!!g.readByte(0x786609));
+  if(this.jeno[53]&&this.jeno[52]&&done(this.r(view(this.jeno).getInt32(16,true))))
+   throw Error('Native CE380 companion HUD completion owner unavailable');
+ }
+ /** BE560 normal hero startup. Later Jeno animation branches remain gated
+  * at their actual call sites rather than receiving fabricated completion. */
+ setSmallHud(small:boolean){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const previous=g.readByte(0x786609);g.byte(0x786609,Number(small));if(g.readByte(0x786608))return;if(small)throw Error('Native CDF70 alternate HUD owner unavailable');if(g.readByte(0x78660b)){this.setHealthMode(1);return;}if(g.readByte(0x78661e))throw Error('Native BE560 Jeno exit owner unavailable');this.r(this.handles[3]).visible(true);if(this.jeno[53])throw Error('Native CDA10 Jeno reentry animation owner unavailable');if(previous!==1){this.setHealthMode(0);const r=this.r(this.handles[0]),label=new TextDecoder().decode(r.bytes.subarray(144,208)).split('\0')[0];if(label!=='fl_out'){this.trace.push('BE560');return;}}else this.setHealthMode(7);this.r(this.handles[0]).seekLabel('fl_in');this.r(this.handles[4]).seekLabel('fl_in');this.trace.push('BE560');}
+ dispose(){if(this.closed)return;this.releaseHelp();this.closed=true;this.ready=false;this.health.dispose();for(const id of this.owned)this.ui.release(id);this.owned=[];this.handles.fill(-1);this.jenoUv=null;this.monokumaUv=null;this.buttonUv=null;}
+}

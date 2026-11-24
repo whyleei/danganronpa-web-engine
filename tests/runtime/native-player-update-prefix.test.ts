@@ -1,0 +1,191 @@
+import {NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
+import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
+import {NativePlayerStateExit} from '../../src/runtime/native-player-state-exit.ts';
+import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
+import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
+import {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
+import {applyNativeActorMotion} from '../../src/runtime/native-player-post-motion.ts';
+import {requestNativeActorMotion} from '../../src/runtime/native-player-motion-request.ts';
+import {collisionFixture,square} from '../fixtures/native-collision.ts';
+import test from 'node:test';import assert from 'node:assert/strict';import {createNativePlayerFixture} from '../fixtures/native-player.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';import {NativeRandom} from '../../src/runtime/native-random.ts';import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
+async function setup(states:ReadonlyMap<number,(actor:import('../../src/runtime/native-actor-pool.ts').NativePoolActor)=>void>=new Map()){const x=createNativePlayerFixture(),actor=(await x.factory.createCharacter(1))!,g=new NativePlayerStartupGlobals(new Uint8Array(x.game.bytes.buffer),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),params=new Uint8Array(1024),pv=new DataView(params.buffer);pv.setBigUint64(24,128n,true);pv.setInt16(128+780,4,true);pv.setInt32(128+104,1,true);pv.setInt32(128+124,60,true);g.word(0x7b93d0,4);const rng=NativeRandom.seeded(7),update=new NativePlayerUpdate(g,x.game,params,rng,states);return {...x,actor,g,params,rng,update};}
+test('0590C0 prefix mutates shared physics/weapon/timers before requiring the common movement owner',async()=>{const x=await setup();x.g.dword(0x7ebbc4,1);x.g.word(0x7b9372,3);x.actor.stageFlags=0x21;x.actor.word(34,64);x.actor.word(36,2);x.actor.workView.setInt16(118,2,true);x.actor.workView.setInt16(150,16,true);x.actor.workView.setInt16(274,64,true);x.g.dword(0x2e4504,1);assert.throws(()=>x.update.update(x.actor,{integerDelta:32,floatingDelta:32,normalizedDelta:1}),/Native0516D0 ordinary player movement owner required/);assert.ok(x.actor.physics!.flags&0x1000);assert.equal(x.actor.physics!.flags&4,0);assert.equal(x.actor.attachments[2]!.u16(1370),3);assert.equal(x.actor.i16(34),32);assert.equal(x.actor.stageFlags,1);assert.equal(x.actor.workView.getInt16(274,true),32);assert.equal(x.g.readDword(0x2e4504),0);assert.equal(x.players.player,null);});
+test('0590C0 hero battery regeneration uses native threshold/clock and the same save storage',async()=>{const x=await setup();x.g.word(0x7b93d0,3);assert.throws(()=>x.update.update(x.actor,{integerDelta:16,floatingDelta:16,normalizedDelta:1}),/04FAA0/);assert.equal(x.g.readWord(0x7b93d0),4);assert.equal(x.g.readFloat(0x7b93d4),0);});
+test('state-change RNG is the shared owner and an installed movement handler cannot hide the missing post-state tail',async()=>{let calls=0;const x=await setup(new Map([[0,()=>{calls++;}]])),control=NativeRandom.seeded(7),expected=control.inclusive(0,2);x.actor.workView.setInt16(118,5,true);x.actor.workView.setInt32(96,99,true);assert.throws(()=>x.update.update(x.actor,{integerDelta:32,floatingDelta:32,normalizedDelta:1}),/024DA0/);assert.equal(calls,1);assert.equal(x.actor.workView.getInt16(272,true),expected);assert.equal(x.actor.workView.getInt32(96,true),0);assert.equal(x.rng.index,control.index);});
+test('063EB0 keeps common target/bone identity and allocates a single3072-byte history;063AD0 releases that history',async()=>{const x=await setup(),actor=x.pool.allocate(1)!;actor.characterId=1;actor.work.fill(0x5a);const bones=actor.work.slice(32,40),c=new NativePlayerChasers(x.factory,x.game,x.chars,x.params,x.placement,()=>{throw Error('update not called');});c.enter(actor,x.actor);assert.equal(actor.followTarget,x.actor);assert.equal(actor.followHistory!.byteLength,3072);assert.deepEqual([...actor.followHistory!.slice(0,3)],[...x.actor.model!.position]);assert.deepEqual(actor.work.slice(32,40),bones);assert.equal(actor.work[300],0x5a);assert.equal(actor.workView.getInt32(156,true),-1);assert.equal(actor.workView.getInt32(164,true),-1);c.exit(actor);assert.equal(actor.followHistory,null);assert.equal(actor.followTarget,x.actor);});
+test('024340 empty slots follow the real native return without constructing or publishing followers',async()=>{const x=await setup(),before=x.pool.lifecycle.size,c=new NativePlayerChasers(x.factory,x.game,x.chars,x.params,x.placement,()=>{throw Error('update not called');});x.game.chaserSlots.fill(0);await c.create();assert.equal(x.pool.lifecycle.size,before);assert.deepEqual(x.players.chasers,[null,null]);assert.deepEqual(c.trace,['024340-return']);});
+
+test('failed exit on an explicit prefix fixture is latched and cannot replay earlier releases',async()=>{const x=await setup(),missing=()=>{throw Error('unreached prefix dependency');},entry=new NativePlayerStateEntry(x.pool,x.placement,x.game,x.chars,x.params,x.g,{alternate500:missing,spawnEffect64:missing,healthRoot:()=>null,continueAfterD0BE0:missing});assert.throws(()=>entry.enter(x.actor));x.actor.stateId=1;x.actor.workView.setInt32(144,-1,true);x.actor.workView.setInt32(248,7,true);x.actor.workView.setInt32(252,-1,true);const aim=new NativePlayerAiming(x.pool,x.g),exit=new NativePlayerStateExit(x.pool,x.game,x.g,entry,aim);let first:unknown;try{exit.exit(x.actor);}catch(e){first=e;}assert.match((first as Error).message,/active sound owner/);const trace=aim.trace.slice();assert.throws(()=>exit.exit(x.actor),e=>e===first);assert.deepEqual(aim.trace,trace);assert.equal(entry.ownsPrefix(x.actor),true);entry.discardPrefix(x.actor);x.factory.releaseAttachments(x.actor);x.pool.lifecycle.release(x.actor);});
+
+const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+
+test('04FAA0 runs from the world pool, accepts an empty candidate and stops before phase 3 at the active-input boundary',async()=>{
+ const x=await setup(),{actor,g}=x,body=actor.physics!,model=actor.model!,channel=model.channels[0]!;
+ x.players.player=actor;
+ const chaser=x.pool.allocate(2)!;
+ chaser.characterId=8;
+ chaser.workView.setUint32(112,0xf,true);
+ x.players.chasers[0]=chaser;
+ const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
+  actors:x.pool.lifecycle,motion:new NativeModelMotion(),collision:()=>null,
+ });
+ const unexpected=()=>{throw Error('World phases ran after the blocked actor callback');};
+ actor.update=(a,clock)=>{
+  assert.equal(a,actor);
+  update.update(actor,clock);
+ };
+ const world=new NativeWorldLoop({
+  flags:0,markerByte:1,movementDelta:0,mapAngleSpeed:0,
+  mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0})),
+ },x.pool.pool,()=>x.pool.lifecycle.ordered(),{
+  preparation:{pending:false,error:null},managerBusy:()=>false,managerPhaseEnabled:()=>true,
+  managerPhase:unexpected,body:unexpected,modelMotion:unexpected,actorBounds:unexpected,
+  particleEmitters:unexpected,particleUpdate:unexpected,postEffects:unexpected,
+ },g.cameraCandidates);
+ channel.clip=1;
+ model.heading=.625;
+ actor.workView.setInt32(40,123,true);
+ actor.workView.setInt32(44,456,true);
+ actor.workView.setInt32(92,1920,true);
+ actor.workView.setInt32(96,1920,true);
+ assert.throws(()=>world.advance(tick),/05F400\/115FF0/);
+ assert.ok(update.trace.includes('05EFA0-empty'));
+ assert.equal(world.lastFrameComplete,false);
+ assert.equal(chaser.workView.getUint32(112,true),7);
+ assert.equal(actor.workView.getFloat32(68,true),.625);
+ assert.equal(actor.workView.getFloat32(72,true),.625);
+ assert.equal(actor.workView.getUint32(40,true),0);
+ assert.equal(actor.workView.getUint32(44,true),0);
+ assert.equal(actor.workView.getInt32(92,true),1952);
+ assert.equal(actor.model?.channels[0],channel);
+ assert.equal(actor.physics,body);
+ assert.throws(()=>world.advance(tick),/05F400\/115FF0/);
+ assert.equal(actor.workView.getInt32(92,true),1952);
+});
+
+test('04FAA0 and 024DA0 share the same actors through the recovered locked-input player callback',async()=>{
+ const x=await setup(),{actor,g}=x,model=actor.model!,channel=model.channels[0]!;
+ const collision=new NativeMapCollision(collisionFixture([{...square(0),mask:0xc0000000}]),1000);
+ const counter:number[][]=[];
+ const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
+  actors:x.pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+  updateWeaponCounter:(count,selection)=>counter.push([count,selection]),
+ });
+ x.players.player=actor;
+ x.game.work[22]=2;
+ g.dword(0x7ebba0,0x00400000);
+ g.word(0x7ec270,64);
+ g.dword(0x7ec264,0x01aaaaff);
+ actor.physics!.position[0]=5;actor.physics!.position[1]=5;actor.physics!.position[2]=1;
+ model.flags|=0x40;
+ channel.clip=200;
+ channel.flags|=1;
+ actor.workView.setInt32(92,999,true);
+ actor.workView.setInt32(96,100,true);
+ actor.workView.setInt32(248,-1,true);
+ x.game.stock[0]=4;
+ update.update(actor,tick);
+ assert.equal(channel.clip,1);
+ assert.equal(actor.workView.getInt32(92,true),0);
+ assert.equal(actor.workView.getInt32(96,true),0);
+ assert.equal(g.readDword(0x2e4504),1);
+ assert.equal(model.u32(140),0x01aaaaff);
+ assert.equal(model.flags&0x40,0);
+ for(const child of actor.attachments)if(child)assert.equal(child.model?.u32(140),0x01aaaaff);
+ assert.deepEqual(counter,[[4,0]]);
+ assert.deepEqual(update.trace.slice(-4),['024DA0/BC7A0-motion','024DA0/023060-surface','0590C0/023B10-model-flags','0590C0-return']);
+});
+
+test('0482D0 publishes only after setup and B1CA0 copies 24 bytes before releasing the shared body/model',async()=>{
+ const x=await setup(),candidate=x.pool.allocate(2)!,life=x.pool.lifecycle;
+ candidate.flags8|=1;
+ x.players.player=x.actor;
+ const work=Uint8Array.from({length:152},(_,i)=>i);
+ assert.deepEqual(life.interactionCandidate(),{kind:'empty'});
+ assert.throws(()=>x.pool.enterInteractivePlacement(candidate,work.subarray(0,151),()=>true),/work span/);
+ assert.equal(candidate.update,null);
+ assert.deepEqual(life.interactionCandidate(),{kind:'empty'});
+ x.pool.enterInteractivePlacement(candidate,work,()=>true);
+ const serial=candidate.serial,model=candidate.model!,body=candidate.physics!;
+ assert.deepEqual(life.interactionCandidate(),{kind:'live',actor:candidate,serial});
+ assert.equal(body.flags&0x8000,0x8000);
+ assert.equal(model.channels[0]?.clip,1);
+ assert.deepEqual(candidate.work.slice(0,152),work);
+ x.actor.word(36,1);
+ const callback=candidate.update!;
+ callback(candidate,tick);
+ assert.equal(candidate.work[163],1);
+ candidate.serial=serial+1;
+ assert.deepEqual(life.interactionCandidate(),{kind:'stale',serial});
+ assert.throws(()=>x.pool.releaseInteractionCandidateWork(),/CAN NOT DISPOSE WCM: stale/);
+ assert.equal(x.pool.bodyBusy[body.poolIndex],1);
+ candidate.serial=serial;
+ assert.deepEqual(x.pool.releaseInteractionCandidateWork(),work.subarray(0,24));
+ assert.deepEqual(life.interactionCandidate(),{kind:'released',serial});
+ assert.equal(candidate.serial,0);
+ assert.equal(candidate.update,null);
+ assert.equal(x.pool.bodyBusy[body.poolIndex],0);
+ assert.equal(x.pool.modelBusy[model.poolIndex],0);
+ assert.throws(()=>x.pool.releaseInteractionCandidateWork(),/released/);
+ const next=life.take()?.actor;
+ assert.equal(next===candidate?next:life.take()?.actor,candidate);
+ candidate.allocationGeneration++;
+ candidate.id=2;
+ candidate.serial=serial;
+ assert.deepEqual(life.interactionCandidate(),{kind:'stale',serial});
+ assert.throws(()=>x.pool.releaseInteractionCandidateWork(),/stale/);
+ assert.throws(()=>callback(candidate,tick),/actor released/);
+});
+
+test('05F400 uses an available keyboard shortcut, updates the canonical selection and publishes the counter',async()=>{
+ const x=await setup(),{actor,g}=x;
+ const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+ x.players.player=actor;
+ x.game.stock.fill(-1);
+ x.game.stock[3]=5;
+ actor.workView.setInt32(248,-1,true);
+ const calls:string[]=[];
+ const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
+  actors:x.pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+  readWeaponSelection:()=>({shortcut:2,takeWheel:()=>{throw Error('Digit shortcut does not consume wheel');}}),
+  previewWeaponSelection:id=>calls.push('preview:'+id),
+  playWeaponSelectionCue:()=>calls.push('cue'),
+  updateWeaponCounter:(count,id)=>calls.push('count:'+count+':'+id),
+ });
+ update.update(actor,tick);
+ assert.equal(g.readWord(0x7b9372),3);
+ assert.equal(g.readWord(0x80352c)&0xf000,0x3000);
+ assert.equal(actor.work[169],4);
+ assert.deepEqual(calls,['cue','preview:3','count:5:3']);
+});
+
+test('BC7A0 consumes the last evaluated key across a pending request on the same body and channel',async()=>{
+ const {actor,pool}=await setup(),model=actor.model!,body=actor.physics!,channel=model.channels[0]!;
+ assert.equal(applyNativeActorMotion(actor,32),0);
+ const keys=new Uint8Array(160),v=new DataView(keys.buffer);
+ v.setUint32(0,0x61435350,true);
+ v.setInt16(6,2,true);
+ v.setBigUint64(32,64n,true);
+ v.setBigUint64(80,112n,true);
+ v.setUint16(114,4,true);
+ v.setFloat32(120,1000,true);
+ v.setFloat32(132,1000,true);
+ v.setUint16(138,0x8004,true);
+ model.psca=keys;
+ model.flags|=0x10;
+ model.float(120,2);
+ model.float(124,3);
+ body.gravity=6;
+ channel.clip=1;
+ new NativeModelMotion().update(model,tick);
+ assert.equal(applyNativeActorMotion(actor,32),3);
+ assert.equal(body.pendingMovement[0],2);
+ assert.equal(body.verticalVelocity,6);
+ requestNativeActorMotion(actor,2);
+ assert.equal(channel.resolvedClip?.id,1);
+ assert.equal(applyNativeActorMotion(actor,32),3);
+ assert.equal(body.pendingMovement[0],4);
+ assert.equal(pool.models[model.poolIndex],model);
+ pool.releaseModel(pool.models[model.poolIndex]);
+ assert.equal(channel.resolvedClip,null);
+});

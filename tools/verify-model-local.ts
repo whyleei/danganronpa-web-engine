@@ -1,0 +1,10 @@
+import path from 'node:path';
+import {loadConfig,loadIndex,selectAsset,withAsset,sha256,atomicJson}from'../src/dataset.ts';
+import {decodeNativeBnc,findModelBinding}from'../src/runtime/bnc-model.ts';
+const c=await loadConfig(path.resolve('dataset.local.json')),i=await loadIndex(c,'udg-steam-ko');
+const load=(name:string)=>withAsset(c,i,selectAsset(i,name),(a,e)=>a.readMember(e,{maxBytes:32*1024*1024}));
+const source=await load('data/_chr/en00.bnc'),bindings=await load('data/_dat/pchr64.bnd'),model=decodeNativeBnc(source),binding=findModelBinding(bindings,'en00.bnc');
+if(model.nodeCount!==58||model.primitives.length!==7||binding.record!==29||binding.textures[0]!=='en00_body.btx')throw new Error('Installed model identity/layout changed');
+const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];for(const p of model.primitives)p.positions.forEach((n,j)=>{if(!Number.isFinite(n))throw new Error('Nonfinite posed model');min[j%3]=Math.min(min[j%3],n);max[j%3]=Math.max(max[j%3],n);});
+const report={sourceSha256:sha256(source),bindingSha256:sha256(bindings),name:model.name,nodeCount:model.nodeCount,pose:model.pose,binding,bounds:{min,max},parts:model.primitives.map(p=>({vertices:p.positions.length/3,triangles:p.indices.length/3,palette:p.palette,textureSlot:p.textureSlot,flags:p.flags})),limitations:['frame-zero pose','environment lighting and reflection not implemented','gameplay not connected']};
+await atomicJson(path.resolve('cache/verification/native-model-local.json'),report);console.log(JSON.stringify(report));

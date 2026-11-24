@@ -1,0 +1,11 @@
+import path from'node:path';import{loadConfig,loadIndex,selectAsset,withAsset,sha256,atomicJson}from'../src/dataset.ts';import{decodeNativeBnc,characterAttachments}from'../src/runtime/bnc-model.ts';import{BncAnimation}from'../src/runtime/bnc-animation.ts';import{decodeBnmMap}from'../src/runtime/bnm-map.ts';
+const config=await loadConfig(path.resolve('dataset.local.json')),index=await loadIndex(config,'udg-steam-ko');
+const load=(p:string)=>withAsset(config,index,selectAsset(index,p),(a,e)=>a.readMember(e,{maxBytes:32*1024*1024}));const records=[];
+for(const[name,motionName]of [['en00','en00_anm'],['pl00_body','pl00_00_body_anm'],['pl00_hair','pl00_00_hair_anm'],['pl00_ac_face','pl00_00_ac_face_anm']]){
+ const source=await load(`data/_chr/${name}.bnc`),motion=await load(`data/_chr/${motionName}.bnc`),model=decodeNativeBnc(source),animation=new BncAnimation(motion);if(model.nodeCount!==animation.nodeCount)throw new Error('Skeleton mismatch');
+ let clip=-1;for(let i=0;i<animation.clipCount;i++){try{animation.clip(i);clip=i;break;}catch{}}if(clip<0)throw new Error('No supported clip');const keys=animation.clip(clip),a=animation.pose(keys[0].frame),b=animation.pose(keys[Math.floor(keys.length/2)].frame);let changed=0;for(let i=0;i<a.length;i++)if(a[i].some((v,j)=>Math.abs(v-b[i][j])>1e-6))changed++;
+ records.push({name,sourceSha256:sha256(source),motionSha256:sha256(motion),nodeCount:model.nodeCount,draws:model.primitives.length,clip,keys:keys.length,changedPoseNodes:changed});
+}
+const character=characterAttachments(await load('data/_dat/character64.bnd'),1);if(character.face.bone!==8||character.hair.bone!==8)throw new Error('Character attachment changed');
+const source=await load('data/_map/mp00_fr00_00.bnm'),map=decodeBnmMap(source);const report={records,character,map:{sourceSha256:sha256(source),vertices:map.vertices,sourceFaces:map.faces,draws:map.primitives.length,triangles:map.primitives.reduce((n,[,g])=>n+g.indices.length/3,0),textureCount:map.names.length},limitations:['stored-key playback; native transition blending/events incomplete','free map camera without collision/AI','LIN actor creation not connected']};
+await atomicJson(path.resolve('cache/verification/world-local.json'),report);console.log(JSON.stringify(report));

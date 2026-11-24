@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "strict": true, "skipLibCheck": true, "verbatimModuleSyntax": true,
+    "rewriteRelativeImportExtensions": true, "erasableSyntaxOnly": true,
+    "rootDir": "src", "outDir": "dist/web", "types": [], "lib": ["ES2022", "DOM"]
+  },
+  "include": ["src/formats/lin.ts", "src/runtime/**/*.ts"]
+}

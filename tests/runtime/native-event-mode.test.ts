@@ -1,0 +1,156 @@
+import {mscriptEvent} from '../fixtures/event.ts';
+import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
+import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
+import {NativeEventFile,NativeSceneTables} from '../../src/runtime/scene-data.ts';
+import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
+import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
+import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
+import {GameplayHost} from '../../src/runtime/gameplay-host.ts';
+import test from 'node:test';import assert from 'node:assert/strict';
+import {NativeModeQueue,type NativeModeBindings} from '../../src/runtime/native-mode-queue.ts';
+import {NativeEventModeCommand} from '../../src/runtime/native-event-mode.ts';
+import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
+import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';import {ScriptTransitionHost,ScriptSession} from '../../src/runtime/script-host.ts';
+import {NativePoolActor,NativeActorModel} from '../../src/runtime/native-actor-pool.ts';import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
+
+/** Queue callback probes below are fixtures, NOT implementations of subsystems. */
+function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings>={},load?:(name:string)=>Promise<Uint8Array>){
+ const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));initializeNativeScriptStorage(b.scriptGlobals);b.modeState.mode=1;b.modeState.submode=0;b.world.flags=deltaFlags;
+ const h=new ScriptTransitionHost({globals:b.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never}),g=h.bindGlobals({...b,gameFlags:b.game.gameFlags});
+ const file=decodeLin(syntheticLin([...op(0x7028,0,64,mode),...op(0x7025)]));h.commit([40,7,3],file);const contexts=new NativeScriptContexts(h,g,load??(async()=>file.data));contexts.attachCurrent(file);const calls:(number|string)[]=[],actors:NativePoolActor[]=[],bindings:NativeModeBindings={call:(address,...args)=>{calls.push([address,...args].join(':'));},callback:(mode,sub)=>{calls.push('select:'+mode+','+sub);return phase=>{calls.push('new:'+phase);};},backgroundBusy:()=>false,fadeBusy:()=>false,soundOwnerPresent:()=>false,soundEnabled:()=>false,retainedPlayerPresent:()=>false,releaseActors:()=>{calls.push('releaseActors');},releaseTemporarySound:()=>{calls.push('releaseSound');},restorePlayer:()=>{calls.push('restorePlayer');},drainMapJobs:()=>true,...overrides};
+ const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
+ return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
+}
+
+test('event UI phase owns the signed opening timer and preserves the suspended phase 3 clock',async()=>{
+ const lin=syntheticLin([...op(0x7019,1),...op(0x7001,0,0),...op(0x7025)],['Fixture dialogue']);
+ let release!:(bytes:Uint8Array)=>void;
+ const load=new Promise<Uint8Array>(resolve=>{release=resolve;});
+ const {b,g,contexts,v,at}=fixture(1,0x800000,{},()=>load);
+ await contexts.pop(0);
+ const eventTable=Buffer.alloc(80);
+ eventTable.writeBigUInt64LE(40n,24);eventTable.writeUInt32LE(1,32);
+ eventTable.writeBigUInt64LE(64n,40);eventTable.write('fixture.ev8',64);
+ const unused=new Uint8Array(0);
+ const tables=new NativeSceneTables(unused,eventTable,unused,unused);
+ const dialogue=new DialogueHost({windowState:b.dialogueWindow});
+ const presentation:string[]=[];let verifySubmission=false;
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,async()=>mscriptEvent([{start:0,end:100,script:[1,2,3]}]),{
+  host:()=>({execute:()=>undefined}),dialogueBusy:()=>false,dialogue,
+  advanceUiPlayback:()=>{
+   if(!verifySubmission)return;
+   presentation.push('playback');
+   assert.equal(v.getInt32(at(0x766bf8),true),6);
+   assert.equal(v.getInt32(at(0x766bfc),true),-2);
+   assert.equal(v.getInt32(at(0x76708c),true),0);
+  },
+  prepareUiSubmission:(clock,host)=>{
+   if(!verifySubmission)return {submit:()=>{throw Error('UI submission fixture disabled');}};
+   presentation.push('glyphs');
+   assert.deepEqual(clock,{frame:6,delta:32});assert.equal(host,dialogue);
+   assert.equal(host?.text,'F');
+   assert.equal(v.getInt32(at(0x76708c),true),31);
+   return {glyphCursor:[100,-32],submit:()=>{
+    presentation.push('submit');
+    return {prepared:1,gpuDraws:1};
+   }};
+  },
+  call:()=>{},requestMode:()=>assert.fail('Unexpected mode request'),previous:()=>({mode:1,submode:0})
+ });
+ try{
+  await mode.phase(0);mode.phase(2);
+  g.textDelay=33;
+  mode.setClock(32,1);mode.phase(3);
+  assert.equal(mode.preparing,true);
+  mode.advanceDialogueUiPhase();
+  assert.equal(g.textDelay,33);
+  mode.setClock(192,2);release(lin);await mode.settled();
+  mode.phase(3);
+  assert.equal(g.textDelay,640);
+  mode.advanceDialogueUiPhase();
+  assert.equal(g.textDelay,608,'UI uses the delta of the suspended LIN sample');
+  mode.phase(3);mode.advanceDialogueUiPhase();
+  assert.equal(g.textDelay,608,'Repeated callback must not debit the same frame');
+
+  g.textDelay=31;
+  mode.setClock(32,3);mode.phase(3);
+  const waitPc=contexts.pc;
+  mode.memory[38]=2;mode.phase(5);
+  assert.equal(g.textDelay,31,'Native predicate requires +38 equal to one');
+  mode.memory[38]=1;
+  mode.advanceDialogueUiPhase();
+  assert.equal(g.textDelay,31);
+  mode.setClock(32,4);mode.phase(3);
+  assert.equal(mode.lastEvent?.kind,'yield');assert.equal(contexts.pc,waitPc);
+  assert.equal(dialogue.revealing,false);
+  assert.equal(g.textDelay,31);
+  assert.throws(()=>mode.phase(5),/UI submission/);
+  assert.equal(mode.lastUiSubmission,undefined);
+  assert.equal(g.textDelay,0);
+  assert.equal(contexts.pc,waitPc,'UI tick must not dispatch LIN');
+  mode.setClock(32,5);mode.phase(3);
+  assert.equal(dialogue.revealing,true);
+  assert.ok(contexts.pc>waitPc);
+  g.textDelay=-1;mode.advanceDialogueUiPhase();
+  assert.equal(b.dialogueWindow.openingTicks,-1);
+  g.textDelay=0;verifySubmission=true;
+  v.setInt32(at(0x76708c),31,true);
+  mode.setClock(32,6);mode.phase(3);mode.phase(5);mode.phase(5);
+  assert.deepEqual(presentation,['glyphs','playback','submit']);
+  assert.deepEqual(mode.lastUiSubmission,{frame:6,delta:32,prepared:1,gpuDraws:1});
+ }finally{
+  await mode.dispose();
+  while(contexts.host.depth<8)await contexts.pop(0);
+ }
+});
+test('late event UI submission lease is released after mode cancellation',async()=>{
+ const {b,g,contexts}=fixture();
+ await contexts.pop(0);
+ const eventTable=Buffer.alloc(80),unused=new Uint8Array(0);
+ eventTable.writeBigUInt64LE(40n,24);eventTable.writeUInt32LE(1,32);
+ eventTable.writeBigUInt64LE(64n,40);eventTable.write('fixture.ev8',64);
+ const tables=new NativeSceneTables(unused,eventTable,unused,unused);
+ let begin!:()=>void,finish!:()=>void,releases=0;
+ const entered=new Promise<void>(r=>{begin=r;}),pending=new Promise<void>(r=>{finish=r;});
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,async()=>mscriptEvent([{start:0,end:100,script:[1,2,3]}]),{
+  host:()=>({execute:()=>undefined}),dialogueBusy:()=>false,
+  call:()=>{},requestMode:()=>assert.fail('Unexpected mode request'),previous:()=>({mode:1,submode:0}),
+  loadUiSubmission:async()=>{
+   begin();await pending;
+   return {prepare:()=>assert.fail('Cancelled UI owner cannot submit'),dispose:()=>{releases++;}};
+  }
+ });
+ const creating=Promise.resolve(mode.phase(0));
+ const cancelled=assert.rejects(creating,/event UI preparation cancelled/);
+ await entered;
+ assert.equal(contexts.activeEvent,null);
+ await mode.dispose();
+ finish();
+ await cancelled;
+ await mode.dispose();
+ assert.equal(releases,1);assert.equal(mode.session,null);assert.equal(mode.resource,null);
+ assert.equal(contexts.activeEvent,null);assert.equal(contexts.host.depth,8);
+ assert.equal(g.textDelay,0);
+});
+test('7028 fades and rewinds before queueing, preserves original game flag4',()=>{const f=fixture(1,0);f.b.game.gameFlags.flags=4;assert.equal(f.vm.step().kind,'yield');assert.equal(f.vm.pc,f.vm.file.bytecodeOffset);assert.equal(f.queue.pending,false);assert.equal(f.b.fade.rate,15);assert.equal(f.b.world.flags&0x400000,0x400000);assert.equal(f.g.scriptFlags&1,1);assert.equal(f.contexts.pc,f.vm.pc);});
+test('7028 mode1 saves shared coordinates/PC and A2F80 eligible actor bits without duplicating resources',async()=>{const f=fixture(),a=new NativePoolActor(0);a.id=65534;a.characterId=65533;a.flags=256;a.model=new NativeActorModel(0);[1.25,-2.5,7].forEach((n,i)=>a.model!.float(8+4*i,n));const excluded=new NativePoolActor(1);excluded.flags=256;excluded.flags8=4096;f.actors.push(a,excluded);let disposed=0;await f.contexts.loadEvent(7,async()=>({flags:0,prepare:async()=>{},dispose:()=>{disposed++;}}));const ev=f.contexts.events[0].resource;
+ assert.equal(f.vm.step().kind,'yield');assert.equal(f.vm.pc,f.vm.file.bytecodeOffset+5);assert.equal(f.contexts.pc,f.vm.pc);assert.deepEqual(f.command.returnScript,[40,7,3]);assert.equal(f.command.eventId,64);assert.deepEqual(f.queue.previous,{mode:1,submode:0});assert.deepEqual(f.b.modeState,{mode:1,submode:1});assert.equal(f.queue.flags,513);assert.equal(f.v.getInt32(f.at(0x76a198),true),1);assert.equal(f.v.getInt32(f.at(0x76a1a8),true),-2);assert.equal(f.v.getInt32(f.at(0x76a1ac),true),-3);assert.deepEqual([0,1,2].map(i=>f.v.getFloat32(f.at(0x76a1b0)+4*i,true)),[1.25,-2.5,7]);assert.equal(f.contexts.events[0].resource,ev);assert.equal(disposed,0);assert.equal(f.h.depth,7);
+});
+test('A2F80 saves at most16 matching actors in canonical list order',()=>{const f=fixture();for(let i=0;i<20;i++){const a=new NativePoolActor(i);a.flags=256;a.id=100+i;a.model=new NativeActorModel(i);f.actors.push(a);}f.vm.step();assert.equal(f.v.getInt32(f.at(0x76a198),true),16);assert.equal(f.v.getInt32(f.at(0x76a1a8+15*20),true),115);});
+test('mode11 adds800 and clears only actual saved-dialogue branch',()=>{const f=fixture(11);f.g.scriptFlags=0x20000;f.v.setInt8(f.at(0x767e30),1);f.v.setInt32(f.at(0x7b975c),123,true);f.vm.step();assert.equal(f.queue.flags,2561);assert.deepEqual(f.calls,['savedDialogue']);assert.equal(f.g.scriptFlags&0x20000,0);assert.equal(f.v.getInt32(f.at(0x7b975c),true),0);});
+test('7028 unsupported modes fail without a successful PC advance',()=>{const f=fixture(3);assert.equal(f.vm.step().kind,'blocked');assert.equal(f.vm.pc,f.vm.file.bytecodeOffset);assert.equal(f.queue.pending,false);});
+test('BBC70 executes LIFO, preserves old phase6 before selecting new callback, and finalizes once',()=>{const f=fixture();f.vm.step();for(let n=0;n<6;n++)f.queue.pump(32);assert.equal(f.queue.pending,false);assert.equal(f.queue.flags,0);assert.deepEqual(f.queue.trace.filter(t=>t.phase===1).map(t=>t.address),[0xbc280,0xbc230,0xbc220,0xbc1c0,0xbc210,0xbc290]);assert.ok(f.calls.indexOf('old:6')<f.calls.indexOf('select:1,1'));assert.deepEqual(f.calls.filter(c=>String(c).startsWith('new:')),['new:0','new:1','new:2']);assert.equal(f.b.world.flags&0x100000,0);assert.equal(f.b.world.flags&32,32);});
+test('mode map barrier stalls before teardown and resumes without repeating old callbacks',()=>{let ready=false;const f=fixture(1,0x800000,{drainMapJobs:()=>ready});f.vm.step();f.queue.pump(32);f.queue.pump(32);f.queue.pump(32);f.queue.pump(32);assert.equal(f.calls.includes('old:6'),false);assert.equal(f.queue.task.count,4);ready=true;f.queue.pump(32);assert.equal(f.calls.filter(x=>x==='old:6').length,1);assert.equal(f.queue.task.count,3);});
+test('failed teardown latches without replaying previously released owners or dropping LIN/EV',()=>{const failure=Error('real dependency missing'),f=fixture(1,0x800000,{call:a=>{if(a===0xbd1b0)throw failure;}});f.vm.step();f.queue.pump(32);f.queue.pump(32);assert.throws(()=>f.queue.pump(32),e=>e===failure);assert.equal(f.queue.error,failure);assert.equal(f.queue.task.count,4);assert.throws(()=>f.queue.pump(32),e=>e===failure);assert.equal(f.calls.filter(x=>x==='old:6').length,1);assert.equal(f.h.depth,7);assert.throws(()=>f.queue.request(1,0,0),e=>e===failure);});
+test('fade wait16 holds queue and phase2 clears it only after completion',()=>{let busy=true;const f=fixture(1,0x800000|0x400000,{fadeBusy:()=>busy});f.vm.step();f.queue.pump(32);assert.equal(f.queue.flags&16,16);f.queue.pump(32);assert.equal(f.queue.task.count,5);busy=false;f.queue.pump(32);assert.equal(f.queue.task.count,4);assert.equal(f.queue.flags&16,0);});
+test('queue rejects another transition before changing shared current/previous state',()=>{const f=fixture();f.vm.step();const before=f.b.memory.slice();assert.throws(()=>f.queue.request(1,3,0),/already queued/);assert.deepEqual(f.b.memory,before);});
+test('ScriptSession automatically gates old LIN and countdown while the canonical mode stack is pending',()=>{const f=fixture(),session=new ScriptSession(f.contexts.file,{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g,host:f.command},f.h,async()=>f.contexts.file.data);assert.equal(session.update(32)?.kind,'yield');const pc=session.machine.pc;f.b.game.work[0]=77;const held=session.update(32);assert.equal(held?.kind,'yield');if(held?.kind==='yield')assert.equal(held.reason,'mode-transition');assert.equal(session.machine.pc,pc);assert.equal(f.b.game.work[0],77);assert.equal(f.h.depth,7);});
+test('BBA50 still holds the tick in which its final transition task completes',()=>{const f=fixture();f.vm.step();for(let n=0;n<5;n++)assert.equal(f.queue.advanceBeforeWorld(32),true);assert.equal(f.queue.advanceBeforeWorld(32),true);assert.equal(f.queue.pending,false);assert.equal(f.queue.advanceBeforeWorld(32),false);});
+test('mode device fallback changes LOBYTE only and B86C0 receives the original shared WORD',()=>{const f=fixture();f.v.setUint16(f.at(0x7b931d),0x1200,true);f.queue.request(1,1,0x10200);for(let i=0;i<6;i++)f.queue.pump(32);assert.equal(f.v.getUint16(f.at(0x7b931d),true),0x1203);assert.ok(f.calls.includes([0xb86c0,0x1203].join(':')));});
+test('async A3130 holds mode time and never replays preceding phase6 teardown',async()=>{let release!:()=>void;const wait=new Promise<void>(r=>release=r),f=fixture(1,0x800000,{call:a=>a===0xa3130?wait:undefined});f.vm.step();f.queue.pump(32);f.queue.pump(32);f.queue.pump(32);assert.equal(f.queue.preparationPending,true);f.queue.pump(192);assert.equal(f.calls.filter(x=>x==='old:6').length,1);assert.equal(f.queue.task.count,4);release();await f.queue.settled();f.queue.pump(192);assert.equal(f.queue.task.count,3);assert.equal(f.calls.filter(x=>x==='old:6').length,1);});
+test('async cleanup rejection is latched instead of selecting a new mode or repeating resource release',async()=>{const failure=Error('EV destructor failed'),f=fixture(1,0x800000,{call:a=>a===0xa3130?Promise.reject(failure):undefined});f.vm.step();f.queue.pump(32);f.queue.pump(32);f.queue.pump(32);await f.queue.settled();assert.throws(()=>f.queue.pump(32),e=>e===failure);assert.throws(()=>f.queue.pump(32),e=>e===failure);assert.equal(f.calls.includes('select:1,1'),false);assert.equal(f.calls.filter(x=>x==='old:6').length,1);});
+test('async temporary-name creation finishes phase2 before new event runtime phase2 can start',async()=>{let release!:()=>void;const wait=new Promise<void>(r=>release=r),f=fixture(1,0x800000,{call:a=>a===0x7e8c0?wait:undefined});f.vm.step();for(let i=0;i<5;i++)f.queue.pump(32);assert.equal(f.queue.task.count,1);assert.equal(f.queue.preparationPending,true);assert.equal(f.calls.includes('new:2'),false);f.queue.pump(192);assert.equal(f.calls.includes('new:2'),false);release();await f.queue.settled();f.queue.pump(192);assert.equal(f.b.world.flags&0x100000,0);f.queue.pump(32);assert.equal(f.queue.pending,false);assert.equal(f.calls.filter(x=>x==='new:2').length,1);});
+test('MSCRIPT factory initializes shared registry and suppresses dispatch during native setup',async()=>{const registry=new NativeEventScriptRegistry(),r=new NativeEventDataResource(64,1,mscriptEvent([{start:10,end:20,script:[0,0,200]},{start:0,end:10,script:[0,0,201]},{start:10,end:30,script:[0,0,202]}]),null,registry);await r.prepare();const task=r.runtime.tasks[0];assert.equal(task.type,29);assert.equal(new DataView(task.memory.buffer).getInt32(104,true),-1);assert.deepEqual(registry.rows.map(row=>row.index),[1,2,0]);assert.ok(registry.rows.every(row=>row.state===1));registry.started(7,[0,0,200]);assert.equal(registry.rows[2].state,2);await r.dispose();assert.equal(task.phase,'disposed');assert.equal(task.group,-1);assert.equal(r.runtime.tasks.length,0);});
+test('canonical EventScriptSession resumes the original EV sample after LIN IO and owns no second stack',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop(0);const event=new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200],gate:true}])),session=new EventScriptSession(event,{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader called');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;const ticks=session.timeline.tracks[0].ticks;assert.equal(f.h.depth,8);session.update(192,90);assert.equal(session.timeline.tracks[0].ticks,ticks);release(syntheticLin([...op(0x7017,0,3,1),...op(0x7025)]));await session.settled();assert.equal(f.h.depth,7);assert.equal(f.contexts.execution?.machine,session.machine);session.update(192,91);assert.equal(session.timeline.tracks[0].ticks,ticks);assert.equal(session.trace.at(-1)?.frame,1);assert.equal(f.b.game.flags[0]&8,8);assert.equal(f.contexts.pc,session.machine!.pc);session.stop();await f.contexts.pop(0);});
+test('cancelled event LIN load cannot resurrect an empty canonical root context',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop();const session=new EventScriptSession(new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200]}])),{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;session.stop();release(syntheticLin(op(0x7025)));await session.settled();assert.equal(session.phase,'stopped');assert.equal(f.h.depth,8);assert.equal(f.contexts.execution,undefined);assert.throws(()=>f.contexts.file,/owner missing|depth outside/);});
+test('native BGM stop obeys world/prepass gates and updates shared script state without playback-only fallback',()=>{const f=fixture();let queries=0,stops=0;const host=new GameplayHost({nativeBgm:{memory:f.b.memory,playing:()=>{queries++;return false;},stop:()=>{stops++;}}}),code=decodeLinInstructions(decodeLin(syntheticLin(op(0x7008,255,60,0))))[0];f.b.world.flags|=0x100;host.execute(code,f.vm);assert.equal(queries,0);f.b.world.flags&=~0x100;f.v.setUint8(f.at(0x760752),3);f.v.setInt32(f.at(0x7ebcd0),-1,true);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);f.g.scriptFlags|=0x10000;f.v.setUint8(f.at(0x760752),3);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);});

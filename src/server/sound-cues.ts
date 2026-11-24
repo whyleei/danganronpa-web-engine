@@ -1,0 +1,141 @@
+import {parseUtf,type UtfRow} from '../assets/utf.ts';
+
+export type NativeVoice={speaker:number;bank:number;line:number};
+export type NativeSoundCue={cueId:number;sheetId:number;acbPath:string;awbPath:string};
+export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
+function integer(n:number,label:string,max=0x7fffffff){if(!Number.isInteger(n)||n<0||n>max)throw new Error('Invalid '+label);return n;}
+class SoundData {
+ readonly b:Buffer;constructor(b:Buffer){this.b=b;if(b.length>32*1024*1024)throw new Error('Sound table byte limit');}
+ need(at:number,size:number){if(!Number.isSafeInteger(at)||!Number.isSafeInteger(size)||at<0||size<0||at+size>this.b.length)throw new Error('Sound table outside source');}
+ ptr(at:number){this.need(at,8);const n=this.b.readBigUInt64LE(at);if(n>BigInt(this.b.length))throw new Error('Sound table pointer outside source');return Number(n);}
+ table(header:number,stride:number){const base=this.ptr(header);this.need(header+8,4);const count=this.b.readUInt32LE(header+8);if(count>65535)throw new Error('Sound table record limit');this.need(base,count*stride);return {base,count};}
+ name(at:number,extension:string){const p=this.ptr(at);this.need(p,1);const end=this.b.indexOf(0,p);if(end<0||end-p>255)throw new Error('Unterminated sound filename');const name=this.b.subarray(p,end).toString('ascii');if(!new RegExp('^[A-Za-z0-9_]+\\.'+extension+'$','i').test(name))throw new Error('Invalid sound filename');return name;}
+ sheet(id:number,cueId:number,locale:string):NativeSoundCue{if(!['jp','en'].includes(locale))throw new Error('Unsupported voice locale');integer(id,'sound sheet');integer(cueId,'native cue',65535);const t=this.table(40,24);if(id>=t.count)throw new Error('Native sound sheet missing');const at=t.base+24*id;return {cueId,sheetId:id,acbPath:'data/_snd_pc/'+locale+'/'+this.name(at,'acb'),awbPath:'data/_snd_pc/'+locale+'/'+this.name(at+8,'awb')};}
+}
+/** Steam BDCC0: actor row112, eight bank pointers/counts, cue row16.
+ * Cue IDs are signed native shorts; zero means no playable voice. */
+export function resolveNativeVoice(sound:Buffer,voice:NativeVoice,locale='jp'):NativeSoundCue{
+ integer(voice.speaker,'voice speaker');integer(voice.bank,'voice bank',7);integer(voice.line,'voice line',65535);
+ const d=new SoundData(sound),t=d.table(104,112);let at=-1;for(let i=0;i<t.count;i++)if(sound.readInt32LE(t.base+112*i)===voice.speaker){if(at>=0)throw new Error('Duplicate native voice actor');at=t.base+112*i;}
+ if(at<0)throw new Error('Native voice actor missing');const base=d.ptr(at+8+8*voice.bank),count=sound.readUInt32LE(at+72+4*voice.bank);if(!base||count>65535||voice.line>=count)throw new Error('Native voice line missing');d.need(base,count*16);const entry=base+16*voice.line,sheetId=sound.readInt16LE(entry),cueId=sound.readInt16LE(entry+2);if(cueId<=0)throw new Error('Native voice has no playable cue');return d.sheet(sheetId,cueId,locale);
+}
+/** BCFD0 selects the BGM cue short from SOUND's array at header56.
+ * This resolver is explicitly the prologue/static-sheet projection. Stage
+ * sheet activation and the native two-slot loaded-sheet selector are separate. */
+export function resolveNativeBgm(sound:Buffer,id:number,locale='jp'):NativeSoundCue{
+ integer(id,'BGM id',65535);const d=new SoundData(sound),t=d.table(56,16);if(id>=t.count)throw new Error('Native BGM id missing');const cueId=sound.readInt16LE(t.base+id*16);if(cueId<0)throw new Error('Native BGM has no playable cue');return d.sheet(0,cueId,locale);
+}
+/** BD290: SOUND header72 has24-byte sound-effect rows, sheet/ cue shorts0/2. */
+export function resolveNativeSe(sound:Buffer,id:number,locale='jp'):NativeSoundCue{integer(id,'SE id',65535);const d=new SoundData(sound),t=d.table(72,24);if(id>=t.count)throw new Error('Native SE id missing');const row=t.base+24*id;return d.sheet(sound.readInt16LE(row),sound.readInt16LE(row+2),locale);}
+function number(row:UtfRow,key:string,fallback?:number){const n=row[key];if(n===null||n===undefined){if(fallback!==undefined)return fallback;throw new Error('Missing ACB '+key);}if(typeof n!=='number'||!Number.isInteger(n)||n<0||n>0xffffffff)throw new Error('Invalid ACB '+key);return n;}
+function binary(row:UtfRow,key:string){const b=row[key];if(!Buffer.isBuffer(b))throw new Error('Missing ACB binary '+key);return b;}
+export type AcbSelection=Readonly<Record<string,number>>;
+export type AcbPlayback={waves:AcbWave[];selection:AcbSelection};
+/** Resolves simultaneous notes and weighted random (including no repeat).
+ * Timed commands, action tracks and AISAC still need playback owners. */
+export class AcbWaveResolver {
+ private header:UtfRow;private tables=new Map<string,UtfRow[]>();private cues=new Map<number,UtfRow>();
+ constructor(acb:Buffer){if(acb.length>32*1024*1024)throw new Error('ACB byte limit');const header=parseUtf(acb);if(header.rows.length!==1)throw new Error('Invalid ACB header row count');this.header=header.rows[0];for(const row of this.table('CueTable')){const id=number(row,'CueId');if(this.cues.has(id))throw new Error('Duplicate ACB cue ID');this.cues.set(id,row);}}
+ private table(name:string):UtfRow[]{if(!this.tables.has(name)){const data=this.header[name];if(!Buffer.isBuffer(data)||!data.length)throw new Error('Missing ACB table '+name);this.tables.set(name,parseUtf(data).rows);}return this.tables.get(name)!;}
+ private row(name:string,index:number){integer(index,'ACB record');const row=this.table(name)[index];if(!row)throw new Error('ACB '+name+' index outside table');return row;}
+ resolve(cueId:number):AcbWave{
+  const {waves}=this.resolvePlayback(cueId);
+  if(waves.length!==1)throw new Error('ACB cue requires multiple simultaneous waves');
+  return waves[0];
+ }
+ resolvePlayback(cueId:number,previous:AcbSelection={},random:()=>number=Math.random):AcbPlayback{
+  integer(cueId,'ACB cue ID',0xffffffff);
+  const cue=this.cues.get(cueId);
+  if(!cue)throw new Error('ACB cue ID missing');
+  if(number(cue,'NumAisacControlMaps',0))throw new Error('ACB dynamic cue controls not supported');
+  const path=new Set<string>(),selection:Record<string,number>={...previous},waves:AcbWave[]=[];
+  let remaining=1024;
+  const parameters=(row:UtfRow,table:string,commands:AcbWave['parameterCommands'])=>{
+   const i=number(row,'CommandIndex',65535);
+   if(i!==65535&&Buffer.isBuffer(this.header[table])){
+    const data=binary(this.row(table,i),'Command');
+    if(data.length)commands.push({table,index:i,hex:data.toString('hex')});
+   }
+   if(number(row,'NumActionTracks',0)||number(row,'GlobalAisacNumRefs',0)||(Buffer.isBuffer(row.LocalAisacs)&&row.LocalAisacs.length))
+    throw new Error('ACB action/AISAC graph not supported');
+  };
+  const choices=(row:UtfRow,key:string,count:number)=>{
+   if(!count||count>256)throw new Error('ACB reference count outside supported range');
+   const mode=number(row,'Type',0);
+   if(mode===0)return Array.from({length:count},(_,i)=>i);
+   if(mode!==3&&mode!==4)throw new Error('ACB selection mode not supported: '+mode);
+   const values=binary(row,'TrackValues');
+   if(values.length!==count*2)throw new Error('Invalid ACB random weights');
+   const weights=Array.from({length:count},(_,i)=>values.readUInt16BE(i*2));
+   const last=Object.hasOwn(selection,key)?selection[key]:-1;
+   if(mode===4&&last>=0&&last<count&&weights.some((weight,i)=>i!==last&&weight>0))weights[last]=0;
+   const sum=weights.reduce((total,n)=>total+n,0);
+   if(!sum)throw new Error('ACB random selection has no eligible tracks');
+   const roll=random();
+   if(!Number.isFinite(roll)||roll<0||roll>=1)throw new Error('Invalid ACB random sample');
+   let cumulative=0;
+   const selected=weights.findIndex(weight=>(cumulative+=weight)>roll*sum);
+   if(mode===4){
+    if(!Object.hasOwn(selection,key)&&Object.keys(selection).length>=64)throw new Error('ACB selection state limit');
+    selection[key]=selected;
+   }
+   return [selected];
+  };
+  const reference=(type:number,index:number,commands:AcbWave['parameterCommands'])=>{
+   if(--remaining<0||path.size>=16)throw new Error('ACB reference limit');
+   const key=type+'_'+index;
+   if(path.has(key))throw new Error('Cyclic ACB reference');
+   path.add(key);
+   try{
+    if(type===1){
+     if(waves.length>=32)throw new Error('ACB simultaneous wave limit');
+     waves.push(this.wave(index,cue,commands));
+    }else if(type===2){
+     const synth=this.row('SynthTable',index),items=binary(synth,'ReferenceItems'),next=[...commands];
+     if(items.length%4)throw new Error('Invalid ACB synth references');
+     parameters(synth,'SynthCommandTable',next);
+     for(const i of choices(synth,key,items.length/4))reference(items.readUInt16BE(i*4),items.readUInt16BE(i*4+2),next);
+    }else if(type===3){
+     const sequence=this.row('SequenceTable',index),ids=binary(sequence,'TrackIndex'),count=number(sequence,'NumTracks'),next=[...commands];
+     if(ids.length!==2*count||number(sequence,'PlaybackRatio',100)!==100)throw new Error('ACB track layout or playback ratio not supported');
+     parameters(sequence,'SeqCommandTable',next);
+     for(const i of choices(sequence,key,count)){
+      const track=this.row('TrackTable',ids.readUInt16BE(2*i)),trackCommands=[...next];
+      parameters(track,'TrackCommandTable',trackCommands);
+      if((typeof track.TargetAcbName==='string'&&track.TargetAcbName)||number(track,'TargetType',0))
+       throw new Error('ACB external track target not supported');
+      const event=this.row(Buffer.isBuffer(this.header.TrackEventTable)?'TrackEventTable':'TrackCommandTable',number(track,'EventIndex'));
+      const data=binary(event,'Command');
+      let notes=0;
+      for(let at=0;at<data.length;){
+       if(at+3>data.length)throw new Error('Truncated ACB event command');
+       const code=data.readUInt16BE(at),length=data[at+2];
+       at+=3;
+       if(at+length>data.length)throw new Error('ACB event command outside data');
+       if(code===0&&length===0){
+        if(data.subarray(at).some(n=>n!==0))throw new Error('ACB event data after terminator');
+        break;
+       }
+       if(code!==2000||length!==4)throw new Error('ACB timed/unknown event command not supported');
+       reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands);
+       notes++;
+       at+=length;
+      }
+      if(!notes)throw new Error('ACB event has no playable reference');
+     }
+    }else throw new Error('ACB cue reference type not supported: '+type);
+   }finally{path.delete(key);}
+  };
+  reference(number(cue,'ReferenceType'),number(cue,'ReferenceIndex'),[]);
+  return {waves,selection};
+ }
+ private wave(waveformIndex:number,cue:UtfRow,commands:AcbWave['parameterCommands']):AcbWave{
+  const wave=this.row('WaveformTable',waveformIndex),streaming=number(wave,'Streaming',0);if(streaming>1)throw new Error('ACB prefetched hybrid wave not supported');
+  const waveId=number(wave,streaming?'StreamAwbId':'MemoryAwbId',number(wave,'Id',65535));if(waveId===65535)throw new Error('ACB wave has no AWB ID');if(streaming&&number(wave,'StreamAwbPortNo',0)!==0)throw new Error('ACB multi-port stream not supported');
+  const sampleRate=number(wave,'SamplingRate'),numSamples=number(wave,'NumSamples'),channels=number(wave,'NumChannels'),loopFlag=number(wave,'LoopFlag',0);if(!sampleRate||sampleRate>384000||!channels||channels>16)throw new Error('Invalid ACB waveform format');
+  const result:AcbWave={waveId,waveformIndex,streaming,loopFlag,numSamples,duration:numSamples/sampleRate,channels,sampleRate,encodeType:number(wave,'EncodeType'),parameterCommands:commands,parameterSemantics:'preserved-not-applied'};
+  if(loopFlag===1)result.loop=false;else if(loopFlag===2){result.loop=true;const extension=number(wave,'ExtensionData',65535);if(extension!==65535){const row=this.row('WaveformExtensionDataTable',extension),start=number(row,'LoopStart'),end=number(row,'LoopEnd');if(start>=end||end>numSamples)throw new Error('Invalid ACB loop samples');result.loopStartSample=start;result.loopEndSample=end;}}
+  const duration=number(cue,'Length',0xffffffff);if(duration!==0xffffffff)result.cueDurationMs=duration;return result;
+ }
+}
+export function resolveAcbWave(acb:Buffer,cueId:number):AcbWave{return new AcbWaveResolver(acb).resolve(cueId);}

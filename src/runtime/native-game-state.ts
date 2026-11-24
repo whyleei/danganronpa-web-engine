@@ -1,0 +1,101 @@
+/** Native save/work/flag views and099A90 storage reset. Addresses below name
+ * recovered storage fields, not emulated pointers. Actor/render owners share
+ * these same arrays; no per-LIN copies are needed. Full UI/mode boot is separate. */
+import type {NativeBootState} from './boot-state.ts';
+import type {LinInstruction} from '../formats/lin.ts';
+import type {NativeFlagWord} from './native-script-globals.ts';
+const BASE=0x7b9360;export const NATIVE_GAME_STATE_BYTES=0x32768;
+export type NativeGameAux={sentinelByte:number;modeByte:number;auxiliaryByte:number;optionsTag:number};
+export class NativeGameState {
+ readonly bytes:Uint8Array;readonly checkpoint:Uint8Array;readonly work:Int32Array;readonly flags:Uint32Array;readonly chaserSlots:Uint16Array;readonly equipment:Int32Array;readonly stock:Int16Array;readonly nativeBoot:NativeBootState;
+ private view:DataView;
+ constructor(bytes:Uint8Array,checkpoint:Uint8Array,world:NativeFlagWord,aux:NativeGameAux){
+  if(bytes.length!==NATIVE_GAME_STATE_BYTES||checkpoint.length!==NATIVE_GAME_STATE_BYTES||bytes.byteOffset%4||checkpoint.byteOffset%4)throw Error('Native save/checkpoint storage required');
+  if(bytes.buffer===checkpoint.buffer&&bytes.byteOffset<checkpoint.byteOffset+checkpoint.length&&checkpoint.byteOffset<bytes.byteOffset+bytes.length)throw Error('Native save and checkpoint must be distinct storage');
+  this.bytes=bytes;this.checkpoint=checkpoint;this.view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  this.work=new Int32Array(bytes.buffer,bytes.byteOffset+0x3d8,48);this.flags=new Uint32Array(bytes.buffer,bytes.byteOffset+0x498,64);this.chaserSlots=new Uint16Array(bytes.buffer,bytes.byteOffset+6,2);this.equipment=new Int32Array(bytes.buffer,bytes.byteOffset+0x2c,16);this.stock=new Int16Array(bytes.buffer,bytes.byteOffset+0x14,8);
+  const view=this.view,cp=new DataView(checkpoint.buffer,checkpoint.byteOffset,checkpoint.byteLength);
+  this.nativeBoot={get mainFlags(){return world.flags;},set mainFlags(n:number){world.flags=n>>>0;},get playerModelId(){return view.getUint16(4,true);},set playerModelId(n:number){view.setUint16(4,n,true);},get sentinelByte(){return aux.sentinelByte;},set sentinelByte(n:number){aux.sentinelByte=n;},get modeByte(){return aux.modeByte;},set modeByte(n:number){aux.modeByte=n;},get auxiliaryByte(){return aux.auxiliaryByte;},set auxiliaryByte(n:number){aux.auxiliaryByte=n;},get counter0(){return view.getUint32(0x88,true);},set counter0(n:number){view.setUint32(0x88,n,true);},get counter1(){return cp.getUint32(0x88,true);},set counter1(n:number){cp.setUint32(0x88,n,true);}};
+ }
+ get gameFlags():NativeFlagWord{const v=this.view;return {get flags(){return v.getUint32(0,true);},set flags(n:number){v.setUint32(0,n,true);}};}
+ get playerHealth(){return this.view.getInt16(14,true);}
+ /** 058DE0(1): change the save-backed value once and return the applied delta. */
+ changePlayerHealth(delta:number,maximum:number){
+  if(!Number.isInteger(delta)||!Number.isInteger(maximum)||maximum<0||maximum>32767)
+   throw Error('Invalid player health change');
+  const before=this.playerHealth;
+  if(before<0)throw Error('Invalid saved player health');
+  const applied=delta>0?Math.min(delta,Math.max(0,maximum-before)):Math.max(delta,-before);
+  if(!applied)return 0;
+  this.view.setInt16(14,before+applied,true);
+  return applied;
+ }
+ get scriptCoordinates():[number,number,number]{return [this.view.getInt16(0x3cc,true),this.view.getInt16(0x3ce,true),this.view.getInt16(0x3d0,true)];}
+ setScriptCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native saved script coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3cc+i*2,id,true));}
+ get placementCoordinates():[number,number,number]{return [this.view.getUint16(0x3d2,true),this.view.getUint16(0x3d4,true),this.view.getUint16(0x3d6,true)];}
+ setPlacementCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native placement coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3d2+i*2,id,true));}
+ /** 09A3D0/09A1C0 copy data into existing storage; typed views stay valid. */
+ snapshot(){this.checkpoint.set(this.bytes);}restore(){this.bytes.set(this.checkpoint);}
+ /** 09F570 case 22 clears the saved placement before the RAM checkpoint. */
+ executeCheckpoint(command:LinInstruction,worldFlags:number,secondaryFlags:number){
+  const p=command.operands;
+  if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x16)return undefined;
+  if(!(worldFlags&0x500)&&!(secondaryFlags&0x20)){
+   this.setPlacementCoordinates([0,0,0]);
+   this.snapshot();
+  }
+  return {yield:false};
+ }
+}
+/** 085C70 actual call arguments: zero coordinates ->(0,0,signed modeByte),
+ * otherwise saved signed16 triple. Branch2000 resumes a world without loading
+ * this LIN and must be handled by its actual state owner. */
+export function nativeGameEntryScript(coordinates:readonly[number,number,number],modeByte:number,entryFlags:number){
+ if(entryFlags&0x2000)throw Error('Native world-resume entry requires023500 owner');
+ if(!Number.isInteger(modeByte)||modeByte<0||modeByte>127||coordinates.some(n=>!Number.isInteger(n)||n<0||n>32767))throw Error('Unsupported native script entry coordinates');
+ return coordinates.some(Boolean)?[...coordinates] as [number,number,number]:[0,0,modeByte] as [number,number,number];
+}
+class PrimaryTable {
+ readonly data:Uint8Array;readonly view:DataView;readonly base:number;
+ constructor(data:Uint8Array){this.data=data;this.view=new DataView(data.buffer,data.byteOffset,data.byteLength);if(data.length<40)throw Error('Native initialization table missing');const base=this.view.getBigUint64(24,true);if(base>BigInt(data.length)||!this.view.getUint32(32,true))throw Error('Invalid initialization primary table');this.base=Number(base);}
+ need(offset:number,size:number){if(offset<0||this.base+offset+size>this.data.length)throw Error('Truncated native initialization table');}
+ i32(offset:number){this.need(offset,4);return this.view.getInt32(this.base+offset,true);}u16(offset:number){this.need(offset,2);return this.view.getUint16(this.base+offset,true);}
+}
+/** 09A000(0) with099280's reachable branches. Each equipment slot is cleared
+ * BEFORE its cost is read; at least one of the two is always-1 here. */
+export class NativeKotodamaReset {
+ private primary:PrimaryTable;private view:DataView;private secondary:number;private count:number;
+ constructor(bytes:Uint8Array){this.primary=new PrimaryTable(bytes);this.primary.need(0,224);this.view=this.primary.view;if(bytes.length<52)throw Error('Missing kotodama cost directory');const p=this.view.getBigUint64(40,true);this.count=this.view.getUint32(48,true);if(p>BigInt(bytes.length)||Number(p)+56*this.count>bytes.length)throw Error('Invalid kotodama cost directory');this.secondary=Number(p);}
+ value(offset:number){return this.primary.i32(offset);}
+ /** 05E9D0 ->099280. Dual equipment needs the unrecovered combination
+  * matrix; fresh game's empty equipment follows the actual1.0 branch. */
+ maximum(state:NativeGameState,id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');if(state.work[22]&4)return -1;const items=[state.equipment[id*2],state.equipment[id*2+1]];let cost=0;for(const n of items)if(n>=0){if(n>=this.count)throw Error('Native equipped kotodama cost missing');cost=(cost+this.view.getInt32(this.secondary+56*n+4,true))|0;}if(items.every(n=>n>=0))throw Error('Native099280 equipment combination table owner unavailable');return (this.primary.i32(id*4)+(Math.fround(cost)|0))|0;}
+ reset(state:NativeGameState){const table=this.primary;
+  for(let i=0;i<8;i++){const raw=table.i32(192+i*4);state.stock[i]=table.i32(i*4)===-1&&raw!==-1?-2:raw;}
+  for(let i=0;i<8;i++)for(let side=0;side<2;side++){state.equipment[i*2+side]=-1;const other=state.equipment[i*2+1-side];let cost=0;if(other>=0){if(other>=this.count)throw Error('Native equipped kotodama cost missing');cost=this.view.getInt32(this.secondary+other*56+4,true);}const maximum=(table.i32(i*4)+(Math.fround(cost)|0))|0;if(state.stock[i]>maximum)state.stock[i]=maximum;}
+  const v=new DataView(state.bytes.buffer,state.bytes.byteOffset,state.bytes.length);v.setUint16(0x12,0,true);v.setUint8(0xd,0);
+ }
+}
+export type NativeNewGameResources={params:Uint8Array;level:Uint8Array;kotodama:NativeKotodamaReset;settings:{word:number}};
+export type NativeNewGameBindings={unlockTrophy:(id:number)=>void;hideHealthHud:()=>void};
+/** 099A90 complete storage-write order with required external owners.
+ * Required trophy/HUD actions are not replaced by successful noops. This
+ * function does not perform097AA0's menu/audio/difficulty/mode transition. */
+export function resetNativeGameStorage(state:NativeGameState,aux:NativeGameAux,resources:NativeNewGameResources,bindings:NativeNewGameBindings){
+ const params=new PrimaryTable(resources.params),level=new PrimaryTable(resources.level);params.need(0,774);level.need(0,14);if(!Number.isInteger(resources.settings.word)||resources.settings.word<0||resources.settings.word>65535)throw Error('Native settings word required');if(typeof bindings.unlockTrophy!=='function'||typeof bindings.hideHealthHud!=='function')throw Error('Native trophy/HUD initialization owners required');
+ const b=state.bytes,v=new DataView(b.buffer,b.byteOffset,b.byteLength),at=(address:number)=>address-BASE,zero=(address:number,length:number)=>b.fill(0,at(address),at(address)+length),u16=(address:number,n:number)=>v.setUint16(at(address),n,true),u32=(address:number,n:number)=>v.setUint32(at(address),n,true);
+ zero(0x7b936c,0x64);zero(0x7b93d0,20);zero(0x7b93ec,0x11c);zero(0x7b9508,0x224);zero(0x7b972c,0x1cc);u32(0x7b9364,262145);u16(0x7b9368,0);
+ // The bonus flags in7B93F4 were cleared by the preceding memset: initial
+ // life therefore takes PARAMS+16, without invented starting HP values.
+ b[at(0x7b936c)]=1;u16(0x7b936e,params.u16(16));u16(0x7b9384,level.u16(12));if(level.i32(8)===-1)bindings.unlockTrophy(34);bindings.hideHealthHud();
+ u16(0x7b93d0,params.u16(772));u32(0x7b93d4,0);resources.kotodama.reset(state);state.equipment.fill(-1);u16(0x7b9372,0);zero(0x7b93e4,8);state.nativeBoot.counter1=0;aux.modeByte=0;
+ zero(0x7ba294,0x30804);for(let address=0x7ba298;address<0x7eaa98;address+=776)u16(address,-1000);for(let address=0x7b9994;address<0x7ba194;address+=4)u16(address,-1);aux.auxiliaryByte=0;
+ // 098100 reads the live settings word after the preceding subsystem calls.
+ u16(0x7b936a,resources.settings.word);
+ u32(0x7b93cc,0x3f800000);
+ for(let i=0;i<2;i++){zero(0x7b98f8+i*10,9);zero(0x7b990c+i*4,3);u16(0x7b9914+i*3,0);}
+ u32(0x7b93ec,v.getUint32(at(0x7b93ec),true)|0x800000);u32(0x7b93fc,v.getUint32(at(0x7b93fc),true)|0x800000);b[0]=0;u32(0x7b991c,0);
+ // A6280 sets100 flags1380..1479. None intersects7017's special cases.
+ for(let id=1380;id<=1479;id++)state.flags[id>>>5]|=1<<(id&31);
+ aux.optionsTag=3;
+}

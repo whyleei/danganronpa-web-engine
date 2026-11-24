@@ -1,0 +1,2 @@
+import test from'node:test';import assert from'node:assert/strict';import{hcaPayloadBytes}from'../src/audio.ts';
+test('HCA decoder input ends at declared frames before AWB alignment padding',()=>{const header={headerBytes:96,frameCount:100,frameBytes:128};assert.equal(hcaPayloadBytes(header,12928),12896);assert.equal(hcaPayloadBytes(header,12896),12896);assert.throws(()=>hcaPayloadBytes(header,12895),/outside/);assert.throws(()=>hcaPayloadBytes({...header,frameCount:Number.MAX_SAFE_INTEGER},12928),/outside/);});

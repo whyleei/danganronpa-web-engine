@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "cacheRoot": "../cache",
+  "datasets": [
+    {
+      "id": "udg-steam-ko",
+      "game": "udg",
+      "platform": "steam",
+      "textLocale": "ko-KR",
+      "voiceLocale": "und",
+      "archiveEncoding": "shift_jis",
+      "sourceRoot": "D:/Games/Danganronpa Another Episode Ultra Despair Girls",
+      "archives": ["ha/a1.cpk", "ha/a2.cpk", "ha/a3.cpk", "ha/a4.cpk", "ha/a5.cpk"],
+      "duplicatePolicy": "error"
+    }
+  ]
+}

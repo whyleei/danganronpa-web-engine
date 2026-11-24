@@ -1,0 +1,47 @@
+import type {NativeUiResources} from './native-ui-resource.ts';import type {NativeScriptContexts} from './native-script-context.ts';import type {NativeActorPool} from './native-actor-pool.ts';import {resetNativeParticlePools,type NativeParticleResetState} from './native-scene-lifecycle.ts';
+import type {NativePlayerStartupGlobals} from './native-player-state.ts';
+/** BBE10 leaves borrowing the canonical UI/context/pool/cache. Platform BSS
+ * views below are the state future haptic/audio adapters must also consume.
+ * Live audio and unknown resource branches stop at the actual dependency. */
+export class NativeModeCleanup<T,C=T>{
+ readonly trace:number[]=[];readonly haptics=new Uint8Array(64);readonly rumble=new Float32Array(8);readonly soundWork=new Uint8Array(2920);
+ private v:DataView;private sound:DataView;private seBase:number;private seCount:number;private contexts:NativeScriptContexts;private ui:NativeUiResources<T>;private pool:NativeActorPool<C>;private particles:NativeParticleResetState;private audioEnabled:()=>boolean;
+ constructor(memory:Uint8Array,sound:Uint8Array,contexts:NativeScriptContexts,ui:NativeUiResources<T>,pool:NativeActorPool<C>,particles:NativeParticleResetState,audioEnabled:()=>boolean){this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.sound=new DataView(sound.buffer,sound.byteOffset,sound.length);this.contexts=contexts;this.ui=ui;this.pool=pool;this.particles=particles;this.audioEnabled=audioEnabled;this.seBase=this.ptr(72);this.seCount=this.sound.getUint32(80,true);if(this.seBase+24*this.seCount>sound.length)throw Error('Native SOUND effect table outside source');}
+ private ptr(p:number){const n=this.sound.getBigUint64(p,true);if(n>BigInt(this.sound.byteLength))throw Error('Native SOUND pointer outside source');return Number(n);}
+ platform:NativePlayerStartupGlobals|null=null;
+ bgmPlaying(){return this.audioEnabled()&&new DataView(this.soundWork.buffer).getUint16(472,true)!==0;}
+ stopBgm(_rate:number){if(this.bgmPlaying())throw Error('Native12C190 live audio fade/stop backend unavailable');}
+ /** BD820 metadata prefix, including BDA10 bank ID publication even when
+  *12BD30 follows its confirmed audio-disabled branch. Not full audio boot. */
+ initializeSoundMetadata(){if(this.audioEnabled())throw Error('Native BD820 live audio backend unavailable');const a=(p:number)=>p-0x760750;this.v.setBigInt64(a(0x7862ac),-1n,true);for(let p=0x7862dc;p<0x7863dc;p+=8)this.v.setInt32(a(p),-1,true);const base=this.ptr(40),count=this.sound.getUint32(48,true);for(let i=0;i<count;i++){if(base+24*i+18>this.sound.byteLength)throw Error('Native sound bank table outside source');if(this.sound.getInt16(base+24*i+16,true)===1){this.v.setInt32(a(0x7862ac),i,true);break;}}}
+ call(address:number,..._args:number[]):void|Promise<void>{this.trace.push(address);const v=this.v,at=(p:number)=>p-0x760750;
+  if(address===0x125f30){this.ui.synchronizeTextureDestruction();return;}
+  if(address===0x2800){if(!this.platform)throw Error('Native002800 platform time owner unavailable');this.platform.dword(0x313be8,Math.max(this.platform.readDword(0x313be8,true),0));return;}
+  if(address===0x7e8c0)return this.ui.prepareTemporaryName();
+  if(address===0x12a150){this.haptics.fill(0);const h=new DataView(this.haptics.buffer);h.setFloat32(48,Math.fround(.03),true);h.setFloat32(52,Math.fround(.03),true);this.rumble[0]=this.rumble[4]=0;return;}
+  if(address===0xbd1b0){const work=new DataView(this.soundWork.buffer);for(let i=0;i<32;i++)if(work.getUint16(930+2*i,true)===255)throw Error('Native BD1B0 live sound-handle release unavailable');return;}
+  if(address===0xbdc80){if(this.audioEnabled())throw Error('Native12CC30 live audio stop unavailable');return;}
+  if(address===0xbd650){if(this.seCount<=1026)throw Error('Native BD650 SOUND effect1026 missing');const sheet=this.sound.getInt16(this.seBase+24*1026,true),bank=[v.getInt32(at(0x7862ac),true),v.getInt32(at(0x7862b0),true)].indexOf(sheet);if(bank<0)return;let free=false;for(let p=0x7862dc;p<0x7863dc;p+=8)if(v.getInt32(at(p),true)===-1){free=true;break;}if(!free)return;if(this.audioEnabled())throw Error('Native12C610 live sound start unavailable');return;/*12C610 returns[-1,0]; no handle published.*/}
+  if(address===0xe3210){this.ui.setGlobalVisible(3,false);return;}if(address===0xe3260){this.ui.setGlobalVisible(4,false);return;}if(address===0xe3390){this.ui.setGlobalVisible(1,false);return;}if(address===0xe34f0){this.ui.setGlobalVisible(this.contexts.globals.gameFlags!.flags&2?2:0,false);return;}
+  if(address===0x7e890){this.ui.releaseTemporaryName();return;}
+  if(address===0xa2b40){
+   if(this.contexts.host.depth<8)throw Error('Native A2B40 live LIN exit scan unavailable');
+   return (async()=>{
+    await this.call(0xa3130);
+    // A2EB7 enters the scan only after finding the first state-1 row.
+    if(this.contexts.eventScripts.rows.some(row=>row.state===1))throw Error('Native A2B40 pending MSCRIPT exit scan unavailable');
+    await this.call(0xa3130);
+   })();
+  }
+  if(address===0xa3130)return this.contexts.clearForMode({mode:v.getInt32(at(0x7ebbac),true),modeFlags:v.getUint32(at(0x7ebbb4),true),texture:id=>{this.ui.releaseNativeTexture(id);},ui:id=>this.ui.releaseWithProtection(id),io:()=>{throw Error('Native10D800 live script IO release unavailable');},call:a=>{const r=this.call(a);if(r)throw Error('Native script cleanup async leaf unavailable');}});
+  if([0x85bb0,0x85b80,0x85b20,0x85b50,0x85af0].includes(address)){
+   this.pool.resetModeStorage(address);
+   // The native pointer is overwritten by 06072F after the next allocation.
+   // Drop the JS reference when 085B80 invalidates that pool generation.
+   if(address===0x85b80&&this.platform)this.platform.cameraBody=null;
+   return;
+  }
+  if(address===0x6af70){resetNativeParticlePools(this.particles);return;}
+  throw Error('Native'+address.toString(16)+' mode cleanup unavailable');
+ }
+}

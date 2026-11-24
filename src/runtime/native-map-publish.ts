@@ -1,0 +1,44 @@
+import type {PreparedNativeMap} from './native-map-resources.ts';import type {NativeMapRecord} from './native-map-table.ts';
+const f=Math.fround,BASE=0x760750;
+export type NativeMapAudioOwner={enabled:boolean;applyPreset?:(id:number,frames:number)=>void};
+export type NativeMapMetadata={markers:DataView;markerCount:number;positions:Float32Array;neighbors:Int8Array;navigationCount:number};
+/** 109F70 primary metadata at PSM9 header104/120 -> runtime264/280.
+ * Navigation positions are mutable compiled data; source bytes stay immutable. */
+export function decodeNativeMapMetadata(source:Uint8Array):NativeMapMetadata{
+ const v=new DataView(source.buffer,source.byteOffset,source.length),need=(at:number,n:number)=>{if(!Number.isSafeInteger(at)||at<0||n<0||at+n>source.length)throw Error('Native map metadata outside source');};need(0,136);if(v.getUint32(0,true)!==0x394d5350)throw Error('Native map metadata requires PSM9');
+ const section=(header:number,stride:number)=>{const p=v.getBigUint64(header,true);if(!p)return {at:0,count:0};if(p>BigInt(source.length))throw Error('Native metadata pointer outside source');const at=Number(p);need(at,4);const count=v.getUint32(at,true);if(count>1000000)throw Error('Native metadata record count exceeds source limits');need(at+4,count*stride);return {at:at+4,count};};
+ const markers=section(104,28),nav=section(120,24),positions=new Float32Array(nav.count*3),neighbors=new Int8Array(nav.count*12);
+ for(let i=0;i<nav.count;i++){for(let j=0;j<3;j++){const n=v.getFloat32(nav.at+i*24+j*4,true);if(!Number.isFinite(n))throw Error('Nonfinite native navigation position');positions[i*3+j]=n;}for(let j=0;j<12;j++)neighbors[i*12+j]=v.getInt8(nav.at+i*24+12+j);}
+ return {markers:new DataView(source.buffer,source.byteOffset+markers.at,markers.count*28),markerCount:markers.count,positions,neighbors,navigationCount:nav.count};
+}
+/** 105460/B4B90/BB3C0 plus BAD40/10B1D0. Publish the actual prepared object,
+ * so renderer, floor probe and AI navigation resolve the same map identity.
+ * Actor/particle teardown belongs to BB310 and is performed before this owner. */
+export class NativeMapPublisher<T> {
+ active:PreparedNativeMap<T>|null=null;activeMetadata:NativeMapMetadata|null=null;audioPresetId:number|undefined;heading=0;
+ readonly memory:Uint8Array;private v:DataView;private params:DataView;private paramBase:number;private audio:NativeMapAudioOwner;private metadata=new WeakMap<PreparedNativeMap<T>,NativeMapMetadata>();
+ constructor(memory:Uint8Array,params:Uint8Array,audio:NativeMapAudioOwner){if(memory.length<0x803dd0-BASE)throw Error('Native map publication storage missing');this.memory=memory;this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.params=new DataView(params.buffer,params.byteOffset,params.length);if(params.length<40)throw Error('Native map PARAMS missing');const p=this.params.getBigUint64(24,true);if(p>BigInt(params.length)||Number(p)+5600>params.length)throw Error('Native map PARAMS truncated');this.paramBase=Number(p);this.audio=audio;}
+ private u32(a:number,n:number){this.v.setUint32(a-BASE,n,true);}private i32(a:number,n:number){this.v.setInt32(a-BASE,n,true);}private u16(a:number,n:number){this.v.setUint16(a-BASE,n,true);}private fl(a:number,n:number){this.v.setFloat32(a-BASE,n,true);}private word(a:number){return this.v.getUint32(a-BASE,true);}
+ publish(record:NativeMapRecord,map:PreparedNativeMap<T>,overlayLoaded=false){if(record.id!==map.id)throw Error('Native map record/resource identity mismatch');if(map.collision.noFloor!==1000)throw Error('Native BB3C0 requires no-floor1000');if(this.audio.enabled&&!this.audio.applyPreset)throw Error('Native map audio preset owner unavailable');let metadata=this.metadata.get(map);if(!metadata){metadata=decodeNativeMapMetadata(map.source);this.metadata.set(map,metadata);}const r=new DataView(record.data.buffer,record.data.byteOffset,record.data.length);if(r.byteLength!==104)throw Error('Native MAPS record104 required');
+  this.active=map;this.activeMetadata=metadata;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(overlayLoaded?2:0));
+  [18,20,22].forEach((o,i)=>this.fl(0x802d58+4*i,f(f(r.getInt16(o,true))/100)));
+  for(const [o,a]of [[24,0x802d64],[28,0x802d68],[32,0x802d7c],[36,0x802d78],[40,0x802d44],[48,0x802d48]])this.u32(a,r.getUint32(o,true));
+  for(const [o,a]of [[52,0x802d4c],[56,0x802d50],[64,0x802cb4],[68,0x802cb8]])this.fl(a,f(f(r.getInt32(o,true))/100));
+  this.v.setUint8(0x802db8-BASE,r.getUint8(60));this.fl(0x802dbc,f(f(r.getUint16(62,true))/1000));
+  for(let i=0;i<3;i++)this.fl(0x802d80+4*i,f(f(this.params.getInt32(this.paramBase+5580+4*i,true))/100));
+  this.u32(0x802d8c,this.params.getUint32(this.paramBase+5592,true));this.u32(0x802d90,this.params.getUint32(this.paramBase+5596,true));for(let i=0;i<3;i++)this.u32(0x7ec264+4*i,r.getUint32(76+4*i,true));
+  const seconds=f(f(r.getInt32(72,true))/1000),ticks=f(seconds*60);this.u16(0x7ec270,32*Math.trunc(ticks));this.audioPresetId=r.getUint32(92,true);if(this.audio.enabled)this.audio.applyPreset!(this.audioPresetId,0);
+  this.u16(0x7ec252,100);this.u32(0x7ec254,0x640064);this.fl(0x802b50,1000);
+  this.buildNavigation(metadata,map);this.heading=f(f(r.getFloat32(44,true)*f(6.2831855))/360);this.buildMarkers(metadata);
+ }
+ private buildMarkers(m:NativeMapMetadata){this.memory.fill(0,0x786030-BASE,0x786030-BASE+0x238);this.v.setBigInt64(0x786248-BASE,-1n,true);let a=0,b=0,c=0;
+  for(let i=16;i<m.markerCount;i++){const at=i*28,type=m.markers.getInt16(at+12,true),kind=m.markers.getInt16(at+14,true);if(type===1){if(kind===1&&a<64)this.i32(0x786038+4*a++,i);if(kind===2&&b<64)this.i32(0x786138+4*b++,i);}else if(type===2&&c<2){this.i32(0x786240+4*c,kind);for(let j=0;j<3;j++)this.u32(0x786250+12*c+4*j,m.markers.getUint32(at+4*j,true));c++;}}
+  this.i32(0x786030,a);this.i32(0x786034,b);this.i32(0x78623c,c);
+ }
+ private buildNavigation(m:NativeMapMetadata,map:PreparedNativeMap<T>){const flags=this.memory.subarray(0x7fe810-BASE,0x7fe810-BASE+128),count=Math.min(128,m.navigationCount),scratch={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};flags.fill(0);let published=0;
+  for(let i=0;i<count;i++){const at=0x7fe890-BASE+i*60,p=i*3,x=m.positions[p],y=m.positions[p+1],z=m.positions[p+2];if(x===0&&y===0&&z===0){this.v.setInt8(at+4,-2);continue;}flags[i]=1;this.memory.set(m.neighbors.subarray(i*12,i*12+12),at+4);const floor=map.collision.sampleFloor(x,y,z,0,false,scratch);this.u16(0x803dc0,floor.polygon);this.u32(0x803dc4,floor.mask);this.u32(0x803dc8,floor.surface);this.v.setUint8(0x802bdb-BASE,floor.part);if(floor.height<1000)m.positions[p+2]=floor.height;this.v.setUint32(at,floor.polygon<0?0:floor.mask&this.word(0x802b54),true);published=i+1;}
+  this.i32(0x7ee7e0,published);
+  for(let i=0;i<published;i++)if(flags[i])for(let j=0;j<12;j++){const neighbor=m.neighbors[i*12+j];if(neighbor<0)break;if(neighbor>=m.navigationCount)throw Error('Native navigation neighbor outside map');const p=i*3,q=neighbor*3,dx=f(m.positions[p]-m.positions[q]),dy=f(m.positions[p+1]-m.positions[q+1]),dz=f(m.positions[p+2]-m.positions[q+2]),distance=f(Math.sqrt(f(f(f(dy*dy)+f(dx*dx))+f(dz*dz))));this.v.setFloat32(0x7fe890-BASE+i*60+16+4*j,distance,true);}
+  for(let i=0;i<64;i++){this.v.setUint8(0x800910-BASE+i,0);this.v.setInt8(0x800890-BASE+2*i,-1);}
+ }
+}

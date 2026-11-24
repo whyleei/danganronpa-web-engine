@@ -1,0 +1,51 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {NativeGameState,NativeKotodamaReset,NATIVE_GAME_STATE_BYTES,resetNativeGameStorage,nativeGameEntryScript} from '../../src/runtime/native-game-state.ts';
+import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
+import {ScriptTransitionHost} from '../../src/runtime/script-host.ts';
+import {decodeLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
+const aux=()=>({sentinelByte:0,modeByte:5,auxiliaryByte:9,optionsTag:0});
+const create=()=>{const a=aux(),world={flags:0x100},s=new NativeGameState(new Uint8Array(NATIVE_GAME_STATE_BYTES),new Uint8Array(NATIVE_GAME_STATE_BYTES),world,a);return {s,a,world};};
+function table(size:number){const b=Buffer.alloc(128+size);b.writeBigUInt64LE(128n,24);b.writeUInt32LE(Math.ceil(size/4),32);return b;}
+function resources(){const params=table(780),level=table(16),k=table(224+56);params.writeUInt16LE(90,128+16);params.writeUInt16LE(17,128+772);level.writeInt32LE(-1,128+8);level.writeUInt16LE(12,128+12);k.writeBigUInt64LE(352n,40);k.writeUInt32LE(1,48);k.writeInt32LE(7,352+4);for(let i=0;i<8;i++){k.writeInt32LE(i===1?-1:10,128+4*i);k.writeInt32LE(i===1?4:20,128+192+4*i);}return {params,level,kotodama:new NativeKotodamaReset(k),settings:{word:0x1234}};}
+test('save/work/flag and native boot views preserve identity across checkpoint restore',()=>{
+ const {s,a,world}=create(),work=s.work,flags=s.flags;work[6]=42;flags[63]=0x80000000;s.nativeBoot.counter0=11;s.snapshot();work[6]=1;flags[63]=0;s.restore();assert.equal(s.work,work);assert.equal(s.flags,flags);assert.equal(work[6],42);assert.equal(flags[63],0x80000000);
+ s.nativeBoot.mainFlags=0x12;assert.equal(world.flags,0x12);assert.equal(s.gameFlags.flags,0);s.gameFlags.flags=2;assert.equal(world.flags,0x12);s.nativeBoot.modeByte=0;assert.equal(a.modeByte,0);
+ s.nativeBoot.counter1=99;assert.equal(new DataView(s.checkpoint.buffer).getUint32(0x88,true),99);assert.equal(s.nativeBoot.counter0,11);
+ assert.throws(()=>new NativeGameState(s.bytes,s.bytes,world,a),/distinct/);
+});
+test('058DE0 health adjustment clamps the save-backed value and reports the amount applied',()=>{
+ const {s}=create();
+ assert.equal(s.changePlayerHealth(7,3),3);
+ s.snapshot();
+ assert.equal(s.changePlayerHealth(-1,3),-1);
+ assert.equal(s.playerHealth,2);
+ assert.equal(s.changePlayerHealth(-9,3),-2);
+ assert.equal(s.changePlayerHealth(-1,3),0);
+ s.restore();
+ assert.equal(s.playerHealth,3);
+ assert.throws(()=>s.changePlayerHealth(Number.NaN,3),/Invalid/);
+});
+test('099A90 resets native storage from relocated resources and sets exactly100 default LIN flags',()=>{
+ const {s,a}=create(),r=resources(),calls:string[]=[];s.bytes.fill(0xa5);s.checkpoint.fill(0xa5);
+ resetNativeGameStorage(s,a,r,{unlockTrophy:id=>calls.push('trophy:'+id),hideHealthHud:()=>{calls.push('hud');r.settings.word=0x5678;}});
+ assert.deepEqual(calls,['trophy:34','hud']);assert.equal(new DataView(s.bytes.buffer).getUint16(0xa,true),0x5678);assert.equal(new DataView(s.bytes.buffer).getUint16(0xe,true),90);assert.equal(new DataView(s.bytes.buffer).getUint16(0x24,true),12);
+ assert.deepEqual([...s.stock],[10,-2,10,10,10,10,10,10]);assert.deepEqual([...s.equipment],Array(16).fill(-1));assert.equal(s.work.some(Boolean),false);assert.deepEqual(s.scriptCoordinates,[0,0,0]);
+ const set=[];for(let id=0;id<2048;id++)if(s.flags[id>>>5]>>>(id&31)&1)set.push(id);assert.deepEqual(set,Array.from({length:100},(_,i)=>1380+i));
+ assert.equal(s.nativeBoot.counter1,0);assert.equal(s.bytes[0],0);assert.equal(s.bytes[1],0xa5);assert.equal(new DataView(s.bytes.buffer).getInt16(0x7ba298-0x7b9360,true),-1000);assert.equal(new DataView(s.bytes.buffer).getInt16(0x7b9994-0x7b9360,true),-1);assert.equal(a.modeByte,0);assert.equal(a.auxiliaryByte,0);assert.equal(a.optionsTag,3);
+});
+test('missing initialization owners and truncated resources fail before storage reset',()=>{
+ const {s,a}=create();s.bytes.fill(3);const before=s.bytes.slice(),r=resources();assert.throws(()=>resetNativeGameStorage(s,a,r,{} as never),/owners/);assert.deepEqual(s.bytes,before);
+ assert.throws(()=>resetNativeGameStorage(s,a,{...r,params:table(16)},{unlockTrophy:()=>{throw Error('not reached');},hideHealthHud:()=>{throw Error('not reached');}}),/Truncated/);assert.deepEqual(s.bytes,before);
+});
+test('085C70 selects actual saved coordinates or modeByte and rejects the separate resume path',()=>{
+ assert.deepEqual(nativeGameEntryScript([0,0,0],0,0),[0,0,0]);assert.deepEqual(nativeGameEntryScript([0,0,0],105,0),[0,0,105]);assert.deepEqual(nativeGameEntryScript([4,7,2],0,0),[4,7,2]);assert.throws(()=>nativeGameEntryScript([0,0,0],0,0x2000),/023500/);
+});
+test('script projection/save/checkpoint/world bindings alias the same native storage',()=>{
+ const binding=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));initializeNativeScriptStorage(binding.scriptGlobals);assert.deepEqual([...binding.scriptGlobals.slice(0,3)],[1,8,255]);
+ const host=new ScriptTransitionHost({globals:binding.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never});
+ const globals=host.bindGlobals({...binding,gameFlags:binding.game.gameFlags});host.commit([40,7,2],decodeLin(syntheticLin(op(0x7025))));assert.deepEqual(binding.game.scriptCoordinates,[40,7,2]);assert.equal(globals.textSpeed,1);globals.textSpeed=256;assert.equal(new DataView(binding.scriptGlobals.buffer).getUint32(0x767094-0x760750,true),256);
+ binding.game.flags[17]=0x20000;host.commit([0,1,0],decodeLin(syntheticLin(op(0x7025))));assert.equal(binding.game.flags[17],0); //7B983C bit20000 alias, not a shadow copy
+ binding.platform787024.flags=0x200000;binding.game.checkpoint.fill(0);assert.equal(binding.platform787024.flags,0); //787024 is inside checkpoint storage
+});
+
+test('05E9D0 shares live equipment/work with UI and gates the unresolved dual-item multiplier',()=>{const {s}=create(),{kotodama}=resources();s.equipment.fill(-1);assert.equal(kotodama.maximum(s,0),10);s.equipment[1]=0;assert.equal(kotodama.maximum(s,0),17);s.equipment[0]=0;assert.throws(()=>kotodama.maximum(s,0),/combination table/);s.work[22]=4;assert.equal(kotodama.maximum(s,0),-1);});

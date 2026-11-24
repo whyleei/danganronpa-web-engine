@@ -1,0 +1,37 @@
+# User-provided game binaries and IDA databases
+*.exe
+*.dll
+*.elf
+*.bin
+*.cpk
+*.id0
+*.id1
+*.id2
+*.idb
+*.i64
+*.nam
+*.til
+*.suprx
+
+# Local research evidence and proprietary decompilation output
+docs/evidence/
+research-private/
+decompiled/
+
+# Runtime data, generated media, and local configuration
+sources/
+derived/
+cache/
+saves/
+fixtures/private/
+*.local.json
+.env
+.env.*
+!.env.example
+
+# Tool/build outputs
+__pycache__/
+*.pyc
+node_modules/
+dist/
+build/

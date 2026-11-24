@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:udg:dataset-index:1",
+  "title": "Server-side full dataset index v1 (not a scene manifest)",
+  "type": "object",
+  "required": ["schemaVersion", "game", "datasetId", "platform", "textLocale", "voiceLocale", "fingerprint", "generatedAt", "archiveEncoding", "duplicatePolicy", "archives", "assets", "duplicates"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"const": 1}, "game": {"const": "udg"},
+    "datasetId": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,79}$"},
+    "platform": {"enum": ["steam", "vita"]},
+    "textLocale": {"type": "string"}, "voiceLocale": {"type": "string"},
+    "fingerprint": {"$ref": "#/$defs/sha256"}, "generatedAt": {"type": "string", "format": "date-time"},
+    "archiveEncoding": {"enum": ["utf-8", "shift_jis"]}, "duplicatePolicy": {"enum": ["error", "first", "last"]},
+    "archives": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["archiveId", "path", "size", "mtimeMs", "sha256"],
+      "properties": {"archiveId": {"type": "string"}, "path": {"type": "string"}, "size": {"$ref": "#/$defs/offset"}, "mtimeMs": {"type": "number"}, "sha256": {"$ref": "#/$defs/sha256"}}
+    }},
+    "assets": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["assetId", "archiveId", "path", "offset", "storedSize", "extractedSize", "compression"],
+      "properties": {
+        "assetId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "archiveId": {"type": "string"}, "path": {"type": "string"},
+        "offset": {"$ref": "#/$defs/offset"}, "storedSize": {"$ref": "#/$defs/offset"}, "extractedSize": {"$ref": "#/$defs/offset"}, "id": {"$ref": "#/$defs/offset"},
+        "compression": {"enum": ["none", "crilayla", "unknown"]}
+      }
+    }},
+    "duplicates": {"type": "array", "items": {
+      "type": "object", "required": ["path", "assetIds", "selectedAssetId"], "additionalProperties": false,
+      "properties": {"path": {"type": "string"}, "assetIds": {"type": "array", "items": {"type": "string"}}, "selectedAssetId": {"type": ["string", "null"]}}
+    }}
+  },
+  "$defs": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}}
+}

@@ -1,0 +1,73 @@
+import {NATIVE_ENEMY_MOTION_TABLES} from './native-enemy-motion-tables.ts';
+import {requestNativeMotion,type NativeMotionChannel} from './native-motion.ts';
+
+/** 028540 class aliases, then042EE0/042CF0. Class4's virtual+528 result
+ * is supplied by the actual actor, never replaced by a guessed state. */
+export function nativeEnemyClass(kind:number){
+ if(!Number.isInteger(kind)||kind<0||kind>0xffffffff)throw new Error('Invalid native enemy class');
+ if([23,29,30,31,32,33].includes(kind))return 0;
+ return ({24:1,25:2,26:4,34:4,27:5,35:5,28:7} as Record<number,number>)[kind]??kind;
+}
+export function nativeEnemyMotionClip(kind:number,semantic:number,class4Override?:boolean){
+ if(!Number.isInteger(semantic)||semantic< -2147483648||semantic>2147483647)throw new Error('Invalid native semantic motion');
+ nativeEnemyClass(kind); // validate even when the direct-clip branch is taken
+ if(kind===4){if(typeof class4Override!=='boolean')throw new Error('Missing native class4 motion query');if(class4Override)kind=0;}
+ // 042EE0 queries the actor first;042CF0 then bypasses the class table.
+ if(semantic>=166)return semantic-166;
+ const normalized=nativeEnemyClass(kind),key=normalized===16?15:[20,21].includes(normalized)?17:normalized;
+ const table=(key===99?undefined:NATIVE_ENEMY_MOTION_TABLES[key])??NATIVE_ENEMY_MOTION_TABLES[-1];
+ const entry=table.find(row=>row[0]===semantic);
+ if(entry)return entry[1];
+ if(key===22)throw new Error('Unrecovered native class22 motion table tail');
+ return NATIVE_ENEMY_MOTION_TABLES[99].find(row=>row[0]===semantic)?.[1]??-1;
+}
+
+export type NativeAiMotionActor={modelFlags:number;channels:readonly NativeMotionChannel[];hasClip(clip:number):boolean;linked:readonly [NativeAiMotionActor|null,NativeAiMotionActor|null]};
+export type NativeAiMotionRequest={semantic:number;channel:number;loop:boolean;reuse:boolean;mergeAllowed:boolean;propagate:boolean};
+function channel(actor:NativeAiMotionActor,index:number){const c=actor.channels[index];if(!Number.isInteger(index)||!c)throw new Error('Native AI motion channel missing');return c;}
+/** 02BBB0 and022B80, including companions' distinct flags. Actual bank
+ * resolution remains the model owner's101DB0/101B90 responsibility. */
+export function requestNativeAiMotion(actor:NativeAiMotionActor,request:NativeAiMotionRequest,resolve:(semantic:number)=>number){
+ const value=resolve(request.semantic);if(!Number.isInteger(value)||value< -2147483648||value>0xffffffff)throw new Error('Native semantic motion resolver did not return a value');
+ const clip=(value<<16)>>16;if(clip<0||!actor.hasClip(clip))return false;
+ const c=channel(actor,request.channel);
+ if(!request.reuse||c.clip!==clip||(c.flags&0x803)){
+  requestNativeMotion(c,clip);
+  if(request.propagate){
+   if(!request.loop)c.flags|=0x20;if(!request.mergeAllowed)actor.modelFlags|=0x10;
+   for(const linked of actor.linked)if(linked&&linked.hasClip(clip)){requestNativeMotion(channel(linked,0),clip);if(!request.mergeAllowed)linked.modelFlags|=0x10;}
+  }
+ }
+ c.flags=request.loop?c.flags&~0x20:c.flags|0x20;
+ actor.modelFlags=request.mergeAllowed?actor.modelFlags&~0x10:actor.modelFlags|0x10;
+ return true;
+}
+
+export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:number;delay:number;initialDelay:number;timers:Float32Array;timerIndex:number;variables:Int16Array;propagateMotion:boolean};
+export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number};
+/** Recovered02BFE0 clock, motion opcodes26..31, waits8..11, yield2 and
+ * terminators0/75. This executes native command WORDS, separately from LIN.
+ * Unrecovered movement/attack opcodes stop before consumption. No chase AI,
+ * substituted hit test, render-frame clock or absent actor is fabricated. */
+export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiSequenceBackend,normalizedDelta:number){
+ if(!s.words||s.lastOpcode===75)return true;
+ if(!Number.isInteger(s.pc)||s.pc<0||s.timers.length!==8||s.variables.length!==8||!Number.isInteger(s.delay)||typeof s.propagateMotion!=='boolean'||!Number.isFinite(normalizedDelta)||normalizedDelta<0)throw new Error('Explicit native AI sequence state required');
+ if(s.delay===-1)return false;if(s.delay>0){s.delay--;return false;}
+ const f=Math.fround;for(let i=0;i<8;i++)if(s.timers[i]>0)s.timers[i]=Math.max(0,f(s.timers[i]-f(f(normalizedDelta)*f(.5))));
+ const word=(at:number)=>{if(at<0||at>=s.words!.length)throw new Error('Native AI sequence outside source');return s.words![at];};
+ const variable=(at:number)=>{const i=word(at);if(i<0||i>=8)throw new Error('Native AI variable outside source');return s.variables[i];};
+ // Bounded-source protection, not a native game scheduling budget.
+ for(let n=0;n<=s.words.length;n++){
+  const pc=s.pc,op=word(pc);
+  if(op===0||op===75){s.pc++;s.lastOpcode=75;return true;}
+  if(op===2){s.pc++;s.lastOpcode=op;return false;}
+  if(op===8||op===9){let delay=op===8?word(pc+1):variable(pc+1);if(delay>0)delay=(2*delay)|0;s.delay=s.initialDelay=delay;s.pc+=2;s.lastOpcode=op;return false;}
+  if(op===10){if(!Number.isInteger(s.timerIndex)||s.timerIndex<0||s.timerIndex>=8)throw new Error('Native AI timer index invalid');if(s.timers[s.timerIndex]>0){s.lastOpcode=op;return false;}s.pc++;continue;}
+  if(op===11){const flags=backend.motionFlags(word(pc+1));if(!Number.isInteger(flags))throw new Error('Native AI motion flags missing');if(!(flags&0x801)&&((flags&0x20)||!(flags&2))){s.lastOpcode=op;return false;}s.pc+=2;continue;}
+  if(op>=26&&op<=31){const semantic=op===28||op===29?word(pc+1):variable(pc+1),part=word(pc+2),flags=word(pc+3);
+   backend.motion({semantic,channel:part,loop:!!(flags&1),reuse:!!(op&1),mergeAllowed:!(flags&2),propagate:s.propagateMotion});s.pc+=4;continue;
+  }
+  throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
+ }
+ throw new Error('Native AI sequence failed to yield within bounded source');
+}

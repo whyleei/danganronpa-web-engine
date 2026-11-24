@@ -1,0 +1,11 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {nativeScanLin} from '../../src/runtime/native-lin-scan.ts';import {NativeRandom} from '../../src/runtime/native-random.ts';import type {NativeScriptGlobals} from '../../src/runtime/native-script-globals.ts';import {decodeLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
+const state=()=>({work:new Int32Array(48),flags:new Uint32Array(64),metadata:{counters:new Uint8Array(3).fill(255),settingsByte:1}});
+test('AFB60 scan evaluates conditions and preserves shared RNG draws without executing normal work writes',()=>{
+ const s=state(),g:NativeScriptGlobals={scriptFlags:0,textSpeed:1,textDelay:0,resourceLoaded:1,scanLimit:8,world:{flags:0},platform787024:{flags:0},platform786FC8:{flags:0},random:new NativeRandom(new Uint32Array(521),520)},f=decodeLin(syntheticLin([...op(0x7033,0,1,0,0,0,0x70,0x4f),...op(0x7001,0,0),...op(0x701a,7,0,0,42),...op(0x7021,0,5,1),...op(0x7025)]));const found=nativeScanLin(f,0x7021,f.bytecodeOffset,{...s,nativeGlobals:g});assert.equal(found?.operands[1],5);assert.equal(g.random!.index,0);assert.equal(s.work[7],0);assert.deepEqual([...s.metadata.counters],[0,0,0]);
+ assert.throws(()=>nativeScanLin(f,0x7021,f.bytecodeOffset,s),/RNG/);
+});
+test('AFB60 selector4D/4E/4F counters wrap as bytes and obey live settings byte',()=>{
+ const s=state(),extended=(selector:number,arg=0)=>op(0x7030,0,selector,0,arg,0,0,0,0),f=decodeLin(syntheticLin([...extended(0x4d),...extended(0x4e),...extended(0x4e,1),...extended(0x4f),...op(0x7021,0,5,1)]));nativeScanLin(f,0x7021,f.bytecodeOffset,s);assert.deepEqual([...s.metadata.counters],[1,1,1]);s.metadata.settingsByte=0;nativeScanLin(f,0x7021,f.bytecodeOffset,s);assert.deepEqual([...s.metadata.counters],[2,1,1]);
+ const many=decodeLin(syntheticLin([...Array.from({length:257},()=>extended(0x4f)).flat(),...op(0x7025)]));assert.equal(nativeScanLin(many,0x7021,many.bytecodeOffset,s),undefined);assert.equal(s.metadata.counters[2],1);
+});
+test('AFB60 terminal stops lookup even when a structurally valid target follows it',()=>{const s=state(),f=decodeLin(syntheticLin([...op(0x7025),...op(0x7021,0,5,1)]));assert.equal(nativeScanLin(f,0x7021,f.bytecodeOffset,s),undefined);assert.equal(nativeScanLin(f,0x7025,f.bytecodeOffset,s)?.opcode,0x7025);});

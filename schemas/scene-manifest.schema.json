@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:udg:scene-manifest:1",
+  "title": "Scene asset dependency contract v1 draft (P2/P3 producer pending)",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "datasetFingerprint", "sceneId", "required", "next", "optional"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "datasetFingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "sceneId": {"type": "string", "minLength": 1},
+    "required": {"$ref": "#/$defs/refs"}, "next": {"$ref": "#/$defs/refs"}, "optional": {"$ref": "#/$defs/refs"}
+  },
+  "$defs": {"refs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}}
+}

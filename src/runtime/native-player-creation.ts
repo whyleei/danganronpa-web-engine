@@ -1,0 +1,40 @@
+import {NativeActorPool,NativePoolActor,type NativeActorModel} from './native-actor-pool.ts';
+import type {NativeActorPlacement} from './native-actor-placement.ts';
+import type {NativeActorPoolSlot} from './native-world-loop.ts';
+import type {NativeGameState} from './native-game-state.ts';
+/** Pointer fields in the 512-byte work become the SAME common actors.
+ * Unknown state-entry, motion-bank, camera and chaser consumers are mandatory
+ * boundaries. The factory does not publish a player before native024BEA. */
+export type NativePlayerCreationBindings={worldFlags:()=>number;initialPosition:()=>readonly[number,number,number];modelVisibility:()=>number;preload:(id:number)=>Promise<void>;work22:()=>number;special81:(actor:NativePoolActor)=>void;
+ update:NonNullable<NativeActorPoolSlot['update']>;enterState1:(actor:NativePoolActor)=>void|Promise<void>;discardStateEntry?:(actor:NativePoolActor)=>void;motionBanks:(actor:NativePoolActor,bank:number)=>void;camera:(angle?:number)=>void;};
+export class NativePlayerCreation<T> {
+ readonly pool:NativeActorPool<T>;readonly trace:{stage:string;actor:number;character:number}[]=[];
+ private characters:DataView;private bytes:Uint8Array;private bindings:NativePlayerCreationBindings;private placement:NativeActorPlacement;private epoch=0;private closed=false;
+ constructor(characters:Uint8Array,pool:NativeActorPool<T>,placement:NativeActorPlacement,bindings:NativePlayerCreationBindings){this.bytes=characters;this.characters=new DataView(characters.buffer,characters.byteOffset,characters.length);this.pool=pool;this.placement=placement;this.bindings=bindings;}
+ private row(id:number){const count=this.characters.getUint32(32,true),base=this.characters.getBigUint64(24,true);if(!Number.isInteger(id)||id<0||id>=count||base>BigInt(this.bytes.length)||Number(base)+72*(id+1)>this.bytes.length)throw Error('Native CHARACTER row outside source');return Number(base)+72*id;}
+ private live(epoch:number,actor?:NativePoolActor,generation?:number,current:()=>boolean=()=>true){if(this.closed||epoch!==this.epoch||!current()||actor&&(!this.pool.lifecycle.owns(actor)||actor.allocationGeneration!==generation))throw Error('Native player creation cancelled');}
+ private stage(stage:string,a:NativePoolActor){this.trace.push({stage,actor:a.poolIndex,character:a.characterId});}
+ private visual(a:NativePoolActor){if(!a.model)throw Error('Native player model allocation missing');a.model.dword(248,a.model.u32(248)|0x80000000);if(this.bindings.modelVisibility()>=0)a.model.flags&=~2;}
+ private async prepareShadow(id:number,epoch:number,a:NativePoolActor,generation:number,current:()=>boolean){await this.pool.resources.model(id);this.live(epoch,a,generation,current);}
+ private releaseCancelled(a:NativePoolActor,generation:number){if(this.pool.lifecycle.owns(a)&&a.allocationGeneration===generation){this.bindings.discardStateEntry?.(a);this.releaseAttachments(a);this.pool.lifecycle.release(a);}}
+ /** 022920 ->024F60, BCB10 placement. This is also the shared character creator. */
+ async createCharacter(id:number,current:()=>boolean=()=>true,discardOnFailure=false){this.live(this.epoch,undefined,undefined,current);const epoch=this.epoch;if(this.bindings.worldFlags()&0x100000){await this.bindings.preload(id);this.live(epoch,undefined,undefined,current);return null;}const row=this.row(id),r=(o:number)=>this.characters.getInt16(row+o,true),a=this.pool.allocate(r(0),0);if(!a)return null;const generation=a.allocationGeneration;try{a.characterId=id;a.stateId=0;this.visual(a);this.stage('022920-body',a);
+  // 024F60. Shadow cache residency is reused without another texture decode.
+  if(r(4)){if(!this.pool.resources.models.has(r(4)))await this.prepareShadow(r(4),epoch,a,generation,current);this.live(epoch,a,generation,current);a.model!.shadow=this.pool.allocateModel(r(4)) as NativeActorModel|null;}
+  for(let slot=0;slot<4;slot++){const modelId=r([6,12,18,20][slot]);if(!modelId)continue;this.live(epoch,a,generation,current);const child=this.pool.allocate(modelId,slot===0&&id===81?0:1);a.attachments[slot]=child;if(!child)continue;if(child.model&&a.model){child.model.parent=a.model;child.model.word(224,r([8,14,22,24][slot]));child.model.position.fill(0);}a.workView.setInt16(32+2*slot,r([8,14,22,24][slot]),true);
+   if(slot<2){const shadowId=r(slot===0?10:16);if(shadowId){if(!this.pool.resources.models.has(shadowId))await this.prepareShadow(shadowId,epoch,a,generation,current);this.live(epoch,a,generation,current);child.model!.shadow=this.pool.allocateModel(shadowId) as NativeActorModel|null;}}this.visual(child);
+  }this.stage('024F60-attachments',a);this.live(epoch,a,generation,current);if(!a.physics)throw Error('Native player body allocation missing');a.physics.maxDrop=2;this.placement.heading(a,0);this.placement.place(a,this.bindings.initialPosition(),2);this.stage('022920-initial-placement',a);
+  if(id===187||id===188||id>=1&&id<=3){if(this.bindings.work22()&8){const m=a.attachments[3]?.model;if(!m)throw Error('Native player hidden accessory missing');m.float(120,0);m.float(124,0);}}else if(id===81)this.bindings.special81(a);return a;
+  }catch(error){if(discardOnFailure||this.closed||this.epoch!==epoch||!current())this.releaseCancelled(a,generation);throw error;}
+ }
+ /** 024A10: await actual060180 completion before state1; bank/camera errors retain the reached native prefix. */
+ async createPlayer(game:NativeGameState,current:()=>boolean=()=>true){const epoch=this.epoch;if(game.flags[500>>>5]>>>(500&31)&1)game.nativeBoot.playerModelId=4;const id=game.nativeBoot.playerModelId,a=await this.createCharacter(id,current);if(!a)return null;const generation=a.allocationGeneration;try{this.live(epoch,a,generation,current);a.physics!.ignoreMask|=0x0d000000;for(const actor of [a,...a.attachments])if(actor?.physics)actor.physics.flags|=0x8000;a.update=this.bindings.update;this.stage('024A10-before-state1',a);await this.bindings.enterState1(a);this.live(epoch,a,generation,current);a.stateId=1;
+  const bank=id>=1&&id<=3?(this.bindings.work22()&1?5:this.bindings.work22()&2?8:1):this.characters.getInt16(this.row(id)+26,true);this.bindings.motionBanks(a,bank);for(const child of a.attachments)if(child?.model)child.model.dword(248,child.model.u32(248)|0x1000000);this.pool.lifecycle.players.player=a;this.bindings.camera(a.model!.heading);this.stage('024A10-published',a);return a;
+  }catch(error){if(this.closed||this.epoch!==epoch||!current())this.releaseCancelled(a,generation);throw error;}
+ }
+ /** 025280/BC930 shared attachment/shadow destruction. No second actor owner. */
+ releaseAttachments(a:NativePoolActor){for(let slot=0;slot<4;slot++){const child=a.attachments[slot];if(!child)continue;if(child.model){child.model.parent=null;child.model.word(224,-1);if(slot<2&&child.model.shadow){this.pool.releaseModel(child.model.shadow as NativeActorModel<T>);child.model.shadow=null;}}this.pool.lifecycle.release(child);a.attachments[slot]=null;}if(a.model?.shadow){this.pool.releaseModel(a.model.shadow as NativeActorModel<T>);a.model.shadow=null;}}
+ /** Cancels asynchronous construction. World lifecycle still owns live actors;
+  * caller may inspect the blocked prefix before releasing it through the pool. */
+ cancel(){this.closed=true;this.epoch++;}
+}

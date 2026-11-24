@@ -1,0 +1,336 @@
+import {NativeModeCleanup} from './runtime/native-mode-cleanup.js';
+import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
+import {DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
+import {Renderer3D} from './runtime/renderer3d.js';
+import {NativeDialoguePresentation} from './native-dialogue-view.js';
+import {GameplayHost} from './runtime/gameplay-host.js';
+import {startFadeFromColor,startFadeToColor} from './runtime/fade.js';
+import {NativeModeQueue} from './runtime/native-mode-queue.js';
+import {NativeEventModeCommand} from './runtime/native-event-mode.js';
+import {releaseNativePlayActors} from './runtime/native-scene-lifecycle.js';
+import {NativePlayerCamera,initializeNativeCameraStaticState} from './runtime/native-player-camera.js';
+import {NativeCameraInput} from './runtime/native-camera-input.js';
+import {NativePlayerChasers} from './runtime/native-player-chasers.js';
+import {NativePlayerStateExit} from './runtime/native-player-state-exit.js';
+import {NativePlayerUpdate} from './runtime/native-player-update.js';
+import {createGameInput} from './game-input.js';
+import {createGameSound} from './game-sound.js';
+import {NativeModelMotion} from './runtime/native-model-motion.js';
+import {bindNativePlayerMotionBanks} from './runtime/native-player-motion-request.js';
+import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
+import {NativePlayerAiming} from './runtime/native-player-aiming.js';
+import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
+import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout} from './runtime/dialogue-window.js';
+import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
+import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
+import {NativeContextCommands} from './runtime/native-context-commands.js';
+import {decodeNativePlacedCharacter,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
+import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
+import {createPreparedLinLoader} from './formats/lin.js';
+import {LinMachine} from './runtime/lin-machine.js';
+import {ScriptSession,ScriptTransitionHost,scriptName} from './runtime/script-host.js';
+import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from './runtime/native-runtime-storage.js';
+import {resetNativeGameStorage,NativeKotodamaReset,nativeGameEntryScript} from './runtime/native-game-state.js';
+import {NativeFadeHost} from './runtime/native-fade-host.js';import {readFadePalette} from './runtime/fade.js';
+import {NativeRandom} from './runtime/native-random.js';import {createAssetClient} from './asset-client.js';
+import {NativeMapTable,nativeInitialMapId} from './runtime/native-map-table.js';import {NativeMapCache,initializeNativeMapCache,initializeNativeMapWorker} from './runtime/native-map-cache.js';import {NativeMapResources} from './runtime/native-map-resources.js';import {NativeMapHost} from './runtime/native-map-host.js';import {NativeMapTransition} from './runtime/native-map-transition.js';
+import {NativeScriptContexts} from './runtime/native-script-context.js';import {NativeScenePrepass} from './runtime/native-scene-prepass.js';import {NativeSceneTables} from './runtime/scene-data.js';
+import {NativeMapPublisher} from './runtime/native-map-publish.js';import {NativeMapActivation} from './runtime/native-map-activation.js';import {nativeSceneMapBindings} from './runtime/native-scene-bindings.js';
+
+/** Common asset-backed owners for the Steam entry point and the historical probe. */
+export async function createSteamSession({canvas,controller,input=false,diagnostic=false,onProgress=()=>{},stageDraw,takeDialogueInput}){
+ const requests=new Map(),sources=[],externalCalls=[],composites=[],bitmaps=[];
+ const client=createAssetClient(controller,diagnostic?{onArtifactRequest:request=>requests.set(JSON.stringify(request),request)}:undefined);
+ const bytes=async (path,options)=>{
+  const format=options?.format??(path.endsWith('.ev8')?'ev8':'bin');
+  const b=await client.bytes(path,{...options,format});
+  if(diagnostic)sources.push({path,format,sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(n=>n.toString(16).padStart(2,'0')).join('')});
+  return b;
+ };
+ const loadLin=createPreparedLinLoader(name=>bytes('data/_scr/ha/'+name,{format:'lin'}));
+ let session,healthHud,uiResources,gameUi,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
+
+ let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup;
+ function dispose(){
+  return disposal??=(async()=>{
+   controller.abort();
+   gameInput?.dispose();
+   sound?.dispose();
+   session?.stop();
+   await settle?.();
+   try{await installedMode?.dispose();}
+   finally{
+    try{await disposeContexts?.();}
+    finally{
+     try{
+      // An unfinished entry has no published player. A live state-1
+      // player must still own its entry when BAF00 invokes 05DB70.
+      if(stateEntry&&actorPool&&!actorPool.lifecycle.players.player&&stateEntry.ownsPrefix(actorPool.actors[0]))
+       stateEntry.discardPrefix(actorPool.actors[0]);
+      disposeActors?.();
+     }finally{
+      if(playerStartup?.cameraBody){actorPool.releaseBody(playerStartup.cameraBody);playerStartup.cameraBody=null;}
+      gameUi?.dispose();
+      uiResources?.dispose();
+      renderer?.dispose();
+      for(const bitmap of bitmaps)bitmap.close();
+     }
+    }
+   }
+  })();
+ }
+ try{
+  const response=await fetch('/api/status',{signal:controller.signal});
+  if(!response.ok)throw Error('Steam 자원 서버 응답 오류 (HTTP '+response.status+')');
+  const {loadingMode}=await response.json();
+  onProgress(loadingMode==='prepared'?'사전 변환 Steam 자료를 여는 중입니다.':'Steam CPK에서 필요한 자료를 읽는 중입니다.');
+  const gl=canvas.getContext('webgl2',{alpha:false,antialias:false});
+  if(!gl)throw Error('UI renderer WebGL2 unavailable');
+  renderer=new Renderer3D(gl);
+  if(input)gameInput=createGameInput(canvas);
+  const uploadBitmap=(bitmap,addressing)=>{
+   try{
+    controller.signal.throwIfAborted();
+    const resource=renderer.uploadTexture(bitmap,addressing);
+    if(gl.getError()!==gl.NO_ERROR){
+     renderer.releaseTexture(resource);
+     throw Error('UI texture upload failed');
+    }
+    return {width:bitmap.width,height:bitmap.height,resource};
+   }finally{bitmap.close();}
+  };
+  const [params,level,kotodama,maps,events,characters,models]=await Promise.all(['params64','level64','kotodama64','maps64','event64','character64','pchr64'].map(n=>bytes('data/_dat/'+n+'.bnd'))),binding=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));initializeNativeScriptStorage(binding.scriptGlobals);binding.modeState.mode=1;binding.modeState.submode=0;
+  // The desktop session is configured with Steam input type 0. LIN queries
+  // the same configured profile as HUD preparation and the player camera.
+  const deviceMode=()=>nativeUiDeviceMode(0);
+  const host=new ScriptTransitionHost({globals:binding.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(),records:new Uint8Array()}))}),globals=host.bindGlobals({...binding,gameFlags:binding.game.gameFlags,platformQuery:deviceMode,random:NativeRandom.seeded(0)});
+  const kotodamaData=new NativeKotodamaReset(kotodama);resetNativeGameStorage(binding.game,binding.aux,{params,level,kotodama:kotodamaData,settings:{word:0}},{unlockTrophy:id=>externalCalls.push('trophy:'+id),hideHealthHud:()=>externalCalls.push('hide-health-hud')});
+  const defaultFlags=Array.from({length:2048},(_,i)=>i).filter(i=>binding.game.flags[i>>>5]>>>(i&31)&1),ids=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,0),file=await loadLin(scriptName(ids));
+  const texture=async path=>{const r=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});if(!r.ok)throw Error('Character texture delivery failed');const bitmap=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.push(bitmap);return bitmap;},preloadState={get settingsByte(){return binding.scanMetadata.settingsByte;},get worldFlags(){return binding.world.flags;},flag:id=>binding.game.flags[id>>>5]>>>(id&31)&1,work22:()=>binding.game.work[22]},characterResources=new NativeCharacterResources(models,await bytes('data/_dat/ptcl64.bnd'),preloadState,bytes,texture,async path=>{const r=await fetch('/api/assets?filter='+encodeURIComponent(path),{signal:controller.signal});if(!r.ok)throw Error('Asset index unavailable');return (await r.json()).assets.some(a=>a.path===path);},bitmap=>bitmap.close()),characterPreloader=new NativeCharacterPreloader(characters,characterResources,preloadState,{weapon:async()=>{throw Error('Native weapon preload owner unavailable');},effect:id=>characterResources.effect(id)});
+  uiResources=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>binding.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>bytes(path,{maxBytes:64*1024*1024}),texture:async (source,addressing)=>{const t=decodeNativeUiTexture(source);return uploadBitmap(await createImageBitmap(new ImageData(t.rgba,t.width,t.height),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),addressing);},releaseTexture:id=>renderer.releaseTexture(id),occupied:slot=>[...characterResources.textures.values()].some(t=>t.slot===slot)});await uiResources.prepareGlobals();host.bindRootUiEffects(()=>uiResources.initializeRootLinUi());
+  host.commit(ids,file);const contexts=new NativeScriptContexts(host,globals,loadLin);contexts.attachCurrent(file);
+  disposeContexts=async()=>{while(host.depth<8)await contexts.pop(0);};
+  const scan={work:binding.game.work,flags:binding.game.flags,nativeGlobals:globals,metadata:binding.scanMetadata};
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  const commands=new NativeContextCommands(contexts,tables,scan,bytes,{
+   async create(record,chunk,current){
+    if(binding.world.flags&0x100000){
+     if((actorPool?.lifecycle.placedCount??0)>=17)return null;
+     const {characterId}=decodeNativePlacedCharacter(record,name=>tables.characterByName(name).id);
+     if(characterId>0)await characterPreloader.prepare(characterId);
+     return null;
+    }
+    if(!placedEnemies)throw Error('Native0247F0 common character placement owner unavailable');
+    return placedEnemies.create(record,chunk,current);
+   },
+   discard:actor=>placedEnemies.discard(actor),
+   tag:tagNativePlacedActor
+  },null);
+  const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false)});
+  onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
+  const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();
+  let mapTexturesLoaded=0;
+  const mapResources=new NativeMapResources(bytes,async name=>{onProgress('초기 맵 텍스처 준비 '+(++mapTexturesLoaded));const response=await fetch(await client.assetUrl('data/_tex_pc/'+name.file,'png'),{signal:controller.signal});if(!response.ok)throw Error('맵 텍스처 응답 오류 (HTTP '+response.status+') · '+name.file);const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.push(bitmap);return bitmap;},1000),mapTable=new NativeMapTable(maps),mapCache=new NativeMapCache(binding.mapCache,mapTable,{prepare:r=>mapResources.prepare(r)});
+  initializeNativeMapCache(binding.mapCache);initializeNativeMapWorker(binding.mapCache);await mapCache.bootstrap(initialMapId);const prepared=mapCache.buffers[binding.mapCache.activeSlot].value;
+  // Explicit startup orchestration in a regression harness. Native UI/mode boot is still gated.
+  let next;
+  if(diagnostic){
+   const rootAgain=new LinMachine(contexts.file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared',scriptHost:true});rootAgain.run(2048);next=rootAgain.run(2048).event;if(next.kind!=='transition')throw Error('Original transition missing');await contexts.pop(0);await contexts.pushOwned(next.ids);
+  }
+  const memory=new DataView(binding.memory.buffer,binding.memory.byteOffset,binding.memory.length),readFloat=address=>memory.getFloat32(address-0x760750,true),missing=address=>()=>{throw Error('Native'+address+' owner unavailable');};
+  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particles={emitterCapacity:1,emitterFlags:new Uint8Array(1),emitters:new Uint8Array(640),emitterCount:0,particleCapacity:33,particleBits:new Uint32Array(2),particleWords:new Uint16Array(33),particleCount:0,configuration0:0,configuration1:0},publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game)),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
+  disposeActors=()=>{releaseNativePlayActors(actors,particles);characterResources.dispose();};
+  onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
+  playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
+  // 09AE50 -> 09B2F0, default Steam keyboard/mouse combat bindings.
+  playerStartup.dword(0x7b92c4,1);
+  playerStartup.dword(0x7b92c8,2);
+  const motionOwner=new NativeModelMotion();
+  const placement=new NativeActorPlacement(()=>publisher.active?.collision??null,()=>readFloat(0x802b4c),()=>readFloat(0x802b44));const cameraInput=new NativeCameraInput(playerStartup,()=>0,{frame:0,sampledFrame:0,x:0,y:0,width:0,height:0,sensitivity:0,captured:false},null),camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput),playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playFootstep:id=>{if(!sound)throw Error("Native05EEB0 sound owner unavailable");void sound.effect(id).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});}});aiming=new NativePlayerAiming(actorPool,playerStartup,uiResources);stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:missing('060BD0'),spawnEffect64:missing('06AFE0'),healthRoot:()=>healthHud.requireRoot(),discardContinuation:()=>aiming.disposePrefix(),continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player)});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>stateExit.exit(a));playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],special81:missing('023B10'),update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,missing('063230'));commands.bindPlayer(new NativePlayerCommand(contexts,binding.game,playerCreation,placement,{debug:false,chasers:current=>chasers.create(current),camera:angle=>camera.initialize(angle),restorePlayer:missing('09AAB0'),restoreChasers:missing('09AA20'),floor:missing('FB610'),noFloorMode:missing('BBBF0/002630'),scheduleAC1D0:missing('AC1D0')}));
+  placedEnemies=new NativePlacedEnemies(playerCreation,{
+   placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
+   collision:()=>publisher.active?.collision??null,current:()=>!controller.signal.aborted
+  });
+  const oldModePhase6=[],modeStages=[];
+  if(!diagnostic){
+   // Steam .data initializers for the BE790 HUD label selection.
+   playerStartup.dword(0x301988,-1);
+   playerStartup.dword(0x30198c,-1);
+  }
+  const dialoguePlayback=gameUi.eventDialoguePlayback();
+  let geometryStage,speakerNames;
+  const loadUiAtlas=async path=>{
+   const response=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});
+   if(!response.ok)throw Error('Native UI atlas unavailable: '+path);
+   return uploadBitmap(await createImageBitmap(await response.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),{clampU:true,clampV:true});
+  };
+  let oneShotLayout,oneShotTexture,submitOneShot;
+  let oneShotMedia,oneShotFailure,oneShotPresentations=0;
+  function oneShotGeometry(){
+   const entry=dialogue.currentOneShot;
+   if(!entry||globals.scriptFlags&0x40000||playerStartup.readDword(0x7ebba4)&0x8000)return null;
+   const row=oneShotLayout.row(entry.speakerId,entry.lineCount);
+   return {row,entry,slide:Math.trunc(entry.slide/16),opacity:Math.trunc(entry.opacity/32)/128};
+  }
+  function oneShotWork(){
+   const layout=oneShotGeometry();
+   if(!layout)return [];
+   const {row,slide,opacity}=layout,{x,y,u,v,width:w,height:h}=row,t=oneShotTexture;
+   const top=y+slide;
+   if(u+w>t.width||v+h>t.height)throw Error('Native ONESHOT portrait UV outside atlas');
+   return [{texture:t,bucket:4105,order:11,positions:[x,top,x+w,top,x,top+h,x+w,top+h],
+    uvs:[u/t.width,v/t.height,(u+w)/t.width,v/t.height,u/t.width,(v+h)/t.height,(u+w)/t.width,(v+h)/t.height],color:[1,1,1,opacity]}];
+  }
+  function oneShotText(){
+   const layout=oneShotGeometry();
+   if(!layout)return [];
+   const {row,entry,slide,opacity}=layout;
+   return [{sourceText:entry.sourceText,x:row.textX,y:row.textY+slide,bucket:4105,baseRule:row.baseRule,opacity,lineSpacing:row.lineSpacing}];
+  }
+  const preparePresentation=async()=>{
+   await gameUi.prepareChoice();
+   let fontOwner;
+   try{
+    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
+    fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12]:[]});
+   }catch(error){speakerNames=undefined;gameUi.releaseChoice();throw error;}
+   const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
+    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(oneShotWork()))),
+    additionalText:()=>gameUi.choiceText().concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
+    inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
+     const glyphs=glyphBatches.flat();
+     const realWork=[...geometry,...glyphs];
+     if(realWork.some(({texture})=>uiResources.textures.get(texture.slot)!==texture||texture.references!==1))throw Error('UI work lost its resource lease');
+     const quad=geometry[0];
+     if(geometry.length!==1||glyphs.length!==1||prepared!==2||renderer.drawCount!==0||gl.getError()!==gl.NO_ERROR)throw Error('Unexpected resource-backed UI work');
+     geometryStage={...clock,quads:geometry.length,glyphs:glyphs.length,prepared,slot:quad.texture.slot,bucket:quad.bucket,
+      order:quad.order,glyphSlot:glyphs[0].texture.slot,glyphBucket:glyphs[0].bucket,submissionOwnerBound:true,gpuDraws:renderer.drawCount};
+    }
+   :undefined});
+   return {prepare,dispose(){speakerNames=undefined;try{gameUi.releaseChoice();}finally{fontOwner.dispose();}}};
+  };
+  const dialogue=new DialogueHost({
+   nativeGlobals:globals,windowState:binding.dialogueWindow,
+   windowReady:dialoguePlayback.windowReady,onWindow:dialoguePlayback.onWindow,
+   oneShotTicks:decodeDialogueTiming(params),
+   oneShotReady:()=>{
+    if(!oneShotLayout||!sound)throw Error('Native B2C30 ONESHOT presentation/audio owner unavailable');
+    if(!(binding.world.flags&0x10000000))return true;
+    const c=actors.interactionCandidate();
+    return !!players.player&&c.kind==='live'&&!!c.actor.work[162];
+   },
+   oneShotPaused:()=>!!(globals.scriptFlags&0x40000),
+   oneShotLayout:(speaker,lines)=>oneShotLayout.row(speaker,lines),
+   onOneShotCount(count){
+    globals.scriptFlags=((globals.scriptFlags&~0x20000)|(count?0x20000:0))>>>0;
+    playerStartup.dword(0x7b975c,count);
+   },
+   onOneShotVoice(entry){
+    const media=oneShotMedia??=new AbortController(),signal=AbortSignal.any([media.signal,controller.signal]);
+    void sound.voice({...entry.voice,volume:100},{signal,onPlaying:()=>dialogue.completeOneShotVoice(entry.serial,'playing')}).then(
+     ()=>dialogue.completeOneShotVoice(entry.serial,'ended'),
+     error=>{if(!signal.aborted){oneShotFailure=error;dialogue.completeOneShotVoice(entry.serial,'failed');onProgress(error.message);}}
+    );
+   },
+   onOneShotSound(entry){
+    const media=oneShotMedia??=new AbortController(),signal=AbortSignal.any([media.signal,controller.signal]);
+    void sound.effect(entry.sound.id,100,{signal}).catch(error=>{if(!signal.aborted){oneShotFailure=error;onProgress(error.message);}});
+   },
+   onOneShotRelease(entry){if(entry.started){oneShotMedia?.abort();oneShotMedia=undefined;}},
+   onSpeaker(next,previous){
+    if(!speakerNames)throw Error('Native E33F0 speaker UV table unavailable');
+    gameUi.changeDialogueSpeaker(speakerNames,next,previous);
+   }
+  });
+  const cleanup=new NativeModeCleanup(binding.memory,await bytes('data/_dat/sound64.bnd'),contexts,uiResources,actorPool,particles,()=>false);
+  cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
+  if(input){
+   sound=createGameSound(client,controller,message=>onProgress(message));
+   const [layout,portraits]=await Promise.all([bytes('data/_scr/ONESHOT.bnl'),bytes('data/_scr/cicon_uv.bnu')]);
+   oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
+   const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
+   oneShotTexture=uiResources.textures.get(slot);
+   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12]});
+   submitOneShot=NativeDialoguePresentation.bindResourceSubmission(renderer,{
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(oneShotWork())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
+   });
+  }
+  const gameplay=new GameplayHost({nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
+   stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
+  const modeCall=(address,...args)=>{if(address===0xb67a0){characterResources.checkEventExit();return;}if(address===0xf24a0){gameUi.resetChoiceForEventExit();return;}if(address===0xb4f60){mapCache.pauseForMode(args[0]);return;}if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0xa3130){modeStages.push({stage:'A3130-before',depth:host.depth,events:host.depth<8?contexts.events.filter(e=>e.resource).map(e=>e.id):[]});return Promise.resolve(cleanup.call(address,...args)).then(()=>{modeStages.push({stage:'A3130-after',depth:host.depth,oldPhase:session.phase});});}return cleanup.call(address,...args);};
+  const executeGameplay=(c,m)=>mapHost.execute(c,m)??commands.execute(c)??eventMode.execute(c,m)??camera.executeSetting(c)??
+   binding.game.executeCheckpoint(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??fadeHost.execute(c,m);
+  function makePlaySession(){
+   return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended(),execute:(c,m)=>gameUi.executeHelp(c)??executeGameplay(c,m)}},host,loadLin);
+  }
+  async function prepareReturnedPlay(){
+   if(!(modeQueue.flags&0x400)||binding.world.flags&0x40)throw Error('Native 085C10 alternate play initialization unavailable');
+   const entryFlags=playerStartup.readDword(0x7ebba4);
+   const savedIds=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,entryFlags);
+   if(!binding.game.scriptCoordinates.some(Boolean))throw Error('Native 085C70 fallback boot dispatch unavailable during event return');
+   playerStartup.dword(0x802d44,0);
+   controller.signal.throwIfAborted();
+   await contexts.pushOwned(savedIds);
+   nativeInitialMapId(contexts.file,scan);
+   await prepass.run();
+   await gameUi.prepare();
+   controller.signal.throwIfAborted();
+   session=makePlaySession();
+   modeStages.push({stage:'085C10-085C70-return-prepared',depth:host.depth});
+  }
+  function playPhase(phase){
+   if(phase===0)return prepareReturnedPlay();
+   if(phase===1){playerStartup.dword(0x7ebbc4,0);return;}
+   if(phase===2){
+    if(!(modeQueue.flags&0x400))throw Error('Native 0863E0 map activation owner unavailable');
+    gameUi.resetForPlayEntry();
+    if(players.controllerCount||players.controllers.some(Boolean))throw Error('Native 040CB0 live controller reset unavailable');
+    players.selectedController=-1;
+    playerStartup.float(0x803524,0);playerStartup.float(0x803528,0);
+    modeStages.push({stage:'0863E0-return-initialized',depth:host.depth});
+    return;
+   }
+   if(phase!==6){
+    if(!dispatchPlayPhase)throw Error('Native086230 phase '+phase+' owner unavailable');
+    return dispatchPlayPhase(phase);
+   }
+   oldModePhase6.push(phase);
+   dialogue.clearOneShots();
+   releaseNativePlayActors(actors,particles);
+   gameUi.releaseForModeExit();
+   modeStages.push({stage:'old-phase6-after',depth:host.depth});
+  }
+  const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m)}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,soundEnabled:()=>false,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
+  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),session?.settled()]);
+  const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),missing('BDC80'));
+  session=makePlaySession();
+
+  return {
+   gl,renderer,gameInput,motionOwner,assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
+   get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
+   advanceOneShot:delta=>dialogue.advanceOneShot(delta),
+   stagePlayUi(delta,geometry){
+    const receipt=submitOneShot({delta,geometry},null).submit();
+    if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;
+   },
+   oneShotStatus(){
+    const entry=dialogue.currentOneShot;
+    return {entry:entry?{speaker:entry.speakerId,line:entry.textIndex,voice:entry.voiceState,ticks:entry.remainingTicks,opacity:entry.opacity}:null,
+     presentations:oneShotPresentations,error:oneShotFailure?.message??null};
+   },
+   healthHud,aiming,camera,chasers,placedEnemies,playerUpdate,players,actorPool,actors,stateEntry,stateExit,playerStartup,
+   playerCreation,particles,characterResources,characterPreloader,publisher,prepared,mapCache,mapTransition,
+   commands,fadeHost,prepass,params,cleanup,get geometryStage(){return geometryStage;},modeStages,oldModePhase6,
+   defaultFlags,ids,reset,next,rootPrepass,initialMapId,requests,sources,externalCalls,composites,
+   bindPlayPhase(callback){
+    if(dispatchPlayPhase)throw Error('Steam play mode already bound');
+    dispatchPlayPhase=callback;
+   },
+   dispose
+  };
+ }catch(error){
+  try{await dispose();}catch(cleanupError){throw new AggregateError([error,cleanupError],error.message);}
+  throw error;
+ }
+}

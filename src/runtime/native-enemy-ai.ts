@@ -1,0 +1,29 @@
+/** Native0363A0 action dispatch and03CF00 command consumption. This does not
+ * invent perception, path finding, attack hit tests or class-specific overrides. */
+export type NativeAiQueueState={readIndex:number;count:number;commands:Int32Array;arguments:Int16Array;extras:Int16Array;history:Int32Array;variables:Int16Array};
+export type NativeAiCommand={command:number;argument:number;extra:number};
+function valid(s:NativeAiQueueState){if(!Number.isInteger(s.count)||s.count<0||s.count>64||!Number.isInteger(s.readIndex)||s.readIndex<0||s.readIndex>64||s.commands.length!==64||s.arguments.length!==64||s.extras.length!==64||s.history.length!==8||s.variables.length!==8)throw new Error('Explicit native AI queue/history state required');}
+const commandMap=new Map([[0,0],[1,2],[2,3],[3,48],[5,32],[6,31],[8,8],[9,9],[10,9],[12,65],[13,66],[14,11],[15,12],[16,13],[17,14],[19,16],[20,17],[21,18],[22,63],[23,19],[24,21],[25,20],[26,1],[27,53]]);
+export function dispatchNativeAiAction(s:NativeAiQueueState,action:number,argument:number,extra:number,randomInclusive:(min:number,max:number)=>number){
+ valid(s);if(!Number.isInteger(action)||!Number.isInteger(argument)||!Number.isInteger(extra))throw new Error('Invalid native AI action');
+ const append=(command:number,arg=argument)=>{if(s.count>=64)return;const n=s.count++;s.commands[n]=command;s.arguments[n]=arg;s.extras[n]=extra;};
+ const roll=(max:number)=>{const n=randomInclusive(0,max);if(!Number.isInteger(n)||n<0||n>max)throw new Error('Native AI random range mismatch');return n;};
+ if(commandMap.has(action))append(commandMap.get(action)!);
+ else if(action===4){const n=roll(100);append(n<10?102:n<25?104:n<50?105:n<75?5:4);}
+ else if(action===7)append(argument===-1?30:7,argument===-1?0:argument);
+ else if(action===11){roll(4);append(10);} // result deliberately discarded in original asm
+ else if(action===18){append(18,10);append(15);}
+ else if(action>=30&&action<=37)s.variables[action-30]+=argument;
+ else if(action>=38&&action<=45)s.variables[action-38]=argument;
+ // Native default also records history; IDs28/29 are not fabricated commands.
+ for(let i=0;i<7;i++)s.history[i]=s.history[i+1];s.history[7]=action;
+}
+/** Increment BEFORE virtual+136, as03CF00 does. No implicit dequeue loop. */
+export function consumeNativeAiCommand(s:NativeAiQueueState,execute:(command:NativeAiCommand)=>void){
+ valid(s);if(!s.count){const command={command:0,argument:0,extra:0};execute(command);return command;}
+ if(s.readIndex>=s.count)return;
+ const n=s.readIndex++,command={command:s.commands[n],argument:s.arguments[n],extra:s.extras[n]};execute(command);return command;
+}
+/** 039AC0 Wait1 variants feed these words to02CF80. Values40..44 are
+ * semantic motion IDs; resolve042EE0/042CF0 before requesting a PSCa clip. */
+export function nativeWaitSequence(variant:number){const semantic=new Map([[0,0],[1,1],[2,40],[3,41],[24,42],[25,43],[26,44]]).get(variant);if(semantic===undefined)throw new Error('Native Wait1 variant not recovered');return new Int32Array([29,semantic,0,1,11,0,75,0]);}

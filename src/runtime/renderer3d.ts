@@ -1,0 +1,200 @@
+import { identityMatrix,requireMatrix } from './model-transform.ts';
+import type {NativeUiQuadWork} from './native-ui-resource.ts';
+export type SkinPose={matrices:Float32Array;offsets:Float32Array};
+export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
+export type MapDrawState={pass:0|2;twoSided:boolean};
+type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
+type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'>&{texture?:number};
+/** Browser backend. Native D3D calls are replaced here; original material shaders
+ * are partially reconstructed: base texture/color and weighted skin only. No frame-rate gate.
+ */
+export class Renderer3D {
+  readonly gl:WebGL2RenderingContext;
+  private program:WebGLProgram;
+  private meshes=new Map<number,GpuMesh>();
+  private nextId=1;
+  private textures=new Map<number,WebGLTexture>();
+  private texturePins=new Map<number,number>();
+  private retiredTextures=new Set<number>();
+  get textureCount():number{return this.textures.size;}
+  private submittedDraws=0;
+  get drawCount():number{return this.submittedDraws;}
+  private textured:WebGLUniformLocation;private sampler:WebGLUniformLocation;
+  private skinned:WebGLUniformLocation;private bones:WebGLUniformLocation;private offsets:WebGLUniformLocation;
+  private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;
+  private uiMesh?:number;
+  private uiVertices?:Float32Array;
+  private readonly viewProjection=identityMatrix();
+  constructor(gl:WebGL2RenderingContext){
+    this.gl=gl;
+    const compile=(kind:number,source:string)=>{const s=gl.createShader(kind);if(!s)throw new Error('Shader allocation failed');gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const e=gl.getShaderInfoLog(s);gl.deleteShader(s);throw new Error(e??'Shader compilation failed');}return s;};
+    const vs=compile(gl.VERTEX_SHADER,`#version 300 es
+      layout(location=0) in vec3 position;layout(location=1) in vec2 uv;layout(location=2) in vec4 vertexColor;
+      out vec2 texcoord;out vec4 vcolor;
+      layout(location=3) in vec4 boneIndex;layout(location=4) in vec4 weight;
+      uniform bool skinned;uniform mat4 bones[16];uniform vec3 offsets[16];
+      uniform mat4 model;uniform mat4 viewProjection;
+      void main(){vec4 p=vec4(position,1.0);if(skinned){ivec4 bi=ivec4(boneIndex);p=vec4(0.0);for(int j=0;j<4;j++){if(weight[j]>0.0){vec3 local=position;if(j>0)local+=offsets[bi.x]-offsets[bi[j]];p+=weight[j]*(bones[bi[j]]*vec4(local,1.0));}}}gl_Position=viewProjection*model*p;texcoord=uv;vcolor=vertexColor;}`);
+    let fs:WebGLShader|undefined;const p=gl.createProgram();
+    if(!p){gl.deleteShader(vs);throw new Error('Program allocation failed');}
+    try{fs=compile(gl.FRAGMENT_SHADER,`#version 300 es
+      precision highp float;uniform vec4 tint;uniform bool textured;uniform sampler2D baseTexture;in vec2 texcoord;in vec4 vcolor;out vec4 color;
+      void main(){color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(color.a<0.0039)discard;}`);gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p)??'Program link failed');}
+    catch(e){gl.deleteProgram(p);throw e;}finally{gl.deleteShader(vs);if(fs)gl.deleteShader(fs);}
+    this.program=p;
+    const uniform=(name:string)=>{const u=gl.getUniformLocation(p,name);if(u===null)throw new Error(`Missing uniform ${name}`);return u;};
+    this.model=uniform('model');this.vp=uniform('viewProjection');this.color=uniform('tint');
+    this.textured=uniform('textured');this.sampler=uniform('baseTexture');
+    this.skinned=uniform('skinned');this.bones=uniform('bones[0]');this.offsets=uniform('offsets[0]');
+  }
+  upload(data:Geometry3D):number{
+    const {positions,indices}=data;
+    if(!(positions instanceof Float32Array)||positions.length<9||positions.length%3||positions.some(n=>!Number.isFinite(n))||!(indices instanceof Uint16Array||indices instanceof Uint32Array)||!indices.length||indices.length%3||indices.some(n=>n>=positions.length/3))throw new Error('Invalid triangle geometry');
+    const gl=this.gl,vao=gl.createVertexArray(),vertices=gl.createBuffer(),elements=gl.createBuffer();
+    if(!vao||!vertices||!elements){if(vao)gl.deleteVertexArray(vao);if(vertices)gl.deleteBuffer(vertices);if(elements)gl.deleteBuffer(elements);throw new Error('Mesh allocation failed');}
+    const count=positions.length/3,uvs=data.uvs,colors=data.colors;
+    if((uvs&&(uvs.length!==count*2||uvs.some(n=>!Number.isFinite(n))))||(colors&&(colors.length!==count*4||colors.some(n=>!Number.isFinite(n))))) {gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid texture/color attributes');}
+    const skin=data.skin;if(skin&&(skin.positions.length!==positions.length||skin.positions.some(n=>!Number.isFinite(n))||skin.boneIndices.length!==count*4||skin.weights.length!==count*4||skin.boneIndices.some(n=>!Number.isInteger(n)||n<0||n>15)||skin.weights.some(n=>!Number.isFinite(n)||n<0||n>1))){gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid GPU skin attributes');}
+    const interleaved=new Float32Array(count*17);
+    for(let i=0;i<count;i++){interleaved.set((skin?.positions??positions).subarray(i*3,i*3+3),i*17);interleaved.set(uvs?.subarray(i*2,i*2+2)??[0,0],i*17+3);interleaved.set(colors?.subarray(i*4,i*4+4)??[1,1,1,1],i*17+5);interleaved.set(skin?.boneIndices.subarray(i*4,i*4+4)??[0,0,0,0],i*17+9);interleaved.set(skin?.weights.subarray(i*4,i*4+4)??[1,0,0,0],i*17+13);}
+    gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vertices);gl.bufferData(gl.ARRAY_BUFFER,interleaved,gl.STATIC_DRAW);for(const [index,size,offset]of [[0,3,0],[1,2,12],[2,4,20],[3,4,36],[4,4,52]]){gl.enableVertexAttribArray(index);gl.vertexAttribPointer(index,size,gl.FLOAT,false,68,offset);}
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elements);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);gl.bindVertexArray(null);
+    const id=this.nextId++;this.meshes.set(id,{vao,vertices,elements,count:indices.length,type:indices instanceof Uint16Array?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});return id;
+  }
+  begin(viewProjection:Float32Array,clear:readonly number[]=[0.06,0.05,0.08,1]):void{
+    requireMatrix(viewProjection);if(clear.length!==4||clear.some(n=>!Number.isFinite(n)))throw new Error('Invalid clear color');
+    this.viewProjection.set(viewProjection);
+    const gl=this.gl;gl.useProgram(this.program);gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);gl.colorMask(true,true,true,true);gl.clearDepth(1);gl.clearColor(clear[0],clear[1],clear[2],clear[3]);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniformMatrix4fv(this.vp,false,viewProjection);
+  }
+  /** Resolve the existing texture lease before entering the overlay draw pass. */
+  prepareUiQuads<T>(work:readonly NativeUiQuadWork<T>[],resolve:(value:T)=>number):RendererUiQuad[]{
+    if(this.gl.isContextLost())throw new Error('UI renderer context lost');
+    return work.map(({texture,positions,uvs,color})=>{
+      if(texture.references<1||positions.length!==8||uvs.length!==8||color.length!==4||
+         positions.some(v=>!Number.isFinite(v))||uvs.some(v=>!Number.isFinite(v))||
+         color.some(v=>!Number.isFinite(v)||v<0||v>1))throw new Error('Invalid UI quad work');
+      const handle=resolve(texture.resource);
+      if(!this.textures.has(handle))throw new Error('Unknown UI GPU texture');
+      return {texture:handle,positions,uvs,color};
+    });
+  }
+  /** 078560 sorts texture work by descending draw order before 11FA90 pushes it.
+   * 122BC0 links buckets ascending; 124B00 consumes their newest node first.
+   * The glyphs within a batch retain their append order. */
+  prepareUiWork<T>(
+    glyphBatches:readonly (readonly NativeUiQuadWork<T>[])[], geometry:readonly NativeUiQuadWork<T>[],
+    resolve:(value:T)=>number
+  ):RendererUiQuad[]{
+    const textureWork=[...geometry];
+    for(let i=0;i<textureWork.length;i++)for(let j=i+1;j<textureWork.length;j++){
+      if(textureWork[i].order<textureWork[j].order)[textureWork[i],textureWork[j]]=[textureWork[j],textureWork[i]];
+    }
+    const nodes=[...glyphBatches,...textureWork.map(quad=>[quad])].map((quads,serial)=>{
+      const bucket=quads[0]?.bucket;
+      if(!Number.isInteger(bucket)||bucket<0||bucket>=4128||quads.some(quad=>quad.bucket!==bucket))
+        throw new Error('UI work has an invalid render bucket');
+      return {bucket,serial,quads};
+    });
+    nodes.sort((a,b)=>a.bucket-b.bucket||b.serial-a.serial);
+    return this.prepareUiQuads(nodes.flatMap(node=>node.quads),resolve);
+  }
+  submitUiWork<T>(
+    glyphBatches:readonly (readonly NativeUiQuadWork<T>[])[], geometry:readonly NativeUiQuadWork<T>[],
+    resolve:(value:T)=>number,width:number,height:number
+  ):{prepared:number;gpuDraws:number}{
+    const work=this.prepareUiWork(glyphBatches,geometry,resolve);
+    const gpuDraws=this.drawUiQuads(work,width,height);
+    if(this.gl.isContextLost())throw new Error('UI renderer context lost during submission');
+    return {prepared:work.length,gpuDraws};
+  }
+  /** Ordered overlay pass. Reuse the existing shader, texture bank and one mesh. */
+  drawUiQuads(quads:readonly RendererUiQuad[],width:number,height:number):number{
+    if(!Number.isFinite(width)||width<=0||!Number.isFinite(height)||height<=0)throw new Error('Invalid UI viewport');
+    if(!quads.length)return 0;
+    for(const quad of quads)if(quad.texture!==undefined&&!this.textures.has(quad.texture))throw new Error('UI GPU texture was released before draw');
+    if(this.uiMesh===undefined){
+      this.uiMesh=this.upload({positions:new Float32Array(12),indices:Uint16Array.of(0,1,2,2,1,3)});
+      this.uiVertices=new Float32Array(4*17);
+      for(let i=0;i<4;i++)this.uiVertices.fill(1,i*17+5,i*17+9);
+    }
+    const mesh=this.meshes.get(this.uiMesh)!,vertices=this.uiVertices!,gl=this.gl;
+    const projection=identityMatrix();
+    projection[0]=2/width;projection[5]=-2/height;projection[12]=-1;projection[13]=1;
+    gl.useProgram(this.program);
+    gl.uniformMatrix4fv(this.vp,false,projection);
+    gl.disable(gl.DEPTH_TEST);gl.depthMask(false);
+    gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    const model=identityMatrix();
+    try{
+      for(const quad of quads){
+        for(let i=0;i<4;i++){
+          vertices[i*17]=quad.positions[i*2];vertices[i*17+1]=quad.positions[i*2+1];
+          vertices[i*17+3]=quad.uvs[i*2];vertices[i*17+4]=quad.uvs[i*2+1];
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vertices);
+        gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices);
+        this.draw(this.uiMesh,model,quad.color,quad.texture);
+      }
+    }finally{
+      gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
+      gl.uniformMatrix4fv(this.vp,false,this.viewProjection);
+    }
+    return quads.length;
+  }
+  /** 0024D0 packs alpha in 0..128 and submits a solid color after HUD work. */
+  drawScreenFade(packed:number,width:number,height:number):number{
+    const color=[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255,Math.min(1,(packed>>>24)/128)];
+    return this.drawUiQuads([{positions:[0,0,width,0,0,height,width,height],uvs:[0,0,0,0,0,0,0,0],color}],width,height);
+  }
+  uploadTexture(source:TexImageSource,addressing:{clampU?:boolean;clampV?:boolean}={}):number{
+    const gl=this.gl,texture=gl.createTexture();if(!texture)throw new Error('Texture allocation failed');
+    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+    try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,addressing.clampU?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,addressing.clampV?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.generateMipmap(gl.TEXTURE_2D);}catch(e){gl.deleteTexture(texture);throw e;}
+    const id=this.nextId++;this.textures.set(id,texture);return id;
+  }
+  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose):void{
+    requireMatrix(model);if(tint.length!==4||tint.some(n=>!Number.isFinite(n)))throw new Error('Invalid material tint');
+    const mesh=this.meshes.get(id);if(!mesh)throw new Error('Unknown GPU mesh');
+    const gl=this.gl;gl.useProgram(this.program);gl.bindVertexArray(mesh.vao);gl.uniformMatrix4fv(this.model,false,model);gl.uniform4f(this.color,tint[0],tint[1],tint[2],tint[3]);
+    gl.uniform1i(this.skinned,skin?1:0);if(skin){if(skin.matrices.length!==256||skin.offsets.length!==48)throw new Error('Invalid skin palette');gl.uniformMatrix4fv(this.bones,false,skin.matrices);gl.uniform3fv(this.offsets,skin.offsets);}
+    if(texture!==undefined&&!this.textures.has(texture))throw new Error('Unknown texture');gl.uniform1i(this.textured,texture===undefined?0:1);gl.uniform1i(this.sampler,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture===undefined?null:this.textures.get(texture)!);gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
+    this.submittedDraws++;
+  }
+  /** 11BE90/126BF0 bind backface culling and the descriptor's depth/blend
+   * state. Match D3D's render-target winding in WebGL's y-up window space. */
+  drawMap(state:MapDrawState,id:number,model:Float32Array,tint:readonly number[],texture:number):void{
+    const gl=this.gl;
+    if(!state.twoSided){gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.frontFace(gl.CW);}
+    gl.enable(gl.BLEND);
+    if(state.pass===2){gl.disable(gl.DEPTH_TEST);gl.depthMask(false);}
+    gl.blendEquation(gl.FUNC_ADD);
+    if(state.pass===2)gl.blendFuncSeparate(gl.ONE,gl.ONE,gl.ONE,gl.ZERO);
+    else gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ZERO,gl.ONE,gl.ZERO);
+    try{this.draw(id,model,tint,texture);}
+    finally{
+      gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.frontFace(gl.CCW);
+      if(state.pass===2){gl.enable(gl.DEPTH_TEST);gl.depthMask(true);}
+    }
+  }
+  release(id:number):void{const m=this.meshes.get(id);if(!m)return;const g=this.gl;g.deleteVertexArray(m.vao);g.deleteBuffer(m.vertices);g.deleteBuffer(m.elements);this.meshes.delete(id);if(id===this.uiMesh){this.uiMesh=undefined;this.uiVertices=undefined;}}
+  /** A committed render packet may outlive its UI resource until the next tick. */
+  pinTexture(id:number):void{
+    if(!this.textures.has(id)||this.retiredTextures.has(id))throw Error('Cannot pin unavailable GPU texture');
+    this.texturePins.set(id,(this.texturePins.get(id)??0)+1);
+  }
+  unpinTexture(id:number):void{
+    const pins=this.texturePins.get(id);
+    if(!pins)throw Error('GPU texture is not pinned');
+    if(pins>1){this.texturePins.set(id,pins-1);return;}
+    this.texturePins.delete(id);
+    if(this.retiredTextures.delete(id))this.releaseTexture(id);
+  }
+  releaseTexture(id:number):void{
+    const t=this.textures.get(id);
+    if(!t)return;
+    if(this.texturePins.has(id)){this.retiredTextures.add(id);return;}
+    this.gl.deleteTexture(t);this.textures.delete(id);
+  }
+  dispose():void{for(const id of this.meshes.keys())this.release(id);this.texturePins.clear();this.retiredTextures.clear();for(const id of this.textures.keys())this.releaseTexture(id);this.gl.deleteProgram(this.program);}
+}
+

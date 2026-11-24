@@ -1,0 +1,73 @@
+import {decodeNativeEffect} from './native-effect-resource.ts';
+import {decodeNativeBnc} from './bnc-model.ts';import {BncAnimation} from './bnc-animation.ts';
+class Table {
+ readonly bytes:Uint8Array;readonly v:DataView;constructor(bytes:Uint8Array){this.bytes=bytes;this.v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);}
+ need(p:number,n:number){if(!Number.isSafeInteger(p)||p<0||n<0||p+n>this.bytes.length)throw Error('Native character preload table outside source');}
+ ptr(p:number){this.need(p,8);const n=this.v.getBigUint64(p,true);if(n>BigInt(this.bytes.length))throw Error('Native preload pointer outside source');return Number(n);}
+ i16(p:number){this.need(p,2);return this.v.getInt16(p,true);}
+ str(p:number){if(!p)return '';this.need(p,1);let end=p;while(end<this.bytes.length&&this.bytes[end]&&end-p<256)end++;if(end===this.bytes.length||end-p===256)throw Error('Native preload name unterminated');return new TextDecoder('shift_jis',{fatal:true}).decode(this.bytes.subarray(p,end));}
+ row(id:number,stride:number,header=24){const base=this.ptr(header);this.need(header+8,4);const count=this.v.getUint32(header+8,true);if(!Number.isInteger(id)||id<0||id>=count)throw Error('Native preload table ID outside range: '+id+' stride'+stride+' header'+header+' count'+count);this.need(base+id*stride,stride);return base+id*stride;}
+}
+export type NativePreloadState={settingsByte:number;worldFlags:number;flag:(id:number)=>number;work22:()=>number};
+export type PreparedCharacterModel<T>={id:number;source:Uint8Array;model:ReturnType<typeof decodeNativeBnc>|BncAnimation;textures:{file:string;slot:number;resource:T}[];flags:number;references:number};
+export type PreparedCharacterMotion={id:number;source:Uint8Array;motion:BncAnimation;flags:number;references:number};
+/** B5390/B6D00/B7800 and B45C0/B6340: one shared character resource owner.
+ * Decoders are reused; source tables immutable, runtime flags/refcounts sidecars.
+ * This owner is not an actor, GPU instance or animation channel owner. */
+export class NativeCharacterResources<T>{
+ readonly effects=new Map<number,{source:Uint8Array;effect:ReturnType<typeof decodeNativeEffect>;flags:number;references:number}>();readonly models=new Map<number,PreparedCharacterModel<T>>();readonly motions=new Map<number,PreparedCharacterMotion>();
+ readonly textures=new Map<string,{slot:number;resource:T;references:number;permanent:boolean}>();readonly trace:{kind:string;id?:number;file?:string}[]=[];
+ private queue:Promise<void>=Promise.resolve();private pendingEffects=new Map<number,Promise<void>>();private pendingModels=new Map<number,Promise<void>>();private pendingMotions=new Map<number,Promise<void>>();private table:Table;private effectTable:Table;private disposed=false;
+ private state:NativePreloadState;private load:(path:string)=>Promise<Uint8Array>;private texture:(path:string)=>Promise<T>;private releaseTexture:(resource:T)=>void;private exists:(path:string)=>Promise<boolean>;constructor(pchr:Uint8Array,ptcl:Uint8Array,state:NativePreloadState,load:(path:string)=>Promise<Uint8Array>,texture:(path:string)=>Promise<T>,exists:(path:string)=>Promise<boolean>,releaseTexture:(resource:T)=>void){this.releaseTexture=releaseTexture;this.state=state;this.load=load;this.texture=texture;this.exists=exists;this.table=new Table(pchr);this.effectTable=new Table(ptcl);}
+ private schedule(work:()=>Promise<void>){const task=this.queue.then(()=>{this.live();return work();});this.queue=task.then(()=>{},()=>{});return task;}
+ private live(){if(this.disposed)throw Error('Native character resources disposed');}
+ /** Immutable PCHR recipe; residency stays in this owner's sidecars. */
+ modelRecipe(id:number){this.live();const at=this.table.row(id,224);return this.table.bytes.subarray(at,at+224);}
+ async model(id:number){this.live();if(this.state.settingsByte===1)id=new Map([[349,350],[344,345],[352,353]]).get(id)??id;const old=this.models.get(id);if(old){old.references++;return;}const pending=this.pendingModels.get(id);if(pending){await pending;this.live();this.models.get(id)!.references++;return;}
+ const task=this.schedule(()=>this.prepareModel(id));this.pendingModels.set(id,task);try{await task;}finally{this.pendingModels.delete(id);}}
+ private async prepareModel(id:number){const at=this.table.row(id,224),name=this.table.str(this.table.ptr(at)),source=await this.load('data/_chr/'+name),model=(()=>{try{return new DataView(source.buffer,source.byteOffset,source.length).getUint32(0,true)===0x61435350?new BncAnimation(source):decodeNativeBnc(source);}catch(error){throw Error('Native model '+id+'/'+name+': '+(error as Error).message+' header '+Array.from(source.subarray(0,16),v=>v.toString(16).padStart(2,'0')).join(''));}})(),textures:PreparedCharacterModel<T>['textures']=[];
+ this.live();for(let i=0;i<10;i++){const original=this.table.str(this.table.ptr(at+8+i*8));if(!original)break;let file=original;if(this.table.v.getUint32(at+128,true)&0x40000){const dot=original.lastIndexOf('.');if(dot<0)throw Error('Native texture has no extension');const suffix=['','_en','_ch','_ha'][this.state.settingsByte]??'';const localized=original.slice(0,dot)+suffix+original.slice(dot);if(await this.exists('data/_tex_pc/'+localized))file=localized;}
+ let entry=this.textures.get(file);if(entry)entry.references++;else{if(this.textures.size>=192)throw Error('Native character texture slots204..395 exhausted');const resource=await this.texture('data/_tex_pc/'+file);if(this.disposed){this.releaseTexture(resource);this.live();}entry={slot:204+this.textures.size,resource,references:1,permanent:!!(this.table.bytes[at+150]&1)};this.textures.set(file,entry);}
+ textures.push({file,slot:entry.slot,resource:entry.resource});}
+ this.live();this.models.set(id,{id,source,model,textures,flags:this.table.bytes[at+150]|2|(this.state.worldFlags&0x20?4:0),references:1});this.trace.push({kind:'model',id,file:name});}
+ async motion(id:number){this.live();const old=this.motions.get(id);if(old){old.references++;return;}const pending=this.pendingMotions.get(id);if(pending){await pending;this.live();this.motions.get(id)!.references++;return;}
+ const task=(async()=>{const at=this.table.row(id,48,40),file=this.table.str(this.table.ptr(at)),source=await this.load('data/_chr/'+file),motion=new BncAnimation(source);this.live();this.motions.set(id,{id,source,motion,flags:this.table.bytes[at+8]|2|(this.state.worldFlags&0x20?4:0),references:1});this.trace.push({kind:'motion',id,file});})();this.pendingMotions.set(id,task);try{await task;}finally{this.pendingMotions.delete(id);}}
+ async effect(id:number){this.live();const old=this.effects.get(id);if(old){old.references++;return;}const pending=this.pendingEffects.get(id);if(pending){await pending;this.live();this.effects.get(id)!.references++;return;}const task=this.schedule(()=>this.prepareEffect(id));this.pendingEffects.set(id,task);try{await task;}finally{this.pendingEffects.delete(id);}}
+ private async prepareEffect(id:number){const at=this.effectTable.row(id,144);for(let i=0;i<8;i++){const file=this.effectTable.str(this.effectTable.ptr(at+8+8*i));if(!file)break;let entry=this.textures.get(file);if(entry)entry.references++;else{if(this.textures.size>=192)throw Error('Native character texture slots204..395 exhausted');const resource=await this.texture('data/_tex_pc/'+file);if(this.disposed){this.releaseTexture(resource);this.live();}entry={slot:204+this.textures.size,resource,references:1,permanent:!!(this.effectTable.bytes[at+72]&1)};this.textures.set(file,entry);}}const file=this.effectTable.str(this.effectTable.ptr(at)),source=await this.load('data/_ptcl/'+file),effect=decodeNativeEffect(source);this.live();this.effects.set(id,{source,effect,flags:this.effectTable.bytes[at+72]|2|(this.state.worldFlags&0x20?4:0),references:1});this.trace.push({kind:'effect',id,file});}
+ /** B67A0 selects temporary records with bit4 set and permanent bit1 clear.
+  * Existing ordinary requests may retain these records, so a live temporary
+  * set requires a lease-aware eviction path. */
+ checkEventExit(){
+  this.live();
+  if(this.pendingModels.size||this.pendingMotions.size||this.pendingEffects.size)throw Error('Native B67A0 resource requests still pending');
+  for(const bank of [this.models,this.motions,this.effects])
+   for(const record of bank.values())if((record.flags&5)===4)throw Error('Native B67A0 temporary resource eviction unavailable');
+ }
+ dispose(){this.disposed=true;for(const t of this.textures.values())this.releaseTexture(t.resource);this.models.clear();this.motions.clear();this.effects.clear();this.textures.clear();}
+}
+/** 023500 full control flow; B5790 typed dependency commands recurse through
+ * this same owner. Unsupported weapon/effect consumers fail explicitly. */
+export class NativeCharacterPreloader<T>{
+ private chars:Table;private visiting=new Set<number>();readonly trace:{character:number;stage:string}[]=[];
+ readonly resources:NativeCharacterResources<T>;private state:NativePreloadState;private dependencies:{weapon:(id:number)=>Promise<void>;effect:(id:number)=>Promise<void>};constructor(characters:Uint8Array,resources:NativeCharacterResources<T>,state:NativePreloadState,dependencies:{weapon:(id:number)=>Promise<void>;effect:(id:number)=>Promise<void>}){this.resources=resources;this.state=state;this.dependencies=dependencies;this.chars=new Table(characters);}
+ async prepare(id:number,variant=1){if(this.visiting.has(id))throw Error('Native character preload dependency cycle');this.visiting.add(id);try{const at=this.chars.row(id,72),read=(p:number)=>this.chars.i16(at+p);this.trace.push({character:id,stage:'models'});
+ for(const offset of [0,6,12,18,20,4,10,16]){const n=read(offset);if(n)await this.resources.model(n);}
+ const banks=async(bank:number)=>{const row=this.chars.row(bank,24,40);for(let i=1;i<=5;i++){const motion=this.chars.i16(row+2*i);if(motion>0&&!this.resources.motions.has(motion))await this.resources.motion(motion);}};
+ if(id>=1&&id<=3){if(variant){const mode=this.state.work22(),index=mode&1?1:mode&2?2:0;for(const bank of [[1,6],[5,7],[8,6]][index])await banks(bank);}if(this.state.flag(499)){await this.resources.model(11);await this.resources.model(13);}if(this.state.flag(500)===1){for(const n of [237,238,239])await this.resources.motion(n);await this.resources.model(250);}}
+ else{const bank=read(26);if(bank>0)await banks(bank);}
+ this.trace.push({character:id,stage:'dependencies'});const list=this.chars.ptr(56);if(list){const key=read(2);for(let i=0;i<65536;i++){const p=this.chars.ptr(list+i*8);if(!p)break;if(this.chars.i16(p)!==key)continue;for(let q=p+2,j=0;j<65536;j++,q+=4){const value=this.chars.i16(q);if(!value)break;const type=this.chars.i16(q+2);switch(type){case 1:await this.prepare(value,0);break;case 2:await this.dependencies.weapon(value);break;case 3:await this.resources.model(value);break;case 4:await this.resources.motion(value);break;case 5:await this.dependencies.effect(value);break;default:break; // B57AB -> B5815: confirmed no-effect return; caller ignores RAX.
+}}break;}}
+ this.trace.push({character:id,stage:'ready'});}finally{this.visiting.delete(id);}}
+}
+
+
+
+
+
+
+
+
+
+
+
+

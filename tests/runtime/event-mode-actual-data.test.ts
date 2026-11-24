@@ -1,0 +1,15 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {spawnSync} from 'node:child_process';import {readFileSync} from 'node:fs';
+test('actual CPK7028 completes mode queue, releases old LIN and executes the EVENT64 subscript without a manual EV start',()=>{
+ const result=spawnSync(process.execPath,['tools/verify-scene-activation-runtime.ts'],{encoding:'utf8',timeout:90000,windowsHide:true});assert.equal(result.status,0,result.stderr||result.error?.message);const r=JSON.parse(readFileSync('cache/verification/scene-activation-runtime.json','utf8')),m=r.modeTransition;
+ assert.equal(m.dialogueWindow.afterFirstWaitUiTicks,544);
+ assert.deepEqual(m.dialogueWindow.terminalWait,{phase3:32,phase5:0});
+ assert.equal(m.dialogueWindow.openedFrame,5);
+ assert.equal(m.dialogueWindow.stoppedFrame,18);
+ assert.equal(m.dialogueWindow.stoppedLabel,'fl_wait');
+ assert.equal(m.dialogueWindow.childDepth,1);
+ assert.equal(m.dialogueWindow.resumedPc,53);
+ assert.equal(m.dialogueWindow.textIndex,0);
+ assert.deepEqual(m.dialogueWindow.geometryStage,{delta:32,frame:m.ev.scripts.at(-1).frame+1,quads:1,prepared:1,slot:12,
+  bucket:4104,order:2,visibleGlyphs:1,submissionOwnerBound:false,gpuDraws:0});
+ assert.deepEqual(m.lin,{file:'e00_000_200.lin',pc:53,contextPc:53});assert.deepEqual(m.oldLin,{file:'e40_000_000.lin',pc:320,phase:'stopped'});assert.deepEqual(m.queuedMode,{mode:1,submode:1});assert.deepEqual(m.previous,{mode:1,submode:0});assert.deepEqual(m.savedSnapshot.script,[40,0,0]);assert.equal(m.savedSnapshot.eventId,64);assert.equal(m.flags,0);assert.equal(m.remainingTasks,0);assert.equal(m.queueComplete,true);assert.deepEqual(m.oldModePhase6,[6]);assert.deepEqual(m.stages.map((s:{stage:string})=>s.stage),['old-phase6-after','A3130-before','A3130-after','086C40-owner-created']);assert.equal(m.stages[2].depth,8);assert.equal(m.stages[2].oldPhase,'stopped');assert.deepEqual(m.stages[1].events,[634,635,633]);assert.equal(m.eventTaskExecuted,true);assert.equal(m.ev.tasks[0].type,29);assert.equal(m.ev.tasks[0].lastScript,0);assert.equal(m.ev.registry[0].state,2);assert.equal(m.ev.scripts[1].frame,m.ev.scripts[0].frame);assert.equal(m.ev.scripts[1].event.kind,'yield');assert.equal(m.dialogueWindow.commandPc,40);assert.equal(m.dialogueWindow.nextPc,43);assert.equal(m.dialogueWindow.nextOpcode,0x7015);assert.equal(m.dialogueWindow.executedNext,true);assert.equal(m.dialogueWindow.waitingPc,49);assert.equal(m.dialogueWindow.remainingTicks,576);assert.equal(m.dialogueWindow.openingTicks,640);assert.equal(m.dialogueWindow.open,true);assert.ok(m.dialogueWindow.readyPolls>0);assert.equal(m.scriptFlags&0x1000,0x1000);assert.equal(m.scriptBgm,255);assert.equal(m.fullSimulationFrames,0);assert.equal(m.activeActors,0);assert.equal(m.models,0);assert.equal(m.bodies,0);assert.equal(m.uiResources,5);assert.equal(m.uiTextures,6);assert.equal(m.cachePreserved,true);assert.deepEqual(m.uiTrace,['D1B70-080490-fl_stop','CE0E0-root-release','D0800-root-release','D1CC0-root-release','F5EE0-root-release']);assert.equal(r.actualFullFrame,false);assert.equal(r.teardown.contextDepth,8);assert.equal(r.teardown.eventTasks,0);
+});

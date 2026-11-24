@@ -1,0 +1,8 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>절망소녀 · 플레이</title><link rel="stylesheet" href="/scene.css"><link rel="stylesheet" href="/game.css"></head><body>
+<main id="game-surface"><canvas tabindex="0" aria-label="절망소녀 게임 화면"></canvas><section id="movie" aria-label="이벤트 영상" hidden><video playsinline preload="metadata"></video><button id="movie-play" hidden>영상 재생</button><button id="movie-skip" hidden>건너뛰기</button></section></main>
+<div id="fade" aria-hidden="true"></div><div id="timer" hidden></div>
+<section id="oneshot" aria-label="맵 대사" hidden><p></p></section>
+<section id="dialogue" aria-label="대화" hidden><p></p><button id="advance">계속</button></section>
+<div id="stick" aria-label="이동 조이스틱" hidden><span></span></div><button id="action" aria-label="상호작용" hidden>사용</button><div id="use-hint" hidden>E · 대화</div>
+<footer><button id="initialize" disabled>게임 초기화</button><button id="run" disabled>플레이</button><button id="follow" disabled>시점 초기화</button><button id="pause" disabled>일시정지</button><div id="game-progress"><div id="status" role="status">로컬 서버에서 게임 시작 모듈을 불러오는 중입니다.</div><div id="progress"></div></div><details><summary>실행 기록</summary><pre id="trace"></pre></details></footer>
+<script type="module" src="/game.js"></script></body></html>

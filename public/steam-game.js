@@ -1,0 +1,585 @@
+import {SteamGameRoot} from './runtime/steam-game-root.js';
+import {NativeWorldLoop} from './runtime/native-world-loop.js';
+import {NativeBodySolver,nativePhysicsBootConfiguration} from './runtime/native-body-solver.js';
+import {NativeBodyFloorProbe} from './runtime/native-body-floor.js';
+import {refreshNativeActorBounds} from './runtime/native-actor-bounds.js';
+import {NativeModelPose} from './runtime/native-model-pose.js';
+import {World3D} from './runtime/world3d.js';
+import {CharacterObject} from './runtime/character-object.js';
+import {identityMatrix} from './runtime/model-transform.js';
+import {scriptName} from './runtime/script-host.js';
+import {nativeTriggerContains} from './runtime/world-interaction.js';
+import {nativeCameraMatrices} from './runtime/native-camera.js';
+import {RenderIndependentClock} from './runtime/native-clock.js';
+import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/presentation-interpolation.js';
+import {createRenderScheduler,renderSize,resizeDrawingBuffer} from './performance.js';
+import {createSteamSession} from './steam-session.js';
+import {createGameMovie,steamMoviePath} from './game-movie.js';
+
+const unavailable=address=>{throw Error('Native '+address+' owner unavailable');};
+
+/** The game entry point owns the scheduler and canvas. The asset provider
+ * and the canonical game objects are constructed by the shared factory. */
+export async function prepareSteamGame(canvas,controller,notify){
+ let pendingUi=[],displayUi=[],displayTextures=new Set();
+ let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
+ const session=await createSteamSession({
+  canvas,controller,input:true,onProgress:message=>notify({message}),
+  takeDialogueInput:()=>{
+   const advance=inputEdge;
+   inputEdge=false;
+   if(advance&&session.dialogue.canAdvance)dialogueAdvanceDelivered=true;
+   const direction=choiceDirection;choiceDirection=0;
+   return {advance,choiceDirection:direction};
+  },
+  stageDraw(quads){pendingUi.push(...quads);}
+ });
+ const {binding,actors,actorPool,playerStartup:g,players,camera,particles,globals,modeQueue,mapCache,renderer,gl}=session;
+ const movie=createGameMovie({surface:document.querySelector('#movie'),canvas,client:session.assetClient,signal:controller.signal});
+ let movieRequest=null,movieSkip=false,lastMovieResume=null;
+ function advanceMovie(event){
+  const machine=session.contexts.execution?.machine;
+  if(!machine)unavailable('09C160 LIN movie context');
+  if(!movieRequest){
+   const flags=globals.scriptFlags;
+   if((flags&0x60000)===0x20000)unavailable('09C160 saved dialogue audio release');
+   const eventMode=binding.modeState.mode===1&&binding.modeState.submode===1;
+   movie.start({path:steamMoviePath(event.movieId,'ha'),audioTrack:0,skippable:event.mode<10&&!eventMode});
+   movieRequest={machine,offset:event.offset};
+   globals.scriptFlags=((flags&~0x380)|0x100|(event.mode>=10?0x80:0)|(event.mode%10?0x200:0))>>>0;
+   binding.world.flags=(binding.world.flags|0x10)>>>0;
+   g.dword(0x76a414,3840);
+  }else if(movieRequest.machine!==machine||movieRequest.offset!==event.offset)unavailable('09C160 mismatched LIN movie request');
+  if(movieSkip)movie.requestSkip();
+  if(movie.state==='failed')throw Error('동영상 재생 중단 · '+movie.error?.message,{cause:movie.error});
+  if(movie.state!=='finished'&&movie.state!=='skipped')return;
+  const reason=movie.state;
+  movie.release();
+  const ev=session.installedMode?.session;
+  if(ev?.machine===machine)ev.completeMovie(event.offset);
+  else machine.completeMovie(event.offset);
+  session.contexts.pc=machine.pc;
+  lastMovieResume={reason,from:event.offset,to:machine.pc,tick:root.tickCount};
+  globals.scriptFlags=(globals.scriptFlags&~0x100)>>>0;
+  binding.world.flags=(binding.world.flags&~0x10)>>>0;
+  movieRequest=null;
+ }
+ const state={
+  get flags(){return binding.world.flags;},
+  get markerByte(){return g.readByte(0x802ca9);},
+  set markerByte(n){g.byte(0x802ca9,n);},
+  get movementDelta(){return g.readFloat(0x7ebcec);},
+  set movementDelta(n){g.float(0x7ebcec,n);},
+  // Active moving-map angles require the native runtime table. Keep the idle
+  // view here; the active map branch is gated before consuming it.
+  mapAngleSpeed:0,mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0}))
+ };
+ let solver,clock,pendingCamera,displayCamera,previousCamera,displayState;
+ let inputSamples=0,lastLin,lastPhase,phase3Count=0,phase4Count=0,phase5Count=0,queueTicks=0,phase3Acknowledgements=0;
+ let mapGpuDraws=0,mapFrames=0,mapFrameDraws=0,characterGpuDraws=0,uiGpuDraws=0,fadeGpuDraws=0,gameplayFrames=0,playerFrames=0;
+ let movementSamples=0,actionEdges=0,interactiveSamples=0,dialogueAdvances=0,firstCharacterFrame=null;
+ let aimSamples=0,fireEdges=0;
+ const volumes=new WeakMap();
+ const poses=new NativeModelPose(actorPool);
+ const modelWorld=new World3D(renderer);
+ const characterViews=new Map(),characterTextures=new Map();
+ let previousRoots=new Map(),displayRoots=new Map();
+ const displayTransform=createDisplayTransformWriter();
+ const sameVector=(a,b)=>a.every((value,i)=>value===b[i]);
+ let nextCharacterPart=1;
+ function releaseCharacter(model,view){
+  view.object.destroy();
+  characterViews.delete(model);
+  for(const resource of view.resources){
+   const entry=characterTextures.get(resource);
+   if(!--entry.refs){renderer.releaseTexture(entry.id);characterTextures.delete(resource);}
+  }
+ }
+ function prepareCharacters(){
+  const paused=(binding.world.flags&3)===1;
+  for(const [model,view] of characterViews)
+   if(!actorPool.modelBusy[model.poolIndex]||view.generation!==model.allocationGeneration)releaseCharacter(model,view);
+  for(const actor of actors.ordered()){
+   const {model,stageFlags}=actor;
+   if(!model||(stageFlags&6)||paused&&!(stageFlags&0x8000))continue;
+   if(stageFlags&0x4000)unavailable('002D86 camera-facing character model');
+   if((model.flags&1)||(model.parent&&!(model.parent.flags&0x2000))){
+    model.flags=(model.flags&~0x2000)|0x10;
+    continue;
+   }
+   const resource=model.resource;
+   if(!resource||!('primitives' in resource.model))unavailable('119900 character GPU packet');
+   poses.evaluate(model,clock);
+   let view=characterViews.get(model);
+   if(!view){
+    const slotHandles=new Map(),uploaded=new Set();
+    const textures=resource.textures;
+    const keep={resources:uploaded,object:null,generation:model.allocationGeneration};
+    try{
+     for(const slot of new Set(resource.model.primitives.map(p=>p.textureSlot))){
+      const texture=textures[slot];
+      if(!texture)unavailable('119900 character texture slot '+slot);
+      let entry=characterTextures.get(texture.resource);
+      if(!entry){
+       entry={id:renderer.uploadTexture(texture.resource),refs:0};
+       characterTextures.set(texture.resource,entry);
+      }
+      if(!uploaded.has(texture.resource)){entry.refs++;uploaded.add(texture.resource);}
+      slotHandles.set(slot,entry.id);
+     }
+     keep.object=new CharacterObject(modelWorld,resource.model,nextCharacterPart,slotHandles,true);
+     nextCharacterPart+=keep.object.instances.length;
+     characterViews.set(model,view=keep);
+    }catch(error){
+     if(keep.object)keep.object.destroy();
+     for(const bitmap of uploaded){const entry=characterTextures.get(bitmap);if(!--entry.refs){renderer.releaseTexture(entry.id);characterTextures.delete(bitmap);}}
+     throw error;
+    }
+   }
+   view.object.prepareWorldPose((palette,output)=>poses.renderPalette(model,palette,output));
+   let rootModel=model;
+   while(rootModel.parent)rootModel=rootModel.parent;
+   let display=displayRoots.get(rootModel);
+   if(!display){
+    const old=previousRoots.get(rootModel);
+    const generation=rootModel.allocationGeneration,revision=rootModel.placementRevision;
+    display={generation,revision,position:[...rootModel.position],
+     rotation:[rootModel.f32(128),rootModel.f32(132),Math.fround(rootModel.heading+Math.fround(Math.PI/2))],matrix:old?.matrix??identityMatrix()};
+    display.previous=old?.generation===generation&&old.revision===revision&&
+     !(sameVector(old.position,display.position)&&sameVector(old.rotation,display.rotation))?{position:old.position,rotation:old.rotation}:null;
+    displayRoots.set(rootModel,display);
+   }
+   for(const instance of view.object.instances){instance.flags=0;instance.presentationTransform=display.matrix;}
+   poses.counts.renderModels++;
+   model.flags|=0x2000;
+  }
+ }
+ const mapMatrix=identityMatrix();
+ let presentedMap=null;
+ const mapInstances=[],mapTextureHandles=new Map();
+ function releaseMapPresentation(){
+  for(const {id,mesh} of mapInstances){modelWorld.remove(id);modelWorld.releaseGeometry(mesh);}
+  mapInstances.length=0;
+  for(const handle of mapTextureHandles.values())renderer.releaseTexture(handle);
+  mapTextureHandles.clear();
+  presentedMap=null;
+ }
+ function bindMapPresentation(map){
+  if(map===presentedMap)return;
+  releaseMapPresentation();
+  if(!map)return;
+  const {packets,unsupported,animated}=map.geometry;
+  if(unsupported)unavailable(unsupported);
+  if(animated)unavailable('101E70 animated map packet');
+  const textures=new Map(map.textures.map(texture=>[texture.sourceSlot,texture]));
+  try{
+   // 085350 bucket order consumes 0 before 2. 101 has no packets for 1/3.
+   for(const packet of packets.toSorted((a,b)=>a.pass-b.pass)){
+    const texture=textures.get(packet.slot);
+    if(!texture)throw Error('Native map packet lost its prepared texture');
+    let handle=mapTextureHandles.get(texture.resource);
+    if(handle===undefined){
+     handle=renderer.uploadTexture(texture.resource,{clampU:!texture.parameter1,clampV:!texture.parameter2});
+     mapTextureHandles.set(texture.resource,handle);
+    }
+    const id=-(mapInstances.length+1),mesh=modelWorld.upload(packet.geometry);
+    mapInstances.push({id,mesh});
+    const instance=modelWorld.add(id,mesh,mapMatrix,{tint:[1,1,1,1]});
+    instance.texture=handle;
+    instance.mapDraw={pass:packet.pass,twoSided:packet.twoSided};
+   }
+   if(gl.getError()!==gl.NO_ERROR)throw Error('Native map GPU upload failed');
+   presentedMap=map;
+  }catch(error){releaseMapPresentation();throw error;}
+ }
+ // 104C00 publishes the initial eye, target and zoom. 085350 replaces
+ // near/far/FOV before mode1. Player/camera/map owners later replace these.
+ for(const [address,bits] of [[0x802cc8,0x40800000],[0x802ccc,0x40800000],[0x802cd8,0x40000000],
+  [0x802cbc,0x3f800000],[0x802cb0,1036831949],[0x802cb4,1120403456],[0x802cf0,1061752795]])g.dword(address,bits);
+ const sizeCaps={maxRenderbufferSize:gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),maxViewport:gl.getParameter(gl.MAX_VIEWPORT_DIMS)};
+
+ const world=new NativeWorldLoop(state,actorPool.pool,()=>actors.ordered(),{
+  // Each async owner publishes its own readiness. In particular 700E
+  // loading does not prevent the mode pump or the render stage from running.
+  preparation:{pending:false,error:null},
+  managerBusy(){
+   const busy=modeQueue.advanceBeforeWorld(clock.integerDelta);
+   if(busy)queueTicks++;
+   return busy;
+  },
+  managerPhaseEnabled:()=>true,
+  managerPhase(phase){
+   const pending=modeQueue.dispatchPhase(phase);
+   if(pending)unavailable('synchronous mode phase '+phase);
+   if(phase===3){
+    const event=session.installedMode?session.installedMode.lastEvent:lastLin;
+    if(event?.kind==='movie')advanceMovie(event);
+    else if(movieRequest&&movieRequest.machine!==session.contexts.execution?.machine)unavailable('09C160 lost LIN movie context');
+   }
+  },
+  body(body,list,sample){
+   const map=session.publisher.active?.collision;
+   if(!map)unavailable('FB350 active map collision');
+   if(solver?.probe.map!==map)solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   solver.advance(body,list,sample);
+  },
+  modelMotion:(model,sample)=>session.motionOwner.update(model,sample),
+  actorBounds(actor){
+   const body=actor.physics;
+   if(!body)return;
+   if(!actor.model)unavailable('BC380 body has no canonical model');
+   const count=body.view.getInt32(1584,true);
+   if(count<0||count>46)unavailable('BC380 invalid hit volume count');
+   let output=volumes.get(actor);
+   if(!output){
+    output={count:0,ends:new Float32Array(actor.bytes.buffer,256,46*6),radii:new Float32Array(actor.bytes.buffer,72,46)};
+    volumes.set(actor,output);
+   }
+   const shapes=Array.from({length:count},(_,i)=>({
+    boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
+    localA:body.point(296+24*i),localB:body.point(308+24*i)
+   }));
+   refreshNativeActorBounds(actor,{
+    shapes:()=>shapes,
+    volumes:()=>output,
+    evaluatePose:model=>poses.evaluate(model,clock),
+    bonePosition:(model,bone,to,offset)=>poses.bonePosition(model,bone,to,offset)
+   });
+   actor.bytes[68]=output.count;
+  },
+  particleEmitters(){
+   if(particles.emitterCount||particles.emitterFlags.some(Boolean))unavailable('FD470 active emitter');
+  },
+  particleUpdate(sample){
+   if(particles.particleCount||particles.particleBits.some(Boolean))unavailable('FD920 active particle');
+   particles.particleWords.fill(0);
+   g.word(0x7ecbb0,0);
+   const remaining=g.readDword(0x7ecbb8,true)-sample.integerDelta;
+   g.dword(0x7ecbb8,remaining>0?remaining:320);
+  },
+  postEffects(){
+   // 12A660 inactive start clears the output amplitude. Active effects
+   // require the original 89A1xx effect state and are not simulated here.
+   g.word(0x802bd8,0);
+   g.byte(0x802bda,0);
+  }
+ },g.cameraCandidates);
+
+ let worldCallbackCount=0,lastWorldCallback=null;
+ function dispatchWorldCallback(){
+  const {contexts}=session,player=players.player;
+  if((globals.scriptFlags&0x6000)!==0x2000||binding.world.flags&0x400000||
+     !player?.model||!player.physics||!binding.game.playerHealth||!contexts.callbacks.length)return;
+  const candidate=actors.interactionCandidate();
+  if(candidate.kind==='live'&&candidate.actor.u16(36)===1)return;
+  if(player.stageFlags&0x40)unavailable('A7DD0 pending player callback latch');
+  const [x,y]=player.model.position,z=player.physics.position[2];
+  const trigger=contexts.callbacks.find(row=>nativeTriggerContains(row,[x,y,z]));
+  if(!trigger)return;
+  contexts.callWorldCallback(trigger);
+  worldCallbackCount++;
+  lastWorldCallback={event:trigger.eventId,group:trigger.group,id:trigger.id,pc:trigger.entryOffset};
+ }
+ function updateMainLin(){
+  if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);
+  if(session.session.phase==='loading')return;
+  if(session.session.phase!=='running')unavailable('0860B0 LIN '+session.session.phase);
+  lastLin=session.session.update(clock.integerDelta,dispatchWorldCallback);
+  if(lastLin?.kind==='blocked'||lastLin?.kind==='call')throw Error(session.session.error);
+ }
+
+ session.bindPlayPhase(phase=>{
+  lastPhase=phase;
+  if(phase===3){
+   session.gameUi.advanceHelp();
+   session.advanceOneShot(clock.integerDelta);
+   updateMainLin();
+   phase3Count++;
+   return;
+  }
+  if(phase===4){
+   if(!(binding.world.flags&0x20000000)){
+    if(!(binding.world.flags&0x810)&&players.player&&!(players.player.stageFlags&0x10))camera.update();
+    if(g.readByte(0x313d28))unavailable('033100 active aiming UI');
+    session.placedEnemies.updateControllers(0,clock,poses,session.motionOwner);
+    if(players.attachmentCount)unavailable('031610 active attachment owner');
+    for(let i=0;i<96;i++){
+     const at=0x313d40+i*144;
+     if(g.readDword(at)||g.readDword(at+4))unavailable('0323E0 active aiming registry owner');
+    }
+    session.placedEnemies.updateControllers(1,clock,poses,session.motionOwner);
+    if(players.player&&(g.readDword(0x317db8)||g.readDword(0x317dbc)||
+      [176,180,216,220].some(at=>players.player.workView.getUint32(at,true))))unavailable('058100 active player effect owner');
+    session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
+    if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
+   }
+   phase4Count++;
+   return;
+  }
+  if(phase===5){
+   if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
+    if(g.readWord(0x317d90))unavailable('057880 alternate player presentation');
+    if((g.readDword(0x317d88)||g.readDword(0x317d8c))&&!(binding.world.flags&0x10))unavailable('0582D0 active aiming presentation');
+    if(!(binding.world.flags&0x10)){
+     if(g.actionTasks?.task.count||g.inventory?.task.count)unavailable('058770 active player menu task owner');
+     if(!(binding.world.flags&0x18800000)&&g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
+    }
+    if(g.readDword(0x786968)||g.readDword(0x78696c))unavailable('F16D0 active game menu owner');
+    session.gameUi.advancePlayerHud(session.params);
+   }
+   if(g.readDword(0x313cd0))unavailable('031B90 active transition effect');
+   if(g.readDword(0x317950)||g.readDword(0x317954))unavailable('04B250 active phase5 task owner');
+   mapCache.update();
+   if(binding.world.flags&0x20000000)unavailable('086180 event LIN fallback');
+   if(session.dialogue.active)unavailable('A3A80 normal mode dialogue glyph owner');
+   if(globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-clock.integerDelta);
+   const enabled=!(g.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
+   g.byte(0x2fcf68,Number(enabled));
+   let work=[];
+   if(enabled){
+    const first=session.uiResources.advanceDisplayPass(0);
+    session.gameUi.updateStartupHudBetweenPasses();
+    const second=session.uiResources.advanceDisplayPass(1);
+    work=first.concat(second);
+   }
+   session.stagePlayUi(clock.integerDelta,work);
+   phase5Count++;
+   return;
+  }
+  unavailable('086230 phase '+phase);
+ });
+
+ const root=new SteamGameRoot(world,modeQueue,{
+  sample(sample){
+   clock=sample;
+   g.dword(0x802c9c,sample.integerDelta);
+   g.float(0x802ca0,sample.floatingDelta);
+   g.float(0x802ca4,sample.normalizedDelta);
+   const input=session.gameInput.sample(0,!(binding.world.flags&0x18800000));
+   inputSamples++;
+   inputEdge=session.gameInput.takeAction();
+   choiceDirection=input.choiceDirection;
+   movieSkip=input.movieSkip;
+   const {x,y}=input,magnitude=Math.min(1,Math.hypot(x,y));
+   if(magnitude)movementSamples++;
+   if(inputEdge)actionEdges++;
+   if(input.aimHeld)aimSamples++;
+   if(input.firePressed)fireEdges++;
+   if(input.enabled&&players.player&&(magnitude||inputEdge))interactiveSamples++;
+   // Steam 116DE0/115B50 use up = +pi/2 and right = 0.
+   g.float(0x80351c,magnitude?Math.atan2(y,x):0);
+   g.float(0x803520,magnitude*128);
+   const actionMask=inputEdge&&binding.modeState.submode===0?g.readWord(0x7b92d0):0;
+   const combatEnabled=input.enabled&&binding.modeState.submode===0&&!(binding.game.work[22]&2);
+   const aimMask=combatEnabled&&input.aimHeld?g.readWord(0x7b92c4):0;
+   const fireMask=combatEnabled?g.readWord(0x7b92c8):0;
+   g.word(0x80352c,actionMask|aimMask|(input.fireHeld?fireMask:0)|
+    (input.running&&input.enabled&&binding.modeState.submode===0?g.readWord(0x7b92cc):0));
+   g.word(0x80352e,actionMask|(input.firePressed?fireMask:0));
+  },
+  canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),
+  beginSimulation(sample){
+   const frame=(g.readDword(0x802c90)+1)>>>0;
+   g.dword(0x802c90,frame);
+   g.dword(0x802c94,g.readDword(0x802c94)+sample.integerDelta);
+   session.installedMode?.setClock(sample.integerDelta,frame);
+  },
+  completePhase3(){
+   if(session.session.phase==='loading')return false;
+   if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);
+   if(!session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand)return true;
+   const error=session.mapTransition.preparationError??session.commands.preparationError;
+   if(error)throw error;
+   if(session.mapTransition.preparationPending||session.commands.preparationPending)return false;
+   // Acknowledge the same held LIN command. An original non-yielding
+   // command may execute further instructions and start the next operation.
+   updateMainLin();
+   phase3Acknowledgements++;
+   return !session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand;
+  },
+  completeIo(){
+   // Map cache acknowledges completed IO before the next LIN command can
+   // consume it. Promise consumers retain their original context/slot.
+   if(binding.modeState.submode===1)mapCache.update();
+  },
+  prepareView(){
+   const target=[0x802cd0,0x802cd4,0x802cd8];
+   const input={
+    eye:[0x802cc4,0x802cc8,0x802ccc].map(a=>g.readFloat(a)),target:target.map(a=>g.readFloat(a)),
+    yaw:g.readFloat(0x802cdc),pitch:g.readFloat(0x802ce0),roll:g.readFloat(0x802cc0),
+    zoom:g.readFloat(0x802cbc),near:g.readFloat(0x802cb0),far:g.readFloat(0x802cb4),fov:g.readFloat(0x802cf0),
+    logicalWidth:960,logicalHeight:544,specialUp:!!(g.readWord(0x802be4)&0x20),shakeTicks:g.readDword(0x802d24)
+   };
+   const matrices=nativeCameraMatrices(input);
+   matrices.adjustedTarget.forEach((value,i)=>g.float(target[i],value));
+   pendingCamera={input:{...input,target:matrices.adjustedTarget},matrix:matrices.webglViewProjection,
+    actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision};
+   pendingUi=[];
+  },
+  preparePresentation(sample){
+   if(binding.world.flags&0x200000)unavailable('002710 loading presentation');
+   const drawWorld=!(binding.world.flags&0x10000);
+   const map=session.publisher.active,mode=binding.modeState.mode,submode=binding.modeState.submode;
+   const continuous=displayState&&displayState.map===map&&displayState.mode===mode&&displayState.submode===submode&&displayState.drawWorld===drawWorld&&!modeQueue.pending;
+   previousRoots=continuous?displayRoots:new Map();
+   displayRoots=new Map();
+   if(drawWorld){
+    if(g.readByte(0x7ebbc0)&2)unavailable('11D140 overlay map packet');
+    bindMapPresentation(g.readByte(0x7ebbc0)&1?session.publisher.active:null);
+    for(const {object} of characterViews.values())for(const instance of object.instances)instance.flags=2;
+    prepareCharacters();
+   }
+   session.fadeHost.advance(sample.integerDelta);
+   if(drawWorld)modelWorld.prepareReusable();
+   previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
+    displayCamera.revision===pendingCamera.revision&&!sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
+   displayCamera=pendingCamera;
+   const clear=g.readDword(0x802d44);
+   displayState={map,mode,submode,drawWorld,background:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
+    fade:binding.world.flags&0xc00000?binding.fade.color:null};
+   const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
+   for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);
+   for(const id of displayTextures)if(!textures.has(id))renderer.unpinTexture(id);
+   displayTextures=textures;
+   displayUi=pendingUi;
+   preparedUi=displayUi.length;
+  },
+  present(alpha){
+   if(gl.isContextLost())throw Error('Steam game canvas context lost');
+   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
+   if(movie.state)return {gpuDraws:0};
+   const {background,drawWorld,fade}=displayState;
+   const viewProjection=previousCamera&&alpha<1?nativeCameraMatrices(interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha)).webglViewProjection:displayCamera.matrix;
+   let characterFrameDraws=0;
+   mapFrameDraws=0;
+   if(!drawWorld)renderer.begin(viewProjection,background);
+   else {
+    for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
+    const draws=modelWorld.render(viewProjection,background);
+    mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;
+   }
+   const uiDraws=renderer.drawUiQuads(displayUi,960,544);
+   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
+   gl.flush();
+   if(uiDraws!==preparedUi||gl.getError()!==gl.NO_ERROR)throw Error('Steam game GPU submission failed');
+   mapGpuDraws+=mapFrameDraws;
+   characterGpuDraws+=characterFrameDraws;
+   if(characterFrameDraws&&firstCharacterFrame===null)firstCharacterFrame=root.tickCount;
+   if(mapFrameDraws)mapFrames++;
+   uiGpuDraws+=uiDraws;
+   fadeGpuDraws+=fadeDraws;
+   return {gpuDraws:mapFrameDraws+characterFrameDraws+uiDraws+fadeDraws};
+  }
+ });
+ const report=()=>({
+  loadingMode:session.loadingMode,stage:root.stage,ticks:root.tickCount,rootFrames:root.frames,
+  rates,
+  presentations:root.presentations,gpuDraws:root.gpuDraws,assetGpuDraws:mapGpuDraws+characterGpuDraws+uiGpuDraws,
+  mapGpuDraws,mapFrames,mapFrameDraws,characterGpuDraws,uiGpuDraws,fadeGpuDraws,preparedUi,inputSamples,queueTicks,firstCharacterFrame,
+  input:{movementSamples,actionEdges,interactiveSamples,dialogueAdvances},
+  dialogue:{visible:session.dialogue.visible,waiting:session.dialogue.canAdvance,textIndex:session.dialogue.textIndex,speaker:session.dialogue.visibleSpeakerId},
+  oneShot:session.oneShotStatus(),
+  help:session.gameUi.helpStatus,
+  choice:session.gameUi.choiceStatus,choiceResult:session.gameUi.lastChoice,
+  automaticCamera:g.readByte(0x7b931a)!==0,
+  movie:movie.snapshot(),lastMovie:movie.last,lastMovieResume,
+  initializationFrames:root.frames-gameplayFrames,gameplayFrames,playerFrames,fade:{...binding.fade,worldFlags:binding.fade.worldFlags&0xc00000},
+  phases:{phase3:phase3Count,phase4:phase4Count,phase5:phase5Count,lastEntered:lastPhase,phase3Acknowledgements},
+  lastLin,coordinates:session.host.depth<8?session.contexts.coordinates:null,
+  linFile:session.host.depth<8?scriptName(session.contexts.coordinates):null,
+  pc:session.host.depth<8?session.contexts.pc:null,scriptPhase:session.installedMode?.session?.phase??session.session.phase,
+  lastEventLin:session.installedMode?.lastEvent??null,
+  canonicalVm:session.host.depth<8&&session.contexts.execution?.machine===(session.installedMode?.session?.machine??session.session.machine),
+  activeMap:session.publisher.active?.id??null,actors:actors.size,player:players.player?.poolIndex??null,
+  placedActors:actors.placedCount,enemyControllers:players.controllers.filter(Boolean).map(({actor,updates})=>({
+   slot:actor.poolIndex,serial:actor.serial,character:actor.characterId,state:actor.stateId,
+   event:[actor.u16(56),actor.bytes[58],actor.bytes[59]],
+   position:actor.physics?Array.from(actor.physics.position):null,updates,
+   canonical:actors.owns(actor)&&actor.model?.actor===actor&&actor.physics?.actor===actor&&
+    session.host.depth<8&&session.contexts.events.some(slot=>slot.resource?.runtime?.tasks.some(task=>task.actors?.includes(actor)))
+  })),
+  playerState:players.player?.stateId??null,
+  combat:players.player?{
+   weaponLocked:!!(binding.game.work[22]&2),worldInputLocked:!!(binding.world.flags&0x18800000),
+   selection:g.readWord(0x7b9372),stock:Array.from(binding.game.stock),health:binding.game.playerHealth,aimSamples,fireEdges,
+   hudHealth:session.healthHud.v.getInt32(64,true),cameraMode:g.readDword(0x2e4504),
+   weaponBone:players.player.attachments[2]?.model?.i16(224)??null
+  }:null,
+  worldCallbacks:{count:worldCallbackCount,last:lastWorldCallback,registered:session.host.depth<8?
+   session.contexts.callbacks.map(({eventId,group,id,minimum,maximum,centerZ,zTolerance})=>({eventId,group,id,minimum,maximum,centerZ,zTolerance})):[]},
+  pose:{...poses.counts},
+  playerPosition:players.player?.physics?Array.from(players.player.physics.position):null,cameraUpdates:camera.updates,
+  playerMovement:players.player?{state:players.player.u16(36),heading:players.player.model?.heading,
+   clip:players.player.model?.channels[0]?.clip,frame:players.player.model?.channels[0]?.frame,
+   polygon:players.player.physics?.polygon,contactFlags:players.player.physics?.contactFlags}:null,
+  cameraTarget:Array.from(camera.state.output.subarray(3,6)),
+  mode:{mode:binding.modeState.mode,submode:binding.modeState.submode,pending:modeQueue.pending},
+  returnSnapshotCount:g.readDword(0x76a198,true),modeStage:session.modeStages.at(-1)??null,
+  blocker:root.blocked?.message??null
+ });
+ const simulationClock=new RenderIndependentClock();
+ let previousTime,droppedUs=0,rateStart,rateTicks=0,rateRenders=0,rates=null;
+ let nextReport=0;
+ const scheduler=createRenderScheduler({render({timestamp}){
+  const now=Math.round(timestamp*1000);
+  const elapsed=previousTime===undefined?0:Math.min(0x7fffffff,Math.max(0,now-previousTime));
+  previousTime=now;
+  try{
+   const timing=simulationClock.advanceElapsedUs(elapsed,{},()=>{
+    const before=root.frames,previousPhase4=phase4Count;
+    dialogueAdvanceDelivered=false;
+    root.tick();
+    if(dialogueAdvanceDelivered&&!session.dialogue.canAdvance)dialogueAdvances++;
+    if(root.frames!==before&&phase4Count!==previousPhase4&&players.player){
+     playerFrames++;
+     if(binding.modeState.mode===1&&binding.modeState.submode===0&&!movieRequest&&!(binding.world.flags&0x18c00010))gameplayFrames++;
+    }
+   });
+   droppedUs+=timing.droppedUs;
+   root.render(timing.alpha);
+   rateStart??=timestamp;
+   if(timestamp-rateStart>=1000){
+    const seconds=(timestamp-rateStart)/1000;
+    rates={simulationTps:(root.tickCount-rateTicks)/seconds,renderFps:(root.presentations-rateRenders)/seconds,droppedUs};
+    rateStart=timestamp;rateTicks=root.tickCount;rateRenders=root.presentations;
+   }
+   if(timestamp>=nextReport){nextReport=timestamp+250;notify(report());}
+  }
+  catch{
+   scheduler.setAnimating(false);
+   notify(report());
+  }
+ }});
+ const visibility=()=>{
+  previousTime=undefined;simulationClock.reset();
+  rateStart=undefined;rateTicks=root.tickCount;rateRenders=root.presentations;
+  movie.visibility();
+  scheduler.setSuspended(document.hidden);
+ };
+ document.addEventListener('visibilitychange',visibility);
+ return {
+  start(){visibility();scheduler.setAnimating(true);},
+  report,
+  dispose(){
+   return teardown??=(async()=>{
+    scheduler.dispose();
+    document.removeEventListener('visibilitychange',visibility);
+    movie.dispose();
+    if(movieRequest){
+     globals.scriptFlags=(globals.scriptFlags&~0x100)>>>0;
+     binding.world.flags=(binding.world.flags&~0x10)>>>0;
+     movieRequest=null;
+    }
+    for(const id of displayTextures)renderer.unpinTexture(id);
+    displayTextures.clear();displayUi=[];pendingUi=[];
+    for(const [model,view] of characterViews)releaseCharacter(model,view);
+    releaseMapPresentation();
+    modelWorld.dispose();
+    await session.dispose();
+    return {contextDepth:session.host.depth,actors:actors.size,placedActors:actors.placedCount,enemyControllers:players.controllerCount,
+     bodies:actorPool.bodyBusy.reduce((n,b)=>n+b,0),models:actorPool.modelBusy.reduce((n,b)=>n+b,0),
+     channels:actorPool.channelBusy.reduce((n,b)=>n+b,0),gpuTextures:renderer.textureCount};
+   })();
+  }
+ };
+}

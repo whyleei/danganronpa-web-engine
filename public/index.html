@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111016">
+  <title>절대절망소녀 · 로컬 검증</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div><p class="eyebrow">UDG / WEB PORT · P3 START</p><h1>절대절망소녀 <span>로컬 검증</span></h1></div>
+    <button id="export" class="quiet">검증 기록 저장</button>
+  </header>
+  <main>
+    <p class="intro">설치본에서 선택한 자산만 준비하고 브라우저에서 확인합니다. 현재 단계는 데이터·미디어 전달 검증이며, 게임 플레이는 아직 구현 전입니다.</p>
+    <section class="connection" aria-label="서버 연결">
+      <span class="dot" id="connection-dot"></span><strong id="dataset">서버 연결 중</strong><span id="dataset-info"></span>
+    </section>
+    <div class="workspace">
+      <section class="panel library" aria-labelledby="library-title">
+        <div class="section-head"><h2 id="library-title">01 <span>자산 선택</span></h2><span id="asset-count" class="muted"></span></div>
+        <form id="search-form" class="search"><label class="sr-only" for="filter">자산 경로 검색</label><input id="filter" value="_font" placeholder="경로 검색 · _font / movie_ / .awb" autocomplete="off"><button>검색</button></form>
+        <p class="hint">목차를 일부씩 조회합니다. 모델 확인은 en00_helmet.bnc, 명령 확인은 e00_000_000.lin을 검색하세요.</p>
+        <ul id="assets" class="asset-list" aria-label="검색된 자산"></ul>
+        <div class="pagination"><button id="previous" class="quiet" disabled>이전</button><span id="page-info" class="muted" aria-live="polite"></span><button id="next" class="quiet" disabled>다음</button></div>
+      </section>
+      <section class="panel preview" aria-labelledby="preview-title">
+        <div class="section-head"><h2 id="preview-title">02 <span>개별 자산 확인</span></h2><span id="format-label" class="tag">선택 대기</span></div>
+        <p id="selected-path" class="selected-path">왼쪽 목록에서 자산을 선택하세요.</p>
+        <form id="prepare-form" hidden>
+          <div id="media-options" class="options" hidden><label id="track-label">오디오 트랙 <input id="audio-track" type="number" min="0" max="255" step="1" value="0" required></label><label id="wave-label">Wave ID <input id="wave-id" type="number" min="0" step="1" value="0" required></label><label>표본 길이(초) <input id="sample-seconds" type="number" min="0.1" max="60" step="0.1" value="12" required></label></div>
+          <p id="prepare-hint" class="hint"></p><button id="prepare" class="accent">자산 준비</button>
+        </form>
+        <p id="job-status" class="status" role="status" aria-live="polite">필요한 자산만 선택해서 준비합니다.</p>
+        <div id="media-stage" class="media-stage"><p class="empty">이미지 · 영상 · 오디오<br><small>준비가 끝난 파일을 사용합니다.</small></p></div>
+        <div class="actions"><button id="reopen" class="quiet" hidden>미디어 다시 열기</button><button id="stop" class="quiet" disabled>재생·요청 중지</button><button id="transport-test" class="quiet" disabled>HTTP 전달 확인</button></div>
+        <pre id="transport-result" class="result" hidden></pre>
+        <p class="hint">영상·음성은 직접 재생 버튼을 눌러 시작하세요. 페이지를 벗어나면 재생과 브라우저 요청을 정리하며, 서버의 준비 작업은 캐시에 남을 수 있습니다.</p>
+      </section>
+    </div>
+    <section class="panel capabilities" aria-labelledby="capability-title">
+      <div class="section-head"><h2 id="capability-title">03 <span>이 브라우저의 기능</span></h2><button id="audio-unlock" class="quiet">오디오 시작 확인</button></div>
+      <dl id="capabilities" class="capability-grid"></dl>
+      <p class="hint">기능 검사와 실제 재생 결과를 함께 확인하세요. 모바일 화면이나 WebKit 검사는 iPhone Safari 실기기 검증을 대신하지 않습니다.</p>
+      <div id="touch-area" class="touch-area" tabindex="0" aria-label="멀티터치 입력 검사 영역"><strong>터치·포인터 입력 확인</strong><span id="touch-status">이 영역을 여러 손가락으로 터치하거나 포인터로 눌러보세요.</span><small>게임의 조작 매핑은 후속 단계에서 연결합니다.</small></div>
+    </section>
+    <footer>CPK 읽기 전용 · 개별 요청 · 완성 파일 Range 전달 <span id="activity" aria-live="polite"></span></footer>
+  </main>
+</body>
+</html>

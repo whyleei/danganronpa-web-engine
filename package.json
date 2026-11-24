@@ -1,0 +1,22 @@
+{
+  "name": "udg-web-port",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "scripts": {
+    "prestart": "npm run build:web",
+    "build:web": "tsc --project tsconfig.web.json",
+    "start": "node src/server.ts",
+    "assets": "node src/cli.ts",
+    "test": "node --test tests/**/*.test.ts",
+    "verify:local": "node tools/verify-local.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.0",
+    "typescript": "5.9.3"
+  }
+}

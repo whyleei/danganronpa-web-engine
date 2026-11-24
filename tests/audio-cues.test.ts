@@ -1,0 +1,56 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {resolveNativeVoice,resolveNativeBgm,resolveAcbWave,AcbWaveResolver} from '../src/server/sound-cues.ts';
+
+/** Independent minimal UTF serializer: all values are explicit row values. */
+function utf(name:string,rows:Record<string,number|string|Buffer>[]):Buffer{
+ const columns=Object.keys(rows[0]??{}),types=columns.map(k=>Buffer.isBuffer(rows[0][k])?11:typeof rows[0][k]==='string'?10:4),strings:Buffer[]=[],offsets=new Map<string,number>();let stringSize=0;
+ const intern=(s:string)=>{if(!offsets.has(s)){offsets.set(s,stringSize);const b=Buffer.from(s+'\0');strings.push(b);stringSize+=b.length;}return offsets.get(s)!;};intern(name);columns.forEach(intern);rows.forEach(r=>columns.forEach(k=>{if(typeof r[k]==='string')intern(r[k] as string);}));
+ const stride=types.reduce((n,t)=>n+(t===11?8:4),0),rowsAt=32+columns.length*5,stringsAt=rowsAt+stride*rows.length,dataAt=stringsAt+stringSize,data=rows.flatMap(r=>columns.filter(k=>Buffer.isBuffer(r[k])).map(k=>r[k] as Buffer)),b=Buffer.alloc(dataAt+data.reduce((n,a)=>n+a.length,0));
+ b.write('@UTF');b.writeUInt32BE(b.length-8,4);b.writeUInt16BE(rowsAt-8,10);b.writeUInt32BE(stringsAt-8,12);b.writeUInt32BE(dataAt-8,16);b.writeUInt32BE(intern(name),20);b.writeUInt16BE(columns.length,24);b.writeUInt16BE(stride,26);b.writeUInt32BE(rows.length,28);
+ columns.forEach((k,i)=>{b[32+i*5]=0x50|types[i];b.writeUInt32BE(intern(k),33+i*5);});let at=rowsAt,blob=0;for(const r of rows)for(const [i,k]of columns.entries()){const v=r[k];if(types[i]===11){const a=v as Buffer;b.writeUInt32BE(blob,at);b.writeUInt32BE(a.length,at+4);a.copy(b,dataAt+blob);blob+=a.length;at+=8;}else{b.writeUInt32BE(types[i]===10?intern(v as string):v as number,at);at+=4;}}
+ Buffer.concat(strings).copy(b,stringsAt);return b;
+}
+const pair=(a:number,b:number)=>{const out=Buffer.alloc(4);out.writeUInt16BE(a);out.writeUInt16BE(b,2);return out;};
+const note=()=>Buffer.concat([Buffer.from([7,208,4]),pair(2,0),Buffer.from([0,0,0])]);
+function fixture(overrides:Record<string,Record<string,number|string|Buffer>[]>={}){
+ const tables:Record<string,Record<string,number|string|Buffer>[]>={
+  CueTable:[{CueId:10,ReferenceType:1,ReferenceIndex:0,Length:1000},{CueId:20,ReferenceType:2,ReferenceIndex:0,Length:1000},{CueId:30,ReferenceType:3,ReferenceIndex:0,Length:1000}],
+  SequenceTable:[{Type:0,PlaybackRatio:100,NumTracks:1,TrackIndex:Buffer.from([0,0]),CommandIndex:0}],
+  TrackTable:[{EventIndex:0,CommandIndex:0,TargetType:0,TargetAcbName:''}],TrackEventTable:[{Command:note()}],
+  SynthTable:[{Type:0,ReferenceItems:pair(1,0),CommandIndex:0}],
+  WaveformTable:[{Streaming:1,StreamAwbId:51,MemoryAwbId:65535,StreamAwbPortNo:0,EncodeType:2,SamplingRate:48000,NumChannels:1,NumSamples:48000,LoopFlag:2,ExtensionData:0}],
+  WaveformExtensionDataTable:[{LoopStart:12000,LoopEnd:48000}],
+  SeqCommandTable:[{Command:Buffer.from([0,0,0])}],TrackCommandTable:[{Command:Buffer.from([0,0,0])}],SynthCommandTable:[{Command:Buffer.from([0,0,0])}],...overrides
+ };return utf('Header',[Object.fromEntries(Object.entries(tables).map(([k,v])=>[k,utf(k,v)]))]);
+}
+function soundFixture(){const b=Buffer.alloc(1400);b.writeBigUInt64LE(200n,40);b.writeUInt32LE(1,48);b.writeBigUInt64LE(264n,56);b.writeUInt32LE(2,64);b.writeBigUInt64LE(320n,104);b.writeUInt32LE(1,112);b.writeBigUInt64LE(1200n,200);b.writeBigUInt64LE(1220n,208);b.write('SEPK_STATIC.acb\0',1200);b.write('SEPK_STATIC.awb\0',1220);b.writeInt32LE(5,320);b.writeBigUInt64LE(500n,320+8+2*8);b.writeUInt32LE(4,320+72+2*4);b.writeInt16LE(0,500+3*16);b.writeInt16LE(1535,502+3*16);b.writeInt16LE(7,264+16);return b;}
+test('SOUND voice actor/bank/line IDs relocate to sheet files and cue, with explicit locale',()=>{
+ const b=soundFixture(),before=Buffer.from(b);assert.deepEqual(resolveNativeVoice(b,{speaker:5,bank:2,line:3}),{sheetId:0,cueId:1535,acbPath:'data/_snd_pc/jp/SEPK_STATIC.acb',awbPath:'data/_snd_pc/jp/SEPK_STATIC.awb'});assert.match(resolveNativeVoice(b,{speaker:5,bank:2,line:3},'en').awbPath,/\/en\//);assert.equal(resolveNativeBgm(b,1).cueId,7);assert.deepEqual(b,before);
+ for(const voice of[{speaker:6,bank:2,line:3},{speaker:5,bank:8,line:3},{speaker:5,bank:2,line:4},{speaker:5,bank:0,line:0}])assert.throws(()=>resolveNativeVoice(b,voice));assert.throws(()=>resolveNativeVoice(b,{speaker:5,bank:2,line:3},'../jp'));
+ const bad=Buffer.from(b);bad.writeBigUInt64LE(1300n,320+8+2*8);bad.writeUInt32LE(100,320+72+2*4);assert.throws(()=>resolveNativeVoice(bad,{speaker:5,bank:2,line:3}),/outside/);
+});
+test('ACB direct/synth/sequence graphs select the same AWB ID, retaining loop/sample metadata',()=>{
+ const acb=fixture(),resolver=new AcbWaveResolver(acb);for(const id of[10,20,30]){const wave=resolver.resolve(id);assert.equal(wave.waveId,51);assert.equal(wave.duration,1);assert.equal(wave.sampleRate,48000);assert.equal(wave.channels,1);assert.equal(wave.loop,true);assert.equal(wave.loopStartSample,12000);assert.equal(wave.loopEndSample,48000);assert.equal(wave.cueDurationMs,1000);assert.equal(wave.parameterSemantics,'preserved-not-applied');}
+ assert.equal(resolveAcbWave(acb,30).waveId,51);assert.throws(()=>resolver.resolve(999),/missing/);
+});
+test('ACB timed commands, circular references and corrupt indices fail closed in a single-wave projection',()=>{
+ const cases=[fixture({SequenceTable:[{Type:1,NumTracks:1,TrackIndex:Buffer.from([0,0])}]}),fixture({SequenceTable:[{Type:0,NumTracks:2,TrackIndex:Buffer.from([0,0,0,1])}]}),fixture({SynthTable:[{Type:0,ReferenceItems:Buffer.concat([pair(1,0),pair(1,0)])}]}),fixture({SynthTable:[{Type:0,ReferenceItems:pair(2,0)}]}),fixture({TrackEventTable:[{Command:Buffer.from([0,1,0])}]}),fixture({TrackEventTable:[{Command:Buffer.from([7,208,4,0,2])}]}),fixture({TrackEventTable:[{Command:Buffer.concat([note().subarray(0,7),note()])}]}),fixture({SynthTable:[{Type:0,ReferenceItems:pair(1,99)}]})];for(const source of cases)assert.throws(()=>resolveAcbWave(source,30));
+ const bad=fixture();bad.writeUInt32BE(0xffffffff,4);assert.throws(()=>new AcbWaveResolver(bad));
+});
+test('ACB mixes simultaneous notes and preserves weighted no-repeat selection per playback client',()=>{
+ const event=Buffer.concat([note().subarray(0,7),Buffer.from([7,208,4]),pair(1,1),Buffer.alloc(3)]);
+ const wave={Streaming:0,MemoryAwbId:97,StreamAwbId:65535,StreamAwbPortNo:65535,
+  EncodeType:2,SamplingRate:48000,NumChannels:1,NumSamples:2400,LoopFlag:1};
+ const resolver=new AcbWaveResolver(fixture({
+  SequenceTable:[{Type:4,NumTracks:2,TrackIndex:Buffer.from([0,0,0,1]),TrackValues:Buffer.from([0,75,0,25])}],
+  TrackTable:[{EventIndex:0},{EventIndex:1}],TrackEventTable:[{Command:event},{Command:note()}],
+  WaveformTable:[wave,{...wave,MemoryAwbId:98}]
+ }));
+ const first=resolver.resolvePlayback(30,{},()=>.70);
+ assert.deepEqual(first.waves.map(w=>w.waveId),[97,98]);
+ const second=resolver.resolvePlayback(30,first.selection,()=>0);
+ assert.deepEqual(second.waves.map(w=>w.waveId),[97]);
+ assert.deepEqual(second.selection,{'3_0':1});
+ assert.deepEqual(first.selection,{'3_0':0});
+ assert.deepEqual(resolver.resolvePlayback(30,{},()=>.80).selection,{'3_0':1});
+});

@@ -1,0 +1,39 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiSequenceState,type NativeAiMotionActor} from '../../src/runtime/native-ai-sequence.ts';
+import {nativeWaitSequence} from '../../src/runtime/native-enemy-ai.ts';
+import type {NativeMotionChannel} from '../../src/runtime/native-motion.ts';
+const channel=():NativeMotionChannel=>({speed:32,flags:0,clip:0,previousClip:0,remainingTicks:5,durationTicks:32,keyIndex:1,commands:0,frame:2,previousFrame:1,interpolation:1,directoryFlags:0,mergeThreshold:0,mergeLimit:0});
+const actor=():NativeAiMotionActor=>({modelFlags:0,channels:[channel()],hasClip:clip=>clip<200,linked:[null,null]});
+const state=(words:Int32Array):NativeAiSequenceState=>({words,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers:new Float32Array(8),timerIndex:0,variables:new Int16Array(8),propagateMotion:true});
+test('semantic motion uses class aliases, first duplicate and common fallback; explicit missing clips stay missing',()=>{
+ assert.equal(nativeEnemyMotionClip(0,40),36);assert.equal(nativeEnemyMotionClip(23,41),37);assert.equal(nativeEnemyMotionClip(3,40),21);
+ assert.equal(nativeEnemyMotionClip(14,17),160);assert.equal(nativeEnemyMotionClip(19,17),17);
+ assert.equal(nativeEnemyMotionClip(4,2,false),153);assert.equal(nativeEnemyMotionClip(4,2,true),3);assert.throws(()=>nativeEnemyMotionClip(4,2),/query/);
+ assert.equal(nativeEnemyMotionClip(2,69),65535);assert.equal(nativeEnemyMotionClip(0,999),833);assert.equal(nativeEnemyMotionClip(0,160),-1);
+ assert.equal(nativeEnemyMotionClip(22,40),26);assert.throws(()=>nativeEnemyMotionClip(22,160),/tail/);
+ assert.equal(nativeEnemyMotionClip(99,92),150,'reserved storage key99 does not change native default-class lookup');
+});
+test('02BBB0 reuse preserves live clips, restarts finished clips, propagates only native linked slots',()=>{
+ const a=actor(),face=actor(),hair=actor();a.linked=[face,hair];const r={semantic:40,channel:0,loop:false,reuse:true,mergeAllowed:false,propagate:true};
+ assert.equal(requestNativeAiMotion(a,r,()=>36),true);assert.equal(a.channels[0].clip,36);assert.ok(a.channels[0].flags&0x20);assert.ok(a.modelFlags&0x10);
+ assert.equal(face.channels[0].clip,36);assert.equal(face.channels[0].flags&0x20,0);assert.ok(face.modelFlags&0x10);
+ a.channels[0].previousClip=36;a.channels[0].keyIndex=7;face.channels[0].keyIndex=9;
+ requestNativeAiMotion(a,{...r,mergeAllowed:true,loop:true},()=>36);assert.equal(a.channels[0].keyIndex,7);assert.equal(face.channels[0].keyIndex,9);assert.equal(a.modelFlags&0x10,0);assert.ok(face.modelFlags&0x10,'outer body clear is not propagated');
+ a.channels[0].flags|=2;requestNativeAiMotion(a,r,()=>36);assert.equal(a.channels[0].keyIndex,0);assert.equal(face.channels[0].keyIndex,0);
+ const before={...a.channels[0]};assert.equal(requestNativeAiMotion(a,r,()=>65535),false);assert.deepEqual(a.channels[0],before);
+});
+test('native Wait1 requests semantic motion then holds its command PC until native channel flags release it',()=>{
+ const s=state(nativeWaitSequence(2)),requests:unknown[]=[],flags={value:0};const backend={motion:(r:unknown)=>requests.push(r),motionFlags:(part:number)=>{assert.equal(part,0);return flags.value;}};
+ assert.equal(updateNativeAiSequence(s,backend,1),false);assert.equal(s.pc,4);assert.equal(s.lastOpcode,11);assert.deepEqual(requests,[{semantic:40,channel:0,loop:true,reuse:true,mergeAllowed:true,propagate:true}]);
+ flags.value=0x22;assert.equal(updateNativeAiSequence(s,backend,1),false);assert.equal(s.pc,4,'stop-after-cycle waits for final bit1');
+ flags.value=0x23;assert.equal(updateNativeAiSequence(s,backend,1),true);assert.equal(s.pc,7);assert.equal(s.lastOpcode,75);
+ assert.equal(updateNativeAiSequence(s,backend,1),true);assert.equal(requests.length,1);
+});
+test('native sequence delay counts owner updates while float timers use normalized global time; unknown ops preserve PC',()=>{
+ const s=state(new Int32Array([8,1,10,75])),backend={motion:()=>assert.fail(),motionFlags:()=>0};s.timers[0]=3;
+ assert.equal(updateNativeAiSequence(s,backend,1),false);assert.equal(s.delay,2);assert.equal(s.timers[0],2.5);
+ updateNativeAiSequence(s,backend,100);updateNativeAiSequence(s,backend,100);assert.equal(s.timers[0],2.5);assert.equal(s.delay,0);
+ assert.equal(updateNativeAiSequence(s,backend,2),false);assert.equal(s.pc,2);assert.equal(s.timers[0],1.5);
+ assert.equal(updateNativeAiSequence(s,backend,3),true);assert.equal(s.timers[0],0);
+ const bad=state(new Int32Array([41,100,0]));assert.throws(()=>updateNativeAiSequence(bad,backend,1),/not recovered/);assert.equal(bad.pc,0);
+});
