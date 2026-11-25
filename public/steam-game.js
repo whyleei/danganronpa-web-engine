@@ -357,6 +357,14 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.float(0x802ca0,sample.floatingDelta);
    g.float(0x802ca4,sample.normalizedDelta);
    const input=session.gameInput.sample(0,!(binding.world.flags&0x18800000));
+   const pointer=session.cameraInput.mouse;
+   const [lookX,lookY]=input.enabled&&binding.modeState.submode===0?input.look:[0,0];
+   // Polls within the same tick share one 115C20 sample. A skipped poll
+   // cannot carry a previous tick's motion into the new tick.
+   pointer.frame++;
+   pointer.x=1+lookX;
+   pointer.y=1+lookY;
+   g.float(0x803528,0);
    inputSamples++;
    inputEdge=session.gameInput.takeAction();
    choiceDirection=input.choiceDirection;
@@ -513,7 +521,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   playerMovement:players.player?{state:players.player.u16(36),heading:players.player.model?.heading,
    clip:players.player.model?.channels[0]?.clip,frame:players.player.model?.channels[0]?.frame,
    polygon:players.player.physics?.polygon,contactFlags:players.player.physics?.contactFlags}:null,
-  cameraTarget:Array.from(camera.state.output.subarray(3,6)),
+  cameraTarget:Array.from(camera.state.output.subarray(3,6)),cameraYaw:g.readFloat(0x2e4430),
   mode:{mode:binding.modeState.mode,submode:binding.modeState.submode,pending:modeQueue.pending},
   returnSnapshotCount:g.readDword(0x76a198,true),modeStage:session.modeStages.at(-1)??null,
   blocker:root.blocked?.message??null
