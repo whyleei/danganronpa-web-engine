@@ -266,7 +266,7 @@ export async function prepareSteamGame(canvas,controller,notify){
  },g.cameraCandidates);
 
  let worldCallbackCount=0,lastWorldCallback=null;
- function dispatchWorldCallback(){
+ function* eligibleWorldCallbacks(){
   const {contexts}=session,player=players.player;
   if((globals.scriptFlags&0x6000)!==0x2000||binding.world.flags&0x400000||
      !player?.model||!player.physics||!binding.game.playerHealth||!contexts.callbacks.length)return;
@@ -274,17 +274,18 @@ export async function prepareSteamGame(canvas,controller,notify){
   if(candidate.kind==='live'&&candidate.actor.u16(36)===1)return;
   if(player.stageFlags&0x40)unavailable('A7DD0 pending player callback latch');
   const [x,y]=player.model.position,z=player.physics.position[2];
-  const trigger=contexts.callbacks.find(row=>nativeTriggerContains(row,[x,y,z]));
-  if(!trigger)return;
-  contexts.callWorldCallback(trigger);
-  worldCallbackCount++;
-  lastWorldCallback={event:trigger.eventId,group:trigger.group,id:trigger.id,pc:trigger.entryOffset};
+  for(const trigger of contexts.callbacks){
+   if(!nativeTriggerContains(trigger,[x,y,z]))continue;
+   worldCallbackCount++;
+   lastWorldCallback={event:trigger.eventId,group:trigger.group,id:trigger.id,pc:trigger.entryOffset};
+   yield trigger;
+  }
  }
  function updateMainLin(){
   if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);
   if(session.session.phase==='loading')return;
   if(session.session.phase!=='running')unavailable('0860B0 LIN '+session.session.phase);
-  lastLin=session.session.update(clock.integerDelta,dispatchWorldCallback);
+  lastLin=session.session.update(clock.integerDelta,eligibleWorldCallbacks);
   if(lastLin?.kind==='blocked'||lastLin?.kind==='call')throw Error(session.session.error);
  }
 

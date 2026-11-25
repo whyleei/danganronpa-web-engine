@@ -54,12 +54,7 @@ test('A7DD0 runs a registered volume on the active VM and 7011 returns to the sa
  const session=new ScriptSession(file,scan,host,async()=>file);
  assert.equal(session.update(32)?.kind,'boundary');
  const trigger=ctx.callbacks[0],pc=ctx.pc;
- session.update(32,()=>{
-  ctx.callWorldCallback(trigger);
-  assert.equal(ctx.execution?.machine,session.machine);
-  assert.equal(ctx.worldCallback,trigger);
-  assert.equal(ctx.events[0].resource,resource);
- });
+ session.update(32,()=>[trigger]);
  assert.equal(scan.work[6],9);
  assert.equal(ctx.pc,pc);
  assert.equal(ctx.worldCallback,undefined);
@@ -67,6 +62,35 @@ test('A7DD0 runs a registered volume on the active VM and 7011 returns to the sa
  assert.equal(session.update(32)?.kind,'boundary');
  await ctx.pop();
  assert.equal(resource.volumes.length,0);
+});
+test('overlapping callbacks can reach 700E and replace the borrowed and owned slots together',async()=>{
+ const {ctx,g,scan,host,file}=fixture([
+  ...op(0x701b,0,8),...op(0x701a,6,0,0,9),...op(0x7011),
+  ...op(0x700e,0,5,0,0,0,0),...op(0x7018,0,8),...op(0x7025)
+ ]);
+ const resource=new NativeEventDataResource(7,4,rect());
+ await ctx.loadEvent(7,async()=>resource);
+ const volume=resource.volumes[0];
+ const trigger=(index:number)=>({
+  eventId:7,group:51,id:index,action:0,entryOffset:decodeLinInstructions(file)[index].offset,
+  minimum:[-2,-4] as [number,number],maximum:[3,5] as [number,number],centerZ:3,zTolerance:.2,volume
+ });
+ ctx.installCallbacks([trigger(1),trigger(3)]);
+ const next=decodeLin(syntheticLin([...op(0x701a,6,1,0,1),...op(0x7025)]));
+ const session=new ScriptSession(file,scan,host,async()=>next);
+ assert.equal(session.update(32)?.kind,'boundary');
+ const event=session.update(32,()=>ctx.callbacks);
+ assert.equal(event?.kind,'transition');
+ assert.equal(scan.work[6],9);
+ await session.settled();
+ assert.equal(session.phase,'running');
+ assert.equal(host.depth,7);
+ assert.deepEqual(ctx.coordinates,[5,0,0]);
+ assert.equal(ctx.execution?.machine,session.machine);
+ assert.equal(ctx.callbacks.length,0);
+ assert.equal(resource.volumes.length,0);
+ assert.equal(session.update(32)?.kind,'boundary');
+ assert.equal(scan.work[6],10);
 });
 test('borrow creates empty registry even when parent has callbacks; unrelated EV clears child only',async()=>{const {ctx,g,scan}=fixture([...op(0x7023,0,7),...op(0x701b,0,8),...op(0x7024,51,2),...op(0x7018,0,8),...op(0x7025)]);g.world.flags=0x100000;const resource=new NativeEventDataResource(7,4,rect());await ctx.loadEvent(7,async()=>resource,event=>{registerNativeEventCallbacks(ctx,event,resource,scan);});ctx.borrow(ctx.file.bytecodeOffset);assert.equal(ctx.callbacks.length,0);registerNativeEventCallbacks(ctx,{id:8,flags:0,resource},resource,scan);assert.equal(ctx.callbacks.length,0);assert.equal(ctx.callbacksAt(7).length,1);await ctx.pop();assert.equal(ctx.callbacks.length,1);});
 test('EV preparation and callback failures remain failures on duplicate loads',async()=>{for(const flags of [0,4]){const {ctx,g}=fixture(op(0x7025));g.world.flags=0x100000;const create=async()=>({flags,prepare:async()=>{if(!flags)throw Error('decoder failed');},dispose:()=>{}}),expected=flags?/A8450/:/decoder failed/;await assert.rejects(()=>ctx.loadEvent(7,create),expected);await assert.rejects(()=>ctx.loadEvent(7,async()=>{throw Error('must not create replacement');}),expected);}});

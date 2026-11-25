@@ -98,19 +98,28 @@ export class NativeScriptContexts {
  async pushOwned(ids:[number,number,number]){const generation=this.loadGeneration,previousDepth=this.host.depth,previous=this.frames[previousDepth],file=loadedLin(await this.load(scriptName(ids)));if(generation!==this.loadGeneration||this.host.depth!==previousDepth||this.frames[previousDepth]!==previous||previous?.closing)throw Error('Native script load cancelled by context change');if(this.host.depth===8){this.host.commit(ids,file,'load');this.attachCurrent(file);return;}
   const depth=this.host.depth-1;if(depth<0)throw Error('Native script context stack overflow');const at=this.at(depth);this.setDepth(depth);this.host.state.globals.fill(0,at,at+STRIDE);ids.forEach((id,i)=>{this.view.setUint16(at+2*i,id,true);this.view.setUint16(0x7b972c-BASE+2*i,id,true);});this.view.setUint32(at+12,file.bytecodeOffset,true);this.view.setUint32(at+16,file.bytecodeOffset,true);this.view.setUint32(at+24,file.textOffset,true);this.view.setUint32(0x76a400-BASE,0,true);this.frames[depth]={file,events:Array.from({length:4},()=>({id:0,flags:0}))};initializeNativeLinLoad(this.globals);
  }
- /** 09CD20: release the current root slot before committing a replacement.
+ /** 09CD20 replaces the whole LIN stack, including active borrowed callbacks.
   * The ScriptSession survives its own replacement, but other pops stop it. */
  async replaceRoot(machine:LinMachine,ids:[number,number,number],file:LinFile,signal:AbortSignal){
   signal.throwIfAborted();
-  const depth=this.host.depth;
-  if(depth!==7||this.borrowed||this.frame().execution?.machine!==machine)
-   throw Error('Native 09CD20 requires the active owned root LIN');
-  const execution=this.frame().execution!;
-  const generation=this.loadGeneration+1;
-  execution.released=undefined;
-  await this.pop(0);
-  signal.throwIfAborted();
-  if(this.loadGeneration!==generation||this.host.depth!==8)throw Error('Native LIN replacement cancelled by context change');
+  const first=this.host.depth;
+  if(first<0||first>=8||this.view.getUint8(this.at(7)+28))
+   throw Error('Native 09CD20 requires an owned root LIN');
+  const owned=this.frame(7);
+  for(let depth=first;depth<=7;depth++){
+   const frame=this.frame(depth);
+   if(frame.closing||frame.execution?.machine!==machine||
+      (depth<7&&!this.view.getUint8(this.at(depth)+28)))
+    throw Error('Native 09CD20 requires the active LIN and its borrowed contexts');
+  }
+  owned.execution!.released=undefined;
+  for(let depth=first;depth<=7;depth++){
+   const generation=this.loadGeneration+1;
+   await this.pop(0);
+   signal.throwIfAborted();
+   if(this.loadGeneration!==generation||this.host.depth!==depth+1)
+    throw Error('Native LIN replacement cancelled by context change');
+  }
   this.host.commit(ids,file);
   this.attachCurrent(file);
  }

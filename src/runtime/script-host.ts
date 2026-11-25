@@ -2,6 +2,7 @@ import { loadedLin, type LinFile,type LinSource } from '../formats/lin.ts';
 import { LinMachine, type LinInitialState, type LinEvent } from './lin-machine.ts';
 import {consumeNativeScriptDelay,nativeScriptFadeBlocked,type NativeScriptGlobals} from './native-script-globals.ts';
 import type {NativeScriptContexts} from './native-script-context.ts';
+import type {WorldTrigger} from './world-interaction.ts';
 
 // Storage projection of Steam common700E/A5DC0. Addresses name recovered fields,
 // not executable pointers. Port resources stay in sidecars, never in native pointers.
@@ -141,15 +142,17 @@ export class ScriptSession {
     this.bindExecution();
   }
   private bindExecution(){this.contexts?.bindExecution(this.machine,this.commandHost??{execute:()=>undefined},()=>this.stop());}
-  update(nativeDelta?:number,dispatchTerminalCallback?:()=>void): LinEvent | undefined {
+  update(nativeDelta?:number,terminalCallbacks?:()=>Iterable<WorldTrigger>): LinEvent | undefined {
     if (this.phase !== 'running') return;
     // BBA50 gates the old mode's LIN while its common task stack transitions.
     // Do this before countdown/fade handling: asynchronous teardown is not time.
     if(this.commandHost?.suspended?.())return {kind:'yield',offset:this.machine.pc,reason:'mode-transition'};
     if(this.machine.nativeGlobals&&nativeScriptFadeBlocked(this.machine.nativeGlobals))return {kind:'yield',offset:this.machine.pc,reason:'script-fade'};
     if(this.machine.work[0]>0){if(nativeDelta===undefined)throw Error('Native countdown clock required');if(consumeNativeScriptDelay(this.machine.work,nativeDelta))return {kind:'yield',offset:this.machine.pc,reason:'script-delay'};}
-    if(this.machine.pending?.kind==='boundary')dispatchTerminalCallback?.();
-    const event = this.machine.run(2048).event;
+    const waiting=this.machine.pending?.kind==='boundary';
+    const event = waiting&&this.contexts&&terminalCallbacks
+      ? this.runWorldCallbacks(this.contexts,terminalCallbacks())
+      : this.machine.run(2048).event;
     if(this.contexts?.execution?.machine===this.machine)this.contexts.pc=this.machine.pc;
     if(event.kind==='call'){this.phase='blocked';this.error='Owned script calls require WorldScriptRunner';return event;}
     if (event.kind === 'blocked') { this.phase = 'blocked'; this.error = event.reason; return event; }
@@ -160,6 +163,20 @@ export class ScriptSession {
       }
       this.phase = 'loading'; const token = ++this.generation; this.abort = new AbortController();
       this.task = this.prepare(event.ids, token, this.abort.signal);
+    }
+    return event;
+  }
+  private runWorldCallbacks(contexts:NativeScriptContexts,callbacks:Iterable<WorldTrigger>):LinEvent {
+    const parentDepth=this.host.depth;
+    let event=this.machine.pending!;
+    for(const trigger of callbacks){
+      contexts.callWorldCallback(trigger);
+      event=this.machine.run(2048).event;
+      if(event.kind!=='yield'||event.reason!=='context-return'||this.host.depth!==parentDepth)break;
+      // A7DD0 resumes the scan of the same parent's table after an immediate
+      // return. A callback that keeps its borrowed slot holds later rows.
+      event=this.machine.step();
+      if(event.kind!=='boundary')throw Error('Native A7DD0 returned outside the parent wait');
     }
     return event;
   }
