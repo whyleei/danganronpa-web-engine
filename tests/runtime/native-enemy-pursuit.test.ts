@@ -8,8 +8,9 @@ function worldActor(index:number,x:number,y:number){
  const actor=new NativePoolActor(index);
  actor.model=new NativeActorModel(index);
  actor.physics=new NativeActorBody(index);
- actor.model.position.set([x,y,.2]);
- actor.physics.position.set(actor.model.position);
+ for(const point of [actor.model.position,actor.physics.position]){
+  point[0]=x;point[1]=y;point[2]=.2;
+ }
  actor.physics.maxDrop=2;
  return actor;
 }

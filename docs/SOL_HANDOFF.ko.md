@@ -12,7 +12,11 @@ Steam IDA Multi MCP에서 `game.exe` SHA-256 `e06bf375ebb8275d5b7427e86c3e29c06e
 
 Chromium 158 저용량 `game.html`에서 정상 새 게임, 두 영상의 정상 종료, 실제 W 입력을 거쳐 맵101 `e40_000_000.lin` PC653까지 검증했다. root 2,644개 중 플레이 542프레임을 완료했다. class0 컨트롤러는 573번 갱신됐고, 같은 actor가 `[0.244,4.265,0.2]`에서 `[0.068,3.566,0.2]`로 움직였다. 무기는 잠금 상태였고 HP와 HUD는 모두 3이었다. 출입문 옆 벽에 닿은 마지막 위치는 `[-1.318,4.223,0.2]`였다. 이 경로에서 런타임·HTTP 오류는 없었다. 화면에서 플레이어·적·HUD가 표시됐다. 바닥과 천장의 검은 영역은 여전히 원작 대조가 필요하다. 영상은 검증에서 16배속으로 실제 `ended` 이벤트를 받았으며 LIN의 실행 위치나 무기 상태를 주입하지 않았다.
 
-`npm test` 488개 통과, 실패 0개. 타입 검사와 웹 빌드 통과. [실제 Chromium 추적](../cache/verification/chromium-class0-native-facing.json) · [출입문 접근 화면](../cache/verification/chromium-class0-native-facing.png)
+후속 방향 입력 검사에서는 플레이 1,401프레임, root 7,210개, class0 갱신 1,432회 뒤 `039AC0` 행동 12에 도달했다. 맵101, `e40_000_000.lin` PC653이며 출구 RECT는 아직 실행되지 않았다. 맵·캐릭터·UI draw는 각각 46,125 / 40,093 / 17,054다. 중단 이후 context depth 8, actor/body/model/channel 및 GPU 텍스처 수는 모두 0이다. `039AC0:12 → 02A300(40)`이 class0 sequence 40을 시작한다. `02BFE0`의 opcode 25가 `02BEC0`으로 cue 슬롯 4를 채우고, `02AA70`은 모션의 `0x1000` 마커를 받아 그 슬롯을 소비한다. 설치 CPK의 PARAMS64에서 `041380` 요청 50027과 50003의 class0 사운드 ID가 각각 895와 158이고, sequence의 semantic 23은 clip 21이다. 다음 작업은 이 시퀀스와 본 기반 공격 판정, 피해 전달을 기존 채널에 연결하는 것이다. 전투 효과음, 사격, 피해 또는 사망은 이 실행에서 발생하지 않았다.
+
+사전 변환 검증 범위에서 206개를 재사용하고 AI BND 3개를 추가했다. 준비 저장소만으로 수행한 무결성 검사에서 209개 작업과 누락 0개를 확인했다. 이 버전의 통합 브라우저 검사는 Chromium 저용량에서 수행했다.
+
+`npm test` 488개 통과, 실패 0개. 타입 검사와 웹 빌드 통과. [행동 18 Chromium 추적](../cache/verification/chromium-class0-native-facing.json) · [출입문 접근 화면](../cache/verification/chromium-class0-native-facing.png) · [행동 12 Chromium 추적](../cache/verification/chromium-class0-native-compact.json)
 
 ## 2026-11-25 Steam IDA 재검증과 카메라 입력
 
