@@ -10,6 +10,12 @@ Steam `039AC0:12 → 02A300(40) → 02BFE0`을 기존 class0와 모션 채널에
 
 Chromium 저용량 정상 `game.html`에서 게임 내 선택으로 자동 카메라를 끈 뒤 실제 방향 키를 사용했다. 같은 RECT가 Y≈11.566에서 callback PC624와 `700E@634`를 실행했고, 플레이어는 `e40_001_000.lin` PC25까지 도달했다. 완료 root 2,418개 중 플레이 340개. 이 브라우저 실행에서는 적을 피해 지나가 HP와 HUD가 3이었다. [충돌 검사](../cache/verification/class0-door-solver.json) · [타격 검사](../cache/verification/class0-strike-focused.json) · [Chromium 실행 기록](../cache/verification/chromium-class0-strike-compact.json)
 
+후속 사전 변환 실행은 실제 복도 모델/텍스처와 공격음 변형을 포함한 검증 저장소 244개를 사용했다. `--prepared-cache`로 시작해 원본 CPK를 마운트하지 않았다. 처음에는 `flame_small.bnc` 빠짐으로 준비가 404에서 멈췄고, 자원 추가 후에는 PC91의 `7026`에서 이전 카메라 본체가 남아 차단됐다. Steam `05DB70`과 `BB310 → 0227E0`은 독립 카메라 본체를 유지하고 `06072F`는 다음 플레이어 생성 시 새 포인터로 덮어쓴다. 웹에서는 같은 순서로 새 본체를 게시하고 이전 풀 슬롯을 반환한다. 정상 LIN 생성이 실패할 때는 미완료 상태, 배우 부착물 및 그림자도 롤백한다.
+
+수정 후 Chromium 사전 변환 `game.html`에서 맵102의 정상 `7026@91`이 플레이어 `[0.139,15.261,0.093]`를 게시했다. canonical `e40_001_000.lin` PC99에서 `7030/0x28`로 중단했다. 완료 root 2,575개 중 플레이 430개. HTTP 오류 0건이며 중단 후 actor/body/model/channel/GPU 텍스처가 모두 0이었다. 다음 원작 경로는 `09F570 → 12A200(60,1) → 12A900/12A660`이다. `12A660`이 색상·오프셋을 갱신하고 임계값을 넘으면 효과 120 `etc00_sparks.bpe`를 공통 효과 풀에 생성한다. `e41_000_000.lin` PC387과 무기 해제는 남아 있다. [사전 변환 실행 기록](../cache/verification/chromium-class0-corridor-prepared.json)
+
+사전 변환 서버에서 공격 시작·모션 마커·타격·피격 음성 네 종류의 실제 CPK 유래 M4A가 HTTP 206으로 전달됐다. 회귀 491개, 타입 검사 및 웹 빌드가 통과했다. [음원 Range 검사](../cache/verification/class0-attack-prepared-sound.json)
+
 ## 2026-11-30 첫 전투까지의 경로와 class0 근거리 접근
 
 Steam IDA Multi MCP에서 `game.exe` SHA-256 `e06bf375ebb8275d5b7427e86c3e29c06eafc6610c6a5c2d57885f7f0007f009`를 확인했다. 실제 LIN과 EV에서 `e40_000_000.lin` PC653 이후는 EV633 group1/id2 출구의 `700E@634`로 복도 `e40_001_000.lin`에 들어가고, 복도 스크립트가 `e41_000_000.lin`으로 전환하는 흐름이다. `e41_000_000.lin`의 `701A@387`이 `work[22]`를 14에서 12로 바꿔 무기 잠금을 해제하며 초기 무한 탄약 비트는 유지한다. 공개 RDB와 Extractor는 맵 이름과 포맷 참조에 사용했고, 현재 빌드의 동작과 상태 변경은 Steam IDA와 설치 CPK에서 확인했다. 외부 코드는 가져오지 않았다.

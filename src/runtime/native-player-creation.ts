@@ -27,10 +27,14 @@ export class NativePlayerCreation<T> {
   if(id===187||id===188||id>=1&&id<=3){if(this.bindings.work22()&8){const m=a.attachments[3]?.model;if(!m)throw Error('Native player hidden accessory missing');m.float(120,0);m.float(124,0);}}else if(id===81)this.bindings.special81(a);return a;
   }catch(error){if(discardOnFailure||this.closed||this.epoch!==epoch||!current())this.releaseCancelled(a,generation);throw error;}
  }
- /** 024A10: await actual060180 completion before state1; bank/camera errors retain the reached native prefix. */
- async createPlayer(game:NativeGameState,current:()=>boolean=()=>true){const epoch=this.epoch;if(game.flags[500>>>5]>>>(500&31)&1)game.nativeBoot.playerModelId=4;const id=game.nativeBoot.playerModelId,a=await this.createCharacter(id,current);if(!a)return null;const generation=a.allocationGeneration;try{this.live(epoch,a,generation,current);a.physics!.ignoreMask|=0x0d000000;for(const actor of [a,...a.attachments])if(actor?.physics)actor.physics.flags|=0x8000;a.update=this.bindings.update;this.stage('024A10-before-state1',a);await this.bindings.enterState1(a);this.live(epoch,a,generation,current);a.stateId=1;
+ /** 024A10 awaits actual060180 completion before publishing state1. Normal
+  * LIN requests opt into rollback, while direct prefix probes can inspect it. */
+ async createPlayer(game:NativeGameState,current:()=>boolean=()=>true,discardOnFailure=false){const epoch=this.epoch;if(game.flags[500>>>5]>>>(500&31)&1)game.nativeBoot.playerModelId=4;const id=game.nativeBoot.playerModelId,a=await this.createCharacter(id,current,discardOnFailure);if(!a)return null;const generation=a.allocationGeneration;try{this.live(epoch,a,generation,current);a.physics!.ignoreMask|=0x0d000000;for(const actor of [a,...a.attachments])if(actor?.physics)actor.physics.flags|=0x8000;a.update=this.bindings.update;this.stage('024A10-before-state1',a);await this.bindings.enterState1(a);this.live(epoch,a,generation,current);a.stateId=1;
   const bank=id>=1&&id<=3?(this.bindings.work22()&1?5:this.bindings.work22()&2?8:1):this.characters.getInt16(this.row(id)+26,true);this.bindings.motionBanks(a,bank);for(const child of a.attachments)if(child?.model)child.model.dword(248,child.model.u32(248)|0x1000000);this.pool.lifecycle.players.player=a;this.bindings.camera(a.model!.heading);this.stage('024A10-published',a);return a;
-  }catch(error){if(this.closed||this.epoch!==epoch||!current())this.releaseCancelled(a,generation);throw error;}
+  }catch(error){if(discardOnFailure||this.closed||this.epoch!==epoch||!current()){
+   const owners=this.pool.lifecycle.players;if(owners.player===a)owners.player=null;
+   this.releaseCancelled(a,generation);
+  }throw error;}
  }
  /** 025280/BC930 shared attachment/shadow destruction. No second actor owner. */
  releaseAttachments(a:NativePoolActor){for(let slot=0;slot<4;slot++){const child=a.attachments[slot];if(!child)continue;if(child.model){child.model.parent=null;child.model.word(224,-1);if(slot<2&&child.model.shadow){this.pool.releaseModel(child.model.shadow as NativeActorModel<T>);child.model.shadow=null;}}this.pool.lifecycle.release(child);a.attachments[slot]=null;}if(a.model?.shadow){this.pool.releaseModel(a.model.shadow as NativeActorModel<T>);a.model.shadow=null;}}
