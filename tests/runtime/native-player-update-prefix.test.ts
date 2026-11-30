@@ -96,6 +96,33 @@ test('04FAA0 and 024DA0 share the same actors through the recovered locked-input
  assert.deepEqual(update.trace.slice(-4),['024DA0/BC7A0-motion','024DA0/023060-surface','0590C0/023B10-model-flags','0590C0-return']);
 });
 
+test('idle and moving aim input obey work22 and enter the native ready state with distinct work bits',async()=>{
+ const x=await setup(),{actor,g}=x;
+ const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+ const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
+  actors:x.pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,updateWeaponCounter:()=>{},
+  readWeaponSelection:()=>({shortcut:0,takeWheel:()=>0}),
+ });
+ x.players.player=actor;
+ actor.physics!.position[0]=5;actor.physics!.position[1]=5;
+ actor.workView.setInt32(248,-1,true);
+ g.word(0x7b92c4,1);g.word(0x80352c,1);
+ x.game.work[22]=2;
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),0);
+ x.game.work[22]=0;
+ actor.workView.setUint32(100,1,true);
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),11);
+ assert.equal(actor.u16(38),0);
+ assert.equal(actor.workView.getUint32(100,true)&1,0);
+ actor.word(36,2);
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),11);
+ assert.equal(actor.u16(38),2);
+ assert.equal(actor.workView.getUint32(100,true)&1,1);
+});
+
 test('0482D0 publishes only after setup and B1CA0 copies 24 bytes before releasing the shared body/model',async()=>{
  const x=await setup(),candidate=x.pool.allocate(2)!,life=x.pool.lifecycle;
  candidate.flags8|=1;

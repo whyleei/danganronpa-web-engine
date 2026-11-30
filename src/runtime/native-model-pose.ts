@@ -22,7 +22,7 @@ function blendRotation(a:Float32Array,b:Float32Array,t:number,out:Float32Array){
 
 type Joint={offset:number;applied:Float32Array;target:Float32Array;appliedRotation:Float32Array;
  targetRotation:Float32Array;matrix:Float32Array;basis?:Float32Array};
-type Pose={generation:number;skeleton:BncAnimation;joints:Joint[];order:number[];visited:Uint8Array};
+type Pose={generation:number;skeleton:BncAnimation;joints:Joint[];children:number[][];order:number[];visited:Uint8Array};
 
 /** 1082E0/1073B0 writes the allocated joint records. The same matrix views
  * are used for 108180, 107140 attachments and the GPU bone palette. */
@@ -66,7 +66,7 @@ export class NativeModelPose {
    visit(root);
   }
   visited[n-1]=1;
-  const pose={generation:model.allocationGeneration,skeleton,joints,order,visited};
+  const pose={generation:model.allocationGeneration,skeleton,joints,children,order,visited};
   this.poses.set(model,pose);return pose;
  }
  evaluate(model:NativeActorModel,clock:NativeWorldClock):void{
@@ -172,6 +172,21 @@ export class NativeModelPose {
   const node=skeleton.partNode(part);
   if(!joints[node])throw Error('Native107A30 joint outside pose');
   joints[node].basis=basis;
+ }
+ /** 107EF0 writes joint+2 at the selected part and every descendant. The
+  * committed matrices keep their normal validity until the next pose update. */
+ setMotionChannel(model:NativeActorModel,part:number,channel:0|1){
+  if(!model.channels[channel])throw Error('Native107EF0 motion channel unavailable');
+  const {skeleton,joints,children,visited}=this.state(model);
+  const root=skeleton.partNode(part);
+  if(!Number.isInteger(part)||part<0||!visited[root]||root===joints.length-1)
+   throw Error('Native107EF0 skeletal subtree unavailable');
+  const pending=[root];
+  for(let i=0;i<pending.length;i++){
+   const node=pending[i];
+   this.bytes.setUint8(joints[node].offset+2,channel);
+   pending.push(...children[node]);
+  }
  }
  bonePosition(model:NativeActorModel,part:number,out:Float32Array,offset:number){
   const m=this.matrix(model,part);

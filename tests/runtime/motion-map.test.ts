@@ -44,6 +44,17 @@ test('canonical frame selection writes one joint pool pose shared by bounds, att
  pose.evaluate(parent,tick);pose.bonePosition(parent,1,endpoint,0);
  assert.deepEqual([...endpoint],[13,0,0]);
  assert.equal(channel.interpolation,0);
+ const upper=new NativeActorChannel(1);upper.initialize();upper.frame=1;parent.channels[1]=upper;
+ pose.setMotionChannel(parent,0,1);
+ assert.equal(joints[2],1);
+ assert.equal(joints[208+2],1);
+ assert.equal(joints[416+2],0,'model root keeps its channel');
+ assert.equal(joints[624+2],0,'other actor keeps its channel');
+ pose.bonePosition(parent,1,endpoint,0);
+ assert.deepEqual([...endpoint],[13,0,0],'a published matrix survives a channel assignment');
+ parent.flags=(parent.flags&~0x1000)|0x10;
+ pose.evaluate(parent,tick);pose.renderPalette(parent,[1],palette);
+ assert.equal(palette[12],14);
 });
 function mapFixture(){const b=Buffer.alloc(1024),q=(o:number,n:number)=>b.writeBigUInt64LE(BigInt(n),o);b.write('PSM9');q(16,144);q(24,224);q(32,288);q(40,320);q(128,400);b.writeUInt32LE(4,144);for(let i=0;i<4;i++){b.writeFloatLE(i%2,148+i*16);b.writeFloatLE(i>>1,152+i*16);}b.writeUInt32LE(1,224);for(let i=0;i<4;i++)b.writeUInt32LE(i,228+i*4);b.writeUInt16LE(4,244);b.writeUInt16LE(4,288);b.fill(128,290,302);b.writeUInt32LE(1,320);for(let i=0;i<8;i++)b.writeFloatLE(i%2,324+i*4);b.write('Lwall.tga',400);return b;}
 test('PSM9 preserves source positions, primary texture binding and quad topology',()=>{const m=decodeBnmMap(mapFixture()),[slot,g]=m.primitives[0];assert.equal(slot,0);assert.deepEqual(m.names,['wall.btx']);assert.deepEqual([...g.indices],[0,1,2,2,3,0]);assert.equal(g.positions.length,12);assert.equal(g.colors![0],1);assert.equal(g.uvs!.length,8);});

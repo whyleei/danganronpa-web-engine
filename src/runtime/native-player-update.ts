@@ -1,6 +1,7 @@
 import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery} from './native-health-hud.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
+import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import {requestNativePlayerMotion} from './native-player-motion-request.ts';
 import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-post-motion.ts';
@@ -26,9 +27,11 @@ export type NativePlayerUpdateOwners={
 export class NativePlayerUpdate{
  readonly trace:string[]=[];private g:NativePlayerStartupGlobals;private game:NativeGameState;private params:Uint8Array;private rng:NativeRandom;private states:ReadonlyMap<number,(actor:NativePoolActor)=>void>;
  private owners?:NativePlayerUpdateOwners;
+ private pose?:NativeModelPose;
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
+ bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
  update(actor:NativePoolActor,clock:NativeWorldClock){const g=this.g,w=actor.workView;if(!actor.physics||!actor.model)throw Error('Native0590C0 common player body/model unavailable');if(g.readDword(0x7ebbc4)&1)actor.physics.flags=(actor.physics.flags&~4)|0x1000;else actor.physics.flags=(actor.physics.flags&~0x1000)|4;g.dword(0x2e4504,0);g.qwordZero(0x317d88);g.dword(0x317d74,0);if(g.aimingPointer?.model)g.aimingPointer.model.flags|=1;if(g.aimingActors[0]){for(const i of [0,2]){const m=g.aimingActors[i]?.model;if(!m)throw Error('Native035270 target model unavailable');m.parent=null;m.word(224,-1);m.flags|=1;}if(g.aimingActors[1]?.model)g.aimingActors[1].model.flags|=1;if(g.readDword(0x313cf4,true)>0)g.dword(0x313cf4,g.readDword(0x313cf4,true)-1);}const hero=this.game.nativeBoot.playerModelId>=1&&this.game.nativeBoot.playerModelId<=3;if(hero){const weapon=actor.attachments[2];if(!weapon)throw Error('Native059180 weapon actor unavailable');weapon.word(1370,g.readWord(0x7b9372));}w.setUint32(100,w.getUint32(100,true)&0xfffffaff,true);if(w.getBigUint64(136,true)&&actor.u16(36)!==17)throw Error('Native0590C0 interaction target owner unavailable');
   if(actor.u16(36)!==19){if(!hero)throw Error('Native0590C0 alternate battery drain owner unavailable');if(!g.readByte(0x7eaac4)){const capacity=nativeMaximumBattery(this.params,this.game),charge=g.readWord(0x7b93d0,true);if(charge>=capacity)g.dword(0x7b93d4,0);else{const pv=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(pv.getBigUint64(24,true)),amount=f(f(f(pv.getInt32(base+124,true))/f(60))*f(clock.normalizedDelta)),threshold=f(pv.getInt32(base+104,true));let accumulated=f(g.readFloat(0x7b93d4)+amount);if(accumulated>=threshold){g.word(0x7b93d0,charge+1);accumulated=(charge+1===capacity)?0:f(accumulated-threshold);}g.float(0x7b93d4,accumulated);}}}
   if(actor.stageFlags&1){actor.word(34,actor.i16(34)-clock.integerDelta);if(actor.i16(34)<=0)actor.stageFlags&=~1;}if(actor.stageFlags&0x20){w.setInt16(150,w.getInt16(150,true)-clock.integerDelta,true);if(w.getInt16(150,true)<=0)actor.stageFlags&=~0x20;}if(actor.u16(36)===2){w.setInt16(274,w.getInt16(274,true)-clock.integerDelta,true);if(w.getInt16(274,true)<=0)w.setInt16(274,0,true);}else w.setInt16(274,0,true);
@@ -40,6 +43,7 @@ export class NativePlayerUpdate{
   if(handler)handler(actor);
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
   else if(state===2)this.walk(actor,hero,clock);
+  else if(state===11)this.readyAim(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -57,6 +61,28 @@ export class NativePlayerUpdate{
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners);
  }
+ /** 04FE33 and 0517EF enter the same BC730 state with different work bits. */
+ private enterAim(actor:NativePoolActor,walking:boolean){
+  const work=actor.workView,flags=work.getUint32(100,true);
+  work.setUint32(100,walking?flags|1:flags&~1,true);
+  actor.word(38,actor.u16(36));
+  actor.word(36,11);
+  this.g.dword(0x2e4504,1);
+ }
+ /** 053FC0: the ready clip is shared by both channels, with part 4 and
+  * descendants consuming channel 1. Pitch/reticle and camera follow this. */
+ private readyAim(actor:NativePoolActor):never{
+  const model=actor.model,motion=this.owners?.motion,pose=this.pose;
+  if(!model||!motion||!pose||!model.channels[1])throw Error('Native053FC0 aim motion/pose owner unavailable');
+  if(model.channels[1].clip!==24){
+   const clip=motion.findClip(model,24);
+   if(!clip)throw Error('Native053FC0 aim ready clip 24 unavailable');
+   pose.setMotionChannel(model,4,1);
+   requestNativePlayerMotion(actor,24,1,true,false,motion);
+   requestNativePlayerMotion(actor,24,0,true,false,motion);
+  }
+  throw Error('Native053FC0/107BB0 aiming pitch and mode-2 camera owner unavailable');
+ }
  /** 0516D0 -> 05EA20 ordinary playable movement. Native button branches
   * outside walking are checked before dispatch to their eventual owners. */
  private walk(actor:NativePoolActor,hero:boolean,clock:NativeWorldClock){
@@ -70,7 +96,10 @@ export class NativePlayerUpdate{
    }
    this.checkInteraction(actor,worldFlags,owners);
    if(!(worldFlags&0x18800000)){
-    if(!(this.game.work[22]&2)&&(buttons&g.readWord(0x7b92c4)||pressed&g.readWord(0x7b92e0)))throw Error('Native0516D0 aim/reload unavailable while moving');
+    if(!(this.game.work[22]&2)){
+     if(buttons&g.readWord(0x7b92c4)){this.enterAim(actor,true);return;}
+     if(pressed&g.readWord(0x7b92e0))throw Error('Native0516D0 reload unavailable while moving');
+    }
     if(([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
      throw Error('Native0518D2 evasive movement owner unavailable');
    }
@@ -195,8 +224,10 @@ export class NativePlayerUpdate{
    transition(2);
    w.setUint32(100,w.getUint32(100,true)|0x100,true);
   }else{
-   if(!actionLock&&controlsEnabled&&((g.readWord(0x80352c)&g.readWord(0x7b92c4))||
-      (pressed&g.readWord(0x7b92e0))))throw Error('Native04FAA0 aim or reload owner unavailable');
+   if(!actionLock&&controlsEnabled){
+    if(!(flags&0x800)&&(g.readWord(0x80352c)&g.readWord(0x7b92c4))){this.enterAim(actor,false);return;}
+    if(pressed&g.readWord(0x7b92e0))throw Error('Native04FAA0 reload owner unavailable');
+   }
    if(controlsEnabled&&!(g.readDword(0x7b9360)&4)&&g.readWord(0x7b9366)&&
       (pressed&g.readWord(0x7b92d4)))throw Error('Native04FAA0/050003 alternate mode control owner unavailable');
    w.setUint32(100,w.getUint32(100,true)|0x100,true);

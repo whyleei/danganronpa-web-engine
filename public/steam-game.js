@@ -81,6 +81,7 @@ export async function prepareSteamGame(canvas,controller,notify){
  let aimSamples=0,fireEdges=0;
  const volumes=new WeakMap();
  const poses=new NativeModelPose(actorPool);
+ session.playerUpdate.bindPose(poses);
  const modelWorld=new World3D(renderer);
  const characterViews=new Map(),characterTextures=new Map();
  let previousRoots=new Map(),displayRoots=new Map();
