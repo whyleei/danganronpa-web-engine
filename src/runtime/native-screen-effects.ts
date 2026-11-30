@@ -21,11 +21,14 @@ export class NativeScreenEffects<T>{
  get remainingFrames(){return this.frames;}
  /** 12A1E0 snapshots the current intensity before the queue clears it. */
  get active(){return this.amount>0;}
- async ensurePrepared(){
-  if(!this.resources.effects.has(NATIVE_SCREEN_SPARKS_ID))await this.resources.effect(NATIVE_SCREEN_SPARKS_ID);
+ ensurePrepared():void|Promise<void>{
   const resource=this.resources.effects.get(NATIVE_SCREEN_SPARKS_ID);
-  if(!resource)throw Error('Native 12A660 spark recipe unavailable');
-  this.particles.prepare(resource);
+  if(resource){this.particles.prepare(resource);return;}
+  return this.resources.effect(NATIVE_SCREEN_SPARKS_ID).then(()=>{
+   const loaded=this.resources.effects.get(NATIVE_SCREEN_SPARKS_ID);
+   if(!loaded)throw Error('Native 12A660 spark recipe unavailable');
+   this.particles.prepare(loaded);
+  });
  }
  async settled(){await this.preparing?.task;}
  /** 09FAD7 -> 12A200. The native handler does not wait on the color ramp.

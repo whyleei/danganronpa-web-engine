@@ -301,7 +301,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   function modeCall(address,...args){
    if(address===0x12a200){
     if(!args[1]){screenEffects.transition(args[0],false);return;}
-    return screenEffects.ensurePrepared().then(()=>screenEffects.transition(args[0],true));
+    const preparing=screenEffects.ensurePrepared();
+    if(preparing)return preparing.then(()=>screenEffects.transition(args[0],true));
+    screenEffects.transition(args[0],true);
+    return;
    }
    if(address===0x1054c0){publisher.clearForGroup();return;}
    if(address===0xb64d0){
