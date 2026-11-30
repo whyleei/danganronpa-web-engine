@@ -273,19 +273,23 @@ export function decodeLinInstructions(file: LinFile, operandBytes: ReadonlyMap<n
   return result;
 }
 
+/** 09DDE0 finds the end of an embedded argument block via its following 701B. */
+export function readLinArgumentBlock(file:LinFile,command:LinInstruction){
+ const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
+ const jump=decodeLinInstructionAt(file,command.nextOffset);
+ if(jump.opcode!==0x701b)throw new LinFormatError('LIN argument block requires a label jump',jump.offset);
+ for(let pc=jump.nextOffset;pc<file.bytecodeEnd;){
+  const row=decodeLinInstructionAt(file,pc);
+  if(row.opcode===0x7018&&word(row.operands)===word(jump.operands))return {jump,label:row};
+  pc=row.nextOffset;
+ }
+ throw new LinFormatError('LIN argument block end label is missing',jump.offset);
+}
 /** B34B0 reads 7039 selectors inside the following bounded jump block. */
 export function readLinChoice(file:LinFile,command:LinInstruction){
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
  if(command.opcode!==0x7030||word(command.operands)!==0x2d)throw new LinFormatError('Expected LIN choice command',command.offset);
- const jump=decodeLinInstructionAt(file,command.nextOffset);
- if(jump.opcode!==0x701b)throw new LinFormatError('Choice requires a label jump',jump.offset);
- let label:LinInstruction|undefined;
- for(let pc=jump.nextOffset;pc<file.bytecodeEnd;){
-  const row=decodeLinInstructionAt(file,pc);
-  if(row.opcode===0x7018&&word(row.operands)===word(jump.operands)){label=row;break;}
-  pc=row.nextOffset;
- }
- if(!label)throw new LinFormatError('Choice end label is missing',jump.offset);
+ const {jump,label}=readLinArgumentBlock(file,command);
  const text:string[]=[];
  let flag:number|null=null;
  for(let pc=jump.nextOffset;pc<label.offset;){

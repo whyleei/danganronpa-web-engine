@@ -1,9 +1,11 @@
 import type {NativeEventManager} from './native-event-tasks.ts';
-import type {LinHost} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import type {NativeLinScanState} from './native-lin-scan.ts';import type {NativeSceneTables,Placement} from './scene-data.ts';
+import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import type {NativeSceneTables,Placement} from './scene-data.ts';
+import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterResources} from './native-character-preload.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
-type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void};
+type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
+const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
 export class NativeContextCommands {
@@ -76,9 +78,9 @@ export class NativeContextCommands {
  }
  /** 701E/09E1F0 selects the first matching task and asks BC740 to replace
   * channel 0's clip. A missing native actor handle has no effect. */
- private objectMotion(eventId:number,group:number,id:number,clip:number){
-  const resource=this.contexts.events.find(e=>e.id===eventId)?.resource,owner=this.objectPlacement;
-  if(!(resource instanceof NativeEventDataResource)||!owner)throw Error('Native09E1F0 object motion owner unavailable');
+ private objectActor(eventId:number,group:number,id:number){
+  const resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
+  if(!(resource instanceof NativeEventDataResource))throw Error('Native06C330 object motion event unavailable');
   const task=resource.runtime.tasks.find(t=>t.active&&t.type===38&&(eventId<=0||t.eventId===eventId)&&(group<=0||t.group===group));
   if(!task||id<=0)return;
   const count=task.records.length<<24>>24;
@@ -86,17 +88,44 @@ export class NativeContextCommands {
    const record=task.records[i];
    if((record[10]|record[11]<<8)!==id)continue;
    const actor=task.actors?.[i],serial=task.objectSerials?.[i];
-   if(actor&&serial&&actor.serial===serial)owner.motion(actor,clip);
-   return;
+   return actor&&serial&&actor.serial===serial?actor:undefined;
   }
+ }
+ /** B2A80 borrows the same POST_OBJ task handle as 701E. A6C90 starts
+  * each clip on the actor callback and advances after channel bit 0. */
+ private objectMotionSequence(c:LinInstruction,m:LinMachine){
+  const actor=this.objectActor(word(c.operands,2),word(c.operands,4),word(c.operands,6));
+  const start=this.objectPlacement?.sequence;
+  if(!actor||!start)throw Error('Native B2A80/A6C90 live object motion sequence owner unavailable');
+  const {jump,label}=readLinArgumentBlock(m.file,c);
+  const clips=new Int32Array(8).fill(-1);
+  for(let pc=jump.nextOffset;pc<label.offset;){
+   const row=nativeScanLin(m.file,0x7039,pc,this.scan,label.offset);
+   if(!row)break;
+   const index=word(row.operands);
+   if(index<clips.length)clips[index]=word(row.operands,2);
+   pc=row.nextOffset;
+  }
+  start(actor,clips);
+  return {yield:false,nextOffset:label.nextOffset};
  }
  get hasPendingCommand(){return !!this.pending;}
  get preparationPending(){return !!this.pending&&!this.pending.ready&&!this.pending.failed;}
  get preparationError(){return this.pending?.failed?(this.pending.error??Error('Native context preparation failed')):null;}
  async settled(){await this.task;}
- execute(c:Parameters<LinHost['execute']>[0]){
+ execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   if(this.pending){const p=this.pending;if(c.offset!==p.offset)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;return {yield:c.opcode===0x7022};}
-  if(c.opcode===0x701e){const w=(i:number)=>256*c.operands[i]+c.operands[i+1];this.objectMotion(w(0),w(2),w(4),w(6));return {yield:false};}
+  if(c.opcode===0x701e){
+   const owner=this.objectPlacement;
+   if(!owner)throw Error('Native09E1F0 object motion owner unavailable');
+   const p=c.operands,actor=this.objectActor(word(p),word(p,2),word(p,4));
+   if(actor)owner.motion(actor,word(p,6));
+   return {yield:false};
+  }
+  if(c.opcode===0x7030&&word(c.operands)===0x2c){
+   if(!m)throw Error('Native B2A80 LIN owner unavailable');
+   return this.objectMotionSequence(c,m);
+  }
   if(c.opcode===0x7026&&!this.playerOwner)throw Error('Native A7AF0 normal player allocation/placement owner unavailable');if(![0x701d,0x7022,0x7026,0x7027].includes(c.opcode))return undefined;
   const p={offset:c.offset,ready:false,failed:false,error:undefined as unknown};this.pending=p;
   const eventId=c.operands[0]*256+c.operands[1];

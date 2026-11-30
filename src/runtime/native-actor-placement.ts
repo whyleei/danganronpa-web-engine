@@ -2,6 +2,23 @@ import {NativePoolActor,type NativeActorPool} from './native-actor-pool.ts';
 import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
+import {requestNativeActorMotion} from './native-player-motion-request.ts';
+/** A6C90 uses the existing POST_OBJ actor callback and clip completion bit. */
+export function sequenceNativeObjectMotion(actor:NativePoolActor,clips:Int32Array){
+ if(!actor.model?.channels[0])throw Error('Native A6C90 object motion channel unavailable');
+ actor.word(34,-1);
+ actor.update=()=>{
+  let index=actor.i16(34);
+  const channel=actor.model?.channels[0];
+  if(!channel)throw Error('Native A6C90 object owns no motion channel');
+  if(index<0){index=0;actor.word(34,index);}
+  else if(!(channel.flags&1))return;
+  const clip=clips[index]??-1;
+  if(clip<0){actor.update=null;return;}
+  requestNativeActorMotion(actor,clip);
+  actor.word(34,index+1);
+ };
+}
 /** BCAA0/BCB10/BCB40 and FB700(a4=null,a5=0,a6=1). Existing native
  * collision queries are reused; no render mesh or invented capsule fallback. */
 export class NativeActorPlacement {
