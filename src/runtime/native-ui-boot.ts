@@ -10,6 +10,19 @@ import {nativeSpeakerRect} from './dialogue-window.ts';
 import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS} from './native-ui-boot-tables.ts';
 const view=(b:Uint8Array)=>new DataView(b.buffer,b.byteOffset,b.length);
 const uv=(b:Uint8Array,n:number):readonly[number,number]=>{if(n<0||16*n+4>b.length)throw Error('Native HUD BCT outside source');const v=view(b);return [v.getUint16(n*16,true),v.getUint16(n*16+2,true)];};
+const HELP_TEXTURES={
+ 1:[
+  ['i_base_001',0,0,0],['i_base_002',0,0,0],['i_base_003',0,0,0],
+  ['i_tx_003',1,0,32],['i_tx_002',1,0,64],['i_tx_000',1,0,96],
+  ['i_bt_r',2,64,150],['i_bt_stk_r',2,200,50]
+ ],
+ 3:[
+  ['i_base_000',0,0,0],['i_base_001',0,0,0],['i_base_002',0,0,0],['i_base_003',0,0,0],['i_base_004',0,0,0],
+  ['i_tx_003',1,0,32],['i_tx_002',1,128,0],['i_tx_001',1,0,96],['i_tx_000',1,0,0],
+  ['i_bt_circle',2,0,0],['i_bt_l',2,0,150],['i_bt_r',2,64,150],['i_bt_udlr',2,0,100],
+  ['i_help_tx_004',1,0,64],['i_tx_005',1,0,128],['i_tx_006',1,0,96]
+ ]
+} as const;
 /** Known .data initializer, not a successful HUD boot or a synthesized query. */
 export function initializeNativeUiStaticState(g:NativePlayerStartupGlobals){g.external.setUint8(0x2fcf68-NATIVE_PLAYER_STARTUP_BASE,1);}
 /** 116F90's actual selector over82A8FF; zero is not keyboard's return value. */
@@ -37,7 +50,7 @@ export class NativeGameUi<T>{
   const p=command.operands;
   if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x42)return undefined;
   const id=p[2]*256+p[3],open=p[4]*256+p[5]!==0;
-  if(open&&id!==0)throw Error('Native A9400 help binding unavailable: '+id);
+  if(open&&id!==0&&id!==1&&id!==3)throw Error('Native A9400 help binding unavailable: '+id);
   const current=this.help;
   if(open){
    if(current?.phase==='loading'||current?.phase==='ready')throw Error('Native ADF80 help replacement is still preparing');
@@ -67,14 +80,29 @@ export class NativeGameUi<T>{
   if(help.phase==='loading')return;
   const record=this.r(help.handle),g=this.globals,done=!record.bytes[4]||!!record.bytes[6];
   if(help.phase==='ready'){
-   // A9400 case 0 and A86D0's device-variant bindings for help_000.
-   record.uv('i_bt_circle',200,0);
+   // A9400's resource-local bindings apply before A86D0 substitutes the input atlas.
+   if(help.id===0)record.uv('i_bt_circle',200,0);
+   else if(help.id===1||help.id===3){
+    for(const [label,index,x,y] of HELP_TEXTURES[help.id]){
+     record.texture(label,record.textureSlot(index));
+     record.uv(label,x,y);
+    }
+    if(help.id===1){
+     if(!this.buttonUv)throw Error('Native A9400 button UV owner unavailable');
+     record.texture('i_bt_circle',record.textureSlot(2));
+     record.uv('i_bt_circle',...uv(this.buttonUv,4));
+     record.texture('i_tx_001',record.textureSlot(1));
+     record.uv('i_tx_001',0,0);
+     record.uv('i_bt_r',...uv(this.buttonUv,15));
+    }
+   }
    const device=this.device();
    if(device===1||device===2){
     const slot=record.textureSlot(device===1?3:4);
     for(const label of ['i_bt_l','i_bt_r','i_bt_udlr','i_bt_stk_r','i_bt_circle',
      'i_bt_circle_004','i_bt_circle_003','i_bt_circle_002','i_bt_circle_001','i_bt_circle_000'])record.texture(label,slot);
-    if(device===2){record.uv('i_bt_r',192,182);record.uv('i_bt_l',192,214);}
+    if(device===2&&help.id!==1){record.uv('i_bt_r',192,182);record.uv('i_bt_l',192,214);}
+    if(device===2&&help.id===3)record.uv('i_bt_udlr',150,100);
    }
    record.v.setUint32(288,4105,true);
    record.visible(true);record.seekLabel('fl_in');

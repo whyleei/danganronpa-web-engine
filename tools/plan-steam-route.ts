@@ -6,6 +6,7 @@ import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-ta
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
+import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 
@@ -115,6 +116,10 @@ try{
     const sparks=effectResources.effectRecipe(NATIVE_SCREEN_SPARKS_ID);
     add('data/_ptcl/'+sparks.file,{format:'bin'});
     for(const name of sparks.names)texture(name);
+   }
+   if(opcode===0x7030&&word(p)===0x42&&word(p,4)){
+    const number=String(word(p,2)).padStart(3,'0');
+    add(nativeFlashResourcePath('help_'+number+'.pak',28,3),{format:'bin'});
    }
    try{
     if(opcode===0x7008&&p[0]!==255)await cue(resolveNativeBgm(sound,p[0]));
