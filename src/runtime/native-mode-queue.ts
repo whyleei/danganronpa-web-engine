@@ -10,7 +10,7 @@ export type NativeModeBindings={
  backgroundBusy():boolean;
  fadeBusy():boolean;
  soundOwnerPresent():boolean;
- soundEnabled():boolean;
+ screenEffectActive():boolean;
  retainedPlayerPresent():boolean;
  releaseActors():void;
  releaseTemporarySound():void;
@@ -26,7 +26,7 @@ export class NativeModeQueue {
  readonly task:NativeTaskStack<NativeModeQueue>;
  readonly trace:{address:number;phase:number}[]=[];
  private view:DataView;private mode:NativeGameMode;private globals:NativeScriptGlobals;private bindings:NativeModeBindings;
- private current:NativeModeCallback|null;private currentInitialized:boolean;private audioWasEnabled=false;private waitTicks=0;
+ private current:NativeModeCallback|null;private currentInitialized:boolean;private screenEffectWasActive=false;private waitTicks=0;
  private fault:unknown=null;private work?:Generator<()=>void|Promise<void>,void,void>;private preparing?:{ready:boolean;error:unknown};private preparationTask?:Promise<void>;private detached=false;
  constructor(memory:Uint8Array,mode:NativeGameMode,globals:NativeScriptGlobals,current:NativeModeCallback|null,initialized:boolean,bindings:NativeModeBindings){
   this.view=new DataView(memory.buffer,memory.byteOffset,memory.length);this.mode=mode;this.globals=globals;this.current=current;this.currentInitialized=initialized;this.bindings=bindings;this.task=new NativeTaskStack<NativeModeQueue>(6,this);
@@ -62,7 +62,7 @@ export class NativeModeQueue {
  private begin(phase:number){if(phase===1){let f=this.flags;if(f&0x20){this.call(0xbcf40,16);this.flags=f=(f&~0x60)|0x40;}if((f&12)&&!(this.globals.world.flags&0x800000)){this.call(0x2630,30,0);this.flags=f&~12;}if(this.globals.world.flags&0x400000)this.flags=this.flags|16;this.task.pop();}return 0;}
  private waitFade(phase:number){if(phase===1){if(this.flags&16){if(this.bindings.fadeBusy())return 0;this.flags=this.flags&~16;}if(this.flags&64)this.flags=this.flags&~64;this.task.pop();}return 0;}
  private replace(phase:number){
-  if(phase===0){this.audioWasEnabled=this.bindings.soundEnabled();if(this.audioWasEnabled)this.call(0x12a200,1,0);}
+  if(phase===0){this.screenEffectWasActive=this.bindings.screenEffectActive();if(this.screenEffectWasActive)this.call(0x12a200,1,0);}
   if(phase===1){if(!this.work&&!this.bindings.drainMapJobs())return 0;if(this.run(()=>this.replaceSequence()))this.task.pop();}return 0;
  }
  private *replaceSequence():Generator<()=>void|Promise<void>,void,void>{
@@ -86,5 +86,5 @@ export class NativeModeQueue {
  }
  private *backgroundExit():Generator<()=>void|Promise<void>,void,void>{if(this.flags&0x8000)yield ()=>this.call(0xbd670);if(this.flags&0x4000)yield ()=>this.call(0xb86c0,this.deviceWord());if(this.bindings.soundOwnerPresent())yield ()=>this.bindings.releaseTemporarySound();yield ()=>this.call(0xb4f60,0);if(this.mode.mode||this.mode.submode)yield ()=>this.call(0x7e8c0);this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;}
  private finish(phase:number){if(phase===0)this.call(0x2800);if(phase===1&&this.run(()=>this.finishSequence()))this.task.pop();return 0;}
- private *finishSequence():Generator<()=>void|Promise<void>,void,void>{if(this.current)yield ()=>this.current!(1);if(this.audioWasEnabled&&!(this.flags&0x1000))yield ()=>this.call(0x12a200,1,1);if(this.current)yield ()=>this.current!(2);if((this.flags&256)&&!this.bindings.retainedPlayerPresent())yield ()=>this.bindings.restorePlayer();if(this.flags&2)yield ()=>this.call(0x25d0,30,0);this.flags=0;this.currentInitialized=true;}
+ private *finishSequence():Generator<()=>void|Promise<void>,void,void>{if(this.current)yield ()=>this.current!(1);if(this.screenEffectWasActive&&!(this.flags&0x1000))yield ()=>this.call(0x12a200,1,1);if(this.current)yield ()=>this.current!(2);if((this.flags&256)&&!this.bindings.retainedPlayerPresent())yield ()=>this.bindings.restorePlayer();if(this.flags&2)yield ()=>this.call(0x25d0,30,0);this.flags=0;this.currentInitialized=true;}
 }

@@ -19,6 +19,14 @@ export class NativeScreenEffects<T>{
  readonly levels=new Uint8Array(3);
  constructor(resources:NativeCharacterResources<T>,particles:NativeBpeRuntime<T>){this.resources=resources;this.particles=particles;}
  get remainingFrames(){return this.frames;}
+ /** 12A1E0 snapshots the current intensity before the queue clears it. */
+ get active(){return this.amount>0;}
+ async ensurePrepared(){
+  if(!this.resources.effects.has(NATIVE_SCREEN_SPARKS_ID))await this.resources.effect(NATIVE_SCREEN_SPARKS_ID);
+  const resource=this.resources.effects.get(NATIVE_SCREEN_SPARKS_ID);
+  if(!resource)throw Error('Native 12A660 spark recipe unavailable');
+  this.particles.prepare(resource);
+ }
  async settled(){await this.preparing?.task;}
  /** 09FAD7 -> 12A200. The native handler does not wait on the color ramp.
   * Keep the VM at its current command only while the provider prepares BPE. */
