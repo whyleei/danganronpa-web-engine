@@ -295,11 +295,11 @@ export async function prepareSteamGame(canvas,controller,notify){
    yield trigger;
   }
  }
- function updateMainLin(){
+ function updateMainLin(acknowledging=false){
   if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);
   if(session.session.phase==='loading')return;
   if(session.session.phase!=='running')unavailable('0860B0 LIN '+session.session.phase);
-  lastLin=session.session.update(clock.integerDelta,eligibleWorldCallbacks);
+  lastLin=session.session.update(clock.integerDelta,eligibleWorldCallbacks,acknowledging?undefined:()=>session.advancePlayTimer(clock.integerDelta));
   if(lastLin?.kind==='blocked'||lastLin?.kind==='call')throw Error(session.session.error);
  }
 
@@ -416,7 +416,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(session.mapTransition.preparationPending||session.commands.preparationPending)return false;
    // Acknowledge the same held LIN command. An original non-yielding
    // command may execute further instructions and start the next operation.
-   updateMainLin();
+   updateMainLin(true);
    phase3Acknowledgements++;
    return !session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand;
   },

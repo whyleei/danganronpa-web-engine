@@ -1,18 +1,20 @@
-import type{LinHost,LinMachine}from'./lin-machine.ts';import type{LinInstruction}from'../formats/lin.ts';
+import type{LinHost,LinMachine}from'./lin-machine.ts';import {readLinArgumentBlock,type LinInstruction}from'../formats/lin.ts';
 const word=(p:Uint8Array,o=0)=>p[o]*256+p[o+1];
 /** Narrow native game globals used by exploration scripts. Source09F570,
  * 03F850/860 and B37B0; actor/camera and sound backends are supplied by the port. */
 export class GameplayHost implements LinHost {
- playerFrozen=false;actorsFrozen=false;timerVisible=false;
+ playerFrozen=false;actorsFrozen=false;
+ private localTimer={enabled:false};
  voicePending=false;voiceError?:string;private voiceGeneration=0;
- private adapters:{freeze?(frozen:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>}};
+ private adapters:{freeze?(frozen:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
  constructor(adapters:GameplayHost['adapters']={}){this.adapters=adapters;}
+ get timerVisible(){return (this.adapters.timer??this.localTimer).enabled;}
  execute(c:LinInstruction,m:LinMachine){const p=c.operands;
   if(this.pending){if(c.offset!==this.pending.offset)throw new Error('Concurrent game resource preparation');if(this.pending.error)throw new Error(this.pending.error);if(!this.pending.ready)return {yield:true,nextOffset:c.offset};this.pending.commit?.();this.pending=undefined;return {yield:false};}
   if(c.opcode===0x7030){const selector=word(p),mode=word(p,2),value=word(p,4);
    if(selector===0x13){if(mode>1||value)throw new Error('Extended player freeze mode not recovered');if(!this.adapters.freeze)throw new Error('Native player/actor freeze owner unavailable');this.adapters.freeze(!!mode);this.playerFrozen=!!mode;this.actorsFrozen=!!mode;return {yield:false};}
-   if(selector===0x21){switch(mode){case 1:m.work[24]=1920*(value-40*Math.trunc(value/100));this.timerVisible=true;return {yield:false};case 2:case 5:this.timerVisible=false;return {yield:mode===5};case 3:this.timerVisible=true;return {yield:false};default:throw new Error('Timer condition mode not recovered');}}
+   if(selector===0x21)return this.timer(c,m,mode<<16>>16,value<<16>>16);
   }
   if(c.opcode===0x7007){if(p[0]===99){if(this.voiceError)throw new Error(this.voiceError);return {yield:this.voicePending,nextOffset:this.voicePending?c.offset:undefined};}
    if(!this.adapters.voice)throw new Error('Voice playback adapter unavailable');const generation=++this.voiceGeneration;this.voicePending=true;this.voiceError=undefined;
@@ -23,7 +25,31 @@ export class GameplayHost implements LinHost {
    void this.adapters.bgm(p[0],p[1],p[2]).then(()=>{pending.ready=true;},e=>{pending.error=(e as Error).message;});return {yield:true,nextOffset:c.offset};
   }return undefined;
  }
- update(nativeDelta:number,m:LinMachine){if(!Number.isInteger(nativeDelta)||nativeDelta<0||nativeDelta>192)throw new Error('Invalid game delta');if(this.timerVisible&&m.work[24]>0)m.work[24]=Math.max(0,m.work[24]-nativeDelta);}
+ /** B37B0 selector 0x21. Work24 drives script conditions. The separate
+  * selector 0x18 uses work13, its HUD and its own sounds. */
+ private timer(c:LinInstruction,m:LinMachine,mode:number,value:number){
+  const state=this.adapters.timer??this.localTimer,save=m.nativeGlobals?.gameFlags;
+  if(mode===4){
+   const {jump,label}=readLinArgumentBlock(m.file,c);
+   const limit=value>0?60*(value-40*Math.trunc(value/100)):value;
+   return {yield:false,nextOffset:Math.trunc(m.work[24]/32)<=limit?jump.nextOffset:label.nextOffset};
+  }
+  if(mode===1||mode===3){
+   if(mode===1)m.work[24]=1920*(value-40*Math.trunc(value/100));
+   state.enabled=true;
+   if(save)save.flags|=0x10;
+  }
+  if(mode===2||mode===5){
+   if(mode===2)state.enabled=false;
+   if(save)save.flags&=~0x10;
+  }
+  return {yield:mode===5};
+ }
+ update(nativeDelta:number,m:LinMachine){
+  if(!Number.isInteger(nativeDelta)||nativeDelta<0||nativeDelta>192)throw new Error('Invalid game delta');
+  if(!((m.nativeGlobals?.world.flags??0)&0x4000)&&this.timerVisible&&m.work[24]>0)
+   m.work[24]=Math.max(0,m.work[24]-nativeDelta);
+ }
  /** 09C890's actual stop branch and BCFA0/BCF40 state publication. Other
   * native branches cannot fall through to the older playback-only adapter. */
  private nativeBgm(c:LinInstruction,m:LinMachine){
@@ -41,13 +67,15 @@ export class GameplayHost implements LinHost {
     return {yield:false};
    }
    const eventMode=v.getInt32(at(0x7ebbac),true)===1&&v.getInt32(at(0x7ebbb0),true)===1;
-   if(!eventMode||scriptOnly||!b.start||current===id||deferred!==-1)
+   const immediate=eventMode||b.playerAllows?.()||!!(v.getUint32(at(0x7b9830),true)&0x20000000);
+   if(!immediate||scriptOnly||!b.start||current===id||deferred!==-1)
     throw Error('Native09C890 BGM start/volume path unavailable');
    const pending={offset:c.offset,ready:false,error:undefined as string|undefined,commit(){
     v.setUint8(at(0x760752),id);
     v.setUint16(at(0x76075a),volume,true);
+    if(ordinaryMode){v.setUint8(at(0x7eaac7),id);v.setInt32(at(0x7b97bc),id,true);}
    }};this.pending=pending;
-   void b.start(id,volume,fade).then(()=>{pending.ready=true;},error=>{pending.error=error instanceof Error?error.message:String(error);});
+   void b.start(id,volume,ordinaryMode?0:fade).then(()=>{pending.ready=true;},error=>{pending.error=error instanceof Error?error.message:String(error);});
    return {yield:true,nextOffset:c.offset};
   }
   if(scriptOnly){

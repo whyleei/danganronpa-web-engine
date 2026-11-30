@@ -142,13 +142,14 @@ export class ScriptSession {
     this.bindExecution();
   }
   private bindExecution(){this.contexts?.bindExecution(this.machine,this.commandHost??{execute:()=>undefined},()=>this.stop());}
-  update(nativeDelta?:number,terminalCallbacks?:()=>Iterable<WorldTrigger>): LinEvent | undefined {
+  update(nativeDelta?:number,terminalCallbacks?:()=>Iterable<WorldTrigger>,beforeDispatch?:()=>void): LinEvent | undefined {
     if (this.phase !== 'running') return;
     // BBA50 gates the old mode's LIN while its common task stack transitions.
     // Do this before countdown/fade handling: asynchronous teardown is not time.
     if(this.commandHost?.suspended?.())return {kind:'yield',offset:this.machine.pc,reason:'mode-transition'};
     if(this.machine.nativeGlobals&&nativeScriptFadeBlocked(this.machine.nativeGlobals))return {kind:'yield',offset:this.machine.pc,reason:'script-fade'};
     if(this.machine.work[0]>0){if(nativeDelta===undefined)throw Error('Native countdown clock required');if(consumeNativeScriptDelay(this.machine.work,nativeDelta))return {kind:'yield',offset:this.machine.pc,reason:'script-delay'};}
+    beforeDispatch?.();
     const waiting=this.machine.pending?.kind==='boundary';
     const event = waiting&&this.contexts&&terminalCallbacks
       ? this.runWorldCallbacks(this.contexts,terminalCallbacks())

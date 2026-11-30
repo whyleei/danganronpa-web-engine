@@ -287,8 +287,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(oneShotWork())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
    });
   }
-  const gameplay=new GameplayHost({nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
-   stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
+  const gameplay=new GameplayHost({
+   timer:{get enabled(){return playerStartup.readByte(0x76a173)===1;},set enabled(value){playerStartup.byte(0x76a173,Number(value));}},
+   nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
+    playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
+    stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
   const modeCall=(address,...args)=>{if(address===0xb67a0){characterResources.checkEventExit();return;}if(address===0xf24a0){gameUi.resetChoiceForEventExit();return;}if(address===0xb4f60){mapCache.pauseForMode(args[0]);return;}if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0xa3130){modeStages.push({stage:'A3130-before',depth:host.depth,events:host.depth<8?contexts.events.filter(e=>e.resource).map(e=>e.id):[]});return Promise.resolve(cleanup.call(address,...args)).then(()=>{modeStages.push({stage:'A3130-after',depth:host.depth,oldPhase:session.phase});});}return cleanup.call(address,...args);};
   const executeGameplay=(c,m)=>mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeCheckpoint(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
@@ -341,6 +344,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gl,renderer,gameInput,motionOwner,assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>dialogue.advanceOneShot(delta),
+   advancePlayTimer:delta=>gameplay.update(delta,session.machine),
    stagePlayUi(delta,geometry){
     const receipt=submitOneShot({delta,geometry},null).submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;
