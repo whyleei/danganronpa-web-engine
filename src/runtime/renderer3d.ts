@@ -1,5 +1,6 @@
 import { identityMatrix,requireMatrix } from './model-transform.ts';
 import type {NativeUiQuadWork} from './native-ui-resource.ts';
+import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
 export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
 export type MapDrawState={pass:0|2;twoSided:boolean};
@@ -108,38 +109,77 @@ export class Renderer3D {
     return {prepared:work.length,gpuDraws};
   }
   /** Ordered overlay pass. Reuse the existing shader, texture bank and one mesh. */
-  drawUiQuads(quads:readonly RendererUiQuad[],width:number,height:number):number{
+  drawUiQuads(quads:readonly RendererUiQuad[],width:number,height:number,additive=false):number{
     if(!Number.isFinite(width)||width<=0||!Number.isFinite(height)||height<=0)throw new Error('Invalid UI viewport');
     if(!quads.length)return 0;
     for(const quad of quads)if(quad.texture!==undefined&&!this.textures.has(quad.texture))throw new Error('UI GPU texture was released before draw');
-    if(this.uiMesh===undefined){
-      this.uiMesh=this.upload({positions:new Float32Array(12),indices:Uint16Array.of(0,1,2,2,1,3)});
-      this.uiVertices=new Float32Array(4*17);
-      for(let i=0;i<4;i++)this.uiVertices.fill(1,i*17+5,i*17+9);
-    }
-    const mesh=this.meshes.get(this.uiMesh)!,vertices=this.uiVertices!,gl=this.gl;
+    this.ensureQuad();
+    const gl=this.gl;
     const projection=identityMatrix();
     projection[0]=2/width;projection[5]=-2/height;projection[12]=-1;projection[13]=1;
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.vp,false,projection);
     gl.disable(gl.DEPTH_TEST);gl.depthMask(false);
-    gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA,additive?gl.ONE:gl.ONE_MINUS_SRC_ALPHA,gl.ONE,additive?gl.ZERO:gl.ONE_MINUS_SRC_ALPHA);
     const model=identityMatrix();
     try{
-      for(const quad of quads){
-        for(let i=0;i<4;i++){
-          vertices[i*17]=quad.positions[i*2];vertices[i*17+1]=quad.positions[i*2+1];
-          vertices[i*17+3]=quad.uvs[i*2];vertices[i*17+4]=quad.uvs[i*2+1];
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vertices);
-        gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices);
-        this.draw(this.uiMesh,model,quad.color,quad.texture);
-      }
+      for(const quad of quads)this.drawQuad(quad,model,2);
     }finally{
       gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
       gl.uniformMatrix4fv(this.vp,false,this.viewProjection);
     }
     return quads.length;
+  }
+  private ensureQuad(){
+    if(this.uiMesh!==undefined)return;
+    this.uiMesh=this.upload({positions:new Float32Array(12),indices:Uint16Array.of(0,1,2,2,1,3)});
+    this.uiVertices=new Float32Array(4*17);
+    for(let i=0;i<4;i++)this.uiVertices.fill(1,i*17+5,i*17+9);
+  }
+  private drawQuad(quad:RendererUiQuad,model:Float32Array,dimensions:2|3){
+    const vertices=this.uiVertices!,gl=this.gl,mesh=this.meshes.get(this.uiMesh!)!;
+    for(let i=0;i<4;i++){
+      vertices[i*17]=quad.positions[i*dimensions];vertices[i*17+1]=quad.positions[i*dimensions+1];
+      vertices[i*17+2]=dimensions===3?quad.positions[i*dimensions+2]:0;
+      vertices[i*17+3]=quad.uvs[i*2];vertices[i*17+4]=quad.uvs[i*2+1];
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vertices);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices);
+    this.draw(this.uiMesh!,model,quad.color,quad.texture);
+  }
+  /** FE6B0 type 9, using 120D10's alpha, additive and reverse-subtract states. */
+  drawParticleSprites<T extends {width:number;height:number}>(sprites:readonly NativeParticleSprite<T>[],view:Float32Array,resolve:(texture:T)=>number){
+    if(!sprites.length)return 0;
+    this.ensureQuad();
+    const gl=this.gl,model=identityMatrix();
+    gl.enable(gl.DEPTH_TEST);gl.depthMask(false);
+    try{
+      for(const sprite of sprites){
+        const {texture,position,angle,scale,atlas:[x,y,w,h],color,blend}=sprite;
+        const u=x/texture.width,v=y/texture.height,r=(x+w)/texture.width,b=(y+h)/texture.height;
+        if(r>1||b>1)throw Error('Native BPE sprite atlas outside texture');
+        const c=Math.cos(angle),s=Math.sin(angle),positions:number[]=[];
+        for(let i=0;i<4;i++){
+          const dx=(i&1?1:-1)*scale[0],dy=(i&2?-1:1)*scale[1];
+          const horizontal=c*dx-s*dy,vertical=s*dx+c*dy;
+          for(let axis=0;axis<3;axis++)positions.push(position[axis]+view[4*axis]*horizontal+view[4*axis+1]*vertical);
+        }
+        if(blend){
+          gl.enable(gl.BLEND);
+          gl.blendEquationSeparate(blend===3?gl.FUNC_REVERSE_SUBTRACT:gl.FUNC_ADD,gl.FUNC_ADD);
+          gl.blendFuncSeparate(gl.SRC_ALPHA,blend===1?gl.ONE_MINUS_SRC_ALPHA:gl.ONE,gl.ONE,gl.ZERO);
+        }else gl.disable(gl.BLEND);
+        this.drawQuad({texture:resolve(texture),positions,uvs:[u,v,r,v,u,b,r,b],color},model,3);
+      }
+    }finally{
+      gl.blendEquation(gl.FUNC_ADD);gl.disable(gl.BLEND);gl.depthMask(true);
+    }
+    return sprites.length;
+  }
+  drawScreenBands(bands:readonly {from:number;to:number;alpha:number}[],width:number,height:number){
+    return this.drawUiQuads(bands.map(({from,to,alpha})=>({positions:[0,from,width,from,0,to,width,to],
+      uvs:[0,0,0,0,0,0,0,0],color:[1,0,0,alpha]})),width,height,true);
   }
   /** 0024D0 packs alpha in 0..128 and submits a solid color after HUD work. */
   drawScreenFade(packed:number,width:number,height:number):number{

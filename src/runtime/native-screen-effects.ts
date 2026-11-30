@@ -1,0 +1,83 @@
+import type {LinInstruction} from '../formats/lin.ts';
+import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
+import type {NativeBpeRuntime} from './native-bpe-runtime.ts';
+
+const f=Math.fround;
+export const NATIVE_SCREEN_SPARKS_ID=120;
+export class NativeScreenEffects<T>{
+ private resources:NativeCharacterResources<T>;
+ private particles:NativeBpeRuntime<T>;
+ private emitter?:ReturnType<NativeBpeRuntime<T>['start']>;
+ private amount=0;
+ private delta=0;
+ private frames=0;
+ private phase=0;
+ private widthPhase=0;
+ private center=200;
+ private width=200;
+ private preparing?:{command:LinInstruction;task:Promise<void>;error?:unknown};
+ readonly levels=new Uint8Array(3);
+ constructor(resources:NativeCharacterResources<T>,particles:NativeBpeRuntime<T>){this.resources=resources;this.particles=particles;}
+ get remainingFrames(){return this.frames;}
+ async settled(){await this.preparing?.task;}
+ /** 09FAD7 -> 12A200. The native handler does not wait on the color ramp.
+  * Keep the VM at its current command only while the provider prepares BPE. */
+ execute(command:LinInstruction){
+  const bytes=command.operands;
+  if(command.opcode!==0x7030||bytes[0]!==0||bytes[1]!==0x28)return undefined;
+  const resource=this.resources.effects.get(NATIVE_SCREEN_SPARKS_ID),enabled=!!(bytes[2]|bytes[3]);
+  if(enabled&&!resource){
+   const p=this.preparing;
+   if(p&&p.command.offset!==command.offset)throw Error('Native screen effect command changed during preparation');
+   if(p?.error)throw p.error;
+   if(!p){
+    const job:{command:LinInstruction;task:Promise<void>;error?:unknown}={command,task:this.resources.effect(NATIVE_SCREEN_SPARKS_ID)};
+    this.preparing=job;
+    job.task=job.task.catch(error=>{job.error=error??Error('Native screen effect preparation failed');});
+   }
+   return {yield:true,nextOffset:command.offset};
+  }
+  if(resource)this.particles.prepare(resource);
+  this.preparing=undefined;
+  this.transition((bytes[4]<<8|bytes[5])<<16>>16||1,enabled);
+  return {yield:false};
+ }
+ transition(frames:number,enabled:boolean){
+  this.frames=frames;
+  this.delta=f(f(Number(enabled)-this.amount)/frames);
+ }
+ /** 12A660 advances once after FD470/FD920. Restart the origin lease after
+  * BB310 clears the pool. The ramp is root-owned and survives that reset. */
+ advance(eye:readonly [number,number,number],yaw:number,floor:(x:number,y:number,z:number)=>number){
+  if(this.frames>0){this.frames--;this.amount=f(this.amount+this.delta);}
+  if(this.amount<=f(.004)){
+   this.levels.fill(0);this.amount=this.phase=this.widthPhase=0;
+   this.emitter?.stop();
+   if(!this.emitter?.alive())this.emitter=undefined;
+   return;
+  }
+  this.amount=Math.min(1,this.amount);
+  this.phase=f(this.phase+f(.05));this.widthPhase=f(this.widthPhase+f(.2));
+  this.center=200+Math.trunc(f(f(f(Math.sin(this.phase))-.5)*48));
+  this.width=200+Math.trunc(f(f(f(Math.sin(this.widthPhase))-.5)*32));
+  this.levels[0]=Math.trunc(f(110*this.amount));
+  this.levels[1]=Math.trunc(f(48*this.amount));
+  this.levels[2]=Math.trunc(f(128*this.amount));
+  const x=f(eye[0]+f(4*f(Math.cos(yaw)))),y=f(eye[1]+f(4*f(Math.sin(yaw))));
+  const position:[number,number,number]=[x,y,floor(x,y,eye[2])];
+  if(!this.emitter?.alive()){
+   const resource:PreparedNativeEffect<T>|undefined=this.resources.effects.get(NATIVE_SCREEN_SPARKS_ID);
+   if(!resource)throw Error('Native 12A660 spark recipe unavailable');
+   this.emitter=this.particles.start(resource,position);
+  }else this.emitter.move(position);
+ }
+ /** 124660 supplies three contiguous screen-space bands before the ordinary
+  * framebuffer fade. 30A500..520 contain red for all three bands. */
+ bands(height=544){
+  if(!this.levels.some(Boolean))return [];
+  const top=Math.max(0,this.center-Math.ceil(this.width/2)),bottom=Math.min(height,this.center+Math.floor(this.width/2));
+  const alpha=(i:number)=>Math.min(255,2*this.levels[i])/255;
+  return [{from:0,to:top,alpha:alpha(0)},{from:top,to:bottom,alpha:alpha(1)},
+   {from:bottom,to:height,alpha:alpha(2)}].filter(band=>band.to>band.from);
+ }
+}

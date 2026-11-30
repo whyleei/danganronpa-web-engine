@@ -4,6 +4,8 @@ import {DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost} from './runtime/gameplay-host.js';
+import {NativeBpeRuntime} from './runtime/native-bpe-runtime.js';
+import {NativeScreenEffects} from './runtime/native-screen-effects.js';
 import {startFadeFromColor,startFadeToColor} from './runtime/fade.js';
 import {NativeModeQueue} from './runtime/native-mode-queue.js';
 import {NativeEventModeCommand} from './runtime/native-event-mode.js';
@@ -141,7 +143,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const rootAgain=new LinMachine(contexts.file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared',scriptHost:true});rootAgain.run(2048);next=rootAgain.run(2048).event;if(next.kind!=='transition')throw Error('Original transition missing');await contexts.pop(0);await contexts.pushOwned(next.ids);
   }
   const memory=new DataView(binding.memory.buffer,binding.memory.byteOffset,binding.memory.length),readFloat=address=>memory.getFloat32(address-0x760750,true),missing=address=>()=>{throw Error('Native'+address+' owner unavailable');};
-  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particles={emitterCapacity:1,emitterFlags:new Uint8Array(1),emitters:new Uint8Array(640),emitterCount:0,particleCapacity:33,particleBits:new Uint32Array(2),particleWords:new Uint16Array(33),particleCount:0,configuration0:0,configuration1:0},publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game)),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
+  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particleRuntime=new NativeBpeRuntime(globals.random),particles=particleRuntime.pools,screenEffects=new NativeScreenEffects(characterResources,particleRuntime),publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game)),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
   disposeActors=()=>{releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
@@ -285,7 +287,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
   const modeCall=(address,...args)=>{if(address===0xb67a0){characterResources.checkEventExit();return;}if(address===0xf24a0){gameUi.resetChoiceForEventExit();return;}if(address===0xb4f60){mapCache.pauseForMode(args[0]);return;}if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0xa3130){modeStages.push({stage:'A3130-before',depth:host.depth,events:host.depth<8?contexts.events.filter(e=>e.resource).map(e=>e.id):[]});return Promise.resolve(cleanup.call(address,...args)).then(()=>{modeStages.push({stage:'A3130-after',depth:host.depth,oldPhase:session.phase});});}return cleanup.call(address,...args);};
   const executeGameplay=(c,m)=>mapHost.execute(c,m)??commands.execute(c)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeCheckpoint(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??fadeHost.execute(c,m);
+   binding.game.executeCheckpoint(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended(),execute:(c,m)=>gameUi.executeHelp(c)??executeGameplay(c,m)}},host,loadLin);
   }
@@ -327,7 +329,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeStages.push({stage:'old-phase6-after',depth:host.depth});
   }
   const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m)}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,soundEnabled:()=>false,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
-  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),session?.settled()]);
+  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled()]);
   const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),missing('BDC80'));
   session=makePlaySession();
 
@@ -345,7 +347,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      presentations:oneShotPresentations,error:oneShotFailure?.message??null};
    },
    healthHud,aiming,camera,cameraInput,chasers,placedEnemies,playerUpdate,players,actorPool,actors,stateEntry,stateExit,playerStartup,
-   playerCreation,particles,characterResources,characterPreloader,publisher,prepared,mapCache,mapTransition,
+   playerCreation,particles,particleRuntime,screenEffects,characterResources,characterPreloader,publisher,prepared,mapCache,mapTransition,
    commands,fadeHost,prepass,params,cleanup,get geometryStage(){return geometryStage;},modeStages,oldModePhase6,
    defaultFlags,ids,reset,next,rootPrepass,initialMapId,requests,sources,externalCalls,composites,
    bindPlayPhase(callback){
