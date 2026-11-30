@@ -1,11 +1,11 @@
-import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery} from './native-health-hud.ts';
+import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery,nativeMaximumHealth} from './native-health-hud.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
-import {requestNativePlayerMotion} from './native-player-motion-request.ts';
+import {requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
 import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-post-motion.ts';
-import {nativeLocomotionPostStep,nativeLocomotionStep,nativeWrapAngle,type NativeLinkedMotionActor} from './player-controller.ts';
+import {nativeAngleDifference,nativeBearing,nativeLocomotionPostStep,nativeLocomotionStep,nativeWrapAngle,type NativeLinkedMotionActor} from './player-controller.ts';
 import {nativeBodyMovementView} from './native-body-movement.ts';
 import type {NativeActorBody} from './native-actor-pool.ts';
 const f=Math.fround;
@@ -15,6 +15,7 @@ export type NativePlayerUpdateOwners={
  collision:()=>NativeMapCollision|null;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
+ playHitVoice?:(id:number)=>void;
  updateWeaponCounter?:(count:number,selection:number)=>void;
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
  previewWeaponSelection?:(selection:number)=>void;
@@ -42,6 +43,7 @@ export class NativePlayerUpdate{
   const handler=this.states.get(state);
   if(handler)handler(actor);
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
+  else if(state===1)this.damageReaction(actor,hero);
   else if(state===2)this.walk(actor,hero,clock);
   else if(state===11)this.readyAim(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
@@ -60,6 +62,41 @@ export class NativePlayerUpdate{
   }
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners);
+ }
+ /** 050220 ordinary type-7 reaction. The queued hit stays on the player
+  * until its own callback, and phase 5 reads the same save-backed HP. */
+ private damageReaction(actor:NativePoolActor,hero:boolean){
+  const owners=this.owners,model=actor.model,pose=this.pose,work=actor.workView;
+  if(!hero||actor.u16(1370)!==7||!owners?.playHitVoice||!model||!pose||!model.channels[0])
+   throw Error('Native050220 player damage reaction owner unavailable');
+  this.g.dword(0x2e4504,1);
+  actor.stageFlags=(actor.stageFlags&0xfff6)|1;
+  const phase=work.getInt16(112,true);
+  if(phase===1){
+   if(model.channels[0].commands&0x02000000)work.setUint32(100,work.getUint32(100,true)|0x80,true);
+   if(work.getUint32(100,true)&0x80)throw Error('Native050220 falling hit reaction owner unavailable');
+   if(model.channels[0].flags&1){
+    actor.word(34,960);actor.word(38,1);actor.word(36,0);actor.hitSource=null;
+   }
+   return;
+  }
+  if(phase!==0||this.g.readWord(0x7b9370,true)>0)throw Error('Native050220 alternate damage phase unavailable');
+  const amount=actor.u16(1368);
+  if(amount>=this.game.playerHealth)throw Error('Native050220 fatal damage camera/pose owner unavailable');
+  const ref=actor.hitSource;
+  const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&owners.actors.owns(ref.actor)?ref.actor.model:null;
+  const origin:[number,number,number]=attacker?[...attacker.position]:[actor.f32(40),actor.f32(44),actor.f32(48)];
+  const bearing=nativeAngleDifference(model.heading,nativeBearing([...model.position],origin));
+  const clip=bearing<f(-Math.PI/2)||bearing>=f(Math.PI/2)?64:65;
+  if(!owners.motion.findClip(model,clip))throw Error('Native050220 hit reaction clip unavailable');
+  pose.clearJointTimer(model,3);
+  pose.setMotionChannel(model,4,0);
+  requestNativeActorMotion(actor,1,1);
+  requestNativePlayerMotion(actor,clip,0,true,true,owners.motion);
+  this.game.changePlayerHealth(-amount,nativeMaximumHealth(this.params,this.game));
+  work.setInt16(128,0,true);work.setInt16(130,0,true);work.setInt16(112,1,true);
+  owners.playHitVoice(785);
+  this.trace.push('050220-type7-health');
  }
  /** 04FE33 and 0517EF enter the same BC730 state with different work bits. */
  private enterAim(actor:NativePoolActor,walking:boolean){

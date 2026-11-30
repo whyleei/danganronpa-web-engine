@@ -188,6 +188,12 @@ export class NativeModelPose {
    pending.push(...children[node]);
   }
  }
+ /** 1076B0 cancels the selected joint's timed transform. */
+ clearJointTimer(model:NativeActorModel,part:number){
+  const {skeleton,joints,visited}=this.state(model),node=skeleton.partNode(part);
+  if(!visited[node]||node===joints.length-1)throw Error('Native1076B0 joint unavailable');
+  this.bytes.setInt16(joints[node].offset,0,true);
+ }
  bonePosition(model:NativeActorModel,part:number,out:Float32Array,offset:number){
   const m=this.matrix(model,part);
   out[offset]=m[12];out[offset+1]=m[13];out[offset+2]=m[14];this.counts.bounds++;

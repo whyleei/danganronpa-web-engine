@@ -503,6 +503,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   activeMap:session.publisher.active?.id??null,actors:actors.size,player:players.player?.poolIndex??null,
   placedActors:actors.placedCount,enemyControllers:players.controllers.filter(Boolean).map(({actor,updates})=>({
    slot:actor.poolIndex,serial:actor.serial,character:actor.characterId,state:actor.stateId,
+   action:actor.workView.getInt16(190,true),clip:actor.model?.channels[0]?.clip,
    event:[actor.u16(56),actor.bytes[58],actor.bytes[59]],
    position:actor.physics?Array.from(actor.physics.position):null,updates,
    canonical:actors.owns(actor)&&actor.model?.actor===actor&&actor.physics?.actor===actor&&
