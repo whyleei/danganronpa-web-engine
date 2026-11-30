@@ -36,10 +36,17 @@ export class NativeGameState {
  setPlacementCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native placement coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3d2+i*2,id,true));}
  /** 09A3D0/09A1C0 copy data into existing storage; typed views stay valid. */
  snapshot(){this.checkpoint.set(this.bytes);}restore(){this.bytes.set(this.checkpoint);}
- /** 09F570 case 22 clears the saved placement before the RAM checkpoint. */
- executeCheckpoint(command:LinInstruction,worldFlags:number,secondaryFlags:number){
+ /** 09F570 saves either the checkpoint or a signed HP comparison operand. */
+ executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number){
   const p=command.operands;
-  if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x16)return undefined;
+  if(command.opcode!==0x7030||p[0]!==0)return undefined;
+  if(p[1]===0x45){
+   const slot=p[2]*256+p[3];
+   if(slot>=this.work.length)throw Error('Native selector45 work index outside save');
+   this.work[slot]=this.playerHealth;
+   return {yield:false};
+  }
+  if(p[1]!==0x16)return undefined;
   if(!(worldFlags&0x500)&&!(secondaryFlags&0x20)){
    this.setPlacementCoordinates([0,0,0]);
    this.snapshot();

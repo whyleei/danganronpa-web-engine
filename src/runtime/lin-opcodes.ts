@@ -23,6 +23,7 @@ const partial:Record<number,readonly[string,string]>={
 0x701a:['lin-machine.ts/native-script-globals.ts/world-script-runner.ts','Int32 arithmetic, work0 countdown/yield and work3 shared text speed restored; full A3DB0 input/UI/resource gates incomplete'],
 0x701b:['lin-machine.ts','Native label seek; complete scan flags and nested condition scanning incomplete'],
 0x701d:['lin-world-host.ts','POST_OBJ decoder and async adapter; actual game-object creation/lifetimes incomplete'],
+0x701e:['native-context-commands.ts','Changes channel 0 through a live POST_OBJ actor and its serial'],
 0x7021:['native-map-host.ts/native-map-cache.ts/native-map-transition.ts/native-map-resources.ts/native-map-activation.ts/native-map-publish.ts/native-scene-prepass.ts/native-script-context.ts','Mode0 preload; mode2 map publication/environment/navigation, context borrowing and ordered prepass connected with explicit resource owners; missing actor handlers, mode queue, live boot/UI, BNB/empty-map/complete renderer still stop'],
 0x7022:['lin-world-host.ts/native-script-context.ts/native-event-resource.ts/native-event-callbacks.ts','Four owned EV slots, matching ancestor resource sharing, four concrete EV task factories/init/disposal and condition-aware A8450 callback registry connected in prepass; remaining EV task kinds/update, temporary borrowed callback-context case and global mode1 cleanup remain'],
 0x7025:['lin-machine.ts','Terminal holds PC and sets shared bit2000 when bound; downstream mode/context owner incomplete'],
@@ -31,7 +32,8 @@ const partial:Record<number,readonly[string,string]>={
 0x7028:['native-event-mode.ts/native-mode-queue.ts/native-task-stack.ts/event-script-session.ts','Mode1/11 fade-retry, A2F80 snapshot, BBBF0 shared mode flags and LIFO lifecycle restored; actual first LIN queues mode1 at PC320 and reaches old-mode phase6 normal player release/level UI reset;0783A0/07F540 remainder, A3130, event-mode owner/tasks and native return remain unavailable. Full queue traversal in callback fixtures is not actual EV execution'],
 0x7029:['lin-world-host.ts/event-script-session.ts','Loaded/borrowed EV control subset; complete native event owner incomplete'],
 0x702d:['world-interaction.ts/actor-use.ts','Registration/callback kernels; actual actor readiness/lookup and full gameplay integration incomplete'],
-0x7030:['lin-machine.ts/dialogue-host.ts/gameplay-host.ts/lin-world-host.ts','Selectors0A/13/16/19/21/2E have limited paths;2F save-bit action restored with owner; other selectors/submodes stop'],
+0x7030:['lin-machine.ts/dialogue-host.ts/gameplay-host.ts/native-game-state.ts/native-context-commands.ts/native-player-camera.ts/native-screen-effects.ts/native-ui-boot.ts','Runtime selectors 06/0A/13/16/19/1F/20/21/28/2C/2D/2E/2F/42/45/46/49 have implemented paths; coverage varies by selector, submode and owner'],
+0x7031:['native-context-commands.ts/native-scene-lifecycle.ts','Validates the POST_OBJ serial and releases a live ordinary actor before yielding; the owned-emitter teardown still requires its runtime contract'],
 0x7032:['lin-machine.ts/native-script-globals.ts','Flag comparisons and fixed4/6 skip restored;9990/9991/9993 require116F90 provider,9994 constant0; complete platform owner incomplete'],
 0x7033:['lin-machine.ts/native-random.ts','Work comparisons, fixed4/6 skip and eager work1 RNG draws restored; shared RNG and full context lifecycle must be bound'],
 0x7036:['lin-machine.ts','Switch/borrowed context subset; native shared context/resource lifecycle incomplete']

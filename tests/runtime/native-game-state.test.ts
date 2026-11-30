@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeGameState,NativeKotodamaReset,NATIVE_GAME_STATE_BYTES,resetNativeGameStorage,nativeGameEntryScript} from '../../src/runtime/native-game-state.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {ScriptTransitionHost} from '../../src/runtime/script-host.ts';
+import {LinMachine} from '../../src/runtime/lin-machine.ts';
 import {decodeLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
 const aux=()=>({sentinelByte:0,modeByte:5,auxiliaryByte:9,optionsTag:0});
 const create=()=>{const a=aux(),world={flags:0x100},s=new NativeGameState(new Uint8Array(NATIVE_GAME_STATE_BYTES),new Uint8Array(NATIVE_GAME_STATE_BYTES),world,a);return {s,a,world};};
@@ -12,6 +13,32 @@ test('save/work/flag and native boot views preserve identity across checkpoint r
  s.nativeBoot.mainFlags=0x12;assert.equal(world.flags,0x12);assert.equal(s.gameFlags.flags,0);s.gameFlags.flags=2;assert.equal(world.flags,0x12);s.nativeBoot.modeByte=0;assert.equal(a.modeByte,0);
  s.nativeBoot.counter1=99;assert.equal(new DataView(s.checkpoint.buffer).getUint32(0x88,true),99);assert.equal(s.nativeBoot.counter0,11);
  assert.throws(()=>new NativeGameState(s.bytes,s.bytes,world,a),/distinct/);
+});
+test('LIN actor selection, event flag, auxiliary byte, and HP sample use the shared save',()=>{
+ const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const {game}=b,globals={...b,scriptFlags:0x1000,textSpeed:1,textDelay:0,resourceLoaded:1,scanLimit:8,gameFlags:game.gameFlags};
+ const args=(selector:number,first:number,second=0)=>op(0x7030,0,selector,first>>>8,first&255,second>>>8,second&255,0,0);
+ const file=decodeLin(syntheticLin([...args(0x1f,2),...args(0x6,1,0x102),...args(0x20,1),
+  ...args(0x45,12),...args(0x6,0),...args(0x20,0),...args(0x1f,0),...args(0x45,48)]));
+ const vm=new LinMachine(file,{work:game.work,flags:game.flags,nativeBoot:game.nativeBoot,nativeGlobals:globals,stateOwnership:'shared',
+  host:{execute:c=>game.executeScriptSave(c,b.world.flags,0)}});
+ game.gameFlags.flags=0x20;
+ game.changePlayerHealth(3,5);
+ assert.equal(vm.step().kind,'continue');
+ assert.equal(game.nativeBoot.playerModelId,5);
+ for(let i=0;i<3;i++)assert.equal(vm.step().kind,'continue');
+ assert.equal(b.aux.auxiliaryByte,2);
+ assert.equal(globals.scriptFlags,0x9000);
+ assert.equal(game.gameFlags.flags,0x24);
+ assert.equal(game.work[12],3);
+ for(let i=0;i<3;i++)assert.equal(vm.step().kind,'continue');
+ assert.equal(b.aux.auxiliaryByte,2);
+ assert.equal(globals.scriptFlags,0x1000);
+ assert.equal(game.gameFlags.flags,0x20);
+ assert.equal(game.nativeBoot.playerModelId,1);
+ const bad=vm.pc;
+ assert.equal(vm.step().kind,'blocked');
+ assert.equal(vm.pc,bad);
 });
 test('058DE0 health adjustment clamps the save-backed value and reports the amount applied',()=>{
  const {s}=create();

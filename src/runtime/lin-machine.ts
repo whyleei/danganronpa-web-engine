@@ -1,5 +1,5 @@
 import { decodeLinInstructionAt, type LinFile, type LinInstruction } from '../formats/lin.ts';
-import { copyBootState, resetBootModeZero,writeNativeChaser, type NativeBootState } from './boot-state.ts';
+import { copyBootState, resetBootModeZero,selectNativePlayerModel,writeNativeChaser, type NativeBootState } from './boot-state.ts';
 import {writeNativeScriptFlag,writeNativeScriptWork,type NativeScriptGlobals} from './native-script-globals.ts';
 import {nativeConditionalNext,type NativeLinScanState} from './native-lin-scan.ts';
 
@@ -125,8 +125,26 @@ export class LinMachine {
         case 0x701b: next = this.#label(be16(p)); break;
         case 0x7036: this.#pc=this.#switch(be16(p),next);return {kind:'yield',offset,reason:'context-switch'};
         case 0x7030: {
-          if(be16(p)===0x49){if(!this.nativeGlobals)throw Error('Native selector49 script globals required');this.nativeGlobals.scriptFlags=(be16(p,2)?this.nativeGlobals.scriptFlags&~0x1000:this.nativeGlobals.scriptFlags|0x1000)>>>0;break;}
-          if(be16(p)===0x2f){const owner=this.nativeGlobals?.gameFlags;if(!owner||!Number.isInteger(owner.flags)||owner.flags<0||owner.flags>0xffffffff)throw Error('Native save flag owner required for selector2F');owner.flags=(be16(p,2)?owner.flags|2:owner.flags&~2)>>>0;break;}
+          const selector=be16(p),value=be16(p,2);
+          if(selector===0x6){
+            const g=this.nativeGlobals;
+            if(!g||value&&!this.nativeBoot)throw Error('Native selector06 script and boot owners required');
+            if(value)this.nativeBoot!.auxiliaryByte=be16(p,4)&255;
+            g.scriptFlags=(value?g.scriptFlags|0x8000:g.scriptFlags&~0x8000)>>>0;
+            break;
+          }
+          if(selector===0x1f){
+            if(!this.nativeBoot)throw Error('Native selector1F player save owner required');
+            selectNativePlayerModel(this.nativeBoot,value);
+            break;
+          }
+          if(selector===0x49){if(!this.nativeGlobals)throw Error('Native selector49 script globals required');this.nativeGlobals.scriptFlags=(value?this.nativeGlobals.scriptFlags&~0x1000:this.nativeGlobals.scriptFlags|0x1000)>>>0;break;}
+          if(selector===0x20||selector===0x2f){
+            const owner=this.nativeGlobals?.gameFlags,bit=selector===0x20?4:2;
+            if(!owner||!Number.isInteger(owner.flags)||owner.flags<0||owner.flags>0xffffffff)throw Error('Native selector save flag owner required');
+            owner.flags=(value?owner.flags|bit:owner.flags&~bit)>>>0;
+            break;
+          }
           if (be16(p) === 0x2e) {
             if (be16(p, 2) !== 0) throw new Error('Only native reset mode0 is supported');
             if (!this.nativeBoot || !this.chaserSlots) throw new Error('Explicit native boot and chaser state required');

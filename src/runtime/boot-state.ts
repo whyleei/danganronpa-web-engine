@@ -14,6 +14,11 @@ export type NativeBootState = {
 const nativeChaserModels=new Map([[0,1],[1,4],[10,0x7a],[15,0x7b],[12,0x5d],[13,0x70]]);
 /** B0730 shared by main LIN dispatch and A5590's first selector pass. */
 export function writeNativeChaser(slots:Uint16Array,character:number,enabled:number,side:number){if(slots.length!==2||!Number.isInteger(side)||side<0||side>1)throw Error('Unsupported chaser side');const value=enabled?nativeChaserModels.get(character):0;if(value===undefined)throw Error('Unsupported chaser character');slots[side===1?0:1]=value;}
+/** 09F570/1F and A5590's party prepass select the same save-backed model. */
+export function selectNativePlayerModel(state:NativeBootState,character:number){
+ if(!Number.isInteger(character)||character<0||character>2)throw Error('Native INVALID CHARA_ID spfPLAYER');
+ state.playerModelId=character?5:1;
+}
 export function copyBootState(state: NativeBootState): NativeBootState {
   if (!state || typeof state !== 'object') throw new Error('Explicit native boot state is required');
   for (const [key, max] of Object.entries({ mainFlags: 0xffffffff, playerModelId: 0xffff, sentinelByte: 0xff, modeByte: 0xff, auxiliaryByte: 0xff, counter0: 0xffffffff, counter1: 0xffffffff })) {

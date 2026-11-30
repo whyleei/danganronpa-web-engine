@@ -334,7 +334,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return cleanup.call(address,...args);
   }
   const executeGameplay=(c,m)=>mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeCheckpoint(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended(),execute:(c,m)=>gameUi.executeHelp(c)??executeGameplay(c,m)}},host,loadLin);
   }

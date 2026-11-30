@@ -4,6 +4,7 @@ import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterResources} from './native-character-preload.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
+import {NativePoolActor} from './native-actor-pool.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
 const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
@@ -121,6 +122,18 @@ export class NativeContextCommands {
    const p=c.operands,actor=this.objectActor(word(p),word(p,2),word(p,4));
    if(actor)owner.motion(actor,word(p,6));
    return {yield:false};
+  }
+  if(c.opcode===0x7031){
+   const owner=this.objectPlacement,p=c.operands;
+   if(!owner)throw Error('Native A0250 object lifecycle owner unavailable');
+   const actor=this.objectActor(word(p),word(p,2),word(p,4));
+   if(!actor)throw Error('Native A0250 object missing or stale');
+   if(actor.flags8&0x400){
+    if(!(actor instanceof NativePoolActor)||actor.workView.getBigUint64(0,true))
+     throw Error('Native A0250 object emitter release owner unavailable');
+   }
+   owner.release(actor);
+   return {yield:true};
   }
   if(c.opcode===0x7030&&word(c.operands)===0x2c){
    if(!m)throw Error('Native B2A80 LIN owner unavailable');
