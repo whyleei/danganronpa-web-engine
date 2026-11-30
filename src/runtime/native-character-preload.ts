@@ -22,6 +22,11 @@ export class NativeCharacterResources<T>{
  private state:NativePreloadState;private load:(path:string)=>Promise<Uint8Array>;private texture:(path:string)=>Promise<T>;private releaseTexture:(resource:T)=>void;private exists:(path:string)=>Promise<boolean>;constructor(pchr:Uint8Array,ptcl:Uint8Array,state:NativePreloadState,load:(path:string)=>Promise<Uint8Array>,texture:(path:string)=>Promise<T>,exists:(path:string)=>Promise<boolean>,releaseTexture:(resource:T)=>void){this.releaseTexture=releaseTexture;this.state=state;this.load=load;this.texture=texture;this.exists=exists;this.table=new Table(pchr);this.effectTable=new Table(ptcl);}
  private schedule(work:()=>Promise<void>){const task=this.queue.then(()=>{this.live();return work();});this.queue=task.then(()=>{},()=>{});return task;}
  private live(){if(this.disposed)throw Error('Native character resources disposed');}
+ private freeTextureSlot(){
+  const occupied=new Set(Array.from(this.textures.values(),entry=>entry.slot));
+  for(let slot=204;slot<396;slot++)if(!occupied.has(slot))return slot;
+  throw Error('Native character texture slots204..395 exhausted');
+ }
  /** Immutable PCHR recipe; residency stays in this owner's sidecars. */
  modelRecipe(id:number){this.live();const at=this.table.row(id,224);return this.table.bytes.subarray(at,at+224);}
  effectRecipe(id:number){
@@ -38,7 +43,7 @@ export class NativeCharacterResources<T>{
  const task=this.schedule(()=>this.prepareModel(id));this.pendingModels.set(id,task);try{await task;}finally{this.pendingModels.delete(id);}}
  private async prepareModel(id:number){const at=this.table.row(id,224),name=this.table.str(this.table.ptr(at)),source=await this.load('data/_chr/'+name),model=(()=>{try{return new DataView(source.buffer,source.byteOffset,source.length).getUint32(0,true)===0x61435350?new BncAnimation(source):decodeNativeBnc(source);}catch(error){throw Error('Native model '+id+'/'+name+': '+(error as Error).message+' header '+Array.from(source.subarray(0,16),v=>v.toString(16).padStart(2,'0')).join(''));}})(),textures:PreparedCharacterModel<T>['textures']=[];
  this.live();for(let i=0;i<10;i++){const original=this.table.str(this.table.ptr(at+8+i*8));if(!original)break;let file=original;if(this.table.v.getUint32(at+128,true)&0x40000){const dot=original.lastIndexOf('.');if(dot<0)throw Error('Native texture has no extension');const suffix=['','_en','_ch','_ha'][this.state.settingsByte]??'';const localized=original.slice(0,dot)+suffix+original.slice(dot);if(await this.exists('data/_tex_pc/'+localized))file=localized;}
- let entry=this.textures.get(file);if(entry)entry.references++;else{if(this.textures.size>=192)throw Error('Native character texture slots204..395 exhausted');const resource=await this.texture('data/_tex_pc/'+file);if(this.disposed){this.releaseTexture(resource);this.live();}entry={slot:204+this.textures.size,resource,references:1,permanent:!!(this.table.bytes[at+150]&1)};this.textures.set(file,entry);}
+ let entry=this.textures.get(file);if(entry)entry.references++;else{const slot=this.freeTextureSlot();const resource=await this.texture('data/_tex_pc/'+file);if(this.disposed){this.releaseTexture(resource);this.live();}entry={slot,resource,references:1,permanent:!!(this.table.bytes[at+150]&1)};this.textures.set(file,entry);}
  textures.push({file,slot:entry.slot,resource:entry.resource});}
  this.live();this.models.set(id,{id,source,model,textures,flags:this.table.bytes[at+150]|2|(this.state.worldFlags&0x20?4:0),references:1});this.trace.push({kind:'model',id,file:name});}
  async motion(id:number){this.live();const old=this.motions.get(id);if(old){old.references++;return;}const pending=this.pendingMotions.get(id);if(pending){await pending;this.live();this.motions.get(id)!.references++;return;}
@@ -53,10 +58,10 @@ export class NativeCharacterResources<T>{
     let entry=this.textures.get(name);
     if(entry)entry.references++;
     else{
-     if(this.textures.size>=192)throw Error('Native character texture slots204..395 exhausted');
+     const slot=this.freeTextureSlot();
      const resource=await this.texture('data/_tex_pc/'+name);
      if(this.disposed){this.releaseTexture(resource);this.live();}
-     entry={slot:204+this.textures.size,resource,references:1,permanent:!!(flags&1)};
+     entry={slot,resource,references:1,permanent:!!(flags&1)};
      this.textures.set(name,entry);
     }
     leased.push(name);textures.push(entry.resource);
@@ -79,6 +84,23 @@ export class NativeCharacterResources<T>{
   if(this.pendingModels.size||this.pendingMotions.size||this.pendingEffects.size)throw Error('Native B67A0 resource requests still pending');
   for(const bank of [this.models,this.motions,this.effects])
    for(const record of bank.values())if((record.flags&5)===4)throw Error('Native B67A0 temporary resource eviction unavailable');
+ }
+ /** B64D0 retires the loaded nonpermanent PCHR/PTCL rows after actor exit. */
+ clearForGroup(){
+  this.live();
+  if(this.pendingModels.size||this.pendingMotions.size||this.pendingEffects.size)throw Error('Native B64D0 resources still preparing');
+  for(const bank of [this.models,this.motions,this.effects])
+   for(const [id,record] of bank)if(!(record.flags&1))bank.delete(id);
+  const retained=new Map<T,number>();
+  for(const model of this.models.values())
+   for(const {resource} of model.textures)retained.set(resource,(retained.get(resource)??0)+model.references);
+  for(const effect of this.effects.values())
+   for(const resource of effect.textures)retained.set(resource,(retained.get(resource)??0)+effect.references);
+  for(const [file,entry] of this.textures){
+   const references=retained.get(entry.resource);
+   if(references!==undefined)entry.references=references;
+   else if(!entry.permanent){this.textures.delete(file);this.releaseTexture(entry.resource);}
+  }
  }
  dispose(){this.disposed=true;for(const t of this.textures.values())this.releaseTexture(t.resource);this.models.clear();this.motions.clear();this.effects.clear();this.textures.clear();}
 }

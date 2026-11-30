@@ -2,7 +2,7 @@ import type {LinInstruction} from '../formats/lin.ts';import type {LinMachine} f
 import type {NativeScriptGlobals} from './native-script-globals.ts';import type {NativeGameMode} from './native-fade-host.ts';
 export type NativeMapTransitionBindings<T>={
  marker:()=>number;contextCoordinates:()=>[number,number,number];rememberScript:(ids:[number,number,number])=>void;
- requestMode?:(mode:number,submode:number,flags:number)=>void;
+ requestMode?:(mode:number,submode:number,flags:number,mapId:number)=>void;
  /** BB310 includes actor/EV teardown,B4B90 publication and BB3C0 globals. */
  activate?:(id:number,prepared:T,slot:number)=>void|Promise<void>;
  /** AFA80 borrows a COPY at code start; A5B30 pops the owned prepass reload. */
@@ -27,7 +27,13 @@ export class NativeMapTransition<T> {
   if(this.waitingMode)return {yield:true,nextOffset:c.offset};
   if(this.pending){const p=this.pending;if(p.offset!==c.offset)throw Error('Native map transition command changed while pending');if(p.failed)throw p.error??Error('Native map transition failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;return {yield:true};}
   const requested=this.cache.table.record(id),current=this.cache.table.record(this.cache.currentId()),b=this.bindings;
-  if(current.group!==requested.group||(b.marker()|0)<0){if(!b.requestMode)throw Error('Native queued map mode owner unavailable');const ids=b.contextCoordinates();b.rememberScript(ids);this.waitingMode=true;b.requestMode(this.mode.mode,this.mode.submode,this.globals.world.flags&0x800000?128:132);return {yield:true};}
+  if(current.group!==requested.group||(b.marker()|0)<0){
+   if(!b.requestMode)throw Error('Native queued map mode owner unavailable');
+   const ids=b.contextCoordinates();b.rememberScript(ids);
+   b.requestMode(this.mode.mode,this.mode.submode,this.globals.world.flags&0x800000?128:132,id);
+   this.waitingMode=true;
+   return {yield:true};
+  }
   const status=this.cache.query(id);if(status!==0){if(status!==-2)this.cache.preload(id);return {yield:true,nextOffset:c.offset};}
   if(!b.activate||!b.borrowContext||!b.prepareScene||!b.popContext||!b.publishScene)throw Error('Native map mode2 activation/context owner unavailable');
   const slot=this.cache.state.slots.findIndex(s=>s.id===id&&s.status===1),prepared=this.cache.buffers[slot];if(!prepared||prepared.id!==id)throw Error('Native map ready slot has no matching prepared resource');

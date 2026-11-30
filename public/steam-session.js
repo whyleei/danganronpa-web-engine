@@ -43,7 +43,7 @@ import {NativeMapPublisher} from './runtime/native-map-publish.js';import {Nativ
 
 /** Common asset-backed owners for the Steam entry point and the historical probe. */
 export async function createSteamSession({canvas,controller,input=false,diagnostic=false,onProgress=()=>{},stageDraw,takeDialogueInput}){
- const requests=new Map(),sources=[],externalCalls=[],composites=[],bitmaps=[];
+ const requests=new Map(),sources=[],externalCalls=[],composites=[],bitmaps=new Set();
  const client=createAssetClient(controller,diagnostic?{onArtifactRequest:request=>requests.set(JSON.stringify(request),request)}:undefined);
  const bytes=async (path,options)=>{
   const format=options?.format??(path.endsWith('.ev8')?'ev8':'bin');
@@ -110,7 +110,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const host=new ScriptTransitionHost({globals:binding.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(),records:new Uint8Array()}))}),globals=host.bindGlobals({...binding,gameFlags:binding.game.gameFlags,platformQuery:deviceMode,random:NativeRandom.seeded(0)});
   const kotodamaData=new NativeKotodamaReset(kotodama);resetNativeGameStorage(binding.game,binding.aux,{params,level,kotodama:kotodamaData,settings:{word:0}},{unlockTrophy:id=>externalCalls.push('trophy:'+id),hideHealthHud:()=>externalCalls.push('hide-health-hud')});
   const defaultFlags=Array.from({length:2048},(_,i)=>i).filter(i=>binding.game.flags[i>>>5]>>>(i&31)&1),ids=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,0),file=await loadLin(scriptName(ids));
-  const texture=async path=>{const r=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});if(!r.ok)throw Error('Character texture delivery failed');const bitmap=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.push(bitmap);return bitmap;},preloadState={get settingsByte(){return binding.scanMetadata.settingsByte;},get worldFlags(){return binding.world.flags;},flag:id=>binding.game.flags[id>>>5]>>>(id&31)&1,work22:()=>binding.game.work[22]},characterResources=new NativeCharacterResources(models,await bytes('data/_dat/ptcl64.bnd'),preloadState,bytes,texture,async path=>{const r=await fetch('/api/assets?filter='+encodeURIComponent(path),{signal:controller.signal});if(!r.ok)throw Error('Asset index unavailable');return (await r.json()).assets.some(a=>a.path===path);},bitmap=>bitmap.close()),characterPreloader=new NativeCharacterPreloader(characters,characterResources,preloadState,{weapon:async()=>{throw Error('Native weapon preload owner unavailable');},effect:id=>characterResources.effect(id)});
+  const releaseBitmap=bitmap=>{bitmaps.delete(bitmap);bitmap.close();};
+  const texture=async path=>{const r=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});if(!r.ok)throw Error('Character texture delivery failed');const bitmap=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.add(bitmap);return bitmap;},preloadState={get settingsByte(){return binding.scanMetadata.settingsByte;},get worldFlags(){return binding.world.flags;},flag:id=>binding.game.flags[id>>>5]>>>(id&31)&1,work22:()=>binding.game.work[22]},characterResources=new NativeCharacterResources(models,await bytes('data/_dat/ptcl64.bnd'),preloadState,bytes,texture,async path=>{const r=await fetch('/api/assets?filter='+encodeURIComponent(path),{signal:controller.signal});if(!r.ok)throw Error('Asset index unavailable');return (await r.json()).assets.some(a=>a.path===path);},releaseBitmap),characterPreloader=new NativeCharacterPreloader(characters,characterResources,preloadState,{weapon:async()=>{throw Error('Native weapon preload owner unavailable');},effect:id=>characterResources.effect(id)});
   uiResources=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>binding.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>bytes(path,{maxBytes:64*1024*1024}),texture:async (source,addressing)=>{const t=decodeNativeUiTexture(source);return uploadBitmap(await createImageBitmap(new ImageData(t.rgba,t.width,t.height),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),addressing);},releaseTexture:id=>renderer.releaseTexture(id),occupied:slot=>[...characterResources.textures.values()].some(t=>t.slot===slot)});await uiResources.prepareGlobals();host.bindRootUiEffects(()=>uiResources.initializeRootLinUi());
   host.commit(ids,file);const contexts=new NativeScriptContexts(host,globals,loadLin);contexts.attachCurrent(file);
   disposeContexts=async()=>{while(host.depth<8)await contexts.pop(0);};
@@ -135,15 +136,19 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
   const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();
   let mapTexturesLoaded=0;
-  const mapResources=new NativeMapResources(bytes,async name=>{onProgress('초기 맵 텍스처 준비 '+(++mapTexturesLoaded));const response=await fetch(await client.assetUrl('data/_tex_pc/'+name.file,'png'),{signal:controller.signal});if(!response.ok)throw Error('맵 텍스처 응답 오류 (HTTP '+response.status+') · '+name.file);const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.push(bitmap);return bitmap;},1000),mapTable=new NativeMapTable(maps),mapCache=new NativeMapCache(binding.mapCache,mapTable,{prepare:r=>mapResources.prepare(r)});
-  initializeNativeMapCache(binding.mapCache);initializeNativeMapWorker(binding.mapCache);await mapCache.bootstrap(initialMapId);const prepared=mapCache.buffers[binding.mapCache.activeSlot].value;
+  const mapResources=new NativeMapResources(bytes,async name=>{onProgress('초기 맵 텍스처 준비 '+(++mapTexturesLoaded));const response=await fetch(await client.assetUrl('data/_tex_pc/'+name.file,'png'),{signal:controller.signal});if(!response.ok)throw Error('맵 텍스처 응답 오류 (HTTP '+response.status+') · '+name.file);const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.add(bitmap);return bitmap;},1000,releaseBitmap),mapTable=new NativeMapTable(maps),mapCache=new NativeMapCache(binding.mapCache,mapTable,{prepare:r=>mapResources.prepare(r)});
+  initializeNativeMapCache(binding.mapCache);initializeNativeMapWorker(binding.mapCache);await mapCache.bootstrap(initialMapId);const prepared=diagnostic?mapCache.buffers[binding.mapCache.activeSlot].value:null;
   // Explicit startup orchestration in a regression harness. Native UI/mode boot is still gated.
   let next;
   if(diagnostic){
    const rootAgain=new LinMachine(contexts.file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared',scriptHost:true});rootAgain.run(2048);next=rootAgain.run(2048).event;if(next.kind!=='transition')throw Error('Original transition missing');await contexts.pop(0);await contexts.pushOwned(next.ids);
   }
   const memory=new DataView(binding.memory.buffer,binding.memory.byteOffset,binding.memory.length),readFloat=address=>memory.getFloat32(address-0x760750,true),missing=address=>()=>{throw Error('Native'+address+' owner unavailable');};
-  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particleRuntime=new NativeBpeRuntime(globals.random),particles=particleRuntime.pools,screenEffects=new NativeScreenEffects(characterResources,particleRuntime),publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game)),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
+  let queuedGroupMap;
+  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particleRuntime=new NativeBpeRuntime(globals.random),particles=particleRuntime.pools,screenEffects=new NativeScreenEffects(characterResources,particleRuntime),publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,{...nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game),requestMode(mode,submode,flags,id){
+   if(mode!==1||submode!==0||queuedGroupMap!==undefined)throw Error('Native 09E3D0 ordinary map queue owner unavailable');
+   modeQueue.request(mode,submode,flags);queuedGroupMap=id;
+  }}),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
   disposeActors=()=>{releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
@@ -293,37 +298,81 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
     playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
     stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
-  const modeCall=(address,...args)=>{if(address===0xb67a0){characterResources.checkEventExit();return;}if(address===0xf24a0){gameUi.resetChoiceForEventExit();return;}if(address===0xb4f60){mapCache.pauseForMode(args[0]);return;}if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0xa3130){modeStages.push({stage:'A3130-before',depth:host.depth,events:host.depth<8?contexts.events.filter(e=>e.resource).map(e=>e.id):[]});return Promise.resolve(cleanup.call(address,...args)).then(()=>{modeStages.push({stage:'A3130-after',depth:host.depth,oldPhase:session.phase});});}return cleanup.call(address,...args);};
+  function modeCall(address,...args){
+   if(address===0x1054c0){publisher.clearForGroup();return;}
+   if(address===0xb64d0){
+    mapCache.clearForGroup();mapResources.clearForGroup();characterResources.clearForGroup();
+    return;
+   }
+   if(address===0xbd7c0){
+    sound?.stopEffects();playerStartup.byte(0x760752,255);playerStartup.dword(0x7ebcd0,-1);
+    return sound?.stopBgm();
+   }
+   // 003170 replaces native heap-29 render scratch. Long-lived browser UI
+   // leases stay resident while the transient command buffers are cleared.
+   if(address===0x3170){uiResources.resetTransientWork();return;}
+   if(address===0x2820){
+    const loading=uiResources.get(uiResources.overlayHandle);
+    loading.seekLabel('fl_in');loading.visible(true);
+    binding.world.flags=(binding.world.flags|0x200000)>>>0;
+    playerStartup.dword(0x313be8,-1);
+    return;
+   }
+   if(address===0xb67a0){characterResources.checkEventExit();return;}
+   if(address===0xf24a0){gameUi.resetChoiceForEventExit();return;}
+   if(address===0xb4f60){mapCache.pauseForMode(args[0]);return;}
+   if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}
+   if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}
+   if(address===0xa3130){
+    modeStages.push({stage:'A3130-before',depth:host.depth,events:host.depth<8?contexts.events.filter(e=>e.resource).map(e=>e.id):[]});
+    return Promise.resolve(cleanup.call(address,...args)).then(()=>{modeStages.push({stage:'A3130-after',depth:host.depth,oldPhase:session.phase});});
+   }
+   return cleanup.call(address,...args);
+  }
   const executeGameplay=(c,m)=>mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeCheckpoint(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended(),execute:(c,m)=>gameUi.executeHelp(c)??executeGameplay(c,m)}},host,loadLin);
   }
   async function prepareReturnedPlay(){
-   if(!(modeQueue.flags&0x400)||binding.world.flags&0x40)throw Error('Native 085C10 alternate play initialization unavailable');
+   const preserving=!!(modeQueue.flags&0x400);
+   if((!preserving&&!mapTransition.isWaiting)||binding.world.flags&0x40)throw Error('Native 085C10 alternate play initialization unavailable');
    const entryFlags=playerStartup.readDword(0x7ebba4);
    const savedIds=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,entryFlags);
    if(!binding.game.scriptCoordinates.some(Boolean))throw Error('Native 085C70 fallback boot dispatch unavailable during event return');
    playerStartup.dword(0x802d44,0);
    controller.signal.throwIfAborted();
    await contexts.pushOwned(savedIds);
-   nativeInitialMapId(contexts.file,scan);
+   const mapId=nativeInitialMapId(contexts.file,scan);
+   if(!preserving&&mapId!==queuedGroupMap)throw Error('Native A4300 queued map differs from startup LIN map');
    await prepass.run();
+   if(!preserving){
+    await mapCache.bootstrap(mapId);
+    await uiResources.prepareLoading();
+    playerStartup.dword(0x313d20,0);
+   }
    await gameUi.prepare();
    controller.signal.throwIfAborted();
    session=makePlaySession();
-   modeStages.push({stage:'085C10-085C70-return-prepared',depth:host.depth});
+   modeStages.push({stage:preserving?'085C10-085C70-return-prepared':'085C70-BB080-group-prepared',depth:host.depth,map:mapId});
   }
   function playPhase(phase){
    if(phase===0)return prepareReturnedPlay();
    if(phase===1){playerStartup.dword(0x7ebbc4,0);return;}
    if(phase===2){
-    if(!(modeQueue.flags&0x400))throw Error('Native 0863E0 map activation owner unavailable');
+    const group=!(modeQueue.flags&0x400);
+    if(group){
+     const slot=mapCache.state.activeSlot,entry=mapCache.buffers[slot];
+     if(!mapTransition.isWaiting||!entry||entry.id!==queuedGroupMap)throw Error('Native 0863E0 queued map is not prepared');
+     activation.activate(entry.id,entry.value,slot);
+     binding.world.flags=(binding.world.flags&~0x40)>>>0;
+    }
     gameUi.resetForPlayEntry();
     if(players.controllerCount||players.controllers.some(Boolean))throw Error('Native 040CB0 live controller reset unavailable');
     players.selectedController=-1;
     playerStartup.float(0x803524,0);playerStartup.float(0x803528,0);
-    modeStages.push({stage:'0863E0-return-initialized',depth:host.depth});
+    if(group){mapTransition.modeCommitted();queuedGroupMap=undefined;}
+    modeStages.push({stage:group?'0863E0-BB310-group-active':'0863E0-return-initialized',depth:host.depth,map:publisher.active?.id});
     return;
    }
    if(phase!==6){
@@ -346,6 +395,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>dialogue.advanceOneShot(delta),
    advancePlayTimer:delta=>gameplay.update(delta,session.machine),
+   stageLoadingUi(delta){
+    const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);
+    if(ticks>=4096){
+     loading.visible(false);binding.world.flags=(binding.world.flags&~0x200000)>>>0;
+    }else if(ticks>=0)playerStartup.dword(0x313be8,Math.min(4096,ticks+8*delta));
+    stageDraw(renderer.prepareUiWork([],uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1)),id=>id));
+   },
    stagePlayUi(delta,geometry){
     const receipt=submitOneShot({delta,geometry},null).submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;

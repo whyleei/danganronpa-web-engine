@@ -262,6 +262,27 @@ export class NativeUiResources<T> {
  private backend:NativeUiResourceBackend<T>;private closed=false;private queue:Promise<void>=Promise.resolve();
  private standalone=new Map<string,NativeUiTexture<T>>();
  constructor(backend:NativeUiResourceBackend<T>){this.backend=backend;}
+ /** 07EE80's persistent loading presentation uses the same protected bank
+  * as the other UI packets and survives the play-mode resource sweep. */
+ async prepareLoading(){
+  if(this.overlayHandle>0)return;
+  const id=await this.load('loading.pak',27);
+  try{
+   const resource=this.get(id),background=resource.textureSlot(0);
+   for(const label of ['i_base','i_eye_000','alpha_add_ef'])resource.texture(label,background);
+   resource.texture('i_load_tx_000',resource.textureSlot(1));
+   resource.uv('i_eye_000',0,160);resource.uv('alpha_add_ef',0,272);
+   resource.v.setUint32(288,4100,true);
+   resource.visible(false);this.overlayHandle=id;
+  }catch(error){this.release(id);throw error;}
+ }
+ resetTransientWork(){
+  this.clearTextureWork();
+  this.textureWork.fill(0);this.textWork.fill(0);
+  const a=view(this.textureWork),b=view(this.textWork);
+  for(let i=0;i<256;i++)word(a,80*i+8,-1);
+  for(let i=0;i<32;i++)word(b,136*i+2,-1);
+ }
  async read(file:string,kind:number){this.live();const b=await this.backend.load(this.backend.resolve(file,kind));this.live();return b;}
  /** B6200 named textures share this bank with PAK images. */
  loadTexture(file:string,kind:number){

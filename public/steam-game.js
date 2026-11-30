@@ -99,8 +99,6 @@ export async function prepareSteamGame(canvas,controller,notify){
  }
  function prepareCharacters(){
   const paused=(binding.world.flags&3)===1;
-  for(const [model,view] of characterViews)
-   if(!actorPool.modelBusy[model.poolIndex]||view.generation!==model.allocationGeneration)releaseCharacter(model,view);
   for(const actor of actors.ordered()){
    const {model,stageFlags}=actor;
    if(!model||(stageFlags&6)||paused&&!(stageFlags&0x8000))continue;
@@ -332,6 +330,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    return;
   }
   if(phase===5){
+   if(binding.world.flags&0x200000)return;
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
     if(g.readWord(0x317d90))unavailable('057880 alternate player presentation');
     if((g.readDword(0x317d88)||g.readDword(0x317d8c))&&!(binding.world.flags&0x10))unavailable('0582D0 active aiming presentation');
@@ -440,8 +439,11 @@ export async function prepareSteamGame(canvas,controller,notify){
    pendingUi=[];
   },
   preparePresentation(sample){
-   if(binding.world.flags&0x200000)unavailable('002710 loading presentation');
-   const drawWorld=!(binding.world.flags&0x10000);
+   const loading=!!(binding.world.flags&0x200000);
+   if(loading)session.stageLoadingUi(sample.integerDelta);
+   for(const [model,view] of characterViews)
+    if(!actorPool.modelBusy[model.poolIndex]||view.generation!==model.allocationGeneration)releaseCharacter(model,view);
+   const drawWorld=!loading&&!(binding.world.flags&0x10000);
    const map=session.publisher.active,mode=binding.modeState.mode,submode=binding.modeState.submode;
    const continuous=displayState&&displayState.map===map&&displayState.mode===mode&&displayState.submode===submode&&displayState.drawWorld===drawWorld&&!modeQueue.pending;
    previousRoots=continuous?displayRoots:new Map();
@@ -451,7 +453,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     bindMapPresentation(g.readByte(0x7ebbc0)&1?session.publisher.active:null);
     for(const {object} of characterViews.values())for(const instance of object.instances)instance.flags=2;
     prepareCharacters();
-   }
+   }else if(!map)releaseMapPresentation();
    session.fadeHost.advance(sample.integerDelta);
    if(drawWorld)modelWorld.prepareReusable();
    previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
@@ -460,7 +462,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    const clear=g.readDword(0x802d44);
    const sprites=drawWorld?particleRuntime.sprites():[];
    bindParticleTextures(sprites);
-   displayState={map,mode,submode,drawWorld,background:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
+   displayState={map,mode,submode,drawWorld,background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
    for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);

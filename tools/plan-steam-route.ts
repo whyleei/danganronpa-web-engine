@@ -32,6 +32,7 @@ try{
   const base=JSON.parse(await readFile(values.base,'utf8')) as {requests:Request[]};
   for(const {path,options,references} of base.requests)add(path,options,references);
  }
+ add('data/_flash/loading.pak',{format:'bin'});
  const readTable=(name:string)=>{
   const path='data/_dat/'+name+'64.bnd';add(path,{format:'bin'});return reader.bytes(path);
  };

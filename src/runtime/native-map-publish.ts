@@ -19,6 +19,13 @@ export class NativeMapPublisher<T> {
  readonly memory:Uint8Array;private v:DataView;private params:DataView;private paramBase:number;private audio:NativeMapAudioOwner;private metadata=new WeakMap<PreparedNativeMap<T>,NativeMapMetadata>();
  constructor(memory:Uint8Array,params:Uint8Array,audio:NativeMapAudioOwner){if(memory.length<0x803dd0-BASE)throw Error('Native map publication storage missing');this.memory=memory;this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.params=new DataView(params.buffer,params.byteOffset,params.length);if(params.length<40)throw Error('Native map PARAMS missing');const p=this.params.getBigUint64(24,true);if(p>BigInt(params.length)||Number(p)+5600>params.length)throw Error('Native map PARAMS truncated');this.paramBase=Number(p);this.audio=audio;}
  private u32(a:number,n:number){this.v.setUint32(a-BASE,n,true);}private i32(a:number,n:number){this.v.setInt32(a-BASE,n,true);}private u16(a:number,n:number){this.v.setUint16(a-BASE,n,true);}private fl(a:number,n:number){this.v.setFloat32(a-BASE,n,true);}private word(a:number){return this.v.getUint32(a-BASE,true);}
+ /** 1054C0 switches to the empty collision workspace before B64D0 frees maps. */
+ clearForGroup(){
+  this.active=null;this.activeMetadata=null;this.audioPresetId=undefined;this.heading=0;
+  this.u32(0x7ebbc0,0);
+  this.u32(0x7ee7e0,0);
+  for(const at of [0x802c88,0x802c8c,0x802c90,0x802c94,0x802c98])this.u32(at,0);
+ }
  publish(record:NativeMapRecord,map:PreparedNativeMap<T>,overlayLoaded=false){if(record.id!==map.id)throw Error('Native map record/resource identity mismatch');if(map.collision.noFloor!==1000)throw Error('Native BB3C0 requires no-floor1000');if(this.audio.enabled&&!this.audio.applyPreset)throw Error('Native map audio preset owner unavailable');let metadata=this.metadata.get(map);if(!metadata){metadata=decodeNativeMapMetadata(map.source);this.metadata.set(map,metadata);}const r=new DataView(record.data.buffer,record.data.byteOffset,record.data.length);if(r.byteLength!==104)throw Error('Native MAPS record104 required');
   this.active=map;this.activeMetadata=metadata;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(overlayLoaded?2:0));
   [18,20,22].forEach((o,i)=>this.fl(0x802d58+4*i,f(f(r.getInt16(o,true))/100)));

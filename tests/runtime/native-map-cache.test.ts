@@ -9,6 +9,24 @@ function state(){const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_
 const flush=()=>new Promise<void>(r=>setImmediate(r));
 test('B5170 clears deferred only, drains existing jobs and never marks unfinished worker ready',async()=>{const b=state();let finish!:(value:{id:number})=>void;const loaded:number[]=[],cache=new NativeMapCache(b.mapCache,table(),{prepare:r=>{loaded.push(r.record.id);return new Promise(resolve=>finish=resolve);}});cache.preload(1);await flush();Object.assign(b.mapCache.deferred,{id:2,slot:0,option:1});assert.equal(cache.drainForMode(),false);assert.deepEqual(b.mapCache.deferred,{id:0,slot:0,option:0});assert.equal(b.mapCache.jobs[0].busy,1);assert.equal(b.mapCache.slots[0].status,0);finish({id:1});await cache.settled();assert.equal(cache.drainForMode(),true);assert.deepEqual(loaded,[1]);assert.equal(b.mapCache.slots[0].status,0);cache.update();assert.equal(b.mapCache.slots[0].status,1);});
 test('B5170 surfaces actual failed map preparation rather than waiting forever or reporting ready',async()=>{const b=state(),failure=Error('map decode failed'),cache=new NativeMapCache(b.mapCache,table(),{prepare:async()=>{throw failure;}});cache.preload(1);await cache.settled();assert.throws(()=>cache.drainForMode(),e=>e===failure);assert.equal(b.mapCache.slots[0].status,0);});
+test('a group change releases old buffers only after the map worker drains',async()=>{
+ const b=state();
+ let finish!:(value:{id:number})=>void;
+ const cache=new NativeMapCache(b.mapCache,table(),{prepare:r=>r.initial?Promise.resolve({id:r.record.id}):new Promise(resolve=>finish=resolve)});
+ await cache.bootstrap(1);
+ cache.preload(2);
+ await flush();
+ assert.throws(()=>cache.clearForGroup(),/before the worker drained/);
+ assert.equal(cache.buffers[0]?.id,1);
+ finish({id:2});
+ await cache.settled();
+ cache.clearForGroup();
+ assert.deepEqual(cache.buffers,[undefined,undefined]);
+ assert.deepEqual(b.mapCache.slots,[{id:-1,status:-1},{id:-1,status:-1}]);
+ assert.equal(b.world.flags&0x3000000,0);
+ await cache.bootstrap(4);
+ assert.equal(cache.currentId(),4);
+});
 test('MAPS64 relocation/null names and A4300 framed scan use actual command fields',()=>{
  const t=table();assert.equal(t.record(2).geometry,'mp_test_2.bnm');assert.equal(t.record(2).overlay,null);assert.equal(t.record(2).group,42);assert.throws(()=>t.record(-1));
  const b=state(),scan={work:b.game.work,flags:b.game.flags,metadata:b.scanMetadata},f=decodeLin(syntheticLin([...op(0x7000,0x70,0x21),...op(0x7021,0,5,1),...op(0x7021,0,1,0)]));assert.equal(nativeInitialMapId(f,scan),5);assert.throws(()=>nativeInitialMapId(decodeLin(syntheticLin(op(0x7025))),scan));
@@ -46,5 +64,5 @@ test('mode2 scene callbacks execute once in native order, retaining100000 only a
 });
 test('different group requests native mode flags and holds following commands until owner commit',async()=>{
  for(const flag of [0,0x800000]){const b=state(),cache=new NativeMapCache(b.mapCache,table(),{prepare:async()=>({ready:true})});await cache.bootstrap(1);b.world.flags=flag;b.modeState.mode=1;const g=globals(b),calls:unknown[]=[],transition=new NativeMapTransition(cache,g,b.modeState,{marker:()=>0,contextCoordinates:()=>[4,2,3],rememberScript:ids=>calls.push(ids),requestMode:(...args)=>{calls.push(args);}}),vm=new LinMachine(decodeLin(syntheticLin([...op(0x7021,0,4,2),...op(0x701a,6,0,0,9),...op(0x7025)])),{work:b.game.work,flags:b.game.flags,host:new NativeMapHost(cache,transition)});
- assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,17);assert.deepEqual(calls,[[4,2,3],[1,0,flag?128:132]]);assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,17);assert.equal(vm.work[6],0);transition.modeCommitted();assert.equal(vm.run().event.kind,'boundary');assert.equal(vm.work[6],9);}
+ assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,17);assert.deepEqual(calls,[[4,2,3],[1,0,flag?128:132,4]]);assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,17);assert.equal(vm.work[6],0);transition.modeCommitted();assert.equal(vm.run().event.kind,'boundary');assert.equal(vm.work[6],9);}
 });

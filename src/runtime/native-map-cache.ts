@@ -45,6 +45,13 @@ export class NativeMapCache<T> {
   * The caller must hold simulation while this returns false. */
  drainForMode(){Object.assign(this.state.deferred,{id:0,slot:0,option:0});for(const error of this.errors)if(error!==undefined)throw error;if(this.booting||this.task||this.state.jobs.some(j=>j.busy===1))return false;return true;}
  pauseForMode(value:number){if(value===1&&!this.drainForMode())throw Error('Native mode pause before map jobs drained');this.state.pause=value===1?1:0;this.state.acknowledged=0;}
+ /** B64D0/085AC0 reset both map slots on a non-preserving mode change. */
+ clearForGroup(){
+  if(!this.drainForMode())throw Error('Native map group reset before the worker drained');
+  this.buffers.fill(undefined);this.errors.fill(undefined);this.cursor=0;
+  initializeNativeMapCache(this.state);initializeNativeMapWorker(this.state);
+  this.state.world.flags=(this.state.world.flags&~0x3000000)>>>0;
+ }
  /** BB080 synchronous native load becomes an explicit async preparation gate.
   * Fresh path does not call B4B90; a cached path requires its install owner. */
  async bootstrap(id:number){this.table.record(id);if(this.booting||this.task||this.state.jobs.some(j=>j.busy===1))throw Error('Native bootstrap cannot overlap map worker');let chosen=-1;
