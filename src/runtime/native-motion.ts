@@ -73,7 +73,10 @@ export function restartNativeMotion(s:NativeMotionChannel,clip:number){validate(
 /** 101CE0 after101DB0 has resolved a bank: sum duration words through the
  * terminal entry, with the native1024-entry prefix limit. Units are frames. */
 export function nativeMotionDurationFrames(bank:NativeMotionBank,clipId:number){
- const clip=bank.getClip(clipId);if(!clip)return 0;let total=0;
+ const clip=bank.getClip(clipId);return clip?nativeMotionClipDurationFrames(clip):0;
+}
+export function nativeMotionClipDurationFrames(clip:NativeMotionClip){
+ let total=0;
  for(let i=0;i<clip.keys.length&&i<1024;i++){const word=clip.keys[i].durationWord;if(word&0x8000)return (total+(word&0x7fff))>>>0;total=(total+word)>>>0;}
  return total;
 }

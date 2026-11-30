@@ -18,10 +18,15 @@ export class NativePlayerStartupGlobals {
   * shared with future material consumers, not a second render model. */
  aimingActors:(NativePoolActor|null)[]=[null,null,null];readonly textureTransforms=new Float32Array(8);readonly textureScroll=new Float32Array(8);
  aimingPointer:NativePoolActor|null=null;aimingBody:NativeActorBody|null=null;readonly aimingTextures=new Int32Array(2).fill(-1);
+ aimingWeapon:NativePoolActor|null=null;
  constructor(runtime:Uint8Array,external:Uint8Array,interactionActor:NativePoolActor|null){if(runtime.length!==NATIVE_RUNTIME_STORAGE_BYTES||external.length!==NATIVE_PLAYER_STARTUP_BYTES||external.byteOffset%4)throw Error('Explicit native player startup storage required');this.runtime=new DataView(runtime.buffer,runtime.byteOffset,runtime.length);this.external=new DataView(external.buffer,external.byteOffset,external.length);this.directions=new Float32Array(external.buffer,external.byteOffset+0x313c40-NATIVE_PLAYER_STARTUP_BASE,16);this.interactionActor=interactionActor;}
  private at(address:number){const runtime=address>=NATIVE_RUNTIME_STORAGE_BASE;return {v:runtime?this.runtime:this.external,p:address-(runtime?NATIVE_RUNTIME_STORAGE_BASE:NATIVE_PLAYER_STARTUP_BASE)};}
  byte(address:number,value:number){const {v,p}=this.at(address);v.setUint8(p,value);}readByte(address:number){const {v,p}=this.at(address);return v.getUint8(p);}readWord(address:number,signed=false){const {v,p}=this.at(address);return signed?v.getInt16(p,true):v.getUint16(p,true);}readDword(address:number,signed=false){const {v,p}=this.at(address);return signed?v.getInt32(p,true):v.getUint32(p,true);}
  word(address:number,value:number){const {v,p}=this.at(address);v.setUint16(p,value,true);}dword(address:number,value:number){const {v,p}=this.at(address);v.setUint32(p,value,true);}float(address:number,value:number){const {v,p}=this.at(address);v.setFloat32(p,value,true);}qwordZero(address:number){const {v,p}=this.at(address);v.setBigUint64(p,0n,true);}readFloat(address:number){const {v,p}=this.at(address);return v.getFloat32(p,true);}
+ setAimingWeapon(actor:NativePoolActor|null){
+  this.aimingWeapon=actor;
+  this.dword(0x317d74,actor?.serial??0);
+ }
 }
 /** 0574D0. Eight float32 direction pairs and ordered absolute sums. */
 export function initializeNativePlayerDirections(globals:NativePlayerStartupGlobals,angle:number){let x=0,y=0;for(let i=0;i<8;i++){const a=f(nativeDegreesToRadians(i*45)+f(angle)),c=f(Math.cos(a)),s=f(Math.sin(a));globals.directions[2*i]=c;globals.directions[2*i+1]=s;x=f(x+Math.abs(c));y=f(y+Math.abs(s));}globals.float(0x313c38,f(x*.5));globals.float(0x313c3c,f(y*.5));}
@@ -53,7 +58,7 @@ export class NativePlayerStateEntry<T>{
    throw Error('Native06072F retained camera body lease invalid');
   const body=this.pool.allocateBody();g.cameraBody=body;
   if(previous)this.pool.releaseBody(previous);
-  if(body){body.dword(44,1008981770);body.dword(48,1008981770);body.dword(52,1008981770);body.flags|=0x21;body.ignoreMask|=0x08400000;}g.external.setUint8(0x2e5528-NATIVE_PLAYER_STARTUP_BASE,1);initializeNativePlayerDirections(g,0);g.qwordZero(0x317d88);g.dword(0x317d74,0);if(g.interactionActor?.model)g.interactionActor.model.flags|=1;this.trace.push('060796-camera-direction-interaction');
+  if(body){body.dword(44,1008981770);body.dword(48,1008981770);body.dword(52,1008981770);body.flags|=0x21;body.ignoreMask|=0x08400000;}g.external.setUint8(0x2e5528-NATIVE_PLAYER_STARTUP_BASE,1);initializeNativePlayerDirections(g,0);g.setAimingWeapon(null);if(g.interactionActor?.model)g.interactionActor.model.flags|=1;this.trace.push('060796-camera-direction-interaction');
   if(!g.actionTasks){const wrapper={} as {task:NativeTaskStack<unknown>};wrapper.task=new NativeTaskStack<unknown>(5,wrapper);g.actionTasks=wrapper;}
   if(!g.inventory){const inventory={memory:new Uint8Array(1496),task:null as unknown as NativeTaskStack<unknown>};inventory.task=new NativeTaskStack<unknown>(6,inventory);g.inventory=inventory;}g.qwordZero(0x317db8);g.qwordZero(0x317dc0);g.word(0x317d90,0);const save=new DataView(this.game.bytes.buffer,this.game.bytes.byteOffset,this.game.bytes.length);if(!save.getUint16(14,true))save.setUint16(14,1,true);this.trace.push('060873-task-owners');
   const root=this.deps.healthRoot();if(!root)throw Error('NativeD0BE0 health root786810 owner unavailable');const factor=this.flag(499)||!hero?1:new DataView(Uint32Array.of(1054162813).buffer).getFloat32(0,true);root.scaleX=factor;root.scaleY=factor;this.trace.push('D0BE0-health-root-scale');return this.deps.continueAfterD0BE0(actor);

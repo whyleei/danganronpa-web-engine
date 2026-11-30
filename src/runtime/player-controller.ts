@@ -27,9 +27,9 @@ export function nativeWrapAngle(value:number):number{let a=scalar(value,'angle')
 export function nativeAngleDifference(from:number,to:number){return nativeWrapAngle(f(scalar(to,'to angle')-scalar(from,'from angle')));}
 /** 024260, including its unusual zero-only epsilon branch. BCAA0 copies the
  * returned heading to render+4 and physics+60; it does not negate the angle. */
-export function nativeTurn(state:NativeMovementState,input:{targetHeading:number;normalizedDelta:number;multiplier:number;epsilon:number}){
- validateState(state);const target=scalar(input.targetHeading,'target heading'),delta=scalar(input.normalizedDelta,'normalized delta'),multiplier=scalar(input.multiplier,'turn multiplier'),epsilon=scalar(input.epsilon,'turn epsilon');
- let factor=f(f(delta*f(state.turnRate))*multiplier);if(factor>.5)factor=.5;
+export function nativeTurn(state:Pick<NativeMovementState,'heading'|'targetHeading'|'turnRate'>,input:{targetHeading:number;normalizedDelta:number;multiplier:number;epsilon:number}){
+ const target=scalar(input.targetHeading,'target heading'),delta=scalar(input.normalizedDelta,'normalized delta'),multiplier=scalar(input.multiplier,'turn multiplier'),epsilon=scalar(input.epsilon,'turn epsilon');
+ let factor=f(f(delta*scalar(state.turnRate,'turn rate'))*multiplier);if(factor>.5)factor=.5;
  let difference=nativeAngleDifference(state.heading,target),turn=f(difference*factor);
  if(epsilon>turn&&turn>f(-epsilon)&&turn>=0&&turn<=0){difference=0;turn=0;}
  state.targetHeading=target;state.heading=nativeWrapAngle(f(turn+f(state.heading)));

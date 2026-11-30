@@ -194,6 +194,19 @@ export class NativeModelPose {
   if(!visited[node]||node===joints.length-1)throw Error('Native1076B0 joint unavailable');
   this.bytes.setInt16(joints[node].offset,0,true);
  }
+ /** 107BB0 keeps the current joint translation/scale and overrides rotation. */
+ setJointRotation(model:NativeActorModel,part:number,angles:readonly [number,number,number],frames:number){
+  const {skeleton,joints,visited}=this.state(model),node=skeleton.partNode(part);
+  if(!visited[node]||node===joints.length-1)throw Error('Native107BB0 joint unavailable');
+  if(!Number.isInteger(frames)||frames<1||frames>1023||!angles.every(Number.isFinite))
+   throw Error('Invalid native timed joint rotation');
+  const joint=joints[node],offset=joint.offset;
+  if(model.flags&valid)this.key.set(joint.applied);
+  else if(!skeleton.sampleLocal(node,0,this.key)){this.key.fill(0);this.key[3]=1;}
+  this.bytes.setInt16(offset,32*frames,true);
+  for(let i=0;i<4;i++)this.bytes.setFloat64(offset+8+8*i,this.key[i],true);
+  for(let i=0;i<3;i++)this.bytes.setFloat64(offset+40+8*i,f(angles[i]),true);
+ }
  bonePosition(model:NativeActorModel,part:number,out:Float32Array,offset:number){
   const m=this.matrix(model,part);
   out[offset]=m[12];out[offset+1]=m[13];out[offset+2]=m[14];this.counts.bounds++;

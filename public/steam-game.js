@@ -333,7 +333,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(binding.world.flags&0x200000)return;
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
     if(g.readWord(0x317d90))unavailable('057880 alternate player presentation');
-    if((g.readDword(0x317d88)||g.readDword(0x317d8c))&&!(binding.world.flags&0x10))unavailable('0582D0 active aiming presentation');
+    if(g.aimingWeapon&&!(binding.world.flags&0x10))unavailable('0582D0 active aiming presentation');
     if(!(binding.world.flags&0x10)){
      if(g.actionTasks?.task.count||g.inventory?.task.count)unavailable('058770 active player menu task owner');
      if(!(binding.world.flags&0x18800000)&&g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
