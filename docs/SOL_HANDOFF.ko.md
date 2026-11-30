@@ -1,5 +1,27 @@
 # Sol 인수인계
 
+## 2026-11-30 복도부터 첫 사격까지의 실행 경로
+
+복도와 전투 진입 LIN을 실제 Steam CPK에서 읽고 EVENT64 테이블과 EV8의 MSCRIPT 참조를 따라갔다. 아래 위치는 분기 후보를 포함한 정적 조사 결과다.
+
+| 구간 | 원작 의존성과 구현 범위 |
+| --- | --- |
+| `e40_001_000.lin` PC99·169 | `7030/0x28 → 09F570 → 12A200/12A660`의 tick 단위 색상과 스파크 발행을 복원했다. PTCL64 효과 120은 기존 자원 캐시를 사용하고, `FD470/FD920` 단계가 공통 입자 풀을 갱신한다. 기존 Renderer3D가 BPE의 키·SPA atlas 프레임과 색상 밴드를 제출한다. 확인한 world sprite 형식 외의 BPE 유형은 명시적으로 중단한다. |
+| PC179·253 | `09C890 → 0580B0/BCFD0`의 일반 플레이어 즉시 BGM 변경과 `B37B0 → B3AD0`의 work24 타이머를 연결했다. phase 3의 자원 완료 확인이 같은 타이머를 다시 진행시키지 않는다. |
+| PC585와 복도 출구 | `7009 → 09CA90`이 16비트 SOUND ID 635를 시작하고, ID 255는 `BD070`의 공통 효과 취소에 해당한다. 실제 ACB 반복 구간을 기존 Web Audio 버퍼 소스에 연결했다. |
+| PC624·654·717·747·823·853 | `7030/0x2c → B2A80 → 06C330`이 기존 EV POST_OBJ 참조와 serial을 조회한다. 후속 LIN 인자 블록을 읽고 `A6C90`이 기존 actor callback과 motion channel 완료 비트로 다음 clip을 선택한다. |
+| PC567·1282·1309 | `700E`가 `e41_000_000.lin`으로 들어가는 후보 지점이다. EVENT66·67과 RECT 진입 조건을 통과하는 실제 분기 순서는 별도 검증이 필요하다. |
+| `e41_000_000.lin` PC25·387·405 | 맵102→99는 MAPS64 그룹 42→40이다. `09E3D0`은 좌표를 저장하고 동일 mode를 다시 queue 한다. `BBE10`의 비보존 정리, `085C70 → BB080`의 bootstrap, `0863E0 → BB310(-1)`의 게시가 필요하다. 맵99의 `0xA000` 1,151면은 `11D4E0 → 11BE90`에서 shader 25 및 fog_rate=0이 된다. 원본 DXBC에서 해당 색상 출력이 텍스처×정점색으로 정리됨을 확인해 기존 기본 셰이더로 연결했다. PC387이 `work[22]=12`를 써서 잠금 비트 2를 내리고 무한 탄약 비트 4를 유지한다. 이어 PC405에서 EVENT68을 요청할 수 있다. |
+| 조준·첫 사격 | 공통 actor·pose의 clip 24 준비 이후에 `053FC0 → 107BB0` pitch와 `0583C0 → 05B0D0` 모드 2 카메라가 필요하다. `032B70 → 034240/033240`의 월드·actor 판정과 `033510`의 발사·탄약·피격 경로가 남아 있다. |
+
+**집중 검증.** 실제 복도 PC99와 맵102의 배치 위치를 사용한 Chromium 검사에서 실제 BPE/BTX로 입자 draw 40회, 색상 밴드 draw 3회, 입자가 변경한 픽셀 4,775개를 확인했다. 종료 후 입자·emitter·GPU 텍스처는 0이다. 실제 PC179의 cue 41은 HTTP 206으로 받아 재생 상태를 확인했고, PC253 타이머는 9600→9568 후 정지 플래그에서 유지됐다. PC585의 효과 635는 반복 종료점 10초가 적용됐고 실제 7009의 ID 255가 소스를 정지시켰다. 맵99는 실제 자원으로 draw 22회와 비검정 픽셀 13,868개를 출력했다. 원작 화면과 직접 비교하지 않았다. Node에서 EV637 group4/id1의 실제 모델 512가 PC624 인자에 따라 clip 0→1을 실행하고 callback을 해제했다. 같은 태그의 stale serial은 거부됐다. [효과 검사](../cache/verification/chromium-bpe-focused.json) · [BGM·타이머 검사](../cache/verification/chromium-corridor-audio-timer-focused.json) · [효과음·맵99 검사](../cache/verification/chromium-corridor-sound-map99-focused.json)
+
+**사전 변환 준비.** `tools/plan-steam-route.ts`가 LIN 8개, EV 12개, 맵 102·99, 배치 모델·모션·텍스처와 해석 가능한 음원을 CPK에서 추적했다. 기존 244개에 132개를 추가했고, `verify-prepared --prepared-cache ./cache`가 원본 CPK 없이 376개 artifact의 무결성과 누락 0건을 확인했다. 동영상 변형, EV 전용 UI, 실행 상태에서만 파생되는 자원과 EVENT68의 미해석 ACB action/AISAC 음원 두 지점은 audit에 기록했다. 실제 `game.html`의 compact 요청 목록이 추가로 확보되면 base plan과 병합한다. [분기·자원 조사](../cache/verification/steam-first-combat-route-audit.json) · [저장소 검증](../cache/verification/steam-first-combat-preflight.log)
+
+**정상 실행.** Chromium 저용량 `game.html`에서 실제 키 입력으로 EV633 group1/id2 출구를 지나 `e40_001_000.lin` PC99의 효과 명령을 처리했다. 완료 root 9,836개 중 플레이 378개, 색상 밴드 draw 6회였다. PC585에서 중단된 이 실행의 월드 스파크 draw는 0회였다. 이후 효과음 경로를 추가하고 위 집중 검사에서 재생·정지를 검증했다. 후속 입력 재검사는 맵101 식당 출구 접근 중 PC653, `[-0.367,4.255,0.200]`에서 끝났다. PC585 이후 정상 진행은 다시 검증해야 한다. [복도 도달 기록](../cache/verification/chromium-corridor-committed-compact.json) · [효과음 연결 이후 입력 재검사](../cache/verification/chromium-corridor-audio-root-compact.json)
+
+회귀 492개 및 타입 검사·웹 빌드가 통과했다. 정상 첫 사격 검증의 우선순위는 복도 RECT 분기와 EVENT 진입, 이어 원작 비보존 모드 전환과 맵99 게시다.
+
 ## 2026-11-30 class0 타격과 정상 출구 진입
 
 Steam `039AC0:12 → 02A300(40) → 02BFE0`을 기존 class0와 모션 채널에 연결했다. `02BEC0`이 예약한 효과음은 `02AA70` 모션 마커에서 요청된다. `03D810 → 035A00 → 022E70 → 003250/0035C0`은 실제 CHARACTER의 두 본과 마커별 반경을 사용해 canonical BC380 피격 범위와 대조한다. `035A00`은 일반 플레이어에게 공격자와 피해 유형 7을 등록하고 state 1을 게시한다. 다음 플레이어 콜백의 `050220`이 비치명 피해를 저장 HP에 적용한다. 기존 `BED00/D0490`의 HUD가 동일 HP를 읽는다. 실제 CPK 집중 검사에서 적 clip 21의 `0x400000/0x401000` 마커, 플레이어 clip 65, HP·HUD 3→2, 반응 후 state 0 복귀를 확인했다. 테스트는 시작 위치를 배치하고 공통 서브시스템을 직접 틱했다. 렌더 프레임으로 집계하지 않았다.
