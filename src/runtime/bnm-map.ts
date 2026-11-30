@@ -32,7 +32,11 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
   // The currently supported packets are base color and depth-disabled additive.
   const mode=source[u+35],pass:BnmMapPass=nativePackets&&mode===0x20?2:0;
   const twoSided=nativePackets&&!!(flags&1);
-  if(nativePackets&&(mode!==0&&mode!==0x20||u32(r+16)&0xb080))
+  const materialFlags=u32(r+16)&0xb080;
+  // 11D4E0 turns 0xA000 into descriptor bits 2 and 4. 11BE90 selects
+  // shader 25 with fog_rate=0. Its color target reduces to texel * vertex
+  // color, so it can use the existing base-color shader without fog.
+  if(nativePackets&&(mode!==0&&mode!==0x20||(materialFlags!==0&&materialFlags!==0xa000)))
    unsupported??='11D4E0 material packet';
   const key=tex+128*(pass+Number(twoSided));
   const g=groups.get(key)??{slot:tex,pass,twoSided,p:[],uv:[],c:[],ix:[]};groups.set(key,g);const base=g.p.length/3;
