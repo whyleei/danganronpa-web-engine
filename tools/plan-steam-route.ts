@@ -1,0 +1,133 @@
+import {readFile,writeFile} from 'node:fs/promises';
+import {parseArgs} from 'node:util';
+import {decodeLin,decodeLinInstructions} from '../src/formats/lin.ts';
+import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
+import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
+import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
+import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
+import {scriptName} from '../src/runtime/script-host.ts';
+import {AcbWaveResolver,resolveNativeBgm,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
+import {localCpkReader} from './local-cpk-reader.ts';
+
+type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
+const {values,positionals}=parseArgs({allowPositionals:true,options:{
+ scope:{type:'string'},base:{type:'string'},out:{type:'string'},audit:{type:'string'}
+}});
+if(!values.scope||!values.out||!positionals.length)throw Error(
+ 'Usage: node tools/plan-steam-route.ts --scope NAME --out PLAN [--base PLAN] [--audit REPORT] e40_001_000.lin e41_000_000.lin');
+const reader=await localCpkReader();
+try{
+ const requests=new Map<string,Request>(),available=new Set(reader.index.assets.map(a=>a.path));
+ const missing=new Set<string>(),observedScripts=new Set<string>(),followedEvents=new Set<number>(),seenMaps=new Set<number>();
+ const externalScripts=new Set<string>(),deferred=new Set<string>();
+ const sites:Array<{file:string;pc:number;opcode:number;args:number[]}>=[];
+ const add=(path:string,options:Request['options'],references:string[]=[])=>{
+  if(!available.has(path))missing.add(path);
+  for(const name of references)if(!available.has(name))missing.add(name);
+  const key=JSON.stringify([path,Object.entries(options).sort(([a],[b])=>a.localeCompare(b))]);
+  const merged=[...new Set([...(requests.get(key)?.references??[]),...references])];
+  requests.set(key,{path,options,...(merged.length?{references:merged}:{})});
+ };
+ if(values.base){
+  const base=JSON.parse(await readFile(values.base,'utf8')) as {requests:Request[]};
+  for(const {path,options,references} of base.requests)add(path,options,references);
+ }
+ const readTable=(name:string)=>{
+  const path='data/_dat/'+name+'64.bnd';add(path,{format:'bin'});return reader.bytes(path);
+ };
+ const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
+ const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
+ const effectResources=new NativeCharacterResources(models,effects,{
+  settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
+ },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
+ const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>();
+ async function cue(entry:NativeSoundCue){
+  add(entry.acbPath,{format:'bin'});
+  let sheet=sheets.get(entry.acbPath);
+  if(!sheet){sheet=new AcbWaveResolver(await reader.bytes(entry.acbPath));sheets.set(entry.acbPath,sheet);}
+  const wave=sheet.resolve(entry.cueId);
+  add(entry.awbPath,{format:'m4a',waveId:wave.waveId},[entry.acbPath,'data/_dat/sound64.bnd']);
+ }
+ const texture=(name:string)=>add('data/_tex_pc/'+name,{format:'png'});
+ const characterFile=(file:string)=>add('data/_chr/'+file,{format:'bin'});
+ function model(id:number){
+  if(id<=0)return;
+  const entry=tables.model(id);
+  characterFile(entry.file);
+  const recipe=effectResources.modelRecipe(id);
+  const localized=new DataView(recipe.buffer,recipe.byteOffset,recipe.byteLength).getUint32(128,true)&0x40000;
+  for(const name of entry.textures.filter(Boolean)){
+   const variant=name.replace(/\.btx$/i,'_ha.btx');
+   texture(localized&&available.has('data/_tex_pc/'+variant)?variant:name);
+  }
+ }
+ async function map(id:number){
+  if(seenMaps.has(id))return;
+  seenMaps.add(id);
+  const record=mapTable.record(id);
+  if(!record.geometry)throw Error('Missing route map geometry '+id);
+  const path='data/_map/'+record.geometry;
+  add(path,{format:'bin'});
+  for(const slot of nativeMapTextureNames(await reader.bytes(path)))texture(slot.file);
+  if(record.overlay)add('data/_map/'+record.overlay,{format:'bin'});
+ }
+ const scriptQueue=positionals.slice();
+ async function event(id:number){
+  if(followedEvents.has(id))return;
+  followedEvents.add(id);
+  const record=tables.event(id),path='data/_evt/'+record.file;
+  add(path,{format:'ev8'});
+  const ev=new NativeEventFile(await reader.bytes(path));
+  for(const row of ev.mscriptTracks().flat())scriptQueue.push(scriptName(row.script));
+  for(const placement of ev.placements()){
+   if(!placement.name)continue;
+   if(placement.type==='object'){
+    model(tables.modelByName(placement.name).id);
+    const motion=tables.objectMotion(placement);
+    if(motion)characterFile(motion.file);
+   }else{
+    const character=tables.characterByName(placement.name);
+    for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
+    const motion=tables.motions(character.id);
+    for(const bank of [motion.body,motion.face,motion.hair,...motion.accessories])if(bank)characterFile(bank.file);
+   }
+  }
+  if(ev.animationTracks().length)deferred.add('EV timeline/runtime-derived assets');
+ }
+ const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
+ for(const name of scriptQueue){
+  if(!/^e\d{2}_\d{3}_\d{3}\.lin$/.test(name))throw Error('Invalid Steam LIN filename '+name);
+  if(observedScripts.has(name))continue;
+  if(observedScripts.size>=128)throw Error('Steam route script limit exceeded');
+  observedScripts.add(name);externalScripts.delete(name);
+  const path='data/_scr/ha/'+name;add(path,{format:'lin'});
+  for(const {opcode,offset,operands:p} of decodeLinInstructions(decodeLin(await reader.bytes(path)))){
+   if([0x7005,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
+    sites.push({file:name,pc:offset,opcode,args:[...p]});
+   if(opcode===0x7021)await map(word(p));
+   if([0x7022,0x7028].includes(opcode))await event(word(p));
+   if(opcode===0x700e||opcode===0x7010){
+    const target=scriptName([word(p),word(p,2),word(p,4)]);
+    if(!observedScripts.has(target))externalScripts.add(target);
+   }
+   if(opcode===0x7030&&word(p)===0x28&&word(p,2)){
+    const sparks=effectResources.effectRecipe(NATIVE_SCREEN_SPARKS_ID);
+    add('data/_ptcl/'+sparks.file,{format:'bin'});
+    for(const name of sparks.names)texture(name);
+   }
+   try{
+    if(opcode===0x7008&&p[0]!==255)await cue(resolveNativeBgm(sound,p[0]));
+    if(opcode===0x7007&&p[0]!==99)await cue(resolveNativeVoice(sound,{speaker:p[0],bank:p[1],line:word(p,2)}));
+   }catch(error){deferred.add(name+'@'+offset+' audio: '+(error instanceof Error?error.message:String(error)));}
+   if(opcode===0x7005)deferred.add(name+'@'+offset+' movie variant from compact trace');
+  }
+ }
+ const audit={scripts:[...observedScripts],events:[...followedEvents],maps:[...seenMaps],
+  externalScripts:[...externalScripts],deferred:[...deferred,'Event UI, recursive actor dependencies and dynamic branches from compact trace'],
+  requests:requests.size,missing:[...missing],sites};
+ if(values.audit)await writeFile(values.audit,JSON.stringify(audit,null,2)+'\n');
+ if(missing.size)throw Error('Steam route members absent from source: '+[...missing].join(', '));
+ await writeFile(values.out,JSON.stringify({scope:values.scope,requests:[...requests.values()]},null,2)+'\n');
+ const {sites:rows,...summary}=audit;
+ console.log(JSON.stringify({...summary,commandSites:rows.length}));
+}finally{await reader.close();}
