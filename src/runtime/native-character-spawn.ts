@@ -12,6 +12,10 @@ import type {NativeWorldClock} from './native-world-loop.ts';
 import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
+import {NativeAiSelection} from './ai-selection.ts';
+import {consumeNativeAiCommand,dispatchNativeAiAction,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
+import type {NativeRandom} from './native-random.ts';
+import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -49,7 +53,8 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>};
+type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
 const wait3Loop=new Int32Array([31,0,0,1,11,0,75,0]);
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
@@ -75,12 +80,19 @@ class PlacedEnemyController {
  private repeats=0;
  private state=1;
  private target:NativePoolActor|null=null;
+ private readonly aiOwner?:ClassZeroAi;
+ private readonly approachRadius:number;
+ private readonly queue:NativeAiQueueState={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),variables:new Int16Array(8)};
+ private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
+ private facingTarget:{left:number}|null=null;
  private removalDelay=30;
  private effectPending=false;
  readonly releaseActor:()=>void;
- constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void){
+ constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi){
   this.actor=actor;
   this.releaseActor=releaseActor;
+  this.aiOwner=aiOwner;
+  this.approachRadius=f(tuning.getInt16(30,true)/105);
   this.origin=[...actor.model!.position];
   this.heading=actor.model!.heading;
   this.smoothedHeading=this.heading;
@@ -108,7 +120,7 @@ class PlacedEnemyController {
  }
  private ai(frame:ClassZeroFrame){
   const state=this.sequence;
-  if(this.state===3){this.target=frame.player;return;}
+  if(this.state===3){this.updateTargetAction(frame);return;}
   if(this.state!==1)throw Error('Native03CF60 class0 state unavailable: '+this.state);
   if(!this.commands)this.loadCommands();
   if(state.words){
@@ -147,14 +159,133 @@ class PlacedEnemyController {
    this.state=3;
    this.target=frame.player;
    this.effectPending=true;
+   this.actor.workView.setInt16(190,60,true);
   }
+ }
+ private updateTargetAction(frame:ClassZeroFrame){
+  const {model,workView:work}=this.actor,player=frame.player,ai=this.aiOwner;
+  if(!model||!player?.model||!ai)throw Error('Native03CF60 class0 target selection owner unavailable');
+  if(this.target!==player)throw Error('Native03CF60 class0 target changed during action');
+  const target=player.model,dx=f(target.position[0]-model.position[0]),dy=f(target.position[1]-model.position[1]);
+  const squared=f(f(dx*dx)+f(dy*dy));
+  if(this.facingTarget){
+   const goal=nativeBearing([...model.position],[...target.position]),difference=nativeAngleDifference(model.heading,goal);
+   // 025AC0 completes on its asymmetric angular tolerance or the frame limit.
+   if(this.facingTarget.left<=0||(difference>=f(-.000026179941)&&difference<=f(.0002617994))){this.facingTarget=null;return;}
+   if(this.facingTarget.left>0)this.facingTarget.left--;
+   this.targetMotion(frame,73);
+   // Sequence 29's 34/0/0 and 18 select target-facing with no translation.
+   if(squared!==0)this.turnToward(goal,frame.clock.normalizedDelta);
+   return;
+  }
+  if(this.approach){
+   const a=this.approach;
+   if(squared<a.nearSquared||(a.left<=0&&a.left!==-1)||squared<a.outerSquared&&a.nearLeft===0){this.approach=null;return;}
+   if(a.left>0)a.left--;
+   if(squared<a.outerSquared)a.nearLeft--;
+   // 0277E0 adjusts the planner gain using displacement of the same model.
+   const [x,y]=model.position,mx=f(x-a.lastX),my=f(y-a.lastY),moved=f(f(mx*mx)+f(my*my));
+   const scale=this.actor.characterId===48?.5:1;
+   const threshold=(n:number)=>{const step=f(scale*f(n));return f(step*step);};
+   if(moved<threshold(.022))a.gain=Math.min(f(3.8),f(a.gain+f(.075)));
+   else if(moved<threshold(.05))a.gain=Math.min(f(3.5),f(a.gain+f(.025)));
+   else a.gain=Math.max(1,f(a.gain*(moved<threshold(.1)?f(.95):.5)));
+   a.lastX=x;a.lastY=y;
+   if(a.repath<=0){
+    const planned=nativePlanEnemyPursuit(this.actor,[...target.position],a.gain,frame.collision,frame.actors,this.floor);
+    a.repath=Math.abs(planned.period)*(a.fast?1:2)*(this.actor.characterId===48?1:2);
+    a.goal=planned.goal;
+   }else a.repath--;
+   this.stepApproach(a,frame);
+   return;
+  }
+  if(this.queue.readIndex>=this.queue.count){
+   this.queue.readIndex=this.queue.count=0;
+   const targetPosition:[number,number,number]=[...target.position],position:[number,number,number]=[...model.position];
+   const backAngle=nativeAngleDifference(target.heading,nativeBearing(targetPosition,position));
+   const frontAngle=nativeAngleDifference(model.heading,nativeBearing(position,targetPosition));
+   const playerState=player.u16(36),ownCommand=work.getUint16(190,true);
+   const weakened=work.getInt16(80,true)<Math.trunc(work.getInt16(82,true)/2);
+   const targetMode=player.characterId>=1&&player.characterId<=3?(weakened?1:0):player.characterId===5?(weakened?3:2):4;
+   const difficulty=ai.difficulty();
+   ai.selection.select({characterId:this.actor.characterId,targetMode,difficulty,distanceSquared:squared,
+    near:work.getFloat32(192,true),far:work.getFloat32(196,true),roll:()=>ai.random.inclusive(1,100),
+    condition:id=>{
+     switch(id){
+      case 0:case 5:return false; // 003E13 jumps directly to the next row.
+      case 2:return playerState!==1&&!!(player.stageFlags&1)&&player.characterId===5;
+      case 4:return playerState>=9&&playerState<=11;
+      case 6:return playerState===1&&ai.levelSetting()===0;
+      case 7:return true; // 03E790 initializes +1689 to 1. 039480 returns before any scan.
+      case 9:return frontAngle>f(.61086529)&&frontAngle<f(2.0943952);
+      case 10:return frontAngle<f(-.61086529)&&frontAngle>f(-2.0943952);
+      case 13:return backAngle<=f(-1.2217305);
+      case 14:return backAngle>=f(1.2217305);
+      default:return undefined;
+     }
+    },criterion:id=>id===5?ownCommand===5:id===25?ownCommand>=11&&ownCommand<=15:undefined
+   },action=>dispatchNativeAiAction(this.queue,action.id,action.argument,0,ai.random.inclusive));
+  }
+  consumeNativeAiCommand(this.queue,command=>this.startTargetAction(command,frame));
+ }
+ private startTargetAction(command:NativeAiCommand,frame:ClassZeroFrame){
+  if(command.command!==8&&command.command!==9&&command.command!==18)throw Error('Native039AC0 class0 target action unavailable: '+command.command);
+  const model=this.actor.model!,target=this.target!.model!,work=this.actor.workView;
+  this.actor.stageFlags&=~1;
+  this.actor.physics!.flags&=0xdfef;
+  work.setInt16(190,command.command,true);
+  if(command.command===18){
+   const duration=command.argument||1;
+   this.facingTarget={left:duration>0?duration*2:duration};
+   return;
+  }
+  // 03A642 divides the same ENEMY64 +30 short by 105 for the approach radius.
+  const near=this.approachRadius,outer=f(near*f(2.2));
+  this.approach={left:command.argument>0?command.argument*2:command.argument,
+   repath:24,nearLeft:300,nearSquared:f(near*near),outerSquared:f(outer*outer),goal:[...target.position],
+   gain:1,fast:command.command===9,lastX:model.position[0],lastY:model.position[1]};
+  this.targetMotion(frame,13);
+ }
+ private targetMotion(frame:ClassZeroFrame,semantic:number){
+  const model=this.actor.model!,clip=nativeEnemyMotionClip(this.actor.characterId,semantic),channel=model.channels[0];
+  if(!channel||!frame.motion.findClip(model,clip))throw Error('Native02BBB0 target motion unavailable: '+semantic);
+  requestNativeAiMotion({get modelFlags(){return model.flags;},set modelFlags(n){model.flags=n;},channels:[channel],hasClip:id=>!!frame.motion.findClip(model,id),linked:[null,null]},
+   {semantic,channel:0,loop:true,reuse:true,mergeAllowed:true,propagate:false},id=>nativeEnemyMotionClip(this.actor.characterId,id));
+ }
+ private turnToward(goal:number,delta:number){
+  const {model,physics:body,workView:work}=this.actor;
+  if(!model||!body)throw Error('Native024260 detached target actor');
+  const heading=work.getFloat32(68,true),rate=Math.min(.5,f(delta*work.getFloat32(76,true)));
+  const turn=nativeAngleDifference(heading,goal),next=nativeWrapAngle(f(heading+f(turn*rate)));
+  work.setFloat32(68,next,true);
+  work.setFloat32(72,goal,true);
+  model.heading=body.heading=next;
+  return turn;
+ }
+ private stepApproach(action:NonNullable<PlacedEnemyController['approach']>,frame:ClassZeroFrame){
+  const {model,physics:body,workView:work}=this.actor;
+  if(!model||!body)throw Error('Native02AA70 detached approach actor');
+  const turn=this.turnToward(nativeBearing([...model.position],[...action.goal]),frame.clock.normalizedDelta),next=model.heading;
+  // 02AE01 → 023970 → 0239D0 consumes this actor's CHARACTER tuning
+  // and accumulates input displacement before the common body solve.
+  // Both actions select sequence 23 while alert. Opcode 21/1 selects
+  // the running acceleration and speed through 02BCA0/02BEB0.
+  const acceleration=Math.min(1,work.getFloat32(56,true)),gaitSpeed=work.getFloat32(60,true);
+  const angularScale=f(f(Math.PI-Math.abs(turn))/f(Math.PI));
+  const goalSpeed=f(f(f(f(f(gaitSpeed/60)/60)/60)*1000)*acceleration);
+  const previous=work.getFloat32(40,true),speed=f(previous+f(f(goalSpeed-previous)*angularScale));
+  work.setFloat32(40,speed,true);
+  work.setFloat32(44,goalSpeed,true);
+  const travel=f(speed*frame.clock.normalizedDelta),destination=body.flags&0x80?body.position:body.pendingMovement;
+  destination[0]=f(destination[0]+f(f(Math.cos(next))*travel));
+  destination[1]=f(destination[1]+f(f(Math.sin(next))*travel));
  }
  /** 040F80 / 038F60, supported class0 scripted wait and target acquisition. */
  update(frame:ClassZeroFrame){
   const {actor}=this,{model,physics:body}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
   const command=actor.workView.getInt16(190,true);
-  if(command!==0&&command!==9)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&command!==8&&command!==9&&command!==18&&command!==60)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));
@@ -199,12 +330,13 @@ class PlacedEnemyController {
  }
  private effectBone=0;
  setEffectBone(value:number){this.effectBone=value;}
- dispose(){this.profile.length=0;this.target=null;this.commands=null;this.sequence.words=null;}
+ dispose(){this.profile.length=0;this.target=null;this.commands=null;this.sequence.words=null;this.approach=null;this.facingTarget=null;}
 }
 
 type PlacedEnemyBindings={
  placement:NativeActorPlacement; tables:NativeSceneTables; characters:Uint8Array;
  loadTuning:()=>Promise<Uint8Array>; collision:()=>NativeMapCollision|null; current:()=>boolean;
+ loadAi?:()=>Promise<ClassZeroAi>;
 };
 /** Normal 0247F0 / 03E160 placement over the same pool used by 7026. */
 export class NativePlacedEnemies<T> {
@@ -212,6 +344,7 @@ export class NativePlacedEnemies<T> {
  private readonly factory:NativePlayerCreation<T>;
  private readonly bindings:PlacedEnemyBindings;
  private tuning?:Promise<Uint8Array>;
+ private ai?:Promise<ClassZeroAi>;
  constructor(factory:NativePlayerCreation<T>,bindings:PlacedEnemyBindings){
   this.factory=factory;
   this.bindings=bindings;
@@ -237,7 +370,7 @@ export class NativePlacedEnemies<T> {
   if(slot!==-1)actors.releaseController(slot);
   else this.release(actor);
  }
- private initialize(actor:NativePoolActor,row:number,tuning:DataView,position:Position,heading:number){
+ private initialize(actor:NativePoolActor,row:number,tuning:DataView,position:Position,heading:number,ai?:ClassZeroAi){
   const {pool}=this.factory,actors=pool.lifecycle,owners=actors.players,body=actor.physics,model=actor.model;
   if(!body||!model)throw Error('Native03E160 actor body/model unavailable');
   if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
@@ -262,7 +395,7 @@ export class NativePlacedEnemies<T> {
 
   // Class 0 virtual +88 clears body bit 4 at 03C786. 039A90 adds the
   // secondary channel from the same pool (BA2D0 releases both channels).
-  const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor));
+  const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai);
   body.flags&=~4;
   model.channels[1]=pool.allocateChannel();
   owners.controllers[slot]=controller;
@@ -289,7 +422,7 @@ export class NativePlacedEnemies<T> {
    if(!controller)continue;
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
-   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null};
+   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered()};
    if(phase===0)controller.update(frame);
    else if(phase===1)controller.advanceTimers(clock);
    else controller.finish(frame);
@@ -308,12 +441,12 @@ export class NativePlacedEnemies<T> {
      if(actors.placedCount>=17)return null;
      const base=Number(this.chars.getBigUint64(24,true)),row=base+72*p.characterId;
      if(this.chars.getInt16(row+2,true)!==6)throw Error('Native03DEA0 unverified enemy class for character '+p.characterId);
-     const tuning=await this.enemyRow(p.characterId);
+     const [tuning,ai]=await Promise.all([this.enemyRow(p.characterId),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi())]);
      const actor=await this.factory.createCharacter(p.characterId,current,true);
      if(!actor)return null;
      allocated=actor;
      if(!current())throw Error('Native06BCF0 character creation cancelled');
-     this.initialize(actor,row,tuning,p.position,p.heading);
+     this.initialize(actor,row,tuning,p.position,p.heading,ai);
      return actor;
     },
     configure:(actor,mode,position)=>placement.place(actor as NativePoolActor,position,mode),

@@ -1,4 +1,5 @@
-import {NativePoolActor} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorPool} from './native-actor-pool.ts';
+import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 /** BCAA0/BCB10/BCB40 and FB700(a4=null,a5=0,a6=1). Existing native
@@ -9,6 +10,42 @@ export class NativeActorPlacement {
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
  /** 06CA83..06CAD5, called only AFTER024A10 returns in normal dispatch. */
  playerRecord(actor:NativePoolActor,record:Uint8Array){if(record.length!==2604)throw Error('Native POST_PLY2604 required');const v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;this.place(actor,[v.getFloat32(80,true),v.getFloat32(84,true),v.getFloat32(88,true)],record[2602]&1?0:2);if(actor.model)this.heading(actor,f(f(v.getInt16(2592,true)*f(6.2831855))/360));}
+ /** 06EA50 normal allocation. The context retains the task handle, while
+  * the world pool owns the actor, model and body after placement. */
+ createObject<T>(pool:NativeActorPool<T>,placement:Placement,modelId:number,motionId:number|null){
+  const record=placement.data;
+  if(placement.type!=='object'||record.length!==2648)throw Error('Native POST_OBJ2648 required');
+  const actor=pool.allocate(modelId);
+  if(!actor)return null;
+  try{
+   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x215f)
+    throw Error('Native0482D0 object special initialization unavailable');
+   const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
+   const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
+   if(body)body.ignoreMask|=0x800000;
+   if(model){
+    if(modelId!==426&&modelId!==490&&modelId!==465)model.dword(248,model.u32(248)|3);
+    this.heading(actor,angle(2632));
+    model.float(128,angle(2636));model.float(132,angle(2638));
+    const channel=model.channels[0];
+    if(channel){
+     if(motionId!==null){
+      if(!body)throw Error('Native06EBDE motion bounds body unavailable');
+      const {halfX,halfY}=body;
+      pool.bindMotion(actor,motionId);
+      if(halfX)body.halfX=halfX;
+      if(halfY)body.halfY=halfY;
+     }
+     channel.clip=v.getInt16(2596,true);channel.previousClip=-1;channel.keyIndex=0;
+     channel.clearResolvedMotion();channel.remainingTicks=999;
+     channel.flags=(channel.flags&0xffd4)|(record[2592]&1?0:0x20);
+     if(body&&v.getInt32(2640,true)<0)body.flags|=v.getUint16(2640,true);
+    }
+   }
+   this.place(actor,placement.position,record[2644]&1?0:2);
+   return actor;
+  }catch(error){pool.lifecycle.release(actor);throw error;}
+ }
  place(actor:NativePoolActor,position:readonly[number,number,number],mode:0|1|2){const body=actor.physics,model=actor.model;let map:NativeMapCollision|null=null;if(mode){map=this.collision();if(!map||map.noFloor!==1000)throw Error('Native placement requires active collision owner');}if(body){for(let i=0;i<3;i++)body.position[i]=position[i];body.groundHeight=position[2];if(mode){const probe=new NativeBodyFloorProbe(map!,this.edgeSpacing()),out=createNativeBodyFloorState(body,this.padding());probe.placement(body,[],body.position[0],body.position[1],out);
     // FB700 tail commits even the sentinel. BCB40 then restores incoming Z.
     if(out.part)body.contactFlags|=0x2000;body.polygon=out.polygon;body.floorMask=out.mask;body.andFloorMask=out.andMask;body.floorSurface=out.surface;body.andFloorSurface=out.andSurface;body.groundHeight=out.height;if(body.groundHeight===1000)body.groundHeight=position[2];if(mode===2)body.position[2]=body.groundHeight;
