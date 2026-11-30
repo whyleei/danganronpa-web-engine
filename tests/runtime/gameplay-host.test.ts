@@ -4,3 +4,13 @@ test('missing freeze owner stops before PC and projected state change',()=>{cons
 test('native player lock and timer commands preserve actual work24 countdown',()=>{const effects:boolean[]=[],host=new GameplayHost({freeze:v=>effects.push(v)}),vm=new LinMachine(decodeLin(syntheticLin([...op(0x7030,0,19,0,1,0,0,0,0),...op(0x7030,0,33,0,1,0,5,0,0),...op(0x7025)])),{...initial(),host});assert.equal(vm.run().event.kind,'boundary');assert.equal(host.playerFrozen,true);assert.equal(host.actorsFrozen,true);assert.deepEqual(effects,[true]);assert.equal(vm.work[24],9600);host.update(32,vm);assert.equal(vm.work[24],9568);assert.equal(host.timerVisible,true);});
 test('voice wait99 ends only after the actual voice promise, failed voices stay stopped',async()=>{for(const failed of[false,true]){let finish!:()=>void,reject!:(e:Error)=>void;const voice=new Promise<void>((a,b)=>{finish=a;reject=b;}),host=new GameplayHost({voice:async v=>{assert.deepEqual(v,{speaker:0,bank:0,line:35,volume:100});await voice;}}),vm=new LinMachine(decodeLin(syntheticLin([...op(0x7007,0,0,0,35,100),...op(0x7007,99,0,0,0,0),...op(0x7025)])),{...initial(),host});const event=vm.run().event;assert.equal(event.kind,'yield');const pc=vm.pc;assert.equal(host.voicePending,true);if(failed)reject(new Error('decoder failed'));else finish();await new Promise(r=>setImmediate(r));assert.equal(vm.run().event.kind,failed?'blocked':'boundary');if(failed)assert.equal(vm.pc,pc);}});
 test('BGM resource preparation holds source PC until ready and stop255 requests its native fade',async()=>{let finish!:()=>void;const task=new Promise<void>(r=>finish=r),stops:number[]=[],host=new GameplayHost({bgm:()=>task,stopBgm:rate=>stops.push(rate)}),vm=new LinMachine(decodeLin(syntheticLin([...op(0x7008,11,100,45),...op(0x7008,255,60,0),...op(0x7025)])),{...initial(),host}),pc=vm.pc;assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,pc);finish();await Promise.resolve();assert.equal(vm.run().event.kind,'boundary');assert.deepEqual(stops,[60]);});
+test('7009 decodes a wide effect ID and sends the stop sentinel to the same owner',()=>{
+ const calls:([number,number]|'stop')[]=[];
+ const host=new GameplayHost({effects:{play:(id,volume)=>calls.push([id,volume]),stop:()=>calls.push('stop')}});
+ const file=decodeLin(syntheticLin([...op(0x7009,2,123,100),...op(0x7009,0,255,0),...op(0x7025)]));
+ assert.equal(new LinMachine(file,{...initial(),host}).run().event.kind,'boundary');
+ assert.deepEqual(calls,[[635,100],'stop']);
+ const blocked=new LinMachine(file,{...initial(),host:new GameplayHost()});
+ assert.equal(blocked.step().kind,'blocked');
+ assert.equal(blocked.pc,file.bytecodeOffset);
+});

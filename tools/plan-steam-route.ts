@@ -6,7 +6,7 @@ import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-ta
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
-import {AcbWaveResolver,resolveNativeBgm,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
+import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
@@ -102,7 +102,7 @@ try{
   observedScripts.add(name);externalScripts.delete(name);
   const path='data/_scr/ha/'+name;add(path,{format:'lin'});
   for(const {opcode,offset,operands:p} of decodeLinInstructions(decodeLin(await reader.bytes(path)))){
-   if([0x7005,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
+   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x7021)await map(word(p));
    if([0x7022,0x7028].includes(opcode))await event(word(p));
@@ -118,6 +118,7 @@ try{
    try{
     if(opcode===0x7008&&p[0]!==255)await cue(resolveNativeBgm(sound,p[0]));
     if(opcode===0x7007&&p[0]!==99)await cue(resolveNativeVoice(sound,{speaker:p[0],bank:p[1],line:word(p,2)}));
+    if(opcode===0x7009&&word(p)!==255)await cue(resolveNativeSe(sound,word(p)));
    }catch(error){deferred.add(name+'@'+offset+' audio: '+(error instanceof Error?error.message:String(error)));}
    if(opcode===0x7005)deferred.add(name+'@'+offset+' movie variant from compact trace');
   }

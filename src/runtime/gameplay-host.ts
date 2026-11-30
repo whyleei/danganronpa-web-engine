@@ -6,7 +6,9 @@ export class GameplayHost implements LinHost {
  playerFrozen=false;actorsFrozen=false;
  private localTimer={enabled:false};
  voicePending=false;voiceError?:string;private voiceGeneration=0;
- private adapters:{freeze?(frozen:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;playerAllows?:()=>boolean}};
+ private adapters:{freeze?(frozen:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
+  effects?:{play:(id:number,volume:number)=>void;stop:()=>void};
+  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
  constructor(adapters:GameplayHost['adapters']={}){this.adapters=adapters;}
  get timerVisible(){return (this.adapters.timer??this.localTimer).enabled;}
@@ -23,7 +25,15 @@ export class GameplayHost implements LinHost {
   if(c.opcode===0x7008){if(this.adapters.nativeBgm)return this.nativeBgm(c,m);if(p[0]===255){if(!this.adapters.stopBgm)throw new Error('BGM adapter unavailable');this.adapters.stopBgm(p[1]);return {yield:false};}
    if(!this.adapters.bgm)throw new Error('BGM adapter unavailable');const pending={offset:c.offset,ready:false,error:undefined as string|undefined};this.pending=pending;
    void this.adapters.bgm(p[0],p[1],p[2]).then(()=>{pending.ready=true;},e=>{pending.error=(e as Error).message;});return {yield:true,nextOffset:c.offset};
-  }return undefined;
+  }
+  if(c.opcode===0x7009){
+   const effects=this.adapters.effects;
+   if(!effects)throw Error('Native 09CA90 sound effects owner unavailable');
+   const id=word(p);
+   if(id===255)effects.stop();else effects.play(id,p[2]);
+   return {yield:false};
+  }
+  return undefined;
  }
  /** B37B0 selector 0x21. Work24 drives script conditions. The separate
   * selector 0x18 uses work13, its HUD and its own sounds. */

@@ -156,9 +156,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   // 113990 CAMERA_SPEED defaults to 5. Feed browser motion to 115C20 as
   // displacement from a virtual center, then clear it instead of warping.
   function clearRelativePointer(){cameraInput.mouse.x=cameraInput.mouse.y=1;}
-  function playEffect(id){
+  function playEffect(id,volume=100){
    if(!sound)throw Error('Native BD420 sound owner unavailable');
-   void sound.effect(id).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+   void sound.effect(id,volume).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
   }
   const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength);
   const combatParamBase=Number(combatParams.getBigUint64(24,true));
@@ -289,6 +289,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const gameplay=new GameplayHost({
    timer:{get enabled(){return playerStartup.readByte(0x76a173)===1;},set enabled(value){playerStartup.byte(0x76a173,Number(value));}},
+   effects:sound?{play:playEffect,stop:sound.stopEffects}:undefined,
    nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
     playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
     stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
