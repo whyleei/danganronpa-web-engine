@@ -2,7 +2,18 @@
 
 ## 2026-12-01 시스템 단위 포팅
 
-Steam CPK 전수 조사에서 LIN 831개, 명령 153,051개, opcode 68종, selector 70종의 프레이밍을 확인했다. EV8 1,166개에서 디렉터리 1,166개와 17종을 식별했다. 자주 쓰이는 EV 의존성은 DSOMAP 1,017파일, MSCRIPT 555파일, 카메라 position/target 각각 531파일, DSOCHR 512파일, EVTMDL 389파일이다. 현행 카메라·DSOCHR 변환기는 실행 task까지 구성하지 않으며 EVTMDL converter가 미구현이다. `OBJTYP_POST_PTC`와 `OBJTYP_POST_WCM`도 실제 후반부 EV 로드에서 필요한 미지원 형식이다. `e03_014_000.ev8` 배치 이름의 Shift-JIS 디코딩 실패 한 건은 조사 결과에 남겼다. 높은 빈도의 `7012`와 `7006`은 UI task와 수명을 함께 복원할 대상이다. [전수 집계](../cache/verification/steam-engine-system-corpus.json)
+Steam CPK 전수 조사에서 LIN 831개, 명령 153,051개, opcode 68종, selector 70종의 프레이밍을 확인했다. EV8 1,166개의 디렉터리에서 청크 17종을 식별했다. 디렉터리 식별 범위와 별도로 `e03_014_000.ev8`의 Shift-JIS 오류와 `e17_012_000.ev8`의 프레임 범위 오류를 기록했다. LIN의 프레이밍과 실행 분류는 `src/runtime/lin-opcodes.ts`와 [전수 집계](../cache/verification/steam-engine-system-corpus.json)를 함께 사용한다. selector의 실행 범위는 같은 파일의 `7030` 항목에서 추적한다. `7012`와 `7006`의 UI task와 수명 구현은 남았다.
+
+| EV 청크 | 현재 호환 범위 |
+| --- | --- |
+| EVCAMPOS, EVCAMTRG | 레코드 해석 및 공통 모드 실행. Steam `074980 → 06F830/06F9F0 → 086E70`의 시간과 전역 카메라 좌표 게시를 EVENT147의 원본·준비본으로 확인했다. |
+| EVTMDL | 레코드 해석 및 부분 실행. `072ED0 → 071D40`으로 변환한 데이터를 `0736D0 → 070280 → 074800`이 공통 actor와 모션에 연결한다. EVENT16에서 동일 actor의 clip 2→3, 공통 pose, phase 6 해제를 원본·준비본으로 확인했다. `06E3D0` 곡선 및 `06F6A0` 종료 가시성은 코드에 추가했다. 곡선 실데이터와 billboard 렌더는 아직 미검증이다. `06DFA0`의 대상 본 부착은 미구현이다. |
+| DSOMAP | 활성 맵과 동일한 이벤트에서만 `073690`의 준비 조건 및 `06FD50` 플래그를 처리한다. 이벤트가 별도 맵을 여는 경로와 `11D140` overlay 제출은 남았다. |
+| DSOCHR | 자료 해석과 독립적인 모션 선택까지 지원한다. 실행 task와 actor 복합 그래프 연결은 남았다. |
+| MSCRIPT, RECT00, POST_PLY, POST_ENM, POST_OBJ | 기존 부분 실행. 대표 실데이터를 검증했고 전체 레코드와 분기 동등성은 미확인이다. |
+| EVTSE, EVTPTC, EVTCOLOR, POST_TBX, POST_WCM, POST_PTC, PLIST | 디렉터리에서 유형을 식별한다. 실행은 미지원이다. |
+
+`EVTMDL`을 담는 EV8 변환기는 v3으로 올렸다. 해당 artifact는 기존 준비 절차로 재생성한다. `071680`의 actor 해제는 포인터의 원래 할당 세대를 대조한다. `B67A0`는 actor를 해제한 뒤 이벤트 임시 모델과 공유 텍스처 참조를 정리한다. 임시 motion/effect bank의 해제는 아직 명시적으로 중단한다. Node 집중 검사는 일반 부팅과 브라우저 렌더를 포함하지 않는다.
 
 - `09F570`의 selector `06/1F/20/45`를 실제 shared save·boot·work에서 실행한다. `1F`는 A5590의 사전 처리와 본 실행이 같은 모델 선택 함수를 쓴다. `7031/A0250`은 canonical POST_OBJ의 serial을 대조해 기존 actor pool에서 해제하고 yield한다. 원본 후반 LIN과 EV871의 raw·변환 레코드 모두에서 삭제 및 stale 참조 거부를 Node로 확인했다. 활성 emitter가 달린 객체에는 별도의 해제 계약이 필요하다.
 - 모드 전환 시 `BBE10 → 12A1E0/12A200`이 보존하는 값은 오디오 활성 상태가 아니라 화면 효과의 현재 강도다. 종료 전 1 tick으로 효과를 끄고 `0x1000`이 없으면 phase 1과 2 사이에 복구한다. 실제 BPE로 group 해제와 재준비 후 동일 효과 owner가 emitter를 다시 할당하는 것을 확인했다.

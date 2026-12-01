@@ -77,8 +77,10 @@ export class NativeModelPose {
   try{
    const {joints,skeleton}=pose;
    const flags=model.flags;
-   if(flags&0x20)throw Error('Native1073B0 selective joint reset owner unavailable');
    if(flags&0x200)throw Error('Native108360 copied pose owner unavailable');
+   // 104C00 initializes the selector at 802E10 to joint 0. Steam has no
+   // other writer. 106810 forces the selected joint's quaternion for this pass.
+   const resetJoint=flags&0x20?0:-1;
    const parent=model.parent;
    const root=joints.at(-1)!.matrix;
    const bone=model.i16(224);
@@ -148,14 +150,15 @@ export class NativeModelPose {
      applied[j]=blend(applied[j],target[j],second);
     }
     nativePoseQuaternion(this.key[4],this.key[5],this.key[6],this.rotation);
-    if(reset)targetRotation.set(this.rotation);else blendRotation(targetRotation,this.rotation,weight,targetRotation);
-    blendRotation(appliedRotation,targetRotation,second,appliedRotation);
+    if(reset||i===resetJoint)targetRotation.set(this.rotation);else blendRotation(targetRotation,this.rotation,weight,targetRotation);
+    if(i===resetJoint)appliedRotation.set(targetRotation);
+    else blendRotation(appliedRotation,targetRotation,second,appliedRotation);
     poseMatrixFromQuaternion(applied[0],applied[1],applied[2],applied[3],appliedRotation,this.local);
     multiplyAffine(this.local,parentMatrix,joint.matrix);
    }
    pool[head+3]&=~1;
    for(const c of channels)if(c)c.interpolation=0;
-   model.flags=(flags&~0x10)|valid;
+   model.flags=(flags&~0x30)|valid;
    this.counts.evaluations++;
   }finally{this.computing.delete(model);}
  }

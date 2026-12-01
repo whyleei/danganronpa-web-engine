@@ -70,4 +70,22 @@ export class NativeActorPlacement {
   else if(model){for(let i=0;i<3;i++)model.position[i]=position[i];model.groundHeight=position[2];if(mode){const query=map!.sampleFloor(position[0],position[1],position[2],0,false,{height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0});const height=query.height===1000?position[2]:query.height;if(mode===2)model.groundHeight=model.position[2]=height;}}
   if(model)model.placementRevision++;
  }
+ /** 06E950's per-sample translation. FB700's contact query is shared with
+  * placement, while BCB40's teleport-only model/body fields retain their values. */
+ placeEventModel(actor:NativePoolActor,position:readonly [number,number,number],noFloor:boolean|null){
+  const body=actor.physics,model=actor.model;
+  if(!body||noFloor===null){
+   for(let i=0;i<3;i++){
+    if(model)model.position[i]=position[i];
+    if(body)body.position[i]=position[i];
+   }
+   return;
+  }
+  if(noFloor)body.flags|=1;
+  else body.flags&=~1;
+  const smoothed=body.smoothedZ,revision=model?.placementRevision,ground=model?.groundHeight;
+  this.place(actor,position,noFloor?0:2);
+  body.smoothedZ=smoothed;
+  if(model){model.placementRevision=revision!;model.groundHeight=ground!;}
+ }
 }

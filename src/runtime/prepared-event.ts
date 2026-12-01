@@ -74,7 +74,7 @@ export function readPreparedEvent(bytes:Uint8Array):PreparedEvent{
        !Array.isArray(v.script)||v.script.length!==3||!v.script.every(n=>natural(n)&&n<=65535)||++scriptsCount>160)throw invalid();
     return unpack<MScriptRecord>(v,88,'OBJTYP_MSCRIPT');
   }));
-  const animationSizes=new Map([['OBJTYP_EVCAMPOS',2564],['OBJTYP_EVCAMTRG',2564],['OBJTYP_DSOCHR',2704],['OBJTYP_DSOMAP',116]]);
+  const animationSizes=new Map([['OBJTYP_EVCAMPOS',2564],['OBJTYP_EVCAMTRG',2564],['OBJTYP_DSOCHR',2704],['OBJTYP_DSOMAP',116],['OBJTYP_EVTMDL',2668]]);
   const animations=list(metadata.animations,256).map(t=>list(t,160).map(v=>{
     if(!record(v)||!window(v)||typeof v.name!=='string'||typeof v.type!=='string'||++animationCount>4096)throw invalid();
     const length=animationSizes.get(v.type);

@@ -12,7 +12,7 @@ type Job = { view: JobView; key: string; assetId: string; options: PrepareOption
 export const LIMITS = Object.freeze({ decodedBytes: 64 * 1024 * 1024, outputBytes: 128 * 1024 * 1024, cacheBytes: 512 * 1024 * 1024, cacheFiles: 256, queue: 8, jobs: 64, conversionMs: 600000, requests: 32, fileLeaseMs: 30000 });
 // Separate from P1 CLI cache: worker/thread settings and delivery contract are versioned.
 const CONVERTER = 'udg-server-derivative-v4-btx2-bnc1-hcaextent1';
-export const converterFor = (format:PrepareOptions['format']) => format === 'lin' ? 'udg-prepared-lin-v1' : format==='ev8'?'udg-prepared-ev8-v2':CONVERTER;
+export const converterFor = (format:PrepareOptions['format']) => format === 'lin' ? 'udg-prepared-lin-v1' : format==='ev8'?'udg-prepared-ev8-v3':CONVERTER;
 export const mediaTypes = { png: 'image/png', mp4: 'video/mp4', m4a: 'audio/mp4', bin: 'application/octet-stream', mesh: 'application/json', lin: 'application/octet-stream',ev8:'application/octet-stream' };
 
 export function prepareOptions(input: unknown, memberPath: string, compression: string): PrepareOptions {

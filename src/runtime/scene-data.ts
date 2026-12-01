@@ -28,7 +28,7 @@ export class NativeSceneTables {
 }
 export type EventChunk={name:string;offset:number;size:number};
 export type MScriptRecord={chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;script:[number,number,number];gate:boolean;data:Uint8Array};
-export type SceneAnimationType='OBJTYP_DSOMAP'|'OBJTYP_DSOCHR'|'OBJTYP_EVCAMPOS'|'OBJTYP_EVCAMTRG';
+export type SceneAnimationType='OBJTYP_DSOMAP'|'OBJTYP_DSOCHR'|'OBJTYP_EVTMDL'|'OBJTYP_EVCAMPOS'|'OBJTYP_EVCAMTRG';
 export type SceneAnimationRecord={type:SceneAnimationType;chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;data:Uint8Array};
 export type Placement={chunk:number;index:number;type:'player'|'character'|'object';group:number;id:number;name:string;position:[number,number,number];rotationDegrees:number;data:Uint8Array};
 export type EventCameraRecord={chunk:number;index:number;kind:'position'|'target';startFrame:number;endFrame:number;group:number;id:number;data:Uint8Array};
@@ -83,6 +83,7 @@ export class NativeEventFile {
    switch(c.name){
     case 'OBJTYP_EVCAMPOS':case 'OBJTYP_EVCAMTRG':sizes=[80,2480,2];destinations=[0,80,2560];length=2564;break;
     case 'OBJTYP_DSOCHR':sizes=[80,2480,64,16,8,56];destinations=[0,80,2560,2624,2640,2648];length=2704;break;
+    case 'OBJTYP_EVTMDL':sizes=[80,2480,32,8,8,60];destinations=[0,80,2560,2592,2600,2608];length=2668;break;
     case 'OBJTYP_DSOMAP':sizes=[80,32,4];destinations=[0,80,112];length=116;break;
     default:continue;
    }
