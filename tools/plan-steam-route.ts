@@ -6,6 +6,7 @@ import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-ta
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
+import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
@@ -117,6 +118,10 @@ try{
   for(const track of ev.animationTracks()){
    const first=track[0];
    if(first?.type==='OBJTYP_EVTMDL')model(tables.modelByName(eventModelName(first.data)).id);
+   else if(first?.type==='OBJTYP_EVTPTC')for(const record of track){
+    const name=nativeEventParticleName(record.data),id=name?effectResources.effectId(name):null;
+    if(id!==null)effect(id);
+   }
    else if(first?.type==='OBJTYP_EVTSE')for(const record of track){
     const id=eventSounds.id(record.data);
     if(id===null||record.data[2734]>=3)continue;

@@ -1,10 +1,11 @@
 import type {PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {NativeParticleResetState} from './native-scene-lifecycle.ts';
+import {nativeEventAngleDelta} from './native-event-animation.ts';
 
 type Point=[number,number,number];
 type Range=[number,number];
-type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number};
+type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range]};
 type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
@@ -12,9 +13,9 @@ type Track={axes:Axis[];interval:Range;life:Range;secondaryLife:Range;count:Rang
  duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;randomRoll:boolean;keys:Key[]};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
-type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;distance:Point;direction:Point;velocity:Point;acceleration:Point;
+type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
  floor:number;remaining:number;lifetime:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number};
-export type NativeEmitterHandle={move:(position:Point)=>void;stop:()=>void;alive:()=>boolean};
+export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number};
 
@@ -45,9 +46,10 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   };
   const axes=Array.from({length:3},(_,axis)=>{
    const at=4+axis*48,mode=v.getUint32(at,true);
-   if(![0,2].includes(mode)&&!(axis===2&&mode===5))throw Error('Native BPE unsupported axial mode '+mode);
+   if(![0,2,6].includes(mode)&&!(axis===2&&mode===5))throw Error('Native BPE unsupported axial mode '+mode);
    return {mode,initial:spread(at+8,.001),acceleration:spread(at+16,.001),
-    bounce:f(float(at+24)*.01),fallGravity:f(float(at+32)*.001)};
+    bounce:f(float(at+24)*.01),fallGravity:f(float(at+32)*.001),
+    orbit:mode===6?[spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range]:undefined};
   });
   const flags=v.getUint32(176,true);
   if(flags&~0x801)throw Error('Native BPE unsupported world sprite packet');
@@ -95,6 +97,23 @@ export class NativeBpeRuntime<T>{
  private rng:NativeRandom;
  constructor(rng:NativeRandom){this.rng=rng;}
  uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
+ /** BBE10 evicts temporary resources before clearing the particle pool.
+  * During a web transition the eviction and final reset can be split by IO. */
+ retire(resource:PreparedNativeEffect<T>){
+  for(const [i,emitter] of this.emitters.entries())if(emitter?.resource===resource){
+   this.emitters[i]=undefined;this.pools.emitterFlags[i]=0;this.pools.emitterCount--;
+  }
+  for(const [slot,particle] of this.particles.entries())if(particle?.emitter.resource===resource){
+   this.particles[slot]=undefined;this.pools.particleBits[slot>>>5]&=~(1<<(slot&31));
+  }
+  let count=0;
+  for(let i=0;i<this.pools.particleCount;i++){
+   const slot=this.pools.particleWords[i];
+   if(this.particles[slot])this.pools.particleWords[count++]=slot;
+  }
+  this.pools.particleWords.fill(0,count,this.pools.particleCount);
+  this.pools.particleCount=count;
+ }
  prepare(resource:PreparedNativeEffect<T>){if(!this.recipes.has(resource))this.recipes.set(resource,nativeBpeSpriteTracks(resource));}
  start(resource:PreparedNativeEffect<T>,position:Point,heading=defaultHeading,size=1):NativeEmitterHandle|undefined{
   if(![...position,heading,size].every(Number.isFinite))throw Error('Native BPE nonfinite emitter transform');
@@ -105,12 +124,18 @@ export class NativeBpeRuntime<T>{
    cooldown:0,duration:32*this.rng.inclusive(...track.duration)}));
   const emitter:Emitter<T>={position,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,linger:0};
   this.emitters[slot]=emitter;this.pools.emitterFlags[slot]=1;this.pools.emitterCount++;
-  return {move:(next:Point)=>{if(this.emitters[slot]===emitter)emitter.position=next;},
+  return {move:(next:Point,heading?:number,size?:number)=>{
+   if(this.emitters[slot]!==emitter)return;
+   emitter.position=next;
+   if(heading!==undefined)emitter.heading=f(heading);
+   if(size!==undefined)emitter.size=f(size);
+  },
    stop:()=>{if(this.emitters[slot]===emitter&&!emitter.stopped){emitter.stopped=true;emitter.linger=3200;}},
    alive:()=>this.emitters[slot]===emitter};
  }
  private value([low,high]:Range){return f(low+f(f(f(high-low)*f(this.rng.nextUint32()))*f(2**-32)));}
  private burst(emitter:Emitter<T>,track:Track,count:number,scale:number){
+  const burstCount=count;
   for(let slot=0;count>0&&slot<this.particles.length;slot++){
    if(this.particles[slot])continue;
    const lifetime=32*this.rng.inclusive(...track.life);this.rng.inclusive(...track.secondaryLife);
@@ -120,14 +145,21 @@ export class NativeBpeRuntime<T>{
    const windScale=f(this.value(track.windScale)*f(.01));
    const channel=track.channels[this.rng.inclusive(0,track.channels.length-1)];
    const angle=track.randomRoll?this.value([-f(Math.PI),f(Math.PI)]):0;
-   const velocity=[0,0,0] as Point,acceleration=[0,0,0] as Point,direction=[1,1,1] as Point;
+   const velocity=[0,0,0] as Point,acceleration=[0,0,0] as Point,direction=[1,1,1] as Point,distance=[0,0,0] as Point;
+   let orbit:Point[]|undefined;
    for(let i=0;i<3;i++){
     const axis=track.axes[i];
     if(axis.mode===2)direction[i]=f(Math.cos(this.value([-f(Math.PI),f(Math.PI)])));
     velocity[i]=axis.initial[0]===axis.initial[1]?f(axis.initial[0]*scale):this.value(axis.initial);
     acceleration[i]=axis.acceleration[0]===axis.acceleration[1]?f(axis.acceleration[0]*scale):this.value(axis.acceleration);
+    if(axis.orbit){
+     orbit??=[];
+     orbit[i]=axis.orbit.map(r=>r[0]===r[1]?f(r[0]*scale):this.value(r)) as Point;
+     direction[i]=f(f(f(2*Math.PI)/burstCount)*count);
+     distance[i]=acceleration[i];
+    }
    }
-   this.particles[slot]={emitter,track,position:[...point],origin:point,distance:[0,0,0],direction,velocity,acceleration,
+   this.particles[slot]={emitter,track,position:[...point],origin:point,heading:emitter.heading,distance,direction,velocity,acceleration,orbit,
     floor:emitter.position[2],lifetime,remaining:lifetime,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
@@ -187,6 +219,14 @@ export class NativeBpeRuntime<T>{
       else p.velocity[axis]=f(-motion.bounce*p.velocity[axis]);
      }
     }
+    if(motion.mode===6){
+     const spin=p.orbit![axis];
+     p.distance[axis]=f(p.distance[axis]+f(spin[0]*scale));
+     p.direction[axis]=nativeEventAngleDelta(0,f(p.direction[axis]+f(spin[1]*scale)));
+     spin[1]=f(spin[1]+f(spin[2]*scale));
+     const trig=axis===0?Math.cos(p.direction[axis]):Math.sin(p.direction[axis]);
+     p.position[axis]=f(p.origin[axis]+f(f(trig)*f(v+p.distance[axis])));
+    }
     p.position[axis]=f(p.position[axis]+f(wind[axis]*p.windScale));
    }
    if(p.remaining<=0){p.emitter.particles--;this.particles[i]=undefined;this.pools.particleBits[i>>>5]&=~(1<<(i&31));}
@@ -203,7 +243,7 @@ export class NativeBpeRuntime<T>{
    const next=track.keys.findIndex(key=>key.time>t);
    const [a,b]=[track.keys[next-1],track.keys[next]];
    const factor=(t-a.time)/(b.time-a.time),blend=(x:number,y:number)=>f(x+(y-x)*factor);
-   const origin=particle.origin,heading=particle.emitter.heading;
+   const origin=particle.origin,heading=particle.heading;
    const drawPosition:Point=[...position];
    if(heading!==defaultHeading){
     const [x,y]=rotateParticleOffset(f(position[0]-origin[0]),f(position[1]-origin[1]),heading);

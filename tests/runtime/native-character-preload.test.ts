@@ -16,7 +16,7 @@ test('100C10 compiles float32 angles/scales without changing Buffer source, and1
 test('preload branch cannot return native null before asynchronous residency completes',async()=>{let finish!:()=>void,complete=false;const p=createNativeCharacterWithPreloadAsync(0x100000,0,23,{}, {preload:()=>new Promise<void>(r=>finish=r),allocate:()=>{throw Error('wrong branch');}}).then(value=>{complete=true;return value;});await Promise.resolve();assert.equal(complete,false);finish();assert.equal(await p,null);});
 test('B5790 outside1..5 follows the verified no-effect native return rather than a fake resource request',async()=>{const b=chars(),at=128+23*72;b.writeInt16LE(2,at+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(2,9200);b.writeInt16LE(21,9202);b.writeInt16LE(9,9204);const resources={motions:new Map(),model:async()=>{throw Error('unexpected model');},motion:async()=>{throw Error('unexpected motion');}} as unknown as NativeCharacterResources<never>;const p=new NativeCharacterPreloader(b,resources,state,{weapon:async()=>{throw Error('unexpected weapon');},effect:async()=>{throw Error('unexpected effect');}});await p.prepare(23);assert.equal(p.trace.at(-1)!.stage,'ready');});
 test('resident flags preserve permanent source bit while adding native world20 marker',async()=>{const {p,ptcl,raw}=tables();p[128+224+150]=1;const before=Buffer.from(p),r=new NativeCharacterResources(p,ptcl,{...state,worldFlags:0x20},async()=>raw,async()=>1,async()=>false,()=>{});await r.model(1);assert.equal(r.models.get(1)!.flags,7);assert.equal(r.textures.get('shared.btx')!.permanent,true);assert.deepEqual(p,before);});
-test('POST_PTC world emitter rotates offsets, advances one timed SPA key and drains after a stop',()=>{
+test('shared BPE emitter preserves timed SPA keys, orbital movement and handle lifetimes',()=>{
  const source=Buffer.alloc(8+492+10+2+16+48);
  source[4]=source[5]=1;source.writeUInt16LE(1,6);
  source.writeUInt16LE(100,8+150);source.writeUInt16LE(8,8+154);
@@ -54,5 +54,27 @@ test('POST_PTC world emitter rotates offsets, advances one timed SPA key and dra
  tick();
  assert.equal(runtime.sprites()[0].angle,0);
  assert.ok(Math.abs(runtime.sprites()[0].position[1]-.002)<.010001);
+
+ const orbiter=Buffer.from(noRollSource);
+ orbiter.fill(0,8+180,8+204);
+ orbiter.writeUInt32LE(6,8+4);
+ orbiter.writeFloatLE(30,8+4+8);
+ orbiter.writeFloatLE(2,8+4+16);
+ orbiter.writeFloatLE(1,8+4+24);
+ orbiter.writeFloatLE(5*180/Math.PI,8+4+32);
+ const orbitalEffect={...effect,source:orbiter,effect:decodeNativeEffect(orbiter)};
+ const orb=runtime.start(orbitalEffect,[1,0,0])!;
+ tick();
+ const position=runtime.sprites().find(s=>s.position[0]>1)!.position;
+ assert.ok(Math.abs(position[0]-(1+Math.cos(.5)*.033))<.000001);
+ orb.move([5,0,0],0,3);
+ tick();
+ const next=runtime.sprites().find(s=>s.position[0]>1)!.position;
+ assert.ok(Math.abs(next[0]-(1+Math.cos(1)*.034))<.000001);
+ assert.equal(next[1],0);
+ runtime.retire(orbitalEffect);
+ assert.equal(orb.alive(),false);
+ assert.equal(runtime.pools.emitterCount,1);
+ assert.equal(runtime.pools.particleCount,1);
 });
 

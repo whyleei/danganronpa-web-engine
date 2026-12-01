@@ -102,11 +102,14 @@ export class NativeCharacterResources<T>{
  /** B67A0 selects temporary records with bit4 set and permanent bit1 clear.
   * Existing ordinary requests may retain these records, so a live temporary
   * set requires a lease-aware eviction path. */
- checkEventExit(effectInUse:(effect:PreparedNativeEffect<T>)=>boolean=()=>false){
+ checkEventExit(effectInUse:(effect:PreparedNativeEffect<T>)=>boolean=()=>false,retire?:(effect:PreparedNativeEffect<T>)=>void){
   this.live();
   if(this.pendingModels.size||this.pendingMotions.size||this.pendingEffects.size)throw Error('Native B67A0 resource requests still pending');
-  for(const record of this.effects.values())if((record.flags&5)===4&&effectInUse(record))
-   throw Error('Native B67A0 temporary effect still used by an emitter');
+  for(const record of this.effects.values())if((record.flags&5)===4&&effectInUse(record)){
+   if(!retire)throw Error('Native B67A0 temporary effect still used by an emitter');
+   retire(record);
+   if(effectInUse(record))throw Error('Native B67A0 failed to retire temporary effect');
+  }
   for(const [id,model] of this.models)if((model.flags&5)===4){
    this.models.delete(id);
    for(const {file} of model.textures)this.releaseTextureReference(file);
