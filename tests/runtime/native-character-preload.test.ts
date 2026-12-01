@@ -1,6 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeCharacterPreloader,NativeCharacterResources,type NativePreloadState} from '../../src/runtime/native-character-preload.ts';import {decodeNativeEffect} from '../../src/runtime/native-effect-resource.ts';
 import {createNativeCharacterWithPreloadAsync} from '../../src/runtime/native-character-spawn.ts';
+import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
+import {NativeRandom} from '../../src/runtime/native-random.ts';
 const state:NativePreloadState={settingsByte:0,worldFlags:0,flag:()=>0,work22:()=>0};
 function chars(){const b=Buffer.alloc(16000);b.writeBigUInt64LE(128n,24);b.writeUInt32LE(100,32);b.writeBigUInt64LE(8000n,40);b.writeUInt32LE(20,48);b.writeBigUInt64LE(9000n,56);return b;}
 test('023500 preserves model field order, selects standard banks and decodes dependency pairs as ID then type',async()=>{const b=chars(),at=128+23*72;[0,6,12,18,20,4,10,16].forEach((o,i)=>b.writeInt16LE(i+1,at+o));b.writeInt16LE(42,at+2);b.writeInt16LE(2,at+26);b.writeInt16LE(7,8000+48+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(42,9200);b.writeInt16LE(21,9202);b.writeInt16LE(5,9204);b.writeInt16LE(9,9206);b.writeInt16LE(3,9208);const calls:unknown[]=[],resources={motions:new Map(),model:async(id:number)=>{calls.push(['model',id]);},motion:async(id:number)=>{calls.push(['motion',id]);}} as unknown as NativeCharacterResources<never>;await new NativeCharacterPreloader(b,resources,state,{weapon:async()=>{throw Error('wrong type');},effect:async(id)=>{calls.push(['effect',id]);}}).prepare(23);assert.deepEqual(calls,[...Array.from({length:8},(_,i)=>['model',i+1]),['motion',7],['effect',21],['model',9]]);});
@@ -14,4 +16,33 @@ test('100C10 compiles float32 angles/scales without changing Buffer source, and1
 test('preload branch cannot return native null before asynchronous residency completes',async()=>{let finish!:()=>void,complete=false;const p=createNativeCharacterWithPreloadAsync(0x100000,0,23,{}, {preload:()=>new Promise<void>(r=>finish=r),allocate:()=>{throw Error('wrong branch');}}).then(value=>{complete=true;return value;});await Promise.resolve();assert.equal(complete,false);finish();assert.equal(await p,null);});
 test('B5790 outside1..5 follows the verified no-effect native return rather than a fake resource request',async()=>{const b=chars(),at=128+23*72;b.writeInt16LE(2,at+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(2,9200);b.writeInt16LE(21,9202);b.writeInt16LE(9,9204);const resources={motions:new Map(),model:async()=>{throw Error('unexpected model');},motion:async()=>{throw Error('unexpected motion');}} as unknown as NativeCharacterResources<never>;const p=new NativeCharacterPreloader(b,resources,state,{weapon:async()=>{throw Error('unexpected weapon');},effect:async()=>{throw Error('unexpected effect');}});await p.prepare(23);assert.equal(p.trace.at(-1)!.stage,'ready');});
 test('resident flags preserve permanent source bit while adding native world20 marker',async()=>{const {p,ptcl,raw}=tables();p[128+224+150]=1;const before=Buffer.from(p),r=new NativeCharacterResources(p,ptcl,{...state,worldFlags:0x20},async()=>raw,async()=>1,async()=>false,()=>{});await r.model(1);assert.equal(r.models.get(1)!.flags,7);assert.equal(r.textures.get('shared.btx')!.permanent,true);assert.deepEqual(p,before);});
+test('POST_PTC world emitter rotates offsets, advances one timed SPA key and drains after a stop',()=>{
+ const source=Buffer.alloc(8+492+10+2+16+48);
+ source[4]=source[5]=1;source.writeUInt16LE(1,6);
+ source.writeUInt16LE(100,8+150);source.writeUInt16LE(8,8+154);
+ source[8+158]=1;source[8+159]=100;source.writeUInt32LE(0x801,8+176);
+ source.writeFloatLE(1,8+180);source.writeFloatLE(1,8+184);
+ source[8+236]=100;
+ for(const key of [8+204,8+236]){
+  source.writeFloatLE(100,key+8);source.writeFloatLE(100,key+12);
+  for(let c=0;c<4;c++)source.writeFloatLE(128,key+16+c*4);
+ }
+ const spa=500;
+ source.write('SPA',spa);
+ source.writeUInt16LE(2,spa+6);source.writeUInt16LE(1,spa+8);source.writeUInt16LE(2,spa+10);
+ source.set([0,0,8,8,0,0,1,4,8,0,8,8,0,0,2,4],spa+12);
+ source.writeUInt16LE(2,spa+30);source.writeUInt16LE(1,spa+52);source.writeUInt16LE(3,spa+54);
+ const runtime=new NativeBpeRuntime(NativeRandom.seeded(1)),effect={source,effect:decodeNativeEffect(source),textures:[42],flags:2,references:1};
+ const emitter=runtime.start(effect,[0,0,1],0,2)!;
+ const tick=()=>{runtime.advanceEmitters(32);runtime.advanceParticles(32,1);};
+ tick();
+ assert.equal(runtime.sprites()[0].blend,1);
+ assert.ok(Math.abs(runtime.sprites()[0].position[1]-.01)<.000001);
+ assert.equal(runtime.sprites()[0].scale[0],2);
+ tick();assert.equal(runtime.sprites()[0].blend,2);
+ emitter.stop();assert.equal(runtime.pools.particleCount,1);
+ for(let i=0;i<99;i++)tick();
+ assert.equal(runtime.pools.particleCount,0);assert.ok(emitter.alive());
+ tick();assert.equal(runtime.pools.emitterCount,0);assert.equal(emitter.alive(),false);
+});
 

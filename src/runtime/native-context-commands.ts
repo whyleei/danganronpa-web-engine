@@ -2,7 +2,9 @@ import type {NativeEventManager} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import type {NativeSceneTables,Placement} from './scene-data.ts';
 import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
-import type {NativeCharacterResources} from './native-character-preload.ts';
+import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
+import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
+import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
@@ -15,20 +17,17 @@ export class NativeContextCommands {
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
+ private particleWorld?:{runtime:Pick<NativeBpeRuntime<unknown>,'prepare'|'start'>;collision:()=>NativeMapCollision|null};
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
+ bindParticleWorld(owner:NonNullable<NativeContextCommands['particleWorld']>){if(this.particleWorld)throw Error('Native particle world already bound');this.particleWorld=owner;}
  readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn;private manager:NativeEventManager;
  constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
  async event(id:number){await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);});}
  async characters(id:number,group:number,recordId=0){const slot=this.contexts.events.find(e=>e.id===id);if(!slot||!(slot.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native character EV runtime task owner unavailable');await spawnNativeEventCharactersAsync(slot.resource.runtime,id,group,recordId,this.actors);}
- /** A5590 → A0750 → 06C850 → 06AFE0. Resource prepass selects the shared
-  * PTCL64 rows and returns before publishing an emitter into the world. */
- private async preloadParticles(c:LinInstruction){
-  const owner=this.particleResources,p=c.operands;
-  if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native 06AFE0 particle prepass owner unavailable');
-  if(word(p,4)>0)throw Error('Native 06BE90 placed particle stop unavailable');
+ private *particleRecords(p:Uint8Array){
   const eventId=word(p),group=word(p,2),resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
   if(!(resource instanceof NativeEventDataResource))throw Error('Native 06C850 particle event owner unavailable');
   for(const row of resource.placements){
@@ -36,11 +35,55 @@ export class NativeContextCommands {
    const task=resource.runtime.tasks[row.chunk];
    if(!task?.active||task.type!==39)throw Error('Native POST_PTC task unavailable');
    if(group>0&&task.group!==group)continue;
+   if(task.records[row.index]!==row.data||!task.particleEmitters)throw Error('Native POST_PTC placement record mismatch');
+   yield {row,task,emitters:task.particleEmitters};
+  }
+ }
+ /** A5590 → A0750 → 06C850 → 06AFE0. Resource prepass selects the shared
+  * PTCL64 rows and returns before publishing an emitter into the world. */
+ private async preloadParticles(c:LinInstruction){
+  const owner=this.particleResources,p=c.operands;
+  if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native 06AFE0 particle prepass owner unavailable');
+  if(word(p,4)>0){this.stopParticle(p);return;}
+  for(const {row,task} of this.particleRecords(p)){
    const id=owner.effectId(row.name);
    if(id===null||owner.effects.has(id))continue;
    await owner.effect(id);
    if(!task.active)throw Error('Native particle task disposed during preparation');
   }
+ }
+ /** 06BE90 finds the first authored ID, clears its lookup entry, and stops
+  * emission. Existing particles and slot reuse remain the world owner's job. */
+ private stopParticle(p:Uint8Array){
+  const id=word(p,4);
+  for(const {row,emitters} of this.particleRecords(p))if(row.id===id){
+   emitters[row.index]?.stop();
+   emitters[row.index]=null;
+   break;
+  }
+ }
+ private placeParticles(p:Uint8Array){
+  const owner=this.particleResources,world=this.particleWorld;
+  if(!owner||!world)throw Error('Native 06ECB0 particle runtime owner unavailable');
+  const rows:{emitters:(NativeEmitterHandle|null)[];index:number;asset:PreparedNativeEffect<unknown>;position:Placement['position'];heading:number;size:number}[]=[];
+  for(const {row,emitters} of this.particleRecords(p)){
+   const id=owner.effectId(row.name);
+   if(id===null)continue;
+   const asset=owner.effects.get(id);
+   if(!asset)throw Error('Native 06AFE0 particle effect is not resident: '+id);
+   const position=[...row.position] as Placement['position'];
+   if(!(row.data[2596]&1)){
+    const map=world.collision();
+    if(!map)throw Error('Native FB610 particle floor collision owner unavailable');
+    const floor=map.sampleFloor(...position,0,false,{height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0});
+    if(floor.height!==map.noFloor)position[2]=floor.height;
+   }
+   const v=new DataView(row.data.buffer,row.data.byteOffset,row.data.byteLength),heading=v.getFloat32(92,true),size=v.getFloat32(96,true);
+   if(!Number.isFinite(heading)||!Number.isFinite(size))throw Error('Native 06ECB0 invalid particle transform');
+   world.runtime.prepare(asset);
+   rows.push({emitters,index:row.index,asset,position,heading,size});
+  }
+  for(const row of rows)row.emitters[row.index]=world.runtime.start(row.asset,row.position,row.heading,row.size)??null;
  }
  private *objectRecords(id:number,group:number){
   const resource=this.contexts.events.find(e=>e.id===id)?.resource;
@@ -137,6 +180,11 @@ export class NativeContextCommands {
  async settled(){await this.task;}
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   if(this.pending){const p=this.pending;if(c.offset!==p.offset)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;return {yield:c.opcode===0x7022};}
+  if(c.opcode===0x703c){
+   if(word(c.operands,4)>0)this.stopParticle(c.operands);
+   else this.placeParticles(c.operands);
+   return {yield:false};
+  }
   if(c.opcode===0x701e){
    const owner=this.objectPlacement;
    if(!owner)throw Error('Native09E1F0 object motion owner unavailable');

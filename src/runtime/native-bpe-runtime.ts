@@ -7,20 +7,23 @@ type Range=[number,number];
 type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number};
 type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
+type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;secondaryLife:Range;count:Range;offset:Range[];delay:Range;
- duration:Range;burstScale:Range;windScale:Range;frames:AtlasFrame[];loop:boolean;keys:Key[]};
-type Emitter<T>={position:Point;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
+ duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;keys:Key[]};
+type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;distance:Point;direction:Point;velocity:Point;acceleration:Point;
- floor:number;remaining:number;lifetime:number;frame:AtlasFrame;angle:number;scale:number;windScale:number};
+ floor:number;remaining:number;lifetime:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number};
+export type NativeEmitterHandle={move:(position:Point)=>void;stop:()=>void;alive:()=>boolean};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number};
 
 const f=Math.fround;
+const defaultHeading=f(-Math.PI/2);
 const checked=(range:Range)=>{if(range.some(n=>!Number.isFinite(n))||range[1]<range[0])throw Error('Native BPE invalid parameter range');return range;};
 
 /** FD170/FD470/FF9B0/FD920 and FE6B0's keyed world sprites. The supported
- * packet uses axial movement, a single SPA channel with one atlas frame,
+ * packet uses axial movement, timed SPA atlas keys,
  * and percent-of-life rotation/size/RGBA keys. Other recipes fail before
  * the emitter is registered with the shared world pool. */
 export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track[]{
@@ -41,15 +44,18 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   const flags=v.getUint32(176,true);
   if((flags&~1)!==0x800)throw Error('Native BPE unsupported world sprite packet');
   const animation=resource.effect.animations[v.getUint16(2,true)];
-  const frames:AtlasFrame[]=Array.from({length:bytes[175]+1},(_,i)=>{
+  const channels=Array.from({length:bytes[175]+1},(_,i)=>{
    const channel=bytes[161]+i;
-   if(!animation||animation.counts[channel]!==1)throw Error('Native BPE unsupported SPA channel');
-   const key=animation.keys[channel],data=new DataView(key.buffer,key.byteOffset);
-   const at=data.getUint16(0,true)*8;
-   const frame=animation.timing.subarray(at,at+8);
-   if(frame.length!==8||!frame[2]||!frame[3]||frame[6]>3||!resource.textures[frame[4]]||
-      data.getInt16(8,true)!==100||data.getInt16(10,true)!==100)throw Error('Native BPE unsupported SPA frame');
-   return {rect:[frame[0],frame[1],frame[2],frame[3]],textureSlot:frame[4],blend:frame[6]};
+   const count=animation?.counts[channel];
+   if(!count||count>127)throw Error('Native BPE unsupported SPA channel');
+   const key=animation.keys[channel],data=new DataView(key.buffer,key.byteOffset,key.byteLength);
+   return Array.from({length:count},(_,index):SpriteKey=>{
+    const row=index*24,at=data.getUint16(row,true)*8,duration=data.getUint16(row+2,true)*32;
+    const frame=animation.timing.subarray(at,at+8);
+    if(frame.length!==8||!frame[2]||!frame[3]||frame[6]>3||resource.textures[frame[4]]===undefined||
+       duration>32767)throw Error('Native BPE unsupported SPA frame');
+    return {duration,frame:{rect:[frame[0],frame[1],frame[2],frame[3]],textureSlot:frame[4],blend:frame[6]}};
+   });
   });
   const keys:Key[]=[];
   for(let i=0;i<8;i++){
@@ -66,7 +72,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   return {axes,interval,life,secondaryLife:range(u16(156),u16(170)),count,
    offset:[180,188,196].map(at=>checked([f(float(at)*.01),f(float(at+4)*.01)])),
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
-   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],frames,loop:!!(flags&1),keys};
+   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),keys};
  });
 }
 
@@ -82,13 +88,14 @@ export class NativeBpeRuntime<T>{
  constructor(rng:NativeRandom){this.rng=rng;}
  uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
  prepare(resource:PreparedNativeEffect<T>){if(!this.recipes.has(resource))this.recipes.set(resource,nativeBpeSpriteTracks(resource));}
- start(resource:PreparedNativeEffect<T>,position:Point){
+ start(resource:PreparedNativeEffect<T>,position:Point,heading=defaultHeading,size=1):NativeEmitterHandle|undefined{
+  if(![...position,heading,size].every(Number.isFinite))throw Error('Native BPE nonfinite emitter transform');
   this.prepare(resource);
   const slot=this.pools.emitterFlags.indexOf(0);
   if(slot<0)return undefined;
   const tracks=this.recipes.get(resource)!.map(track=>({track,delay:32*this.rng.inclusive(...track.delay),
    cooldown:0,duration:32*this.rng.inclusive(...track.duration)}));
-  const emitter:Emitter<T>={position,tracks,resource,stopped:false,particles:0,linger:0};
+  const emitter:Emitter<T>={position,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,linger:0};
   this.emitters[slot]=emitter;this.pools.emitterFlags[slot]=1;this.pools.emitterCount++;
   return {move:(next:Point)=>{if(this.emitters[slot]===emitter)emitter.position=next;},
    stop:()=>{if(this.emitters[slot]===emitter&&!emitter.stopped){emitter.stopped=true;emitter.linger=3200;}},
@@ -99,9 +106,15 @@ export class NativeBpeRuntime<T>{
   for(let slot=0;count>0&&slot<this.particles.length;slot++){
    if(this.particles[slot])continue;
    const lifetime=32*this.rng.inclusive(...track.life);this.rng.inclusive(...track.secondaryLife);
-   const point=emitter.position.map((n,i)=>f(n+this.value(track.offset[i]))) as Point;
+   const offset=track.offset.map(range=>this.value(range));
+   if(emitter.heading!==defaultHeading){
+    const [x,y]=offset,dist=f(Math.sqrt(f(f(x*x)+f(y*y))));
+    const heading=f(f(emitter.heading+f(Math.PI/2))+(x===y?0:f(Math.atan2(y,x))));
+    offset[0]=f(f(Math.cos(heading))*dist);offset[1]=f(f(Math.sin(heading))*dist);
+   }
+   const point=emitter.position.map((n,i)=>f(n+offset[i])) as Point;
    const windScale=f(this.value(track.windScale)*f(.01));
-   const frame=track.frames[this.rng.inclusive(0,track.frames.length-1)];
+   const channel=track.channels[this.rng.inclusive(0,track.channels.length-1)];
    const angle=this.value([-f(Math.PI),f(Math.PI)]);
    const velocity=[0,0,0] as Point,acceleration=[0,0,0] as Point,direction=[1,1,1] as Point;
    for(let i=0;i<3;i++){
@@ -111,7 +124,7 @@ export class NativeBpeRuntime<T>{
     acceleration[i]=axis.acceleration[0]===axis.acceleration[1]?f(axis.acceleration[0]*scale):this.value(axis.acceleration);
    }
    this.particles[slot]={emitter,track,position:[...point],origin:point,distance:[0,0,0],direction,velocity,acceleration,
-    floor:emitter.position[2],lifetime,remaining:lifetime,frame,angle,scale,windScale};
+    floor:emitter.position[2],lifetime,remaining:lifetime,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
   }
@@ -128,7 +141,7 @@ export class NativeBpeRuntime<T>{
      time.cooldown-=delta;
      if(time.cooldown<0){
       time.cooldown=32*this.rng.inclusive(...time.track.interval);
-      const count=this.rng.inclusive(...time.track.count),scale=f(this.value(time.track.burstScale)*f(.01));
+      const count=this.rng.inclusive(...time.track.count),scale=f(f(this.value(time.track.burstScale)*f(.01))*e.size);
       this.burst(e,time.track,count,scale);
      }
      time.duration-=delta;
@@ -146,6 +159,11 @@ export class NativeBpeRuntime<T>{
   if(this.pools.emitterCount)for(let i=0;i<this.particles.length;i++){
    const p=this.particles[i];
    if(!p)continue;
+   p.frameTicks-=delta;
+   if(p.frameTicks<=0){
+    p.frame=(p.frame+1)%p.channel.length;
+    p.frameTicks=p.channel[p.frame].duration;
+   }
    p.remaining-=delta;
    for(let axis=0;p.remaining>0&&axis<3;axis++){
     const motion=p.track.axes[axis],v=p.velocity[axis],a=p.acceleration[axis];
@@ -176,7 +194,8 @@ export class NativeBpeRuntime<T>{
   const result:NativeParticleSprite<T>[]=[];
   for(let i=0;i<this.pools.particleCount;i++){
    const particle=this.particles[this.pools.particleWords[i]]!;
-   const {position,track,frame}=particle,t=(1-particle.remaining/particle.lifetime)*100;
+   const {position,track}=particle,t=(1-particle.remaining/particle.lifetime)*100;
+   const {frame}=particle.channel[particle.frame];
    const next=track.keys.findIndex(key=>key.time>t);
    const [a,b]=[track.keys[next-1],track.keys[next]];
    const factor=(t-a.time)/(b.time-a.time),blend=(x:number,y:number)=>f(x+(y-x)*factor);
