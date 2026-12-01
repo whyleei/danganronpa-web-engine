@@ -20,7 +20,8 @@ export class NativeEventRuntimeMode {
  private runtime:DataView;private view=new DataView(this.memory.buffer);private tables:NativeSceneTables;private game:NativeGameState;private load:(path:string)=>Promise<Uint8Array>;private host:()=>LinHost;private dialogueBusy:()=>boolean;private dialogue?:DialogueHost;private takeDialogueInput?:()=>DialogueInput;private call:(address:number,...args:number[])=>void;private requestMode:(mode:number,submode:number,flags:number)=>void;private previous:()=>{mode:number;submode:number};private generation=0;private clock={delta:32,frame:0};private suspended=false;private closing?:Promise<void>;
  private updateModal?:(delta:number,input:DialogueInput)=>boolean;
  private advanceUiPlayback?:()=>void;
- private advanceScriptUi?:()=>void;
+ private advanceScriptUi?:(delta:number)=>void;
+ private scriptUiPending?:()=>boolean;
  private stageUiGeometry?:(clock:EventUiClock,glyphs:DialogueHost|null)=>void;
  private prepareUiSubmission?:PrepareUiSubmission;
  private loadUiSubmission?:()=>Promise<UiSubmissionLease>;
@@ -41,7 +42,8 @@ export class NativeEventRuntimeMode {
   takeDialogueInput?:()=>DialogueInput;
   updateModal?:(delta:number,input:DialogueInput)=>boolean;
   advanceUiPlayback?:()=>void;
-  advanceScriptUi?:()=>void;
+  advanceScriptUi?:(delta:number)=>void;
+  scriptUiPending?:()=>boolean;
   stageUiGeometry?:(clock:EventUiClock,glyphs:DialogueHost|null)=>void;
   prepareUiSubmission?:PrepareUiSubmission;
   loadUiSubmission?:()=>Promise<UiSubmissionLease>;
@@ -61,6 +63,7 @@ export class NativeEventRuntimeMode {
   this.host=bindings.host;this.dialogueBusy=bindings.dialogueBusy;this.dialogue=bindings.dialogue;
   this.takeDialogueInput=bindings.takeDialogueInput;this.updateModal=bindings.updateModal;this.advanceUiPlayback=bindings.advanceUiPlayback;
   this.advanceScriptUi=bindings.advanceScriptUi;
+  this.scriptUiPending=bindings.scriptUiPending;
   this.stageUiGeometry=bindings.stageUiGeometry;
   this.prepareUiSubmission=bindings.prepareUiSubmission;
   this.loadUiSubmission=bindings.loadUiSubmission;
@@ -134,7 +137,7 @@ export class NativeEventRuntimeMode {
    case 3:
     this.lastUiSubmission=undefined;
     this.dialogueUiClock=undefined;
-    if(!this.suspended)this.advanceScriptUi?.();
+    if(!this.suspended)this.advanceScriptUi?.(this.clock.delta);
     this.update();
     if(!this.suspended)this.dialogueUiClock=this.clock;
     return;
@@ -299,7 +302,7 @@ export class NativeEventRuntimeMode {
   }catch(error){try{this.releaseUiSubmission();}finally{await resource.dispose();if(this.resource===resource)this.resource=null;}throw error;}}
  private start(){if(!this.session||!this.resource)throw Error('Native086FA0 event mode not prepared');this.session.start(this.clock.delta,this.clock.frame);this.resource.runtime.publishCamera(this.runtime);this.game.work[6]=0;this.call(0x25d0,60,0);this.memory[41]=Number(!!(this.runtime.getUint32(0x7ebbb4-0x760750,true)&0x800));this.runtime.setInt32(0x7ebbc0-0x760750,0,true);this.runtime.setInt32(0x802d44-0x760750,0,true);this.view.setUint32(36,65537,true);this.view.setInt32(24,1920,true);
   for(const address of [0x86d90,0x86e20,0x86d80,0x86da0,0x86e20])this.task.push(phase=>{if(address===0x86e20){if(phase===0)this.view.setInt32(28,this.view.getInt32(24,true),true);if(phase===1){const t=this.view.getInt32(28,true);if(t<=0)this.task.pop();else this.view.setInt32(28,Math.max(0,t-this.clock.delta),true);}return 0;}if(address===0x86da0){if(phase===0)this.view.setInt32(32,1920,true);if(phase===2)this.memory[37]=1;else if(phase===1)this.advanceEventSkipGate();return 0;}if(address===0x86d80){if(phase===0&&!(this.contexts.globals.world.flags&0xc00000))this.call(0x2630,15,0);if(phase===1&&!(this.contexts.globals.world.flags&0x400000))this.task.pop();if(phase===2){if(this.contexts.globals.gameFlags!.flags&1)this.call(0xe31d0,0);if(this.memory[40])this.call(0x12a380,1);for(const a of [0xe34f0,0xe3390,0xe3260])this.call(a,0);this.memory[38]=0;this.view.setInt32(24,320,true);this.call(0xf24a0);}return 0;}return this.returnToPreviousMode(phase);});this.trace.push('086FA0-086670-086F00-five-tasks');}
- private update(){const session=this.session;if(!session)throw Error('Native086BC0 session missing');if(session.preparing){this.suspended=true;return;}if(!this.suspended&&this.memory[37])new Uint8Array(this.runtime.buffer,this.runtime.byteOffset+0x803518-0x760750,0x214).fill(0);if(this.memory[36]===1&&this.memory[39]){this.task.pump();return;}this.lastEvent=session.update(this.clock.delta,this.clock.frame,{holdTimeline:this.memory[36]!==1});if(session.phase!=='faulted')this.resource?.runtime.publishCamera(this.runtime);if(session.preparing){this.suspended=true;return;}this.suspended=false;if(session.phase==='blocked'||session.phase==='faulted')throw Error(session.error??'Native event LIN stopped');if(session.phase==='complete')this.memory[36]=0;this.task.pump();}
+ private update(){const session=this.session;if(!session)throw Error('Native086BC0 session missing');if(session.preparing){this.suspended=true;return;}if(!this.suspended&&this.memory[37])new Uint8Array(this.runtime.buffer,this.runtime.byteOffset+0x803518-0x760750,0x214).fill(0);if(this.memory[36]===1&&this.memory[39]){this.task.pump();return;}this.lastEvent=session.update(this.clock.delta,this.clock.frame,{holdTimeline:this.memory[36]!==1,holdScript:this.scriptUiPending?.()});if(session.phase!=='faulted')this.resource?.runtime.publishCamera(this.runtime);if(session.preparing){this.suspended=true;return;}this.suspended=false;if(session.phase==='blocked'||session.phase==='faulted')throw Error(session.error??'Native event LIN stopped');if(session.phase==='complete')this.memory[36]=0;this.task.pump();}
  dispose(){this.dialogueUiClock=undefined;this.lastUiSubmission=undefined;return this.closing??=this.destroy();}
  private releaseUiSubmission(){
   const owner=this.uiSubmission;this.uiSubmission=undefined;

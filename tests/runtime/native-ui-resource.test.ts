@@ -6,6 +6,7 @@ import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/nati
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
+import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {setImmediate as settleIo} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
@@ -43,6 +44,48 @@ test('7006 publishes async flash once, delays close five ticks and releases a ca
  flash.clear();resume();await settleIo();flash.advance();
  assert.equal(g.readDword(at),0);assert.equal(g.readDword(at+4),0);
  assert.deepEqual(freed,[1,2]);assert.deepEqual(loaded,Array(2).fill('data/_flash/IVC0_000.pak'));
+});
+test('7012 publishes on phase 3, crossfades in the shared bank and cancels late preparation',async()=>{
+ const params=Buffer.alloc(1200);
+ params.writeBigUInt64LE(16n,24);params.writeInt32LE(-304,16+864);
+ params.writeBigUInt64LE(64n,40);params.writeUInt32LE(136,48);
+ params.writeBigUInt64LE(1160n,64+135*8);params.write('fl_in',1160);
+ const memory=new NativePlayerStartupGlobals(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ const globals={world:{flags:0},platform787024:{flags:0},platform786FC8:{flags:0},scriptFlags:0,textSpeed:1,textDelay:0,resourceLoaded:0,scanLimit:8};
+ const {owner,freed}=backend();
+ let resume!:()=>void,enter!:()=>void;
+ const entered=new Promise<void>(r=>enter=r),gate=new Promise<void>(r=>resume=r);
+ let handle=0;
+ const portraits=new NativePortraits(owner,memory,globals,params,async()=>{throw Error('unexpected animation load');},async()=>{
+  const resource=++handle;
+  if(resource===3){enter();await gate;}
+  return {width:2048,height:2048,resource};
+ });
+ const command=(character:number,side=0)=>({opcode:0x7012,offset:12,nextOffset:19,operands:Uint8Array.of(0,character,0,side,1)});
+ portraits.execute(command(1));
+ await portraits.settled();assert.equal(portraits.pending,true);
+ assert.equal(portraits.work().length,0);
+ portraits.advance(32);assert.equal(portraits.pending,false);
+ assert.equal(portraits.work()[0].positions[0],-312);
+ assert.equal(portraits.work()[0].color[3],16/255);
+ for(let i=0;i<16;i++)portraits.advance(32);
+ portraits.execute(command(2));
+ await portraits.settled();portraits.advance(32);
+ assert.deepEqual(portraits.work().map(w=>[w.order,w.color[3]]),[[0,16/255],[3,240/255]]);
+ assert.equal(owner.textures.size,2);
+ for(let i=0;i<17;i++)portraits.advance(32);
+ assert.equal(memory.readByte(0x769b04+84*3+16),1);
+ portraits.advance(32);assert.deepEqual(freed,[1]);
+ portraits.execute(command(0,3));
+ memory.word(0x80352c,0x4040);
+ portraits.advance(32);assert.equal(memory.readByte(0x769b04+16),3);
+ assert.deepEqual(freed,[1]);
+ for(let i=0;i<3;i++)portraits.advance(32);
+ assert.deepEqual(freed,[1,2]);
+ portraits.execute(command(3));await entered;
+ portraits.clear();resume();await portraits.settled();
+ assert.deepEqual(freed,[1,2,3]);assert.equal(owner.textures.size,0);
+ assert.equal(globals.scriptFlags,0);assert.equal(portraits.work().length,0);
 });
 test('exhausted UI bank blocks character fallback instead of overlapping its owner',async()=>{const {owner}=backend({worldFlags:()=>0x2000,occupied:()=>true});await assert.rejects(owner.load('a',27),/shared character texture fallback/);assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);});
 test('unsupported animated wrapper does not publish a fake UI resource',async()=>{const source=Buffer.alloc(4);source.writeInt32LE(-1872744208);const {owner}=backend({load:async()=>source});await assert.rejects(owner.load('a',27),/animated UI wrapper/);assert.equal(owner.records.filter(Boolean).length,0);});

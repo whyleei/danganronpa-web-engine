@@ -248,7 +248,7 @@ export class NativeUiResource<T> {
   }
  }
 }
-type PreparedUiTexture<T>={width:number;height:number;resource:T};
+export type PreparedUiTexture<T>={width:number;height:number;resource:T};
 export type NativeUiResourceBackend<T>={textureLifetime?:'managed'|'external-gpu';synchronizeTextureUse?:()=>void;worldFlags:()=>number;resolve:(file:string,kind:number)=>string;load:(path:string)=>Promise<Uint8Array>;texture:(source:Uint8Array,addressing?:{clampU:boolean;clampV:boolean})=>Promise<PreparedUiTexture<T>>;releaseTexture:(resource:T)=>void;occupied:(slot:number)=>boolean;allocationPolicy?:()=>NativeUiAllocationPolicy;};
 /** 080190 ->07FD90. One serial UI resource/texture owner for handles1..59.
  * Character-range fallback must be integrated explicitly, never overlap it. */
@@ -295,11 +295,16 @@ export class NativeUiResources<T> {
  }
  /** Allow an existing decoder or delivery backend to prepare a named atlas.
   * The returned lease uses the same bank, release and cancellation path. */
+ retainResolvedTexture(name:string){
+  this.live();
+  const texture=this.standalone.get(name);
+  if(texture)texture.references++;
+  return texture;
+ }
  loadResolvedTexture(name:string,prepare:()=>Promise<PreparedUiTexture<T>>,clamp=false){
   const run=this.queue.then(async()=>{
-   this.live();
-   const cached=this.standalone.get(name);
-   if(cached){cached.references++;return cached.slot;}
+   const cached=this.retainResolvedTexture(name);
+   if(cached)return cached.slot;
    const findSlot=()=>{
     for(let i=12;i<204;i++)if(!this.textures.has(i)&&!this.backend.occupied(i))return i;
     return -1;

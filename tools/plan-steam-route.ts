@@ -8,6 +8,7 @@ import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
+import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
@@ -44,6 +45,7 @@ try{
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
  const flash=new NativeLinFlashTable(await readTable('params'));
+ let portraitAnimations:NativePortraitAnimationTable|undefined;
  const effectResources=new NativeCharacterResources(models,effects,{
   settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
  },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
@@ -150,6 +152,17 @@ try{
      const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
      add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'});
     }else if(id<1002||id>1013)deferred.add('LIN 7006 special flash '+id);
+   }
+   if(opcode===0x7012&&p[3]!==3){
+    portraitAnimations??=new NativePortraitAnimationTable(await readTable('bustupanm'));
+    const portrait=nativePortraitPath(p[1],p[2],true);
+    const alternate=nativePortraitPath(p[1],p[2],false);
+    if(available.has(portrait)||!available.has(alternate))add(portrait,{format:'png'});
+    if(available.has(alternate))add(alternate,{format:'png'});
+    if(portrait!==alternate&&(!available.has(portrait)||!available.has(alternate)))
+     deferred.add(name+'@'+offset+' portrait costume depends on game state');
+    const animation=portraitAnimations.file(p[1],p[2]);
+    if(animation)add(nativeFlashResourcePath(animation,27,3),{format:'bin'});
    }
    if(opcode===0x700e||opcode===0x7010){
     const target=scriptName([word(p),word(p,2),word(p,4)]);
