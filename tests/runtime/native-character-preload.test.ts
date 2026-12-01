@@ -21,6 +21,7 @@ test('POST_PTC world emitter rotates offsets, advances one timed SPA key and dra
  source[4]=source[5]=1;source.writeUInt16LE(1,6);
  source.writeUInt16LE(100,8+150);source.writeUInt16LE(8,8+154);
  source[8+158]=1;source[8+159]=100;source.writeUInt32LE(0x801,8+176);
+ source.writeFloatLE(1,8+4+8);
  source.writeFloatLE(1,8+180);source.writeFloatLE(1,8+184);
  source[8+236]=100;
  for(const key of [8+204,8+236]){
@@ -37,12 +38,21 @@ test('POST_PTC world emitter rotates offsets, advances one timed SPA key and dra
  const tick=()=>{runtime.advanceEmitters(32);runtime.advanceParticles(32,1);};
  tick();
  assert.equal(runtime.sprites()[0].blend,1);
- assert.ok(Math.abs(runtime.sprites()[0].position[1]-.01)<.000001);
+ assert.ok(Math.abs(runtime.sprites()[0].position[0])<.000001);
+ assert.ok(Math.abs(runtime.sprites()[0].position[1]-.012)<.000001);
+ assert.notEqual(runtime.sprites()[0].angle,0);
  assert.equal(runtime.sprites()[0].scale[0],2);
  tick();assert.equal(runtime.sprites()[0].blend,2);
  emitter.stop();assert.equal(runtime.pools.particleCount,1);
  for(let i=0;i<99;i++)tick();
  assert.equal(runtime.pools.particleCount,0);assert.ok(emitter.alive());
  tick();assert.equal(runtime.pools.emitterCount,0);assert.equal(emitter.alive(),false);
+ const noRollSource=Buffer.from(source);
+ noRollSource.writeUInt32LE(1,8+176);
+ noRollSource.writeFloatLE(-1,8+184);
+ runtime.start({...effect,source:noRollSource,effect:decodeNativeEffect(noRollSource)},[0,0,1],0,2);
+ tick();
+ assert.equal(runtime.sprites()[0].angle,0);
+ assert.ok(Math.abs(runtime.sprites()[0].position[1]-.002)<.010001);
 });
 
