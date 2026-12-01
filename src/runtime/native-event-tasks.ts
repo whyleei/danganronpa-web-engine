@@ -1,8 +1,12 @@
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
+import type {SceneAnimationRecord} from './scene-data.ts';
+import type {NativeEventSample} from './event-timeline.ts';
+import {evaluateNativeEventCamera} from './native-event-animation.ts';
 export type NativeEventManager={eligible:(group:number,id:number)=>boolean}|null;
 export type NativeEventTask={type:number;chunk:number;eventId:number;group:number;active:boolean;memory:Uint8Array;records:Uint8Array[];rectangles?:Uint8Array;actors:(NativeWorldActor|null)[]|null;objectSerials?:Uint16Array;manager:NativeEventManager;phase:'initialized'|'disposed';current:Uint8Array|null};
-const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_OBJ',38]]);
+const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_OBJ',38]]);
+type CameraSample=NonNullable<ReturnType<typeof evaluateNativeEventCamera>>;
 /** Shared318670/070DF0 registry. Metadata only; no LIN or resource ownership. */
 export class NativeEventScriptRegistry {
  readonly rows:{state:number;group:number;index:number;start:number;script:[number,number,number]}[]=[];readonly dispatchClock={lastScriptFrame:0};overflow=0;
@@ -16,18 +20,22 @@ export class NativeEventScriptRegistry {
  * Confirmed 09B7B0 virtual leaves are native no-effect returns, not substitutes. */
 export class NativeEventTasks {
  readonly tasks:NativeEventTask[]=[];readonly manager:NativeEventManager;readonly scripts?:NativeEventScriptRegistry;
+ private cameraPosition?:CameraSample;
+ private cameraTarget?:CameraSample;
+ private cameraPending=false;
  constructor(manager:NativeEventManager,scripts?:NativeEventScriptRegistry){this.manager=manager;this.scripts=scripts;}
  initialize(resource:NativeEventDataResource){
   if(this.tasks.length)throw Error('Native EV tasks already initialized');
   this.scripts?.clear();
   for(const [chunk,c]of resource.file.chunks.entries()){
    const type=types.get(c.name);if(type===undefined)throw Error('Native EV task factory unavailable: '+c.name);
-   const records=type===29?resource.scripts.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===21?resource.animations.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===31?resource.volumes.filter(r=>r.chunk===chunk).map(r=>r.data):resource.placements.filter(r=>r.chunk===chunk).map(r=>r.data);
+   const records=type===29?resource.scripts.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===21||type===27||type===28?resource.animations.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===31?resource.volumes.filter(r=>r.chunk===chunk).map(r=>r.data):resource.placements.filter(r=>r.chunk===chunk).map(r=>r.data);
    if(!records.length)throw Error('Native EV empty task first-record semantics unresolved');
    const memory=new Uint8Array(272),v=new DataView(memory.buffer),r=new DataView(records[0].buffer,records[0].byteOffset,records[0].length),group=r.getUint16(8,true);
    v.setInt32(56,-1,true);v.setUint16(8,type,true);v.setUint16(10,chunk,true);v.setInt32(12,resource.id,true);v.setInt32(16,group,true);
    const task:NativeEventTask={type,chunk,eventId:resource.id,group,active:true,memory,records,actors:type===33||type===38?Array(records.length).fill(null):null,manager:this.manager,phase:'initialized',current:null};this.tasks.push(task);
    if(type===29){if(!this.scripts)throw Error('Native MSCRIPT shared registry owner unavailable');v.setInt32(104,-1,true);v.setInt32(108,0,true);this.scripts.register(records);}
+   if(type===27||type===28)v.setInt32(104,-1,true);
    // 04F010 -> virtual48. POST counts are signed char at144.
    if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33)v.setInt32(112,8*records.length+4,true);if(type===33||type===38)v.setInt32(120,records.length,true);}
    if(type===38)task.objectSerials=new Uint16Array(records.length);
@@ -38,9 +46,51 @@ export class NativeEventTasks {
   }
   // 04BBDD virtual8 is confirmed09B7B0 for these four vtables.
  }
+ /** 074980 records the clock for the camera callback at virtual+24.
+  * 04F010's setup callback updates the task fields before the first pump. */
+ sampleCamera(record:SceneAnimationRecord,sample:NativeEventSample){
+  const kind=record.type==='OBJTYP_EVCAMPOS'?'position':record.type==='OBJTYP_EVCAMTRG'?'target':null;
+  const task=this.tasks[record.chunk];
+  if(!kind||!task?.active||task.type!==(kind==='position'?27:28)||task.records[sample.index]!==record.data)
+   throw Error('Native 074980 camera task/record mismatch');
+  task.current=record.data;
+  const v=new DataView(task.memory.buffer);
+  v.setUint32(40,sample.flags,true);
+  if(sample.flags&9)return;
+  v.setInt32(104,sample.index,true);
+  v.setInt32(108,sample.durationTicks,true);
+  v.setInt32(112,Math.min(sample.durationTicks,sample.elapsedTicks+8),true);
+  if(sample.setup)return;
+  const camera=evaluateNativeEventCamera({...record,kind},sample)!;
+  if(kind==='position')this.cameraPosition=camera;
+  else this.cameraTarget=camera;
+  this.cameraPending=true;
+ }
+ /** 086E70/086F00 commit the camera after visiting all EV tasks in order. */
+ publishCamera(runtime:DataView){
+  if(!this.cameraPending)return;
+  const position=this.cameraPosition,target=this.cameraTarget;
+  if(!position||!target)throw Error('Native EV camera requires initial position and target samples');
+  const f=Math.fround,eye=position.position,aim=target.position;
+  const [x,y,z]=aim.map((n,i)=>f(n-eye[i]));
+  const planar=f(f(x*x)+f(y*y)),horizontal=f(Math.sqrt(planar)),distance=f(Math.sqrt(f(planar+f(z*z))));
+  const direction=distance<f(.000001)?[0,0,1]:[x,y,z].map(n=>f(n*f(1/distance)));
+  const put=(address:number,value:number)=>runtime.setFloat32(address-0x760750,value,true);
+  eye.forEach((n,i)=>put(0x802cc4+4*i,n));
+  aim.forEach((n,i)=>put(0x802cd0+4*i,n));
+  direction.forEach((n,i)=>put(0x802cf4+4*i,n));
+  put(0x802cbc,position.auxiliary[1]);
+  put(0x802cc0,0);
+  put(0x802cdc,f(Math.atan2(y,x)));
+  put(0x802ce0,f(Math.atan2(z,horizontal)));
+  put(0x802ce4,distance);
+  put(0x802ce8,horizontal);
+  put(0x802cec,z);
+  this.cameraPending=false;
+ }
  /** 04F9D0 virtual32 ->0701D0 virtual72 ->071710 frees task storage,
   * not actors themselves. The world actor owner retains those identities. */
- dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;}
+ dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;}
 }
 /** 09E790 ->06C5D0 ->06E350. The06BCF0 actor factory is a REQUIRED owner.
  * Its returned actor is the same common actor/model/body object used by world.

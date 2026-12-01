@@ -35,6 +35,7 @@ export type EventCameraRecord={chunk:number;index:number;kind:'position'|'target
 export type PreparedEventFile={chunks:EventChunk[];scripts:MScriptRecord[][];animations:SceneAnimationRecord[][];placements:Placement[]};
 export class NativeEventFile {
  readonly chunks:EventChunk[]=[];private b?:Bytes;private prepared?:PreparedEventFile;
+ private animations?:SceneAnimationRecord[][];
  constructor(data:Uint8Array|PreparedEventFile){
   if(!(data instanceof Uint8Array)){this.prepared=data;this.chunks=data.chunks;return;}
   this.b=new Bytes(data);
@@ -75,6 +76,7 @@ export class NativeEventFile {
   * settings expanded into the current 16-byte destination. */
  animationTracks():SceneAnimationRecord[][]{
   if(this.prepared)return this.prepared.animations;
+  if(this.animations)return this.animations;
   const tracks:SceneAnimationRecord[][]=[];let total=0;
   for(const [chunk,c]of this.chunks.entries()){
    let sizes:number[],destinations:number[],length:number;
@@ -86,7 +88,7 @@ export class NativeEventFile {
    }
    const records=this.records(c,sizes,destinations,length,160);total+=records.length;if(total>4096)throw new Error('EV animation record safety limit');
    tracks.push(records.map((data,index)=>{const b=new Bytes(data),startFrame=b.view.getInt32(0,true),endFrame=b.view.getInt32(4,true);if(startFrame<0||endFrame<startFrame||endFrame>0x3ffffff)throw new Error('Invalid animation frame range');return {type:c.name as SceneAnimationType,chunk,index,startFrame,endFrame,group:b.u16(8),id:b.u16(10),name:b.str(16,64),data};}));
-  }return tracks;
+  }return this.animations=tracks;
  }
  placements():Placement[]{if(this.prepared)return this.prepared.placements;const out:Placement[]=[];
   for(const [chunk,c]of this.chunks.entries()){
