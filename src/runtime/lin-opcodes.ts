@@ -9,6 +9,7 @@ const local=new Set([0x7000,0x7002,0x7003,0x7018,0x7023,0x7024,0x702a,0x7034,0x7
 const partial:Record<number,readonly[string,string]>={
 0x7001:['dialogue-host.ts/dialogue-window.ts','Normal text/window only; reveal controls, UI owner, alternate modes and complete presentation remain'],
 0x7005:['lin-machine.ts/media-control.js','Only movie mode0 completion; native option/skip/return states unresolved'],
+0x7006:['native-lin-flash.ts/native-ui-resource.ts','Ordinary PARAMS64 flash resources with labels, async load waits, stop, order and canonical five-slot teardown; special cut-ins/help and acceleration flags incomplete'],
 0x7007:['gameplay-host.ts/game-sound.js','Voice resolve/start/wait subset; speaker/state options and native audio owner incomplete'],
 0x7008:['gameplay-host.ts/game-sound.js','BGM start/stop adapters; fade/rate/global/native lifecycle incomplete'],
 0x7009:['gameplay-host.ts/game-sound.js','09CA90 SOUND effect requests, ACB loop metadata and BD070 effect cancellation; full CRI slot/parameter semantics remain'],

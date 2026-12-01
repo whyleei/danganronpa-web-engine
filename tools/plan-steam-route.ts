@@ -5,6 +5,7 @@ import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
+import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
@@ -40,6 +41,7 @@ try{
  };
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
+ const flash=new NativeLinFlashTable(await readTable('params'));
  const effectResources=new NativeCharacterResources(models,effects,{
   settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
  },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
@@ -123,6 +125,13 @@ try{
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x7021)await map(word(p));
    if([0x7022,0x7028].includes(opcode))await event(word(p));
+   if(opcode===0x7006&&p[3]<=100){
+    const id=word(p,1);
+    if(id<133||id===1018||id===1019){
+     const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
+     add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'});
+    }else if(id<1002||id>1013)deferred.add('LIN 7006 special flash '+id);
+   }
    if(opcode===0x700e||opcode===0x7010){
     const target=scriptName([word(p),word(p,2),word(p,4)]);
     if(!observedScripts.has(target))externalScripts.add(target);

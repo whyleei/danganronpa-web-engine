@@ -9,6 +9,7 @@ export class NativeModeCleanup<T,C=T>{
  constructor(memory:Uint8Array,sound:Uint8Array,contexts:NativeScriptContexts,ui:NativeUiResources<T>,pool:NativeActorPool<C>,particles:NativeParticleResetState,audioEnabled:()=>boolean){this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.sound=new DataView(sound.buffer,sound.byteOffset,sound.length);this.contexts=contexts;this.ui=ui;this.pool=pool;this.particles=particles;this.audioEnabled=audioEnabled;this.seBase=this.ptr(72);this.seCount=this.sound.getUint32(80,true);if(this.seBase+24*this.seCount>sound.length)throw Error('Native SOUND effect table outside source');}
  private ptr(p:number){const n=this.sound.getBigUint64(p,true);if(n>BigInt(this.sound.byteLength))throw Error('Native SOUND pointer outside source');return Number(n);}
  platform:NativePlayerStartupGlobals|null=null;
+ clearScriptUi?:()=>void;
  bgmPlaying(){return this.audioEnabled()&&new DataView(this.soundWork.buffer).getUint16(472,true)!==0;}
  stopBgm(_rate:number){if(this.bgmPlaying())throw Error('Native12C190 live audio fade/stop backend unavailable');}
  /** BD820 metadata prefix, including BDA10 bank ID publication even when
@@ -39,7 +40,10 @@ export class NativeModeCleanup<T,C=T>{
     await this.call(0xa3130);
    })();
   }
-  if(address===0xa3130)return this.contexts.clearForMode({mode:v.getInt32(at(0x7ebbac),true),modeFlags:v.getUint32(at(0x7ebbb4),true),texture:id=>{this.ui.releaseNativeTexture(id);},ui:id=>this.ui.releaseWithProtection(id),io:()=>{throw Error('Native10D800 live script IO release unavailable');},call:a=>{const r=this.call(a);if(r)throw Error('Native script cleanup async leaf unavailable');}});
+  if(address===0xa3130){
+   this.clearScriptUi?.();
+   return this.contexts.clearForMode({mode:v.getInt32(at(0x7ebbac),true),modeFlags:v.getUint32(at(0x7ebbb4),true),texture:id=>{this.ui.releaseNativeTexture(id);},ui:id=>this.ui.releaseWithProtection(id),io:()=>{throw Error('Native10D800 live script IO release unavailable');},call:a=>{const r=this.call(a);if(r)throw Error('Native script cleanup async leaf unavailable');}});
+  }
   if([0x85bb0,0x85b80,0x85b20,0x85b50,0x85af0].includes(address)){
    this.pool.resetModeStorage(address);
    // The native pointer is overwritten by 06072F after the next allocation.

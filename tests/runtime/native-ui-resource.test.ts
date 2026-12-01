@@ -5,6 +5,9 @@ import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/r
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
+import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
+import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
+import {setImmediate as settleIo} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('B6C20 separates relative language kind28 from fixed resource kinds',()=>{assert.equal(nativeFlashResourcePath('a.pak',28,3),'data/_flash/ha/a.pak');assert.equal(nativeFlashResourcePath('a.pak',28,0),'data/_flash/jp/a.pak');assert.equal(nativeFlashResourcePath('a.pak',27,3),'data/_flash/a.pak');assert.equal(nativeFlashResourcePath('a.pak',29,3),'data/_flash/en/a.pak');assert.throws(()=>nativeFlashResourcePath('a',26,0));assert.throws(()=>nativeFlashResourcePath('a',28,4));});
 test('07E420 retains physical row count and uses LLFS count only without images',()=>{const one=new NativeUiResource(1,llfs(),100,1),none=new NativeUiResource(2,llfs(),100,0);assert.equal(one.movie.textureSizes.length,4);assert.equal(one.textureBindings.length,10);assert.equal(none.textureBindings.length,40);assert.equal(one.v.getUint16(40,true),1);assert.equal(none.v.getUint16(40,true),4);assert.deepEqual([...one.textureBindings],[255,255,16,0,32,0,0,0,0,0]);});
@@ -13,6 +16,31 @@ test('UI preparation owns four actual images, skips occupied slots and releases 
 test('UI failure after first texture rolls back owned references and queue can recover',async()=>{let count=0;const {owner,freed}=backend({load:async()=>pak(2),texture:async()=>{if(++count===2)throw Error('decode failed');return {width:1,height:1,resource:count};}});await assert.rejects(owner.load('a',27),/decode failed/);assert.deepEqual(freed,[1]);assert.equal(owner.records.filter(Boolean).length,0);const id=await owner.load('b',27);assert.equal(id,1);assert.equal(owner.serial,2);owner.dispose();assert.deepEqual(freed,[1,3,4]);});
 test('late UI texture after shutdown closes exactly once without publishing a handle',async()=>{let ready!:(v:{width:number;height:number;resource:number})=>void,started!:()=>void;const entered=new Promise<void>(r=>started=r),gate=new Promise<{width:number;height:number;resource:number}>(r=>ready=r),{owner,freed}=backend({texture:()=>{started();return gate;}});const pending=owner.load('a',27);await entered;owner.dispose();ready({width:1,height:1,resource:9});await assert.rejects(pending,/cancelled/);assert.deepEqual(freed,[9]);assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);await assert.rejects(owner.load('b',27),/disposed/);});
 test('UI release during decode invalidates the old lease before a queued handle is reused',async()=>{let ready!:()=>void,started!:()=>void,calls=0;const entered=new Promise<void>(r=>started=r),gate=new Promise<void>(r=>ready=r),{owner,freed}=backend({texture:async()=>{if(++calls===1){started();await gate;}return {width:1,height:1,resource:calls};}});const first=owner.load('a',27);await entered;owner.release(1);const second=owner.load('b',27);ready();await assert.rejects(first,/cancelled/);const id=await second;assert.equal(id,1);assert.equal(owner.get(id).textures[0].resource,2);assert.deepEqual(freed,[1]);owner.dispose();assert.deepEqual(freed,[1,2]);});
+test('7006 publishes async flash once, delays close five ticks and releases a cancelled load',async()=>{
+ const params=Buffer.alloc(192),loaded:string[]=[];
+ params.writeBigUInt64LE(64n,40);params.writeUInt32LE(2,48);
+ params.writeBigUInt64LE(128n,72);params.write('IVC0_000',128);
+ const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ let enter!:()=>void,resume!:()=>void;
+ const entered=new Promise<void>(r=>enter=r),pending=new Promise<void>(r=>resume=r);
+ const {owner,freed}=backend({load:async path=>{loaded.push(path);if(loaded.length===2){enter();await pending;}return pak();}});
+ const flash=new NativeLinFlash(owner,g,params,async()=>false),at=0x76a0b8;
+ const command=(mode:number)=>({opcode:0x7006,offset:16,nextOffset:22,operands:Uint8Array.of(0,0,0,mode)});
+ assert.deepEqual(flash.execute(command(100)),{yield:true});
+ assert.deepEqual(flash.execute(command(102)),{yield:true,nextOffset:16});
+ await settleIo();assert.equal(g.readDword(at+4),0);
+ flash.advance();assert.equal(g.readDword(at+4),1);
+ assert.deepEqual(flash.execute(command(102)),{yield:true});
+ assert.deepEqual(flash.execute(command(103)),{yield:false});
+ for(let tick=0;tick<4;tick++)flash.advance();
+ assert.equal(owner.get(1).bytes[3],0);
+ flash.advance();assert.equal(g.readDword(at+4),0);assert.deepEqual(freed,[1]);
+ flash.execute(command(100));await entered;
+ flash.clear();resume();await settleIo();flash.advance();
+ assert.equal(g.readDword(at),0);assert.equal(g.readDword(at+4),0);
+ assert.deepEqual(freed,[1,2]);assert.deepEqual(loaded,Array(2).fill('data/_flash/IVC0_000.pak'));
+});
 test('exhausted UI bank blocks character fallback instead of overlapping its owner',async()=>{const {owner}=backend({worldFlags:()=>0x2000,occupied:()=>true});await assert.rejects(owner.load('a',27),/shared character texture fallback/);assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);});
 test('unsupported animated wrapper does not publish a fake UI resource',async()=>{const source=Buffer.alloc(4);source.writeInt32LE(-1872744208);const {owner}=backend({load:async()=>source});await assert.rejects(owner.load('a',27),/animated UI wrapper/);assert.equal(owner.records.filter(Boolean).length,0);});
 test('UI owns copied LLFS storage and preserves cached scalar overrides without owning extra images',()=>{const source=llfs(),r=new NativeUiResource(1,source,100,1);r.phase='ready';source.fill(0);r.texture('p_tx',0x656d);r.uv('p_tx',123,456);r.visibleName('p_tx',false);assert.equal(r.names.get('p_tx')!.v.getInt16(16,true),0x656d);assert.equal(r.names.get('p_tx')!.v.getUint16(30,true),456);assert.equal(r.names.get('p_tx')!.bytes[22],0);assert.equal(r.source[0],76);assert.equal(r.textures.length,0);});

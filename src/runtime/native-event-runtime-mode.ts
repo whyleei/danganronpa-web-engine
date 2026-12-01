@@ -18,6 +18,7 @@ export class NativeEventRuntimeMode {
  private runtime:DataView;private view=new DataView(this.memory.buffer);private tables:NativeSceneTables;private game:NativeGameState;private load:(path:string)=>Promise<Uint8Array>;private host:()=>LinHost;private dialogueBusy:()=>boolean;private dialogue?:DialogueHost;private takeDialogueInput?:()=>DialogueInput;private call:(address:number,...args:number[])=>void;private requestMode:(mode:number,submode:number,flags:number)=>void;private previous:()=>{mode:number;submode:number};private generation=0;private clock={delta:32,frame:0};private suspended=false;private closing?:Promise<void>;
  private updateModal?:(delta:number,input:DialogueInput)=>boolean;
  private advanceUiPlayback?:()=>void;
+ private advanceScriptUi?:()=>void;
  private stageUiGeometry?:(clock:EventUiClock,glyphs:DialogueHost|null)=>void;
  private prepareUiSubmission?:PrepareUiSubmission;
  private loadUiSubmission?:()=>Promise<UiSubmissionLease>;
@@ -36,6 +37,7 @@ export class NativeEventRuntimeMode {
   takeDialogueInput?:()=>DialogueInput;
   updateModal?:(delta:number,input:DialogueInput)=>boolean;
   advanceUiPlayback?:()=>void;
+  advanceScriptUi?:()=>void;
   stageUiGeometry?:(clock:EventUiClock,glyphs:DialogueHost|null)=>void;
   prepareUiSubmission?:PrepareUiSubmission;
   loadUiSubmission?:()=>Promise<UiSubmissionLease>;
@@ -52,6 +54,7 @@ export class NativeEventRuntimeMode {
   this.contexts=contexts;this.tables=tables;this.game=game;this.load=load;
   this.host=bindings.host;this.dialogueBusy=bindings.dialogueBusy;this.dialogue=bindings.dialogue;
   this.takeDialogueInput=bindings.takeDialogueInput;this.updateModal=bindings.updateModal;this.advanceUiPlayback=bindings.advanceUiPlayback;
+  this.advanceScriptUi=bindings.advanceScriptUi;
   this.stageUiGeometry=bindings.stageUiGeometry;
   this.prepareUiSubmission=bindings.prepareUiSubmission;
   this.loadUiSubmission=bindings.loadUiSubmission;
@@ -123,6 +126,7 @@ export class NativeEventRuntimeMode {
    case 3:
     this.lastUiSubmission=undefined;
     this.dialogueUiClock=undefined;
+    if(!this.suspended)this.advanceScriptUi?.();
     this.update();
     if(!this.suspended)this.dialogueUiClock=this.clock;
     return;

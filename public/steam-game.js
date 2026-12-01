@@ -305,6 +305,7 @@ export async function prepareSteamGame(canvas,controller,notify){
  session.bindPlayPhase(phase=>{
   lastPhase=phase;
   if(phase===3){
+   session.advanceScriptUi();
    session.gameUi.advanceHelp();
    session.advanceOneShot(clock.integerDelta);
    updateMainLin();
