@@ -6,7 +6,7 @@ import {evaluateNativeEventCamera} from './native-event-animation.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 export type NativeEventManager={eligible:(group:number,id:number)=>boolean}|null;
 export type NativeEventTask={type:number;chunk:number;eventId:number;group:number;active:boolean;memory:Uint8Array;records:Uint8Array[];rectangles?:Uint8Array;actors:(NativeWorldActor|null)[]|null;objectSerials?:Uint16Array;manager:NativeEventManager;phase:'initialized'|'disposed';current:Uint8Array|null;modelActor?:{actor:NativePoolActor;generation:number}};
-const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTMDL',24],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_OBJ',38]]);
+const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTMDL',24],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
 type CameraSample=NonNullable<ReturnType<typeof evaluateNativeEventCamera>>;
 /** Shared318670/070DF0 registry. Metadata only; no LIN or resource ownership. */
 export class NativeEventScriptRegistry {
@@ -41,6 +41,8 @@ export class NativeEventTasks {
    // 04F010 -> virtual48. POST counts are signed char at144.
    if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33)v.setInt32(112,8*records.length+4,true);if(type===33||type===38)v.setInt32(120,records.length,true);}
    if(type===38)task.objectSerials=new Uint16Array(records.length);
+   if(type===34){v.setUint8(144,records.length);v.setInt32(148,2636,true);v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}
+   if(type===39){v.setUint8(168,records.length);v.setInt32(172,2600,true);v.setInt32(136,8*records.length+4,true);v.setInt32(144,records.length,true);}
    if(type===31){v.setInt32(112,36*records.length+36,true);task.rectangles=new Uint8Array(36*records.length);const out=new DataView(task.rectangles.buffer);records.forEach((data,i)=>{const src=new DataView(data.buffer,data.byteOffset,data.length),at=36*i;for(const [from,to]of [[8,0],[10,2],[2560,4]])out.setUint16(at+to,src.getUint16(from,true),true);[80,84,88,100,104,108,2568].forEach((from,j)=>out.setUint32(at+8+4*j,src.getUint32(from,true),true));});}
    const duration=Math.imul(32,r.getInt32(4,true)-r.getInt32(0,true)),state=r.getInt32(0,true)>0?42:34;
    // 04F010 -> virtual104. For POST/RECT this is confirmed09B7B0.
@@ -92,7 +94,7 @@ export class NativeEventTasks {
  }
  /** 04F9D0 virtual32 ->0701D0 virtual72 ->071710 frees task storage,
   * not actors themselves. The world actor owner retains those identities. */
- dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;}
+ dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type===39)v.setInt32(136,0,true);else if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;}
 }
 /** 09E790 ->06C5D0 ->06E350. The06BCF0 actor factory is a REQUIRED owner.
  * Its returned actor is the same common actor/model/body object used by world.

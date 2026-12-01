@@ -14,13 +14,34 @@ export class NativeContextCommands {
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
+ private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
+ bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
  readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn;private manager:NativeEventManager;
  constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
  async event(id:number){await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);});}
  async characters(id:number,group:number,recordId=0){const slot=this.contexts.events.find(e=>e.id===id);if(!slot||!(slot.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native character EV runtime task owner unavailable');await spawnNativeEventCharactersAsync(slot.resource.runtime,id,group,recordId,this.actors);}
+ /** A5590 → A0750 → 06C850 → 06AFE0. Resource prepass selects the shared
+  * PTCL64 rows and returns before publishing an emitter into the world. */
+ private async preloadParticles(c:LinInstruction){
+  const owner=this.particleResources,p=c.operands;
+  if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native 06AFE0 particle prepass owner unavailable');
+  if(word(p,4)>0)throw Error('Native 06BE90 placed particle stop unavailable');
+  const eventId=word(p),group=word(p,2),resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
+  if(!(resource instanceof NativeEventDataResource))throw Error('Native 06C850 particle event owner unavailable');
+  for(const row of resource.placements){
+   if(row.type!=='particle'||!row.name)continue;
+   const task=resource.runtime.tasks[row.chunk];
+   if(!task?.active||task.type!==39)throw Error('Native POST_PTC task unavailable');
+   if(group>0&&task.group!==group)continue;
+   const id=owner.effectId(row.name);
+   if(id===null||owner.effects.has(id))continue;
+   await owner.effect(id);
+   if(!task.active)throw Error('Native particle task disposed during preparation');
+  }
+ }
  private *objectRecords(id:number,group:number){
   const resource=this.contexts.events.find(e=>e.id===id)?.resource;
   if(!(resource instanceof NativeEventDataResource))throw Error('Native06C720 object event owner unavailable');
@@ -145,7 +166,7 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});return {yield:true,nextOffset:c.offset};
  }
- readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])]]);
+ readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x703c,c=>this.preloadParticles(c)]]);
 }
 
 

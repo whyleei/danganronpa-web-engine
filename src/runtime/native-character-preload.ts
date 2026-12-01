@@ -39,6 +39,16 @@ export class NativeCharacterResources<T>{
   }
   return {file:this.effectTable.str(this.effectTable.ptr(at)),flags:this.effectTable.bytes[at+72],names};
  }
+ /** B7BE0 resolves the authored effect name in the PTCL64 recipe table. */
+ effectId(name:string){
+  this.live();
+  const table=this.effectTable,count=table.v.getUint32(32,true);
+  for(let id=1;id<count;id++){
+   const at=table.row(id,144);
+   if(table.str(table.ptr(at+80))===name)return id;
+  }
+  return null;
+ }
  async model(id:number){this.live();if(this.state.settingsByte===1)id=new Map([[349,350],[344,345],[352,353]]).get(id)??id;const old=this.models.get(id);if(old){old.references++;return;}const pending=this.pendingModels.get(id);if(pending){await pending;this.live();this.models.get(id)!.references++;return;}
  const task=this.schedule(()=>this.prepareModel(id));this.pendingModels.set(id,task);try{await task;}finally{this.pendingModels.delete(id);}}
  /** B5390/B7800 skips an already resident row before loading textures. */

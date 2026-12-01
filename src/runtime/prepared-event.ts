@@ -87,6 +87,8 @@ export function readPreparedEvent(bytes:Uint8Array):PreparedEvent{
       case 'player':return unpack<Placement>(v,2604,'OBJTYP_POST_PLY');
       case 'object':return unpack<Placement>(v,2648,'OBJTYP_POST_OBJ');
       case 'character':return unpack<Placement>(v,3152,'OBJTYP_POST_ENM');
+      case 'particle':return unpack<Placement>(v,2600,'OBJTYP_POST_PTC');
+      case 'wcm':return unpack<Placement>(v,2636,'OBJTYP_POST_WCM');
       default:throw invalid();
     }
   });

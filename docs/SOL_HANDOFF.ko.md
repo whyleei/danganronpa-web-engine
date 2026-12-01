@@ -11,9 +11,11 @@ Steam CPK 전수 조사에서 LIN 831개, 명령 153,051개, opcode 68종, selec
 | DSOMAP | 활성 맵과 동일한 이벤트에서만 `073690`의 준비 조건 및 `06FD50` 플래그를 처리한다. 이벤트가 별도 맵을 여는 경로와 `11D140` overlay 제출은 남았다. |
 | DSOCHR | 자료 해석과 독립적인 모션 선택까지 지원한다. 실행 task와 actor 복합 그래프 연결은 남았다. |
 | MSCRIPT, RECT00, POST_PLY, POST_ENM, POST_OBJ | 기존 부분 실행. 대표 실데이터를 검증했고 전체 레코드와 분기 동등성은 미확인이다. |
-| EVTSE, EVTPTC, EVTCOLOR, POST_TBX, POST_WCM, POST_PTC, PLIST | 디렉터리에서 유형을 식별한다. 실행은 미지원이다. |
+| POST_PTC | 원본 및 준비본의 2,600바이트 레코드와 task 39를 구성한다. `A5590 → A0750 → 06C850 → 06AFE0`의 `703C` 자원 준비는 실제 EVENT643에서 검증했다. 이미터 실행과 중지, 다중 SPA 키 및 일부 BPE 운동·표시 형식은 남았다. |
+| POST_WCM | 원본 및 준비본의 2,636바이트 레코드와 task 34 초기화를 확인했다. `073A50 → 0752D0`의 lookup과 `06EFF0 → 0482D0`의 생성·컨트롤러 경로는 남았다. |
+| EVTSE, EVTPTC, EVTCOLOR, POST_TBX, PLIST | 디렉터리에서 유형을 식별한다. 실행은 미지원이다. |
 
-`EVTMDL`을 담는 EV8 변환기는 v3으로 올렸다. 해당 artifact는 기존 준비 절차로 재생성한다. `071680`의 actor 해제는 포인터의 원래 할당 세대를 대조한다. `B67A0`는 actor를 해제한 뒤 이벤트 임시 모델과 공유 텍스처 참조를 정리한다. 임시 motion/effect bank의 해제는 아직 명시적으로 중단한다. Node 집중 검사는 일반 부팅과 브라우저 렌더를 포함하지 않는다.
+EV8 변환기 v4는 EVTMDL, POST_PTC, POST_WCM 레코드를 포함한다. 해당 artifact는 기존 준비 절차로 재생성한다. `071680`의 actor 해제는 포인터의 원래 할당 세대를 대조한다. `B67A0`는 actor를 해제한 뒤 이벤트 임시 모델과 공유 텍스처 참조를 정리한다. 임시 motion/effect bank의 해제는 아직 명시적으로 중단한다. EVENT643의 원본 `e42_000_000.lin` 명령으로 group 24의 효과 46과 텍스처 2개를 두 형식에서 준비했고, 중복 호출 뒤에도 같은 자원 참조를 유지했다. Node 집중 검사는 일반 부팅과 브라우저 렌더를 포함하지 않는다.
 
 - `09F570`의 selector `06/1F/20/45`를 실제 shared save·boot·work에서 실행한다. `1F`는 A5590의 사전 처리와 본 실행이 같은 모델 선택 함수를 쓴다. `7031/A0250`은 canonical POST_OBJ의 serial을 대조해 기존 actor pool에서 해제하고 yield한다. 원본 후반 LIN과 EV871의 raw·변환 레코드 모두에서 삭제 및 stale 참조 거부를 Node로 확인했다. 활성 emitter가 달린 객체에는 별도의 해제 계약이 필요하다.
 - 모드 전환 시 `BBE10 → 12A1E0/12A200`이 보존하는 값은 오디오 활성 상태가 아니라 화면 효과의 현재 강도다. 종료 전 1 tick으로 효과를 끄고 `0x1000`이 없으면 phase 1과 2 사이에 복구한다. 실제 BPE로 group 해제와 재준비 후 동일 효과 owner가 emitter를 다시 할당하는 것을 확인했다.

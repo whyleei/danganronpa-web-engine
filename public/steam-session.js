@@ -132,6 +132,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    tag:tagNativePlacedActor
   },null);
   commands.bindObjectResources(characterResources);
+  commands.bindParticleResources(characterResources);
   const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false)});
   onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
   const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();

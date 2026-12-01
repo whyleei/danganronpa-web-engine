@@ -221,6 +221,7 @@ export class NativeEventRuntimeMode {
   this.runtime.setInt32(0x7ebbc0-0x760750,visible?3:0,true);
  }
  private async create(){if(this.closing)throw Error('Native event mode already disposed');if(this.resource||this.session)throw Error('Native event mode already initialized');if(this.contexts.host.depth!==8)throw Error('Native event mode created before A3130 released old LIN');const token=++this.generation,id=this.runtime.getUint16(0x7ecad0-0x760750,true),resource=await loadNativeEventResource(this.tables,id,this.load,null,this.contexts.eventScripts);if(token!==this.generation){await resource.dispose();throw Error('Native event mode load cancelled');}this.resource=resource;try{await resource.prepare();if(token!==this.generation)throw Error('Native event mode preparation cancelled');await this.prepareEventTasks(resource,token);
+   if(token!==this.generation)throw Error('Native event mode preparation cancelled');
    if(this.loadUiSubmission){
     const ui=await this.loadUiSubmission();
     if(token!==this.generation){ui.dispose();throw Error('Native event UI preparation cancelled');}

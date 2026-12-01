@@ -30,7 +30,7 @@ export type EventChunk={name:string;offset:number;size:number};
 export type MScriptRecord={chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;script:[number,number,number];gate:boolean;data:Uint8Array};
 export type SceneAnimationType='OBJTYP_DSOMAP'|'OBJTYP_DSOCHR'|'OBJTYP_EVTMDL'|'OBJTYP_EVCAMPOS'|'OBJTYP_EVCAMTRG';
 export type SceneAnimationRecord={type:SceneAnimationType;chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;data:Uint8Array};
-export type Placement={chunk:number;index:number;type:'player'|'character'|'object';group:number;id:number;name:string;position:[number,number,number];rotationDegrees:number;data:Uint8Array};
+export type Placement={chunk:number;index:number;type:'player'|'character'|'object'|'particle'|'wcm';group:number;id:number;name:string;position:[number,number,number];rotationDegrees:number;data:Uint8Array};
 export type EventCameraRecord={chunk:number;index:number;kind:'position'|'target';startFrame:number;endFrame:number;group:number;id:number;data:Uint8Array};
 export type PreparedEventFile={chunks:EventChunk[];scripts:MScriptRecord[][];animations:SceneAnimationRecord[][];placements:Placement[]};
 export class NativeEventFile {
@@ -93,12 +93,20 @@ export class NativeEventFile {
  }
  placements():Placement[]{if(this.prepared)return this.prepared.placements;const out:Placement[]=[];
   for(const [chunk,c]of this.chunks.entries()){
-   if(!['OBJTYP_POST_PLY','OBJTYP_POST_ENM','OBJTYP_POST_OBJ'].includes(c.name))continue;
-   const player=c.name==='OBJTYP_POST_PLY',object=c.name==='OBJTYP_POST_OBJ',sizes=player?[80,2480,32,10,1]:object?[80,2480,32,12,1,40]:[80,2480,32,8,1,512],destinations=object?[0,80,2560,2632,2644,2592]:[0,80,2560,2592,player?2602:2600,2602],length=player?2604:object?2648:3152;
+   let contract:{type:Placement['type'];sizes:number[];destinations:number[];length:number};
+   switch(c.name){
+    case 'OBJTYP_POST_PLY':contract={type:'player',sizes:[80,2480,32,10,1],destinations:[0,80,2560,2592,2602],length:2604};break;
+    case 'OBJTYP_POST_ENM':contract={type:'character',sizes:[80,2480,32,8,1,512],destinations:[0,80,2560,2592,2600,2602],length:3152};break;
+    case 'OBJTYP_POST_OBJ':contract={type:'object',sizes:[80,2480,32,12,1,40],destinations:[0,80,2560,2632,2644,2592],length:2648};break;
+    case 'OBJTYP_POST_PTC':contract={type:'particle',sizes:[80,2480,32,4,1],destinations:[0,80,2560,2592,2596],length:2600};break;
+    case 'OBJTYP_POST_WCM':contract={type:'wcm',sizes:[80,2480,32,4,1,36],destinations:[0,80,2560,2592,2596,2600],length:2636};break;
+    default:continue;
+   }
+   const {type,sizes,destinations,length}=contract;
    for(const [i,data]of this.records(c,sizes,destinations,length,127).entries()){
     const v=new DataView(data.buffer),position=[80,84,88].map(o=>v.getFloat32(o,true)) as [number,number,number];if(position.some(n=>!Number.isFinite(n)))throw new Error('Nonfinite EV8 position');
-    const end=data.subarray(2560,2592).indexOf(0);if(end<0)throw new Error('Unterminated EV8 character');
-    out.push({chunk,index:i,type:player?'player':object?'object':'character',group:v.getUint16(8,true),id:v.getUint16(10,true),name:new TextDecoder('shift_jis',{fatal:true}).decode(data.subarray(2560,2560+end)),position,rotationDegrees:object?v.getFloat32(92,true)*180/Math.PI:v.getInt16(2592,true),data});
+    const name=new Bytes(data).str(2560,32),rotationDegrees=type==='object'||type==='particle'?v.getFloat32(92,true)*180/Math.PI:v.getInt16(2592,true);
+    out.push({chunk,index:i,type,group:v.getUint16(8,true),id:v.getUint16(10,true),name,position,rotationDegrees,data});
    }
   }return out;
  }

@@ -4,6 +4,7 @@ import {decodeLin,decodeLinInstructions} from '../src/formats/lin.ts';
 import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
+import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
@@ -51,6 +52,11 @@ try{
   add(entry.awbPath,{format:'m4a',waveId:wave.waveId},[entry.acbPath,'data/_dat/sound64.bnd']);
  }
  const texture=(name:string)=>add('data/_tex_pc/'+name,{format:'png'});
+ function effect(id:number){
+  const recipe=effectResources.effectRecipe(id);
+  add('data/_ptcl/'+recipe.file,{format:'bin'});
+  for(const name of recipe.names)texture(name);
+ }
  const characterFile=(file:string)=>add('data/_chr/'+file,{format:'bin'});
  function model(id:number){
   if(id<=0)return;
@@ -87,6 +93,11 @@ try{
     model(tables.modelByName(placement.name).id);
     const motion=tables.objectMotion(placement);
     if(motion)characterFile(motion.file);
+   }else if(placement.type==='particle'){
+    const id=effectResources.effectId(placement.name);
+    if(id!==null)effect(id);
+   }else if(placement.type==='wcm'){
+    deferred.add('EV POST_WCM runtime resources');
    }else{
     const character=tables.characterByName(placement.name);
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
@@ -94,7 +105,11 @@ try{
     for(const bank of [motion.body,motion.face,motion.hair,...motion.accessories])if(bank)characterFile(bank.file);
    }
   }
-  if(ev.animationTracks().length)deferred.add('EV timeline/runtime-derived assets');
+  for(const track of ev.animationTracks()){
+   const first=track[0];
+   if(first?.type==='OBJTYP_EVTMDL')model(tables.modelByName(eventModelName(first.data)).id);
+   else deferred.add('EV timeline/runtime-derived assets');
+  }
  }
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
  for(const name of scriptQueue){
@@ -112,11 +127,7 @@ try{
     const target=scriptName([word(p),word(p,2),word(p,4)]);
     if(!observedScripts.has(target))externalScripts.add(target);
    }
-   if(opcode===0x7030&&word(p)===0x28&&word(p,2)){
-    const sparks=effectResources.effectRecipe(NATIVE_SCREEN_SPARKS_ID);
-    add('data/_ptcl/'+sparks.file,{format:'bin'});
-    for(const name of sparks.names)texture(name);
-   }
+   if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
    if(opcode===0x7030&&word(p)===0x42&&word(p,4)){
     const number=String(word(p,2)).padStart(3,'0');
     add(nativeFlashResourcePath('help_'+number+'.pak',28,3),{format:'bin'});
