@@ -74,13 +74,16 @@ export function readPreparedEvent(bytes:Uint8Array):PreparedEvent{
        !Array.isArray(v.script)||v.script.length!==3||!v.script.every(n=>natural(n)&&n<=65535)||++scriptsCount>160)throw invalid();
     return unpack<MScriptRecord>(v,88,'OBJTYP_MSCRIPT');
   }));
-  const animationSizes=new Map([['OBJTYP_EVCAMPOS',2564],['OBJTYP_EVCAMTRG',2564],['OBJTYP_DSOCHR',2704],['OBJTYP_DSOMAP',116],['OBJTYP_EVTMDL',2668]]);
+  const animationSizes=new Map([['OBJTYP_EVCAMPOS',2564],['OBJTYP_EVCAMTRG',2564],['OBJTYP_DSOCHR',2704],['OBJTYP_DSOMAP',116],['OBJTYP_EVTMDL',2668],['OBJTYP_EVTSE',2736],['OBJTYP_EVTCOLOR',132]]);
   const animations=list(metadata.animations,256).map(t=>list(t,160).map(v=>{
     if(!record(v)||!window(v)||typeof v.name!=='string'||typeof v.type!=='string'||++animationCount>4096)throw invalid();
     const length=animationSizes.get(v.type);
     if(!length)throw invalid();
     return unpack<SceneAnimationRecord>(v,length,v.type);
   }));
+  const represented=new Set(animations.map(track=>track[0]?.chunk));
+  const stale=chunks.find((chunk,i)=>['OBJTYP_EVTSE','OBJTYP_EVTCOLOR'].includes(chunk.name)&&!represented.has(i));
+  if(stale)throw Error('Prepared EV lacks '+stale.name+' records. Rebuild the EV8 artifact.');
   const placements=list(metadata.placements,256*127).map(v=>{
     if(!record(v)||typeof v.name!=='string'||!point(v.position)||!Number.isFinite(v.rotationDegrees))throw invalid();
     switch(v.type){

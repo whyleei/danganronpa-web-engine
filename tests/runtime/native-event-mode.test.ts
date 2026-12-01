@@ -1,6 +1,7 @@
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
+import {NativeEventSoundTable,endNativeEventSound,nativeEventSoundMix,sampleNativeEventSound,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
 import {NativeEventFile,NativeSceneTables} from '../../src/runtime/scene-data.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
@@ -21,6 +22,37 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
+
+test('EVTSE resolves both name columns, starts once and stops the marked cue at the row boundary',()=>{
+ const sound=Buffer.alloc(176),row=new Uint8Array(2736);
+ sound.writeBigUInt64LE(88n,72);sound.writeUInt32LE(2,80);
+ sound.writeBigUInt64LE(136n,120);sound.writeBigUInt64LE(152n,128);
+ sound.write('name',136);sound.write('SYMBOL',152);
+ row.set(Buffer.from('name'),2692);
+ const record={chunk:0,index:0,startFrame:0,endFrame:2,group:1,id:1,type:'OBJTYP_EVTSE' as const,name:'',data:row};
+ const task={type:26,chunk:0,eventId:1,group:1,active:true,memory:new Uint8Array(272),records:[row],actors:null,manager:null,phase:'initialized' as const,current:null};
+ const state=new DataView(task.memory.buffer);
+ state.setInt32(120,-1,true);state.setInt32(148,-2,true);
+ const table=new NativeEventSoundTable(sound),listener=[0,0,0] as const,plays:EventSoundRequest[]=[];
+ assert.equal(table.id(row),1);
+ row.set(Buffer.from('SYMBOL'),2564);
+ assert.equal(table.id(row),1);
+ const data=new DataView(row.buffer);
+ data.setFloat32(80,6,true);row[2734]=2;row[2724]=1;
+ let stops=0;
+ const owner={table,position:()=>listener,mix:(p:readonly[number,number,number])=>nativeEventSoundMix(p,listener,[0,1,0],3),play:(request:EventSoundRequest)=>{
+  plays.push(request);
+  return {stop:()=>stops++};
+ }};
+ const sample={flags:0x22,index:0,durationTicks:64,elapsedTicks:0,frozen:false,initial:true,setup:true};
+ sampleNativeEventSound(task,record,sample,owner);
+ sampleNativeEventSound(task,record,{...sample,flags:0x42,elapsedTicks:33,setup:false},owner);
+ assert.deepEqual(plays,[{id:1,volume:25,pan:100,position:[6,0,0]}]);
+ assert.equal(state.getInt32(128,true),41);
+ endNativeEventSound(task);endNativeEventSound(task);
+ assert.equal(stops,1);
+ assert.equal(state.getInt32(148,true),-2);
+});
 
 test('event UI phase owns the signed opening timer and preserves the suspended phase 3 clock',async()=>{
  const lin=syntheticLin([...op(0x7019,1),...op(0x7001,0,0),...op(0x7025)],['Fixture dialogue']);

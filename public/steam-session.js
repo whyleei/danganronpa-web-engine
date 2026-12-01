@@ -18,6 +18,7 @@ import {NativePlayerStateExit} from './runtime/native-player-state-exit.js';
 import {NativePlayerUpdate} from './runtime/native-player-update.js';
 import {createGameInput} from './game-input.js';
 import {createGameSound} from './game-sound.js';
+import {NativeEventSoundTable,nativeEventSoundMix} from './runtime/native-event-sound.js';
 import {NativeModelMotion} from './runtime/native-model-motion.js';
 import {NativeAiSelection} from './runtime/ai-selection.js';
 import {bindNativePlayerMotionBanks,requestNativeActorMotion} from './runtime/native-player-motion-request.js';
@@ -289,7 +290,19 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     gameUi.changeDialogueSpeaker(speakerNames,next,previous);
    }
   });
-  const cleanup=new NativeModeCleanup(binding.memory,await bytes('data/_dat/sound64.bnd'),contexts,uiResources,actorPool,particles,()=>false);
+  const soundTable=await bytes('data/_dat/sound64.bnd');
+  const cleanup=new NativeModeCleanup(binding.memory,soundTable,contexts,uiResources,actorPool,particles,()=>false);
+  const listener=()=>[0x802cc4,0x802cc8,0x802ccc].map(readFloat);
+  const mix=point=>nativeEventSoundMix(point,listener(),[0x802cf4,0x802cf8,0x802cfc].map(readFloat),
+   Math.fround(combatParams.getInt32(combatParamBase+1268,true)/100));
+  const eventSound=input?{
+   table:new NativeEventSoundTable(soundTable),position:listener,mix,
+   play(request){
+    const handle=sound.startEffect(request.id,request.volume,{pan:request.pan,mix:request.position?()=>mix(request.position):undefined});
+    void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+    return handle;
+   }
+  }:undefined;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists);
   cleanup.clearScriptUi=()=>linFlash.clear();
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
@@ -412,7 +425,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeStages.push({stage:'old-phase6-after',depth:host.depth});
   }
   let eventPose;
-  const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m)}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),eventMapReady:name=>{const map=publisher.active;return !!map&&mapTable.record(map.id).geometry?.toLowerCase()===name.toLowerCase()+'.bnm';},eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,advanceScriptUi:()=>linFlash.advance(),finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
+  const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m)}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),eventMapReady:name=>{const map=publisher.active;return !!map&&mapTable.record(map.id).geometry?.toLowerCase()===name.toLowerCase()+'.bnm';},eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,advanceScriptUi:()=>linFlash.advance(),finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
   settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled()]);
   const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),missing('BDC80'));
   session=makePlaySession();
@@ -420,7 +433,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   return {
    gl,renderer,gameInput,motionOwner,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
-   advanceOneShot:delta=>dialogue.advanceOneShot(delta),
+   advanceOneShot:delta=>dialogue.advanceOneShot(delta),updateSoundMix:()=>sound?.updateEffectMix(),
    advanceScriptUi:()=>linFlash.advance(),advancePlayTimer:delta=>gameplay.update(delta,session.machine),
    stageLoadingUi(delta){
     const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);

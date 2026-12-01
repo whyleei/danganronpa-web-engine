@@ -5,6 +5,7 @@ import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
+import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
@@ -45,7 +46,7 @@ try{
  const effectResources=new NativeCharacterResources(models,effects,{
   settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
  },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
- const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>();
+ const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>(),eventSounds=new NativeEventSoundTable(sound);
  async function cue(entry:NativeSoundCue){
   add(entry.acbPath,{format:'bin'});
   let sheet=sheets.get(entry.acbPath);
@@ -116,6 +117,12 @@ try{
   for(const track of ev.animationTracks()){
    const first=track[0];
    if(first?.type==='OBJTYP_EVTMDL')model(tables.modelByName(eventModelName(first.data)).id);
+   else if(first?.type==='OBJTYP_EVTSE')for(const record of track){
+    const id=eventSounds.id(record.data);
+    if(id===null||record.data[2734]>=3)continue;
+    try{await cue(resolveNativeSe(sound,id));}
+    catch(error){deferred.add(path+' EVTSE '+id+': '+(error instanceof Error?error.message:String(error)));}
+   }
    else deferred.add('EV timeline/runtime-derived assets');
   }
  }
