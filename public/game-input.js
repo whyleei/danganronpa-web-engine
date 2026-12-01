@@ -9,7 +9,7 @@ export function createGameInput(canvas){
  let aimHeld=false,fireHeld=false,fireEdge=false,lookX=0,lookY=0,previousMouse=null;
  function listen(target,event,handler,options){if(!target)return;target.addEventListener(event,handler,options);listeners.push(()=>target.removeEventListener(event,handler,options));}
  const editable=target=>target instanceof HTMLElement&&!!target.closest('input,textarea,select,[contenteditable]');
- const down=e=>{if(editable(e.target)||e.target instanceof HTMLButtonElement&&['Space','Enter','NumpadEnter'].includes(e.code))return;if(weaponCodes.has(e.code)||actionCodes.has(e.code)||['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','ShiftLeft','ShiftRight','Escape'].includes(e.code)){e.preventDefault();lastDevice='keyboard';if(actionCodes.has(e.code)&&!e.repeat)action=true;keys.add(e.code);if(!e.repeat)taps.add(e.code);}};
+ const down=e=>{if(editable(e.target)||e.target instanceof HTMLButtonElement&&['Space','Enter','NumpadEnter'].includes(e.code))return;if(weaponCodes.has(e.code)||actionCodes.has(e.code)||['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','ShiftLeft','ShiftRight','End','Escape'].includes(e.code)){e.preventDefault();lastDevice='keyboard';if(actionCodes.has(e.code)&&!e.repeat)action=true;keys.add(e.code);if(!e.repeat)taps.add(e.code);}};
  const up=e=>keys.delete(e.code);listen(document,'keydown',down);listen(document,'keyup',up);
  listen(canvas,'wheel',e=>{if(e.deltaY){e.preventDefault();weaponWheel=Math.sign(-e.deltaY);lastDevice='keyboard';}},{passive:false});
  function clearStick(){axis=[0,0];if(knob)knob.style.transform='translate(0,0)';}
@@ -48,9 +48,9 @@ export function createGameInput(canvas){
   sample(yaw,enabled){const held=key=>keys.has(key)||taps.has(key);let x=(held('KeyD')||held('ArrowRight')?1:0)-(held('KeyA')||held('ArrowLeft')?1:0)+axis[0],y=(held('KeyW')||held('ArrowUp')?1:0)-(held('KeyS')||held('ArrowDown')?1:0)+axis[1];
    const choiceDirection=Number(taps.has('ArrowRight'))-Number(taps.has('ArrowLeft')),movieSkip=taps.has('Escape');
    const pad=Array.from(navigator.getGamepads?.()??[]).find(p=>p?.connected);let running=held('ShiftLeft')||held('ShiftRight');taps.clear();if(pad){const px=pad.axes[0]??0,py=-(pad.axes[1]??0);if(Math.hypot(px,py)>.15){x=px;y=py;lastDevice='gamepad';}const pressed=!!pad.buttons[0]?.pressed;if(pressed&&!padDown){action=true;lastDevice='gamepad';}padDown=pressed;running||=!!pad.buttons[1]?.pressed;}
-   const firePressed=fireEdge,look=[lookX,lookY];
+   const firePressed=fireEdge,look=[lookX,lookY],dpadDown=keys.has('End')||!!pad?.buttons[13]?.pressed;
    fireEdge=false;lookX=lookY=0;
-   return {x,y,cameraYaw:yaw,running,enabled,choiceDirection,movieSkip,aimHeld,fireHeld,firePressed,look};
+   return {x,y,cameraYaw:yaw,running,enabled,choiceDirection,movieSkip,aimHeld,fireHeld,firePressed,look,dpadDown};
   },dispose(){reset();for(const remove of listeners.splice(0))remove();}
  };
 }

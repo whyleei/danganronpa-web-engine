@@ -31,6 +31,9 @@ test('7006 publishes async flash once, delays close five ticks and releases a ca
  assert.deepEqual(flash.execute(command(102)),{yield:true,nextOffset:16});
  await settleIo();assert.equal(g.readDword(at+4),0);
  flash.advance();assert.equal(g.readDword(at+4),1);
+ g.word(0x80352c,0x40);flash.advance();assert.equal(owner.get(1).v.getFloat32(140,true),1);
+ g.word(0x803536,0x4000);flash.advance();assert.equal(owner.get(1).v.getFloat32(140,true),8);
+ g.word(0x80352c,0);flash.advance();assert.equal(owner.get(1).v.getFloat32(140,true),1);
  assert.deepEqual(flash.execute(command(102)),{yield:true});
  assert.deepEqual(flash.execute(command(103)),{yield:false});
  for(let tick=0;tick<4;tick++)flash.advance();

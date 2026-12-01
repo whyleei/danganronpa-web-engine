@@ -93,6 +93,8 @@ export class NativeLinFlash<T>{
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
+  const held=this.globals.readWord(0x80352c)|this.globals.readWord(0x803536);
+  const acceleration=(held&0x4040)===0x4040?8:1;
   for(const [slot,state] of this.slots.entries()){
    if(!state)continue;
    if(state.error)throw Error('Native A86D0 flash preparation failed',{cause:state.error});
@@ -110,7 +112,7 @@ export class NativeLinFlash<T>{
    if(closing){
     this.globals.byte(at+12,closing-1);
     if(closing===1)this.release(slot);
-   }else state.resource.v.setFloat32(140,state.id===2?.5:1,true);
+   }else state.resource.v.setFloat32(140,(state.id===2?.5:1)*acceleration,true);
   }
  }
  private release(slot:number){
