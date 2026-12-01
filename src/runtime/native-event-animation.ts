@@ -1,6 +1,12 @@
 import type {EventCameraRecord,SceneAnimationRecord} from './scene-data.ts';
 import {NativeMotionBank,nativeMotionDurationFrames,restartNativeMotion,advanceNativeMotionChannel,type NativeMotionChannel,type NativeMotionTick} from './native-motion.ts';
 const f=Math.fround,add=(a:number,b:number)=>f(a+b),sub=(a:number,b:number)=>f(a-b),mul=(a:number,b:number)=>f(a*b),div=(a:number,b:number)=>f(a/b);
+export function nativeEventAngleDelta(from:number,to:number){
+ const pi=f(Math.PI),circle=f(Math.PI*2);
+ let delta=sub(to,from);
+ for(let i=0;i<16&&(delta>pi||delta<-pi);i++)delta=add(delta,delta>pi?-circle:circle);
+ return delta;
+}
 /** 10BF20/10BAE0: native32-control-point cubic tables. Derivatives are stored
  * in the file; recomputing generic Catmull-Rom tangents changes the scene. */
 export function sampleNativeEventCurve(data:Uint8Array,offset:number,components:2|3,time:number):number[]{
@@ -42,22 +48,36 @@ export function evaluateNativeEventCamera(record:EventCameraRecord,input:{flags:
 }
 
 export type NativeEventModel={flags:number;channel:NativeMotionChannel;bank:NativeMotionBank;bankFlags:0|0x200|0x400};
+/** 074735–0747B6 applies the selected clip and flags to a borrowed channel. */
+export function applyNativeEventMotionChannel(data:Uint8Array,part:number,channel:NativeMotionChannel,input:{
+ available:(clip:number)=>boolean;
+ restart?:()=>void;
+}){
+ const v=new DataView(data.buffer,data.byteOffset,data.byteLength),flags=v.getUint32(2644,true),mask=v.getUint32(2624,true);
+ const requested=v.getInt16(2630+2*part,true),clip=input.available(requested)?requested:0;
+ channel.clip=clip;
+ if(input.restart){
+  restartNativeMotion(channel,clip);
+  channel.flags&=~0x10;
+  input.restart();
+ }
+ channel.flags=(channel.flags&~0x30)|(flags&0x10)|(mask&(1<<part)?0:0x20);
+ return clip;
+}
 /** 0744E0 body/face/hair/accessory0/accessory1 selection. All five slots must
  * come from the actual actor graph. Null means a native null pointer, not an
  * excuse to discard an unimplemented body or gun attachment. */
 export function applyNativeEventMotionSelection(record:SceneAnimationRecord,models:readonly (NativeEventModel|null)[],input:{restart:boolean;boneOverrideEnabled:boolean;clock:Pick<NativeMotionTick,'integerDelta'|'floatingDelta'>;boneOverride?:(data:Uint8Array)=>void}){
  if(record.type!=='OBJTYP_DSOCHR'||record.data.length!==2704||models.length!==5||models.some(m=>m===undefined))throw new Error('Explicit native DSOCHR actor graph required');
- const data=record.data,v=new DataView(data.buffer,data.byteOffset,data.byteLength),recordFlags=v.getUint32(2644,true),mask=v.getUint32(2624,true);
+ const data=record.data;
  if(input.restart&&input.boneOverrideEnabled&&data[2672]){if(!input.boneOverride)throw new Error('Native DSOCHR bone override adapter missing');input.boneOverride(data);}
  const requests:{part:number;clip:number;restarted:boolean}[]=[];
  for(let part=0;part<5;part++){
   const model=models[part];if(model===null)continue;
-  let clip=v.getInt16(2630+2*part,true);if(clip<0)throw new Error('Negative native event clip requires bank-resolution owner');
-  model.channel.clip=clip;
-  if(nativeMotionDurationFrames(model.bank,clip)<=0)model.channel.clip=clip=0; // original074753
-  if(input.restart){model.flags|=0x30;restartNativeMotion(model.channel,clip);model.channel.flags&=~0x10;advanceNativeMotionChannel(model.channel,model.bank,{...input.clock,modelFlags:model.flags,bankFlags:model.bankFlags});}
-  if(recordFlags&0x10)model.channel.flags|=0x10;else model.channel.flags&=~0x10;
-  if(mask&(1<<part))model.channel.flags&=~0x20;else model.channel.flags|=0x20;
+  const clip=applyNativeEventMotionChannel(data,part,model.channel,{
+   available:clip=>clip>=0&&nativeMotionDurationFrames(model.bank,clip)>0,
+   restart:input.restart?()=>{model.flags|=0x30;advanceNativeMotionChannel(model.channel,model.bank,{...input.clock,modelFlags:model.flags,bankFlags:model.bankFlags});}:undefined
+  });
   requests.push({part,clip,restarted:input.restart});
  }
  return requests;

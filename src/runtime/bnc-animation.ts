@@ -1,5 +1,25 @@
 import {multiplyAffine} from './model-transform.ts';
 const poseQuaternionScratch=new Float64Array(4);
+/** Original PSCa node-name pointers are relative to the resident PSCa base. */
+export function findNativePscaNamedPart(source:Uint8Array,name:Uint8Array,{preferred=-1,end,lastMatch=false}:{preferred?:number;end?:number;lastMatch?:boolean}={}){
+ const v=new DataView(source.buffer,source.byteOffset,source.length);
+ if(v.getUint32(0,true)!==0x61435350)throw Error('Native PSCa node names require a PSCa model');
+ const count=source[4],table=Number(v.getBigUint64(104,true)),last=Math.min(count,end??count);
+ if(!table||table+8*count>source.length)throw Error('Native PSCa node-name table unavailable');
+ const equal=(part:number)=>{
+  if(part<0||part>=last)return false;
+  const start=Number(v.getBigUint64(table+8*part,true));
+  if(!start||start+name.length>=source.length)throw Error('Native PSCa node name outside source');
+  return !source[start+name.length]&&name.every((n,i)=>n===source[start+i]);
+ };
+ if(equal(preferred))return preferred;
+ let found=-1;
+ for(let part=1;part<last;part++)if(equal(part)){
+  if(!lastMatch)return part;
+  found=part;
+ }
+ return found;
+}
 /** 120700 -> 120580 quaternion matrix, then 10EBD0 scale/translation. */
 export function nativePoseQuaternion(rx:number,ry:number,rz:number,out:Float32Array|Float64Array):void{
  const sx=Math.sin(-rx/2),sy=Math.sin(-ry/2),sz=Math.sin(-rz/2),cx=Math.cos(-rx/2),cy=Math.cos(-ry/2),cz=Math.cos(-rz/2);

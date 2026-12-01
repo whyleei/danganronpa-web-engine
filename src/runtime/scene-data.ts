@@ -18,6 +18,18 @@ export class NativeSceneTables {
  event(id:number){const b=this.events,r=this.record(b,id,24),file=b.str(b.ptr(r));if(!/^[a-z0-9_]+\.ev8$/i.test(file))throw new Error('Invalid event resource');return {id,file,flags:b.u32(r+8)};}
  character(id:number){const b=this.characters,r=this.record(b,id,72);return {id,body:b.i16(r),face:{model:b.i16(r+6),bone:b.i16(r+8)},hair:{model:b.i16(r+12),bone:b.i16(r+14)},accessories:[{model:b.i16(r+18),bone:b.i16(r+22)},{model:b.i16(r+20),bone:b.i16(r+24)}],name:b.str(b.ptr(r+64))};}
  characterByName(name:string){for(let id=1;id<this.characters.u32(32);id++){const c=this.character(id);if(c.name===name)return c;}throw new Error('EV8 character missing from CHARACTER64: '+name);}
+ /** 0750D0 resolves EV motion sets through the secondary CHARACTER64 names. */
+ characterMotionSetId(name:string){
+  if(!name)return 0;
+  const b=this.characters,base=b.ptr(40),count=b.u32(48);
+  b.need(base,count*24);
+  for(let id=0;id<count;id++){
+   const at=base+24*id;
+   if(b.u16(at+2)===0xffff)break;
+   if(b.str(b.ptr(at+16))===name)return id;
+  }
+  return 0;
+ }
  // CHARACTER64 secondary row selected by primary +26. 024A10/022C80
  // passes its body/face/hair bank IDs to BA6E0; B4480 uses 48-byte rows.
  motions(characterId:number){const b=this.characters,r=this.record(b,characterId,72),id=b.i16(r+26),base=b.ptr(40),count=b.u32(48);if(id<0||id>=count)throw new Error('Invalid character motion set');b.need(base,count*24);const at=base+id*24;return {body:this.motion(b.i16(at+2)),face:this.motion(b.i16(at+4)),hair:this.motion(b.i16(at+6)),accessories:[this.motion(b.i16(at+8)),this.motion(b.i16(at+10))]};}

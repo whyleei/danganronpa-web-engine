@@ -1,5 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection} from '../../src/runtime/native-event-animation.ts';
+import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
+import {bindNativeEventModelAttachment} from '../../src/runtime/native-event-model.ts';
+import {NativeActorModel,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
+import type {NativeEventTask} from '../../src/runtime/native-event-tasks.ts';
 import {NativeMotionBank,type NativeMotionChannel} from '../../src/runtime/native-motion.ts';
 import type {EventCameraRecord,SceneAnimationRecord} from '../../src/runtime/scene-data.ts';
 test('native curve distinguishes constant, normalized two-point and stored cubic coefficients',()=>{
@@ -14,6 +17,28 @@ test('event camera preserves native+8 time, easing and five curve outputs',()=>{
  assert.deepEqual(sampleNativeEventTransform(data,0),[8,Math.fround(15.2),Math.fround(1.7),0,Math.fround(.85)]);
  let sample=evaluateNativeEventCamera(row,{flags:2,durationTicks:100,elapsedTicks:42})!;assert.equal(sample.time,.5);assert.equal(sample.position[0],8);
  data[2561]=1;sample=evaluateNativeEventCamera(row,{flags:2,durationTicks:100,elapsedTicks:42})!;assert.equal(sample.time,.25);assert.equal(evaluateNativeEventCamera(row,{flags:10,durationTicks:100,elapsedTicks:42}),null);
+});
+test('EVTMDL borrows the first matching character model and honors the signed attachment part',()=>{
+ const task=(type:number,group:number):NativeEventTask=>({type,group,chunk:0,eventId:1,active:true,memory:new Uint8Array(272),records:[],actors:null,manager:null,phase:'initialized',current:null});
+ const child=task(24,9),parent=task(23,2),actor=new NativePoolActor(3),model=new NativeActorModel(4);
+ const row=Buffer.alloc(2668);
+ row[2608]=2;row.writeInt16LE(2,2612);row.write('HEAD',2636);
+ const psca=Buffer.alloc(160);
+ psca.write('PSCa');psca[4]=3;psca.writeBigUInt64LE(112n,104);
+ for(const [part,offset,name] of [[0,136,'ROOT'],[1,141,'HEAD'],[2,146,'TAIL']] as const){
+  psca.writeBigUInt64LE(BigInt(offset),112+8*part);psca.write(name,offset);
+ }
+ parent.modelActor={actor,generation:actor.allocationGeneration};
+ bindNativeEventModelAttachment(child,[parent],model,row);
+ assert.equal(model.parent,null);
+ actor.model=new NativeActorModel(3);actor.model.psca=psca;
+ bindNativeEventModelAttachment(child,[parent],model,row);
+ assert.strictEqual(model.parent,actor.model);assert.equal(model.i16(224),-1);
+ row[2608]=1;bindNativeEventModelAttachment(child,[parent],model,row);
+ assert.equal(model.i16(224),1);
+ row[2608]=0;bindNativeEventModelAttachment(child,[parent],model,row);
+ assert.equal(model.parent,null);
+ assert.ok(Math.abs(nativeEventAngleDelta(3.1,-3.1)-(Math.PI*2-6.2))<.000001);
 });
 test('0744E0 applies five-part native motion masks, immediate restart and explicit bone adapter requirement',()=>{
  const b=Buffer.alloc(184);b.write('PSCa');b.writeInt16LE(1,6);b.writeUInt16LE(1,10);b.writeBigUInt64LE(128n,32);b.writeBigUInt64LE(160n,128);b.writeUInt16LE(0x8004,162);const bank=new NativeMotionBank(b);

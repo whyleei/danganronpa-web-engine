@@ -80,6 +80,7 @@ export class NativeBpeRuntime<T>{
  private readonly recipes=new WeakMap<PreparedNativeEffect<T>,Track[]>();
  private rng:NativeRandom;
  constructor(rng:NativeRandom){this.rng=rng;}
+ uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
  prepare(resource:PreparedNativeEffect<T>){if(!this.recipes.has(resource))this.recipes.set(resource,nativeBpeSpriteTracks(resource));}
  start(resource:PreparedNativeEffect<T>,position:Point){
   this.prepare(resource);

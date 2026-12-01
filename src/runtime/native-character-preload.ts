@@ -64,8 +64,8 @@ export class NativeCharacterResources<T>{
  let entry=this.textures.get(file);if(entry)entry.references++;else{const slot=this.freeTextureSlot();const resource=await this.texture('data/_tex_pc/'+file);if(this.disposed){this.releaseTexture(resource);this.live();}entry={slot,resource,references:1,permanent:!!(this.table.bytes[at+150]&1)};this.textures.set(file,entry);}
  textures.push({file,slot:entry.slot,resource:entry.resource});}
  this.live();this.models.set(id,{id,source,model,textures,flags:this.table.bytes[at+150]|2|(this.state.worldFlags&0x20?4:0),references:1});this.trace.push({kind:'model',id,file:name});
- }catch(error){for(const {file} of textures)this.releaseModelTexture(file);throw error;}}
- private releaseModelTexture(file:string){
+ }catch(error){for(const {file} of textures)this.releaseTextureReference(file);throw error;}}
+ private releaseTextureReference(file:string){
   const texture=this.textures.get(file);
   if(texture&&--texture.references===0&&!texture.permanent){this.textures.delete(file);this.releaseTexture(texture.resource);}
  }
@@ -102,14 +102,19 @@ export class NativeCharacterResources<T>{
  /** B67A0 selects temporary records with bit4 set and permanent bit1 clear.
   * Existing ordinary requests may retain these records, so a live temporary
   * set requires a lease-aware eviction path. */
- checkEventExit(){
+ checkEventExit(effectInUse:(effect:PreparedNativeEffect<T>)=>boolean=()=>false){
   this.live();
   if(this.pendingModels.size||this.pendingMotions.size||this.pendingEffects.size)throw Error('Native B67A0 resource requests still pending');
-  for(const bank of [this.motions,this.effects])
-   for(const record of bank.values())if((record.flags&5)===4)throw Error('Native B67A0 temporary resource eviction unavailable');
+  for(const record of this.effects.values())if((record.flags&5)===4&&effectInUse(record))
+   throw Error('Native B67A0 temporary effect still used by an emitter');
   for(const [id,model] of this.models)if((model.flags&5)===4){
    this.models.delete(id);
-   for(const {file} of model.textures)this.releaseModelTexture(file);
+   for(const {file} of model.textures)this.releaseTextureReference(file);
+  }
+  for(const [id,motion] of this.motions)if((motion.flags&5)===4)this.motions.delete(id);
+  for(const [id,effect] of this.effects)if((effect.flags&5)===4){
+   this.effects.delete(id);
+   for(const file of this.effectRecipe(id).names)this.releaseTextureReference(file);
   }
  }
  /** B64D0 retires the loaded nonpermanent PCHR/PTCL rows after actor exit. */
@@ -136,11 +141,18 @@ export class NativeCharacterResources<T>{
 export class NativeCharacterPreloader<T>{
  private chars:Table;private visiting=new Set<number>();readonly trace:{character:number;stage:string}[]=[];
  readonly resources:NativeCharacterResources<T>;private state:NativePreloadState;private dependencies:{weapon:(id:number)=>Promise<void>;effect:(id:number)=>Promise<void>};constructor(characters:Uint8Array,resources:NativeCharacterResources<T>,state:NativePreloadState,dependencies:{weapon:(id:number)=>Promise<void>;effect:(id:number)=>Promise<void>}){this.resources=resources;this.state=state;this.dependencies=dependencies;this.chars=new Table(characters);}
+ /** 022AE0 prepares the five resident motion banks of a CHARACTER64 row. */
+ async prepareMotionSet(bank:number){
+  const row=this.chars.row(bank,24,40);
+  for(let i=1;i<=5;i++){
+   const motion=this.chars.i16(row+2*i);
+   if(motion>0&&!this.resources.motions.has(motion))await this.resources.motion(motion);
+  }
+ }
  async prepare(id:number,variant=1){if(this.visiting.has(id))throw Error('Native character preload dependency cycle');this.visiting.add(id);try{const at=this.chars.row(id,72),read=(p:number)=>this.chars.i16(at+p);this.trace.push({character:id,stage:'models'});
  for(const offset of [0,6,12,18,20,4,10,16]){const n=read(offset);if(n)await this.resources.model(n);}
- const banks=async(bank:number)=>{const row=this.chars.row(bank,24,40);for(let i=1;i<=5;i++){const motion=this.chars.i16(row+2*i);if(motion>0&&!this.resources.motions.has(motion))await this.resources.motion(motion);}};
- if(id>=1&&id<=3){if(variant){const mode=this.state.work22(),index=mode&1?1:mode&2?2:0;for(const bank of [[1,6],[5,7],[8,6]][index])await banks(bank);}if(this.state.flag(499)){await this.resources.model(11);await this.resources.model(13);}if(this.state.flag(500)===1){for(const n of [237,238,239])await this.resources.motion(n);await this.resources.model(250);}}
- else{const bank=read(26);if(bank>0)await banks(bank);}
+ if(id>=1&&id<=3){if(variant){const mode=this.state.work22(),index=mode&1?1:mode&2?2:0;for(const bank of [[1,6],[5,7],[8,6]][index])await this.prepareMotionSet(bank);}if(this.state.flag(499)){await this.resources.model(11);await this.resources.model(13);}if(this.state.flag(500)===1){for(const n of [237,238,239])await this.resources.motion(n);await this.resources.model(250);}}
+ else{const bank=read(26);if(bank>0)await this.prepareMotionSet(bank);}
  this.trace.push({character:id,stage:'dependencies'});const list=this.chars.ptr(56);if(list){const key=read(2);for(let i=0;i<65536;i++){const p=this.chars.ptr(list+i*8);if(!p)break;if(this.chars.i16(p)!==key)continue;for(let q=p+2,j=0;j<65536;j++,q+=4){const value=this.chars.i16(q);if(!value)break;const type=this.chars.i16(q+2);switch(type){case 1:await this.prepare(value,0);break;case 2:await this.dependencies.weapon(value);break;case 3:await this.resources.model(value);break;case 4:await this.resources.motion(value);break;case 5:await this.dependencies.effect(value);break;default:break; // B57AB -> B5815: confirmed no-effect return; caller ignores RAX.
 }}break;}}
  this.trace.push({character:id,stage:'ready'});}finally{this.visiting.delete(id);}}
