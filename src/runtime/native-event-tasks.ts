@@ -43,7 +43,8 @@ export class NativeEventTasks {
    // 04F010 -> virtual48. POST counts are signed char at144.
    if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33)v.setInt32(112,8*records.length+4,true);if(type===33||type===38)v.setInt32(120,records.length,true);}
    if(type===38)task.objectSerials=new Uint16Array(records.length);
-   if(type===34){v.setUint8(144,records.length);v.setInt32(148,2636,true);v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}
+   // CEvtActPOSTWCM virtual48 (073B00) keeps records at +232/240/244.
+   if(type===34){v.setUint8(240,records.length);v.setInt32(244,2636,true);}
    if(type===39){v.setUint8(168,records.length);v.setInt32(172,2600,true);v.setInt32(136,8*records.length+4,true);v.setInt32(144,records.length,true);task.particleEmitters=Array(records.length).fill(null);}
    if(type===31){v.setInt32(112,36*records.length+36,true);task.rectangles=new Uint8Array(36*records.length);const out=new DataView(task.rectangles.buffer);records.forEach((data,i)=>{const src=new DataView(data.buffer,data.byteOffset,data.length),at=36*i;for(const [from,to]of [[8,0],[10,2],[2560,4]])out.setUint16(at+to,src.getUint16(from,true),true);[80,84,88,100,104,108,2568].forEach((from,j)=>out.setUint32(at+8+4*j,src.getUint32(from,true),true));});}
    const duration=Math.imul(32,r.getInt32(4,true)-r.getInt32(0,true)),state=r.getInt32(0,true)>0?42:34;

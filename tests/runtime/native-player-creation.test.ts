@@ -1,12 +1,33 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeActorPool,NativePoolActor,initializeNativeActorBounds} from '../../src/runtime/native-actor-pool.ts';
 import {NativeCharacterResources,type PreparedCharacterModel} from '../../src/runtime/native-character-preload.ts';
-import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';import {NativeWorldLoop,type NativeWorldSystems} from '../../src/runtime/native-world-loop.ts';
+import {NativeActorPlacement,nativeWcmPlacementWork} from '../../src/runtime/native-actor-placement.ts';import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';import {NativeWorldLoop,type NativeWorldSystems} from '../../src/runtime/native-world-loop.ts';
 import type {NativePlayerOwners} from '../../src/runtime/native-scene-lifecycle.ts';import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';import {collisionFixture,square} from '../fixtures/native-collision.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';import type {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';import type {NativeSceneTables} from '../../src/runtime/scene-data.ts';import type {NativeLinScanState} from '../../src/runtime/native-lin-scan.ts';
 import {createNativePlayerFixture as fixture} from '../fixtures/native-player.ts';
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
+
+test('06F1B0 expands signed WCM camera sections and restores the authored zero-range defaults',()=>{
+ const record=new Uint8Array(2636),src=new DataView(record.buffer);
+ [100,120,180,200].forEach((offset,index)=>{
+  for(let axis=0;axis<3;axis++)src.setFloat32(offset+4*axis,10*(index+1)+axis,true);
+ });
+ src.setUint32(2600,3,true);
+ src.setInt16(2604,-90,true);
+ src.setInt16(2606,45,true);
+ src.setFloat32(2628,3,true);
+ const work=nativeWcmPlacementWork(record),v=new DataView(work.buffer);
+ const vec=(offset:number)=>[0,4,8].map(axis=>v.getFloat32(offset+axis,true));
+ assert.deepEqual(vec(32),[11,12,12]);
+ assert.deepEqual(vec(44),[9,10,12]);
+ assert.deepEqual([work[56],work[88],work[120]],[1,1,0]);
+ assert.deepEqual(vec(60),[20,21,22]);
+ assert.deepEqual(vec(72),[-90,45,0]);
+ assert.equal(v.getFloat32(84,true),Math.fround(.1));
+ assert.deepEqual(vec(92),[40,41,42]);
+ assert.equal(v.getFloat32(116,true),3);
+});
 
 test('native free order, active head insertion, release insertion and stable identities agree',()=>{const {pool}=fixture(),a=pool.allocate(1)!,b=pool.allocate(2)!,c=pool.allocate(3)!;assert.deepEqual([a.poolIndex,b.poolIndex,c.poolIndex],[0,255,254]);assert.deepEqual([...pool.lifecycle.ordered()],[a,c,b]);pool.lifecycle.release(b);const d=pool.allocate(2)!;assert.equal(d.poolIndex,253);assert.deepEqual([...pool.lifecycle.ordered()],[a,d,c]);assert.equal(a.model!.actor,a);assert.equal(a.physics!.actor,a);assert.equal(pool.pool[0].actor,a);assert.equal(a.view.getUint16(54,true),0);});
 test('BAA50 preserves row flags, independent serial, native dimensions and channel layout',()=>{const {pool}=fixture(),a=pool.allocate(1)!;assert.equal(a.flags,8193);assert.equal(a.flags8,0x4000);assert.equal(a.serial,1);assert.equal(a.stageFlags,0);assert.equal(a.word(32,0x8010),undefined);assert.equal(a.serial,1);assert.equal(a.physics!.flags,0x424);assert.equal(a.physics!.halfX,Math.fround(.25));assert.equal(a.physics!.halfY,Math.fround(.35));assert.equal(a.physics!.slopeLimit,45);assert.equal(a.physics!.maxDrop,100);assert.equal(a.model!.flags,0x13);assert.equal(a.model!.channels[0]!.u16(0),8193);assert.equal(a.model!.channels[0]!.f32(24),1);assert.equal(a.model!.i16(212),1);assert.equal(pool.jointLinks[1],2);assert.equal(pool.jointLinks[2],0x7fff);});

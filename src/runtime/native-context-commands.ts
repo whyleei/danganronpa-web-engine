@@ -7,7 +7,7 @@ import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts
 import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
-type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
+type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
 const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
@@ -84,6 +84,47 @@ export class NativeContextCommands {
    rows.push({emitters,index:row.index,asset,position,heading,size});
   }
   for(const row of rows)row.emitters[row.index]=world.runtime.start(row.asset,row.position,row.heading,row.size)??null;
+ }
+ /** 09EF60 → 06CCA0 visits type 34 records in the selected group.
+  * 0751D0 resolves the PCHR name. BA520 only prepares assets in prepass. */
+ private *wcmRecords(p:Uint8Array){
+  const eventId=word(p),group=word(p,2),slot=this.contexts.events.find(e=>e.id===eventId);
+  if(!slot||slot.flags&255||!(slot.resource instanceof NativeEventDataResource))
+   throw Error('Native 06CCA0 WCM event owner unavailable');
+  const resource=slot.resource;
+  for(const row of resource.placements){
+   if(row.type!=='wcm'||!row.name)continue;
+   const task=resource.runtime.tasks[row.chunk];
+   if(!task?.active||task.type!==34||task.records[row.index]!==row.data)
+    throw Error('Native POST_WCM task/record mismatch');
+   if(group>0&&task.group!==group)continue;
+   const modelId=this.tables.modelIdByName(row.name);
+   if(modelId>0)yield {row,task,modelId};
+  }
+ }
+ private async preloadWcm(c:LinInstruction){
+  const owner=this.objectResources;
+  if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native 09EF60 WCM prepass owner unavailable');
+  for(const {task,modelId} of this.wcmRecords(c.operands)){
+   if(!owner.models.has(modelId)){
+    await owner.model(modelId);
+    if(!task.active)throw Error('Native POST_WCM task disposed during preparation');
+    if(modelId===391&&!owner.models.has(419))await owner.model(419);
+   }
+   if(!task.active)throw Error('Native POST_WCM task disposed during preparation');
+  }
+  // Native 09F028 loads the marker model after the record loop in prepass.
+  if(!owner.models.has(259))await owner.model(259);
+ }
+ private placeWcm(p:Uint8Array){
+  const owner=this.objectPlacement,resources=this.objectResources;
+  if(!owner?.createWcm||!resources)throw Error('Native 06F1B0 WCM placement owner unavailable');
+  const records=[...this.wcmRecords(p)];
+  for(const {modelId} of records){
+   if(!resources.models.has(modelId))throw Error('Native 06F1B0 WCM model is not resident: '+modelId);
+  }
+  // 06CCA0 does not store handles. 046E70 publishes to the world owner.
+  for(const {row,modelId} of records)owner.createWcm(row,modelId);
  }
  private *objectRecords(id:number,group:number){
   const resource=this.contexts.events.find(e=>e.id===id)?.resource;
@@ -180,6 +221,10 @@ export class NativeContextCommands {
  async settled(){await this.task;}
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   if(this.pending){const p=this.pending;if(c.offset!==p.offset)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;return {yield:c.opcode===0x7022};}
+  if(c.opcode===0x702b){
+   this.placeWcm(c.operands);
+   return {yield:false};
+  }
   if(c.opcode===0x703c){
    if(word(c.operands,4)>0)this.stopParticle(c.operands);
    else this.placeParticles(c.operands);
@@ -214,7 +259,7 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});return {yield:true,nextOffset:c.offset};
  }
- readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x703c,c=>this.preloadParticles(c)]]);
+ readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x703c,c=>this.preloadParticles(c)]]);
 }
 
 

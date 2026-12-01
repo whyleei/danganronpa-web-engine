@@ -36,7 +36,16 @@ export class NativeSceneTables {
  private motion(id:number){if(!id)return null;const b=this.models,base=b.ptr(40),count=b.u32(48);if(id<0||id>=count)throw new Error('Invalid motion bank');b.need(base,count*48);const file=b.str(b.ptr(base+id*48));if(!/^[a-z0-9_]+\.bnc$/i.test(file))throw new Error('Invalid motion resource');return {id,file};}
  objectMotion(p:Placement){if(p.type!=='object')throw new Error('Object motion requires POST_OBJ');const b=new Bytes(p.data),name=b.str(2600,32);if(!name)return null;const m=this.models,base=m.ptr(40),count=m.u32(48);m.need(base,count*48);for(let id=1;id<count;id++)if(m.str(m.ptr(base+id*48+16))===name)return this.motion(id);throw new Error('Object motion missing from PCHR64: '+name);}
  model(id:number){const b=this.models,r=this.record(b,id,224),file=b.str(b.ptr(r));if(!/^[a-z0-9_]+\.bnc$/i.test(file))throw new Error('Invalid PCHR model');const textures=Array.from({length:10},(_,j)=>b.str(b.ptr(r+8+j*8)));return {id,file,textures};}
- modelByName(name:string){const b=this.models;for(let id=1;id<b.u32(32);id++){const r=this.record(b,id,224);if(b.str(b.ptr(r+152))===name)return this.model(id);}throw new Error('EV8 object missing from PCHR64: '+name);}
+ /** 0751D0 returns zero after scanning the named PCHR64 rows. */
+ modelIdByName(name:string){
+  const b=this.models;
+  for(let id=1;id<b.u32(32);id++){
+   const r=this.record(b,id,224),ptr=b.ptr(r+152);
+   if(ptr&&b.str(ptr)===name)return id;
+  }
+  return 0;
+ }
+ modelByName(name:string){const id=this.modelIdByName(name);if(!id)throw new Error('EV8 object missing from PCHR64: '+name);return this.model(id);}
 }
 export type EventChunk={name:string;offset:number;size:number};
 export type MScriptRecord={chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;script:[number,number,number];gate:boolean;data:Uint8Array};

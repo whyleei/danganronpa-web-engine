@@ -3,6 +3,29 @@ import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
+/** 06F1B0 passes three optional camera sections in a 152-byte work block. */
+export function nativeWcmPlacementWork(record:Uint8Array){
+ if(record.length!==2636)throw Error('Native POST_WCM2636 required');
+ const src=new DataView(record.buffer,record.byteOffset,record.byteLength),work=new Uint8Array(152),out=new DataView(work.buffer);
+ const copy=(from:number,to:number,count:number)=>work.set(record.subarray(from,from+count),to);
+ copy(100,0,12);copy(120,12,20);copy(140,32,12);copy(160,44,12);
+ if([140,144,148].every(at=>src.getFloat32(at,true)===0)){
+  for(let axis=0;axis<3;axis++){
+   const value=src.getFloat32(100+axis*4,true),extent=axis===2?0:1;
+   out.setFloat32(32+axis*4,value+extent,true);
+   out.setFloat32(44+axis*4,value-extent,true);
+  }
+ }
+ const flags=src.getUint32(2600,true);
+ for(let i=0;i<3;i++)if(flags&(1<<i)){
+  const at=56+32*i,distance=src.getFloat32(2624+4*i,true);
+  work[at]=1;
+  copy(distance===0?120:180+20*i,at+4,12);
+  for(let axis=0;axis<3;axis++)out.setFloat32(at+16+4*axis,src.getInt16(2604+6*i+2*axis,true),true);
+  out.setFloat32(at+28,distance===0?.1:distance,true);
+ }
+ return work;
+}
 /** A6C90 uses the existing POST_OBJ actor callback and clip completion bit. */
 export function sequenceNativeObjectMotion(actor:NativePoolActor,clips:Int32Array){
  if(!actor.model?.channels[0])throw Error('Native A6C90 object motion channel unavailable');
@@ -60,6 +83,22 @@ export class NativeActorPlacement {
     }
    }
    this.place(actor,placement.position,record[2644]&1?0:2);
+   return actor;
+  }catch(error){pool.lifecycle.release(actor);throw error;}
+ }
+ /** 06F1B0 creates the WCM actor in the world pool before initializing its
+  * interactive work and publishing the candidate through 046E70. */
+ createWcm<T>(pool:NativeActorPool<T>,placement:Placement,modelId:number,talkMode:()=>boolean){
+  if(placement.type!=='wcm')throw Error('Native POST_WCM placement required');
+  const record=placement.data,work=nativeWcmPlacementWork(record),actor=pool.allocate(modelId);
+  if(!actor)return null;
+  try{
+   if(!actor.model)throw Error('Native 06F1B0 WCM model unavailable');
+   actor.model.dword(248,actor.model.u32(248)|3);
+   this.place(actor,placement.position,record[2596]&1?0:2);
+   const angle=new DataView(record.buffer,record.byteOffset,record.byteLength).getInt16(2592,true);
+   this.heading(actor,Math.fround(Math.fround(angle*Math.fround(2*Math.PI))/360));
+   pool.enterInteractivePlacement(actor,work,talkMode);
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
  }

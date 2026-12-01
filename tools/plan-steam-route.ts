@@ -79,7 +79,10 @@ try{
   const path='data/_map/'+record.geometry;
   add(path,{format:'bin'});
   for(const slot of nativeMapTextureNames(await reader.bytes(path)))texture(slot.file);
-  if(record.overlay)add('data/_map/'+record.overlay,{format:'bin'});
+  if(record.overlay){
+   add('data/_bg/'+record.overlay,{format:'bin'});
+   deferred.add('Map BNB overlay runtime');
+  }
  }
  const scriptQueue=positionals.slice();
  async function event(id:number){
@@ -99,7 +102,10 @@ try{
     const id=effectResources.effectId(placement.name);
     if(id!==null)effect(id);
    }else if(placement.type==='wcm'){
-    deferred.add('EV POST_WCM runtime resources');
+    const id=tables.modelIdByName(placement.name);
+    if(id)model(id);
+    if(id===391)model(419);
+    deferred.add('EV POST_WCM active interaction resources');
    }else{
     const character=tables.characterByName(placement.name);
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
@@ -121,10 +127,11 @@ try{
   observedScripts.add(name);externalScripts.delete(name);
   const path='data/_scr/ha/'+name;add(path,{format:'lin'});
   for(const {opcode,offset,operands:p} of decodeLinInstructions(decodeLin(await reader.bytes(path)))){
-   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
+   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x7021)await map(word(p));
    if([0x7022,0x7028].includes(opcode))await event(word(p));
+   if(opcode===0x702b){await event(word(p));model(259);}
    if(opcode===0x7006&&p[3]<=100){
     const id=word(p,1);
     if(id<133||id===1018||id===1019){
