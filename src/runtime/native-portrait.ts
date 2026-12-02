@@ -1,8 +1,8 @@
 import type {LinInstruction} from '../formats/lin.ts';
-import type {NativeScriptGlobals} from './native-script-globals.ts';
+import {nativeScriptFadeBlocked,type NativeScriptGlobals} from './native-script-globals.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {NativeLinFlashTable} from './native-lin-flash.ts';
-import type {NativeUiQuadWork,NativeUiResource,NativeUiResources,NativeUiTexture,PreparedUiTexture} from './native-ui-resource.ts';
+import type {NativeUiQuadWork,NativeUiResource,NativeUiResources,NativeUiSolidWork,NativeUiTexture,PreparedUiTexture} from './native-ui-resource.ts';
 
 const BASE=0x769b04, STRIDE=84, FULL=4096, EDGE=960*512;
 const truncateStep=(value:number)=>Math.trunc(value/32)*32;
@@ -66,6 +66,7 @@ export class NativePortraits<T>{
    this.memory.word(BASE+STRIDE*slot+30,400);
    this.memory.word(BASE+STRIDE*slot+42,8);
   }
+  this.memory.word(0x769d7e,4102);
   this.clear();
  }
  get pending(){return this.slots.some(slot=>slot?.pending===true);}
@@ -87,6 +88,7 @@ export class NativePortraits<T>{
  }
  clear(){
   for(let i=0;i<this.slots.length;i++)this.release(i);
+  this.memory.byte(0x769dbc,0);
   this.globals.scriptFlags=(this.globals.scriptFlags&0x7fffffff)>>>0;
  }
  private load(slot:number,state:PortraitSlot<T>,path:string,character:number,expression:number){
@@ -141,6 +143,18 @@ export class NativePortraits<T>{
  }
  execute(c:LinInstruction){
   const p=c.operands;
+  if(c.opcode===0x7013){
+   const m=this.memory;
+   if(m.readByte(0x769dbc))return {yield:true,nextOffset:c.offset};
+   if(p.length!==7)throw Error('Native 09D640 screen flash operands unavailable');
+   const [r,g,b,fadeIn,hold,fadeOut,opacity]=p;
+   m.dword(0x769d60,Math.max(1,fadeIn));m.dword(0x769d64,32*hold);m.dword(0x769d68,Math.max(1,fadeOut));
+   m.dword(0x769d6c,opacity);m.dword(0x769d74,(r<<16)|(g<<8)|b);
+   const mode=m.readDword(0x7b9740);
+   if(mode<=1)m.word(0x769d7e,mode===1?4108:4102);
+   m.qwordZero(0x769db4);m.byte(0x769dbc,1);
+   return {yield:false};
+  }
   if(c.opcode===0x7030&&p[0]===0&&p[1]===0x44){this.globals.resourceLoaded=Number(!!(p[2]||p[3]));return {yield:false};}
   if(c.opcode!==0x7012)return;
   const [slot,character,expression,side,transition]=p;
@@ -215,6 +229,42 @@ export class NativePortraits<T>{
     state.playing=true;this.byte(slot,80,1);
    }
   }
+  this.advanceColorFlash(delta);
+ }
+ /** AAED0 advances after A73F0. In the portrait branch even a hidden
+  * outgoing slot can keep the full-screen flash clock waiting. */
+ private advanceColorFlash(delta:number){
+  const m=this.memory;
+  if(!m.readByte(0x769dbc)||m.readByte(0x760755)||m.readByte(0x760751)>=8)return;
+  if(nativeScriptFadeBlocked(this.globals))return;
+  if(this.globals.scriptFlags&0x80000000){
+   for(let slot=0;slot<this.slots.length;slot++)if(this.get(slot,0)>=0){
+    const row=BASE+slot*STRIDE;
+    if((slot<3&&this.get(slot,8)>0)||!m.readByte(row+28)||!m.readByte(row+40))return;
+   }
+  }
+  const phase=m.readDword(0x769db8),opacity=m.readDword(0x769d6c),ticks=m.readDword(0x769db4,true);
+  if(phase===1){
+   if(ticks+delta>=m.readDword(0x769d64)){m.dword(0x769db8,2);m.dword(0x769db4,32*opacity);}
+   else m.dword(0x769db4,ticks+delta);
+   return;
+  }
+  if(phase!==0&&phase!==2)throw Error('Native AAED0 invalid color flash phase');
+  const step=Math.trunc(delta*opacity/m.readDword(phase===0?0x769d60:0x769d68));
+  const next=phase===0?Math.min(32*opacity,ticks+step):ticks-step;
+  if(phase===0&&next>=32*opacity){m.dword(0x769db8,1);m.dword(0x769db4,0);}
+  else m.dword(0x769db4,next);
+  if(phase===2&&next<=0){m.byte(0x769dbc,0);return;}
+  m.dword(0x769d74,(m.readDword(0x769d74)&0xffffff)|(Math.trunc(next/32)<<24));
+ }
+ /** A3C96 and A36DC submit an untextured full-screen primitive. */
+ colorFlash():NativeUiSolidWork[]{
+  const m=this.memory;
+  if(!m.readByte(0x769dbc))return [];
+  const rgba=m.readDword(0x769d74);
+  return [{texture:null,bucket:m.readWord(0x769d7e),order:0,
+   positions:[0,0,960,0,0,544,960,544],uvs:[0,0,0,0,0,0,0,0],
+   color:[16,8,0,24].map(shift=>Math.min(255,2*(rgba>>>shift&255))/255)}];
  }
  work():NativeUiQuadWork<T>[]{
   const work:NativeUiQuadWork<T>[]=[];

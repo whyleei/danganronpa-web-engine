@@ -8,6 +8,7 @@ const handlers=[0xa0730,0x9be30,0x9c140,0x9c140,0x41d00,0x9c160,0x9c410,0x9c780,
 const local=new Set([0x7000,0x7002,0x7003,0x7018,0x7023,0x7024,0x702a,0x7034,0x7035,0x7037,0x7038,0x7039,0x704f]);
 const partial:Record<number,readonly[string,string]>={
 0x7012:['native-portrait.ts/native-ui-resource.ts','Canonical portrait slots, texture and animation PAK leases, transitions and geometry publication; 7014 effect and visual parity remain unresolved'],
+0x7013:['native-portrait.ts/renderer3d.ts','Timed color flash with portrait interlock, single-slot retry, native alpha and UI bucket, and mode teardown; browser visual parity unverified'],
 0x7001:['dialogue-host.ts/dialogue-window.ts','Normal text/window only; reveal controls, UI owner, alternate modes and complete presentation remain'],
 0x7005:['lin-machine.ts/media-control.js','Only movie mode0 completion; native option/skip/return states unresolved'],
 0x7006:['native-lin-flash.ts/native-ui-resource.ts','Ordinary PARAMS64 flash resources with labels, async load waits, stop, order, held-button acceleration and canonical five-slot teardown; special cut-ins and help branches remain partial'],

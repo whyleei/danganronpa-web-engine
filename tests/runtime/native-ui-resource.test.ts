@@ -9,6 +9,7 @@ import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
+import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('B6C20 separates relative language kind28 from fixed resource kinds',()=>{assert.equal(nativeFlashResourcePath('a.pak',28,3),'data/_flash/ha/a.pak');assert.equal(nativeFlashResourcePath('a.pak',28,0),'data/_flash/jp/a.pak');assert.equal(nativeFlashResourcePath('a.pak',27,3),'data/_flash/a.pak');assert.equal(nativeFlashResourcePath('a.pak',29,3),'data/_flash/en/a.pak');assert.throws(()=>nativeFlashResourcePath('a',26,0));assert.throws(()=>nativeFlashResourcePath('a',28,4));});
@@ -87,6 +88,38 @@ test('7012 publishes on phase 3, crossfades in the shared bank and cancels late 
  portraits.clear();resume();await portraits.settled();
  assert.deepEqual(freed,[1,2,3]);assert.equal(owner.textures.size,0);
  assert.equal(globals.scriptFlags,0);assert.equal(portraits.work().length,0);
+});
+test('7013 times the shared color quad, rewinds while busy and clears the mode-owned state',()=>{
+ const params=Buffer.alloc(1200);
+ params.writeBigUInt64LE(16n,24);params.writeBigUInt64LE(64n,40);params.writeUInt32LE(136,48);
+ params.writeBigUInt64LE(1160n,64+135*8);params.write('fl_in',1160);
+ const {memory,world,platform787024,platform786FC8}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const globals={world,platform787024,platform786FC8,scriptFlags:0,textSpeed:1,textDelay:0,resourceLoaded:0,scanLimit:8};
+ const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ const unused=async()=>{throw Error('Untextured color flash attempted to load a resource');};
+ const {owner}=backend(),portraits=new NativePortraits(owner,g,globals,params,unused,unused);
+ const c={opcode:0x7013,offset:20,nextOffset:29,operands:Uint8Array.of(32,64,128,2,1,4,100)};
+ g.dword(0x7b9740,1);
+ assert.deepEqual(portraits.execute(c),{yield:false});
+ assert.deepEqual(portraits.execute(c),{yield:true,nextOffset:c.offset});
+ g.dword(0x769b04,1);g.dword(0x769b0c,1);
+ portraits.advance(32);assert.equal(g.readDword(0x769db4),0);
+ g.dword(0x769b04,-1);g.dword(0x769b0c,0);
+ portraits.advance(32);assert.equal(g.readDword(0x769db4),1600);
+ const work=portraits.colorFlash();
+ assert.equal(work[0].bucket,4108);assert.equal(work[0].texture,null);
+ assert.deepEqual(work[0].color,[64/255,128/255,1,100/255]);
+ const renderer=Object.assign(Object.create(Renderer3D.prototype) as Renderer3D,{gl:{isContextLost:()=>false}});
+ assert.deepEqual(renderer.prepareUiWork([],work,()=>{throw Error('No texture lease is expected');}),
+  [{positions:[0,0,960,0,0,544,960,544],uvs:[0,0,0,0,0,0,0,0],color:work[0].color}]);
+ portraits.advance(32);assert.equal(g.readDword(0x769db8),1);
+ portraits.advance(32);assert.equal(g.readDword(0x769db8),2);
+ for(let tick=0;tick<3;tick++)portraits.advance(32);
+ assert.equal(portraits.colorFlash()[0].color[3],50/255);
+ portraits.advance(32);assert.deepEqual(portraits.colorFlash(),[]);
+ assert.deepEqual(portraits.execute(c),{yield:false});
+ portraits.clear();assert.deepEqual(portraits.colorFlash(),[]);
+ assert.equal(owner.textures.size,0);
 });
 test('exhausted UI bank blocks character fallback instead of overlapping its owner',async()=>{const {owner}=backend({worldFlags:()=>0x2000,occupied:()=>true});await assert.rejects(owner.load('a',27),/shared character texture fallback/);assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);});
 test('unsupported animated wrapper does not publish a fake UI resource',async()=>{const source=Buffer.alloc(4);source.writeInt32LE(-1872744208);const {owner}=backend({load:async()=>source});await assert.rejects(owner.load('a',27),/animated UI wrapper/);assert.equal(owner.records.filter(Boolean).length,0);});

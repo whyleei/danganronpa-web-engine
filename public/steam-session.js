@@ -259,14 +259,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12]:[]});
    }catch(error){speakerNames=undefined;gameUi.releaseChoice();throw error;}
    const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),oneShotWork()))),
+    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),oneShotWork(),portraits.colorFlash()))),
     additionalText:()=>gameUi.choiceText().concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
-     const realWork=[...geometry,...glyphs];
+     const realWork=[...geometry,...glyphs].filter(({texture})=>texture!==null);
      if(realWork.some(({texture})=>uiResources.textures.get(texture.slot)!==texture||texture.references!==1))throw Error('UI work lost its resource lease');
      const quad=geometry[0];
-     if(geometry.length!==1||glyphs.length!==1||prepared!==2||renderer.drawCount!==0||gl.getError()!==gl.NO_ERROR)throw Error('Unexpected resource-backed UI work');
+     if(!quad?.texture||geometry.length!==1||glyphs.length!==1||prepared!==2||renderer.drawCount!==0||gl.getError()!==gl.NO_ERROR)throw Error('Unexpected resource-backed UI work');
      geometryStage={...clock,quads:geometry.length,glyphs:glyphs.length,prepared,slot:quad.texture.slot,bucket:quad.bucket,
       order:quad.order,glyphSlot:glyphs[0].texture.slot,glyphBucket:glyphs[0].bucket,submissionOwnerBound:true,gpuDraws:renderer.drawCount};
     }
@@ -330,7 +330,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotTexture=uiResources.textures.get(slot);
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12]});
    submitOneShot=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),portraits.colorFlash())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
    });
   }
   const gameplay=new GameplayHost({

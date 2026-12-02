@@ -24,6 +24,7 @@ export type NativeUiQuadWork<T>={
  readonly uvs:ReadonlyArray<number>;
  readonly color:ReadonlyArray<number>;
 };
+export type NativeUiSolidWork=Omit<NativeUiQuadWork<never>,'texture'>&{readonly texture:null};
 /** 115440 routes tags below30 (or forced allocations) through FC4A0,
  * which writes 30A390 ->23EF08 `mem_chk!` after the requested bytes.
  * 115520's adjacent heap bytes are deliberately not inferred. */

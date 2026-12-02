@@ -1,5 +1,5 @@
 import { identityMatrix,requireMatrix } from './model-transform.ts';
-import type {NativeUiQuadWork} from './native-ui-resource.ts';
+import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
 export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
@@ -69,12 +69,13 @@ export class Renderer3D {
     const gl=this.gl;gl.useProgram(this.program);gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);gl.colorMask(true,true,true,true);gl.clearDepth(1);gl.clearColor(clear[0],clear[1],clear[2],clear[3]);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniformMatrix4fv(this.vp,false,viewProjection);
   }
   /** Resolve the existing texture lease before entering the overlay draw pass. */
-  prepareUiQuads<T>(work:readonly NativeUiQuadWork<T>[],resolve:(value:T)=>number):RendererUiQuad[]{
+  prepareUiQuads<T>(work:readonly (NativeUiQuadWork<T>|NativeUiSolidWork)[],resolve:(value:T)=>number):RendererUiQuad[]{
     if(this.gl.isContextLost())throw new Error('UI renderer context lost');
     return work.map(({texture,positions,uvs,color})=>{
-      if(texture.references<1||positions.length!==8||uvs.length!==8||color.length!==4||
+      if((texture!==null&&texture.references<1)||positions.length!==8||uvs.length!==8||color.length!==4||
          positions.some(v=>!Number.isFinite(v))||uvs.some(v=>!Number.isFinite(v))||
          color.some(v=>!Number.isFinite(v)||v<0||v>1))throw new Error('Invalid UI quad work');
+      if(texture===null)return {positions,uvs,color};
       const handle=resolve(texture.resource);
       if(!this.textures.has(handle))throw new Error('Unknown UI GPU texture');
       return {texture:handle,positions,uvs,color};
@@ -84,7 +85,7 @@ export class Renderer3D {
    * 122BC0 links buckets ascending; 124B00 consumes their newest node first.
    * The glyphs within a batch retain their append order. */
   prepareUiWork<T>(
-    glyphBatches:readonly (readonly NativeUiQuadWork<T>[])[], geometry:readonly NativeUiQuadWork<T>[],
+    glyphBatches:readonly (readonly NativeUiQuadWork<T>[])[], geometry:readonly (NativeUiQuadWork<T>|NativeUiSolidWork)[],
     resolve:(value:T)=>number
   ):RendererUiQuad[]{
     const textureWork=[...geometry];
@@ -98,10 +99,10 @@ export class Renderer3D {
       return {bucket,serial,quads};
     });
     nodes.sort((a,b)=>a.bucket-b.bucket||b.serial-a.serial);
-    return this.prepareUiQuads(nodes.flatMap(node=>node.quads),resolve);
+    return this.prepareUiQuads(nodes.flatMap<NativeUiQuadWork<T>|NativeUiSolidWork>(node=>node.quads),resolve);
   }
   submitUiWork<T>(
-    glyphBatches:readonly (readonly NativeUiQuadWork<T>[])[], geometry:readonly NativeUiQuadWork<T>[],
+    glyphBatches:readonly (readonly NativeUiQuadWork<T>[])[], geometry:readonly (NativeUiQuadWork<T>|NativeUiSolidWork)[],
     resolve:(value:T)=>number,width:number,height:number
   ):{prepared:number;gpuDraws:number}{
     const work=this.prepareUiWork(glyphBatches,geometry,resolve);
