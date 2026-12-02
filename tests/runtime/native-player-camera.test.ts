@@ -1,4 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createNativePlayerFixture} from '../fixtures/native-player.ts';import {collisionFixture,square} from '../fixtures/native-collision.ts';import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES,initializeNativePlayerDirections} from '../../src/runtime/native-player-state.ts';import {NativePlayerCamera,initializeNativeCameraStaticState} from '../../src/runtime/native-player-camera.ts';import {NativeCameraInput,type NativeCameraMouse} from '../../src/runtime/native-camera-input.ts';
+import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
+import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
+import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 async function setup(){const x=createNativePlayerFixture(),actor=(await x.factory.createCharacter(1))!,g=new NativePlayerStartupGlobals(new Uint8Array(x.game.bytes.buffer),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),map=new NativeMapCollision(collisionFixture([square(0,-100,-100,100,100)]),1000),mouse:NativeCameraMouse={frame:0,sampledFrame:0,x:0,y:0,width:0,height:0,sensitivity:0,captured:false},input=new NativeCameraInput(g,()=>3,mouse,null);x.players.player=actor;actor.physics!.flags|=0x8000;for(const [a,n]of [[0x7ebbd0,-10],[0x7ebbd4,1.4],[0x7ebbd8,.4],[0x7ebbdc,1.35],[0x7ebbe0,1],[0x7ebbe4,-50],[0x7ebbe8,70],[0x7ebbec,.85]])g.float(a,n);initializeNativePlayerDirections(g,0);initializeNativeCameraStaticState(g);g.byte(0x2e5528,1);const camera=new NativePlayerCamera(g,x.players,()=>g.readDword(0x7ebba0),()=>x.pool.lifecycle.ordered(),()=>map,()=>0,input);return {...x,g,map,actor,input,mouse,camera};}
 test('060F80 borrows all four byte histories, preserves staging-eye values and consumes real collision',async()=>{const x=await setup();[1,2,3,4,5,6].forEach((n,i)=>x.g.float(0x802cc4+4*i,n));[7,8,9].forEach((n,i)=>x.g.float(0x2e44c8+4*i,n));const count=x.pool.lifecycle.size;x.camera.initialize(.75);assert.equal(x.g.cameraActor,x.actor);assert.equal(x.camera.initializations,1);assert.equal(x.camera.updates,1);assert.equal(x.camera.state.resetCount,2);assert.deepEqual([...x.camera.state.current.slice(0,3)],[7,8,9]);assert.equal(x.camera.state.current[6],.75);assert.equal(x.g.readFloat(0x802cb0),Math.fround(.05));assert.ok([...x.camera.state.output].every(Number.isFinite));assert.equal(x.g.readFloat(0x802cc4),x.camera.state.output[0]);x.camera.state.goal[3]=99;assert.equal(x.g.external.getFloat32(0x2e4424-0x2e43d8,true),99);assert.equal(x.pool.lifecycle.size,count);});
 test('05BF00 nonzero right-stick rotation uses shared sensitivity, work modifier and normalized clock',async()=>{const x=await setup();x.camera.initialize(.75);x.g.float(0x803524,0);x.g.float(0x803528,32);x.g.float(0x7b9304,1);x.g.float(0x7b9308,1);x.g.float(0x802ca4,1);x.actor.workView.setFloat32(88,1,true);const before=x.g.readFloat(0x2e44ec);x.camera.update();assert.ok(x.g.readFloat(0x2e44ec)<before);assert.equal(x.camera.updates,2);assert.equal(x.g.readFloat(0x2e4490),Math.fround(.4));});
@@ -31,4 +34,33 @@ test('0583C0 publishes shared aim camera history with signed pitch-dependent dis
  assert.throws(()=>camera.update(),/032B70 weapon target query/);
  assert.equal(camera.state.goal[9],2);assert.equal(camera.state.goal[8],f(1.2));
  assert.equal(camera.updates,before);
+ camera.update(source=>assert.equal(source,actor));
+ assert.equal(camera.updates,before+1);
+});
+
+test('032B70 reuses weapon pose and probe while stopping at eligible committed actor capsules',async()=>{
+ const {actor,pool,g,map}=await setup(),aiming=new NativePlayerAiming(pool,g);
+ const weapon=pool.allocate(9,1)!,target=pool.allocate(9,1)!;
+ actor.attachments[2]=weapon;
+ weapon.word(1370,0);
+ const probe=pool.allocateBody()!;
+ Object.assign(probe,{flags:0x21,halfX:.25,halfY:.25,height:.5,below:.125});
+ probe.word(4,0x8000);g.aimingBody=probe;
+ const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+ const pose={evaluate(model:typeof weapon.model){assert.equal(model,weapon.model);},bonePosition(model:typeof weapon.model,part:number,out:Float32Array,at:number){assert.equal(model,weapon.model);assert.equal(part,2);out.set([.5,0,2],at);}};
+ for(const [at,value]of [[0x313cf0,50]])g.dword(at,value);
+ for(const [at,value]of [[0x802cc4,.5],[0x802ccc,2],[0x802cf8,1],[0x317370,8],[0x317390,2]])g.float(at,value);
+ const update=()=>aiming.updateReadyTarget(actor,pose,solver,[],{integerDelta:32,floatingDelta:32,normalizedDelta:1});
+ update();
+ const clearY=g.readFloat(0x317354);
+ assert.equal(g.readByte(0x317360),1);assert.ok(clearY>6);
+ assert.equal(probe.halfX,.25);assert.equal(probe.below,.5);
+ target.flags=0x400;target.bytes[68]=1;target.float(72,.25);
+ for(const [at,value]of [[256,.5],[260,3],[264,1.7],[268,.5],[272,3],[276,2.3]])target.float(at,value);
+ update();assert.equal(g.readFloat(0x317354),3);
+ target.flags|=0x10;
+ update();assert.equal(g.readFloat(0x317354),clearY);
+ pool.lifecycle.release(weapon);
+ assert.throws(update,/canonical aim actor, weapon or probe/);
+ assert.equal(g.readByte(0x317360),0);
 });

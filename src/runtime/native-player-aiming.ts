@@ -1,4 +1,18 @@
 import {NativeActorPool,type NativePoolActor} from './native-actor-pool.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';import type {NativeUiResources} from './native-ui-resource.ts';import type {NativeKotodamaReset} from './native-game-state.ts';
+import {nativeCapsuleContacts} from './native-actor-bounds.ts';
+import type {NativeBodySolver,NativeBody} from './native-body-solver.ts';
+import type {NativeModelPose} from './native-model-pose.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
+import type {WorldPoint} from './native-world-state.ts';
+
+const f=Math.fround;
+const difference=(a:WorldPoint,b:WorldPoint):WorldPoint=>[f(a[0]-b[0]),f(a[1]-b[1]),f(a[2]-b[2])];
+const length=([x,y,z]:WorldPoint)=>f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));
+const addStep=(a:WorldPoint,d:WorldPoint,n:number):WorldPoint=>[f(a[0]+f(d[0]*n)),f(a[1]+f(d[1]*n)),f(a[2]+f(d[2]*n))];
+function normalize(v:WorldPoint,n:number):WorldPoint{
+ if(n<f(.000001))return [0,0,1];
+ const inv=f(1/n);return [f(v[0]*inv),f(v[1]*inv),f(v[2]*inv)];
+}
 /** 035010. Already resident models, canonical actors/models, shared global
  * UV state. This does not replace subsequent033D40/032350/motion setup. */
 export class NativePlayerAiming<T,U=unknown>{
@@ -11,6 +25,87 @@ export class NativePlayerAiming<T,U=unknown>{
   for(let i=0;i<96;i++){g.qwordZero(0x313d40+i*144);new Uint8Array(g.external.buffer,g.external.byteOffset+0x313d48-NATIVE_PLAYER_STARTUP_BASE+i*144,128).fill(0);g.dword(0x313dc8+i*144,-1);}if(!g.aimingBody)g.aimingBody=this.pool.allocateBody();const b=g.aimingBody;if(!b)throw Error('Native033D40 aiming body allocation unavailable');const temporary=this.pool.allocate(256);if(!temporary?.physics)throw Error('Native033D40 temporary body allocation unavailable');try{for(const offset of [44,48,52,56])b.dword(offset,temporary.physics.u32(offset));b.flags|=0x21;b.word(4,b.u16(4)|0x8000);}finally{this.pool.lifecycle.release(temporary);}for(let i=0;i<8;i++)g.float(0x317370+i*4,Math.fround(Math.fround(data.value(64+i*4))*Math.fround(.01)));for(let i=0;i<8;i++)g.float(0x317390+i*4,Math.fround(Math.fround(data.value(128+i*4))*Math.fround(.001)));if(!g.readDword(0x313cf0))g.dword(0x313cf0,data.value(384));g.float(0x317368,Math.fround(data.value(400)));g.float(0x31736c,Math.fround(Math.fround(data.value(404))*Math.fround(.01)));this.trace.push('033D40-pointer-body-registry');
  }
  initializeBoneLink(){if(this.globals.readByte(0x313d28))throw Error('Native032350/CEB00 weapon bone actor owner unavailable');this.trace.push('032350-native-disabled');}
+ /** 034240 → FB350 uses the existing body solver with the allocated 033D40
+  * probe. Flags 0x21 prohibit its contact test from pushing world bodies. */
+ private sweep(from:WorldPoint,toward:WorldPoint,range:number,step:number,solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock,scale?:number){
+  const body=this.globals.aimingBody;
+  if(!body||!(body.flags&0x20))throw Error('Native034240 prepared aiming body unavailable');
+  if(!Number.isFinite(range)||!Number.isFinite(step)||range<0||step<0||!step&&range>.5)
+   throw Error('Native034240 invalid sweep bounds');
+  const vector=difference(toward,from),direction=normalize(vector,length(vector));
+  const delta=addStep([0,0,0],direction,step);
+  const {halfX,halfY,height}=body;
+  try{
+   if(scale!==undefined){body.halfX=f(halfX*scale);body.halfY=f(halfY*scale);body.height=f(height*scale);body.below=f(body.below*scale);}
+   let distance=f(.5);
+   for(let i=0;i<3;i++)body.position[i]=from[i];
+   for(let count=0;count<32768;count++){
+    const previous:WorldPoint=[...body.position];
+    for(let i=0;i<3;i++)body.pendingMovement[i]=delta[i];
+    if(solver.advance(body,bodies,clock)&0x7c){
+     const point=addStep(previous,delta,1);
+     for(let i=0;i<3;i++)body.position[i]=point[i];
+     return {point,blocked:true};
+    }
+    distance=f(distance+step);
+    if(distance>=range)return {point:[...body.position] as WorldPoint,blocked:false};
+   }
+   throw Error('Native034240 sweep exceeded bounded query');
+  }finally{
+   // 34561..34573 restore the fourth dimension from the saved height too.
+   body.halfX=halfX;body.halfY=halfY;body.height=height;body.below=height;
+  }
+ }
+ /** 033240 takes the nearest native capsule impact in the first matching
+  * interval and projects its distance onto the segment direction. */
+ private clipToActor(from:WorldPoint,to:WorldPoint,step:number,radius:number){
+  const vector=difference(to,from),range=length(vector),direction=normalize(vector,range);
+  if(!step&&range>0)throw Error('Native033240 capsule sweep cannot advance');
+  let start=from,covered=0;
+  for(let i=0;i<32768;i++){
+   const amount=covered===0?step:Math.min(step,f(range-covered)),end=addStep(start,direction,amount);
+   let nearest=10000;
+   for(const {impact} of nativeCapsuleContacts(this.pool.actors,null,start,end,radius,0x1400,0,0x31))
+    nearest=Math.min(nearest,length(difference(impact,start)));
+   if(nearest!==10000)return addStep(start,direction,nearest);
+   covered=f(covered+amount);
+   if(covered>=range)return to;
+   start=end;
+  }
+  throw Error('Native033240 capsule sweep exceeded bounded query');
+ }
+ /** 05B255 calls 032B70(weapon,1,0,0,1). It publishes the muzzle and
+  * clipped target but suppresses pointer drawing during the ready transition. */
+ updateReadyTarget(player:NativePoolActor,pose:Pick<NativeModelPose,'evaluate'|'bonePosition'>,solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock){
+  const g=this.globals;
+  g.byte(0x317360,0);
+  if(g.readDword(0x7ebba0)&0x10000000)return;
+  const weapon=player.attachments[2],body=g.aimingBody;
+  if(!player.model||!weapon?.model||!this.pool.lifecycle.owns(weapon)||!body)throw Error('Native032B70 canonical aim actor, weapon or probe unavailable');
+  const part=new Float32Array(3);
+  pose.evaluate(weapon.model,clock);
+  pose.bonePosition(weapon.model,2,part,0);
+  const muzzle:WorldPoint=[part[0],part[1],part[2]];
+  for(let i=0;i<3;i++)g.float(0x317340+4*i,muzzle[i]);
+  const profile=g.readDword(0x313d20);
+  if(profile>1)throw Error('Native034240 unknown aim sample profile');
+  const multiplier=profile?f(.125):f(.5);
+  const [x,y]=player.model.position,from:WorldPoint=[x,y,muzzle[2]],muzzleDistance=length(difference(muzzle,from));
+  if(this.sweep(from,muzzle,muzzleDistance,f(f(muzzleDistance*.5)*multiplier),solver,bodies,clock).blocked){
+   if(g.aimingPointer?.model)g.aimingPointer.model.flags|=1;
+   return;
+  }
+  const selection=weapon.i16(1370);
+  if(selection<0||selection>=8)throw Error('Native032B70 weapon slot outside Kotodama table');
+  const range=g.readFloat(0x317370+4*selection),step=f(f(clock.normalizedDelta*g.readFloat(0x317390+4*selection))*multiplier);
+  const eye:WorldPoint=[g.readFloat(0x802cc4),g.readFloat(0x802cc8),g.readFloat(0x802ccc)];
+  const direction:WorldPoint=[g.readFloat(0x802cf4),g.readFloat(0x802cf8),g.readFloat(0x802cfc)];
+  const scale=selection===0?f(g.readDword(0x313cf0,true)*f(.01)):undefined;
+  const ray=this.sweep(muzzle,addStep(eye,direction,range),range,step,solver,bodies,clock,scale);
+  const target=this.clipToActor(muzzle,ray.point,step,f(body.halfX*(scale??1)));
+  for(let i=0;i<3;i++)g.float(0x317350+4*i,target[i]);
+  g.byte(0x317360,1);
+ }
  /** 060A5E-B6200 uses the SAME named texture bank as033D40. */
  async initializeTargetTexture(actor:NativePoolActor){if(!this.ui)throw Error('Native060A5E named texture owner unavailable');const epoch=this.epoch,generation=actor.allocationGeneration,slot=await this.ui.loadTexture('ui_jeno_target.btx',22);if(epoch!==this.epoch||generation!==actor.allocationGeneration||!this.pool.lifecycle.owns(actor)){this.ui.releaseTexture(slot);throw Error('Native target texture initialization cancelled');}this.textures.push(slot);actor.workView.setInt32(144,slot,true);this.trace.push('060AAD-target-texture');}
  private releaseActorNative(actor:NativePoolActor){const index=this.leases.findIndex(l=>l.actor===actor&&l.generation===actor.allocationGeneration);if(index<0)throw Error('Native aiming actor lease missing');this.pool.lifecycle.release(actor);this.leases.splice(index,1);}

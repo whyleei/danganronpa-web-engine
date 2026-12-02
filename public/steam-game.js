@@ -223,6 +223,13 @@ export async function prepareSteamGame(canvas,controller,notify){
   [0x802cbc,0x3f800000],[0x802cb0,1036831949],[0x802cb4,1120403456],[0x802cf0,1061752795]])g.dword(address,bits);
  const sizeCaps={maxRenderbufferSize:gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),maxViewport:gl.getParameter(gl.MAX_VIEWPORT_DIMS)};
 
+ function currentSolver(){
+  const map=session.publisher.active?.collision;
+  if(!map)unavailable('FB350 active map collision');
+  if(solver?.probe.map!==map)solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+  return solver;
+ }
+
  const world=new NativeWorldLoop(state,actorPool.pool,()=>actors.ordered(),{
   // Each async owner publishes its own readiness. In particular 700E
   // loading does not prevent the mode pump or the render stage from running.
@@ -242,12 +249,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     else if(movieRequest&&movieRequest.machine!==session.contexts.execution?.machine)unavailable('09C160 lost LIN movie context');
    }
   },
-  body(body,list,sample){
-   const map=session.publisher.active?.collision;
-   if(!map)unavailable('FB350 active map collision');
-   if(solver?.probe.map!==map)solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
-   solver.advance(body,list,sample);
-  },
+  body(body,list,sample){currentSolver().advance(body,list,sample);},
   modelMotion:(model,sample)=>session.motionOwner.update(model,sample),
   actorBounds(actor){
    const body=actor.physics;
@@ -329,7 +331,9 @@ export async function prepareSteamGame(canvas,controller,notify){
   }
   if(phase===4){
    if(!(binding.world.flags&0x20000000)){
-    if(!(binding.world.flags&0x810)&&players.player&&!(players.player.stageFlags&0x10))camera.update();
+    if(!(binding.world.flags&0x810)&&players.player&&!(players.player.stageFlags&0x10)){
+     camera.update(actor=>session.aiming.updateReadyTarget(actor,poses,currentSolver(),world.collisionBodies,clock));
+    }
     if(g.readByte(0x313d28))unavailable('033100 active aiming UI');
     session.placedEnemies.updateControllers(0,clock,poses,session.motionOwner);
     if(players.attachmentCount)unavailable('031610 active attachment owner');

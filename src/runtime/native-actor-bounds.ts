@@ -53,7 +53,7 @@ function closestNativeSegments(a:WorldPoint,b:WorldPoint,c:WorldPoint,d:WorldPoi
 }
 
 /** 0035C0 against BC380's committed, world-space capsules in pool order. */
-export function* nativeCapsuleContacts(pool:Iterable<NativePoolActor>,source:NativePoolActor,a:WorldPoint,b:WorldPoint,radius:number,required:number,alternate:number,excluded:number){
+export function* nativeCapsuleContacts(pool:Iterable<NativePoolActor>,source:NativePoolActor|null,a:WorldPoint,b:WorldPoint,radius:number,required:number,alternate:number,excluded:number){
  const centerX=f(f(a[0]+b[0])*.5),centerY=f(f(a[1]+b[1])*.5);
  const halfX=f(Math.max(Math.abs(a[0]-centerX),Math.abs(b[0]-centerX))+radius);
  const halfY=f(Math.max(Math.abs(a[1]-centerY),Math.abs(b[1]-centerY))+radius);

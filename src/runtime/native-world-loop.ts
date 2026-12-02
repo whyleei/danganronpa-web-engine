@@ -38,6 +38,8 @@ export class NativeWorldLoop {
  readonly cameraCandidates:NativeCameraCandidates;
  private orderedActors:()=>Iterable<NativeWorldActor>;
  private bodies:NativeWorldPhysics[]=[];
+ /** Borrow the current FB350 body list during phase 4. The next tick reuses it. */
+ get collisionBodies():readonly NativeWorldPhysics[]{return this.bodies;}
  private running=false;private suspendedClock:NativeWorldClock|null=null;private fault:unknown=null;lastFrameComplete=false;
  constructor(state:NativeWorldLoopState,pool:readonly (NativeActorPoolSlot|null)[],orderedActors:()=>Iterable<NativeWorldActor>,systems:NativeWorldSystems,cameraCandidates:NativeCameraCandidates){
   if(pool.length>256||state.mapAngles.length!==4)throw new Error('Native actor-pool/map-angle capacity mismatch');
