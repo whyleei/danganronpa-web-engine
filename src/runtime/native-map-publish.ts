@@ -36,8 +36,8 @@ export class NativeMapPublisher<T> {
   this.publish(record,value);
   cache.state.activeSlot=slot;
  }
- publish(record:NativeMapRecord,map:PreparedNativeMap<T>,overlayLoaded=false){if(record.id!==map.id)throw Error('Native map record/resource identity mismatch');if(map.collision.noFloor!==1000)throw Error('Native BB3C0 requires no-floor1000');if(this.audio.enabled&&!this.audio.applyPreset)throw Error('Native map audio preset owner unavailable');let metadata=this.metadata.get(map);if(!metadata){metadata=decodeNativeMapMetadata(map.source);this.metadata.set(map,metadata);}const r=new DataView(record.data.buffer,record.data.byteOffset,record.data.length);if(r.byteLength!==104)throw Error('Native MAPS record104 required');
-  this.active=map;this.activeMetadata=metadata;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(overlayLoaded?2:0));
+ publish(record:NativeMapRecord,map:PreparedNativeMap<T>){if(record.id!==map.id)throw Error('Native map record/resource identity mismatch');if(map.collision.noFloor!==1000)throw Error('Native BB3C0 requires no-floor1000');if(this.audio.enabled&&!this.audio.applyPreset)throw Error('Native map audio preset owner unavailable');let metadata=this.metadata.get(map);if(!metadata){metadata=decodeNativeMapMetadata(map.source);this.metadata.set(map,metadata);}const r=new DataView(record.data.buffer,record.data.byteOffset,record.data.length);if(r.byteLength!==104)throw Error('Native MAPS record104 required');
+  this.active=map;this.activeMetadata=metadata;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(map.overlay?2:0));
   [18,20,22].forEach((o,i)=>this.fl(0x802d58+4*i,f(f(r.getInt16(o,true))/100)));
   for(const [o,a]of [[24,0x802d64],[28,0x802d68],[32,0x802d7c],[36,0x802d78],[40,0x802d44],[48,0x802d48]])this.u32(a,r.getUint32(o,true));
   for(const [o,a]of [[52,0x802d4c],[56,0x802d50],[64,0x802cb4],[68,0x802cb8]])this.fl(a,f(f(r.getInt32(o,true))/100));

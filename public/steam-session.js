@@ -147,7 +147,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
   const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();
   let mapTexturesLoaded=0;
-  const mapResources=new NativeMapResources(bytes,async name=>{onProgress('초기 맵 텍스처 준비 '+(++mapTexturesLoaded));const response=await fetch(await client.assetUrl('data/_tex_pc/'+name.file,'png'),{signal:controller.signal});if(!response.ok)throw Error('맵 텍스처 응답 오류 (HTTP '+response.status+') · '+name.file);const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.add(bitmap);return bitmap;},1000,releaseBitmap),mapTable=new NativeMapTable(maps),mapCache=new NativeMapCache(binding.mapCache,mapTable,{prepare:r=>mapResources.prepare(r)});
+  const loadMapBitmap=async file=>{
+   onProgress('맵 텍스처 준비 '+(++mapTexturesLoaded));
+   const response=await fetch(await client.assetUrl('data/_tex_pc/'+file,'png'),{signal:controller.signal});
+   if(!response.ok)throw Error('맵 텍스처 응답 오류 (HTTP '+response.status+') · '+file);
+   const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
+   bitmaps.add(bitmap);
+   return bitmap;
+  };
+  const mapResources=new NativeMapResources(bytes,name=>loadMapBitmap(name.file),1000,releaseBitmap,loadMapBitmap);
+  const mapTable=new NativeMapTable(maps),mapCache=new NativeMapCache(binding.mapCache,mapTable,{prepare:r=>mapResources.prepare(r)});
   initializeNativeMapCache(binding.mapCache);initializeNativeMapWorker(binding.mapCache);await mapCache.bootstrap(initialMapId);const prepared=diagnostic?mapCache.buffers[binding.mapCache.activeSlot].value:null;
   // Explicit startup orchestration in a regression harness. Native UI/mode boot is still gated.
   let next;

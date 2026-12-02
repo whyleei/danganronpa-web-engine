@@ -7,6 +7,7 @@ import {NativeModelPose} from './runtime/native-model-pose.js';
 import {World3D} from './runtime/world3d.js';
 import {CharacterObject} from './runtime/character-object.js';
 import {identityMatrix} from './runtime/model-transform.js';
+import {writeBnbTransform} from './runtime/bnb-map.js';
 import {scriptName} from './runtime/script-host.js';
 import {nativeTriggerContains} from './runtime/world-interaction.js';
 import {nativeCameraMatrices} from './runtime/native-camera.js';
@@ -156,6 +157,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   }
  }
  const mapMatrix=identityMatrix();
+ const backgroundPass={transform:identityMatrix(),packets:[]};
  let presentedMap=null;
  const mapInstances=[],mapTextureHandles=new Map();
  const particleTextures=new Map();
@@ -170,21 +172,23 @@ export async function prepareSteamGame(canvas,controller,notify){
  function releaseMapPresentation(){
   for(const {id,mesh} of mapInstances){modelWorld.remove(id);modelWorld.releaseGeometry(mesh);}
   mapInstances.length=0;
+  for(const {geometry} of backgroundPass.packets)modelWorld.releaseGeometry(geometry);
+  backgroundPass.packets.length=0;
   for(const handle of mapTextureHandles.values())renderer.releaseTexture(handle);
   mapTextureHandles.clear();
   presentedMap=null;
  }
- function bindMapPresentation(map){
+ function bindMapPresentation(map,primary){
+  if(primary&&map?.geometry.unsupported)unavailable(map.geometry.unsupported);
+  if(primary&&map?.geometry.animated)unavailable('101E70 animated map packet');
   if(map===presentedMap)return;
   releaseMapPresentation();
   if(!map)return;
   const {packets,unsupported,animated}=map.geometry;
-  if(unsupported)unavailable(unsupported);
-  if(animated)unavailable('101E70 animated map packet');
   const textures=new Map(map.textures.map(texture=>[texture.sourceSlot,texture]));
   try{
    // 085350 bucket order consumes 0 before 2. 101 has no packets for 1/3.
-   for(const packet of packets.toSorted((a,b)=>a.pass-b.pass)){
+   for(const packet of unsupported||animated?[]:packets.toSorted((a,b)=>a.pass-b.pass)){
     const texture=textures.get(packet.slot);
     if(!texture)throw Error('Native map packet lost its prepared texture');
     let handle=mapTextureHandles.get(texture.resource);
@@ -193,10 +197,21 @@ export async function prepareSteamGame(canvas,controller,notify){
      mapTextureHandles.set(texture.resource,handle);
     }
     const id=-(mapInstances.length+1),mesh=modelWorld.upload(packet.geometry);
-    mapInstances.push({id,mesh});
-    const instance=modelWorld.add(id,mesh,mapMatrix,{tint:[1,1,1,1]});
+    const entry={id,mesh,instance:null};
+    mapInstances.push(entry);
+    const instance=entry.instance=modelWorld.add(id,mesh,mapMatrix,{tint:[1,1,1,1]});
     instance.texture=handle;
     instance.mapDraw={pass:packet.pass,twoSided:packet.twoSided};
+   }
+   if(map.overlay)for(const packet of map.overlay.background.packets){
+    const bitmap=map.overlay.textures.get(packet.slot);
+    if(!bitmap)throw Error('Native background packet lost its prepared texture');
+    let texture=mapTextureHandles.get(bitmap);
+    if(texture===undefined){
+     texture=renderer.uploadTexture(bitmap);
+     mapTextureHandles.set(bitmap,texture);
+    }
+    backgroundPass.packets.push({geometry:modelWorld.upload(packet.geometry),texture});
    }
    if(gl.getError()!==gl.NO_ERROR)throw Error('Native map GPU upload failed');
    presentedMap=map;
@@ -450,13 +465,13 @@ export async function prepareSteamGame(canvas,controller,notify){
     if(!actorPool.modelBusy[model.poolIndex]||view.generation!==model.allocationGeneration)releaseCharacter(model,view);
    const drawWorld=!loading&&!(binding.world.flags&0x10000);
    const map=session.publisher.active,mode=binding.modeState.mode,submode=binding.modeState.submode;
+   const mapFlags=g.readByte(0x7ebbc0);
    const continuous=displayState&&displayState.map===map&&displayState.mode===mode&&displayState.submode===submode&&displayState.drawWorld===drawWorld&&!modeQueue.pending;
    previousRoots=continuous?displayRoots:new Map();
    displayRoots=new Map();
    if(drawWorld){
-    // 117090 skips unpopulated PSB7 descriptors even when DSOMAP requests bit 2.
-    // NativeMapResources gates MAPS64 entries whose BNB is still unsupported.
-    bindMapPresentation(g.readByte(0x7ebbc0)&1?session.publisher.active:null);
+    bindMapPresentation(mapFlags&3?map:null,mapFlags&1);
+    for(const {instance} of mapInstances)instance.flags=mapFlags&1?0:2;
     for(const {object} of characterViews.values())for(const instance of object.instances)instance.flags=2;
     prepareCharacters();
    }else if(!map)releaseMapPresentation();
@@ -468,7 +483,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    const clear=g.readDword(0x802d44);
    const sprites=drawWorld?particleRuntime.sprites():[];
    bindParticleTextures(sprites);
-   displayState={map,mode,submode,drawWorld,background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
+   displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),
+    background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
    for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);
@@ -481,15 +497,20 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(gl.isContextLost())throw Error('Steam game canvas context lost');
    resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
    if(movie.state)return {gpuDraws:0};
-   const {background,drawWorld,fade,sprites,bands}=displayState;
-   const interpolated=previousCamera&&alpha<1?nativeCameraMatrices(interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha)):null;
+   const {background,drawWorld,fade,sprites,bands,showOverlay,map}=displayState;
+   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
+   const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
    const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
    let characterFrameDraws=0;
    mapFrameDraws=0;
    if(!drawWorld)renderer.begin(viewProjection,background);
    else {
     for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
-    const draws=modelWorld.render(viewProjection,background);
+    if(showOverlay){
+     const camera=interpolatedInput??displayCamera.input;
+     writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,0);
+    }
+    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined);
     mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;
    }
    const view=interpolated?.nativeView??displayCamera.view;

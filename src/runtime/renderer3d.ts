@@ -22,7 +22,7 @@ export class Renderer3D {
   get drawCount():number{return this.submittedDraws;}
   private textured:WebGLUniformLocation;private sampler:WebGLUniformLocation;
   private skinned:WebGLUniformLocation;private bones:WebGLUniformLocation;private offsets:WebGLUniformLocation;
-  private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;
+  private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;private background:WebGLUniformLocation;
   private uiMesh?:number;
   private uiVertices?:Float32Array;
   private readonly viewProjection=identityMatrix();
@@ -39,12 +39,13 @@ export class Renderer3D {
     let fs:WebGLShader|undefined;const p=gl.createProgram();
     if(!p){gl.deleteShader(vs);throw new Error('Program allocation failed');}
     try{fs=compile(gl.FRAGMENT_SHADER,`#version 300 es
-      precision highp float;uniform vec4 tint;uniform bool textured;uniform sampler2D baseTexture;in vec2 texcoord;in vec4 vcolor;out vec4 color;
-      void main(){color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(color.a<0.0039)discard;}`);gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p)??'Program link failed');}
+      precision highp float;uniform vec4 tint;uniform bool textured;uniform bool background;uniform sampler2D baseTexture;in vec2 texcoord;in vec4 vcolor;out vec4 color;
+      void main(){color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(!background&&color.a<0.0039)discard;}`);gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p)??'Program link failed');}
     catch(e){gl.deleteProgram(p);throw e;}finally{gl.deleteShader(vs);if(fs)gl.deleteShader(fs);}
     this.program=p;
     const uniform=(name:string)=>{const u=gl.getUniformLocation(p,name);if(u===null)throw new Error(`Missing uniform ${name}`);return u;};
     this.model=uniform('model');this.vp=uniform('viewProjection');this.color=uniform('tint');
+    this.background=uniform('background');
     this.textured=uniform('textured');this.sampler=uniform('baseTexture');
     this.skinned=uniform('skinned');this.bones=uniform('bones[0]');this.offsets=uniform('offsets[0]');
   }
@@ -214,6 +215,17 @@ export class Renderer3D {
     finally{
       gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.frontFace(gl.CCW);
       if(state.pass===2){gl.enable(gl.DEPTH_TEST);gl.depthMask(true);}
+    }
+  }
+  /** 117090's shader 26, blend state 0 and disabled depth writes. */
+  drawMapBackground(id:number,transform:Float32Array,texture:number):void{
+    const gl=this.gl;
+    gl.useProgram(this.program);gl.uniform1i(this.background,1);
+    gl.disable(gl.DEPTH_TEST);gl.depthMask(false);
+    try{this.draw(id,transform,[1,1,1,1],texture);}
+    finally{
+      gl.uniform1i(this.background,0);
+      gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
     }
   }
   release(id:number):void{const m=this.meshes.get(id);if(!m)return;const g=this.gl;g.deleteVertexArray(m.vao);g.deleteBuffer(m.vertices);g.deleteBuffer(m.elements);this.meshes.delete(id);if(id===this.uiMesh){this.uiMesh=undefined;this.uiVertices=undefined;}}

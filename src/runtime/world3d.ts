@@ -38,9 +38,16 @@ export class World3D {
   /** Hot render-loop route. The returned pass is reused by the next call;
    * callers retaining a snapshot should continue to use prepare(). */
   prepareReusable(mainFlags=0):ModelPass{this.ready=this.emptyReady;const pass=this.pipeline.prepareInto(mainFlags,this.reusablePass);this.ready=pass.prepared;return pass;}
-  render(viewProjection:Float32Array,clear?:readonly number[]){
+  render(viewProjection:Float32Array,clear?:readonly number[],background?:{
+    transform:Float32Array;
+    packets:readonly {geometry:number;texture:number}[];
+  }){
     let mapDraws=0,skinnedDraws=0;
     this.renderer.begin(viewProjection,clear);
+    if(background)for(const packet of background.packets){
+      this.renderer.drawMapBackground(packet.geometry,background.transform,packet.texture);
+      mapDraws++;
+    }
     for(const id of this.ready){
       const instance=this.instances.get(id);
       if(!instance)continue;

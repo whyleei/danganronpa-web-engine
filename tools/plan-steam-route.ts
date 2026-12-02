@@ -3,6 +3,7 @@ import {parseArgs} from 'node:util';
 import {decodeLin,decodeLinInstructions} from '../src/formats/lin.ts';
 import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
+import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
@@ -92,8 +93,10 @@ try{
   add(path,{format:'bin'});
   for(const slot of nativeMapTextureNames(await reader.bytes(path)))texture(slot.file);
   if(record.overlay){
-   add('data/_bg/'+record.overlay,{format:'bin'});
-   deferred.add('Map BNB overlay runtime');
+   const backgroundPath='data/_bg/'+record.overlay;
+   add(backgroundPath,{format:'bin'});
+   for(const name of decodeBnbBackground(await reader.bytes(backgroundPath)).textures)
+    if(name)texture(name);
   }
  }
  const scriptQueue=positionals.slice();
