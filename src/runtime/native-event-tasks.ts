@@ -8,7 +8,7 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {EventSoundHandle} from './native-event-sound.ts';
 export type NativeEventManager={eligible:(group:number,id:number)=>boolean}|null;
 export type NativeEventTask={type:number;chunk:number;eventId:number;group:number;active:boolean;memory:Uint8Array;records:Uint8Array[];rectangles?:Uint8Array;actors:(NativeWorldActor|null)[]|null;objectSerials?:Uint16Array;particleEmitters?:(NativeEmitterHandle|null)[];eventParticle?:NativeEmitterHandle|null;eventSound?:EventSoundHandle;manager:NativeEventManager;phase:'initialized'|'disposed';current:Uint8Array|null;modelActor?:{actor:NativePoolActor;generation:number};parentGeneration?:number;boneOverride?:{index:number;part:number;record:Uint8Array;rotation:[number,number,number]}};
-const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTCOLOR',22],['OBJTYP_DSOCHR',23],['OBJTYP_EVTMDL',24],['OBJTYP_EVTPTC',25],['OBJTYP_EVTSE',26],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
+const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTCOLOR',22],['OBJTYP_DSOCHR',23],['OBJTYP_EVTMDL',24],['OBJTYP_EVTPTC',25],['OBJTYP_EVTSE',26],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_TBX',35],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
 const eventColorAddresses=[0x802d68,0x802d64,0x802d78,0x802d7c,0x802d48,0x802d44];
 type CameraSample=NonNullable<ReturnType<typeof evaluateNativeEventCamera>>;
 /** Shared318670/070DF0 registry. Metadata only; no LIN or resource ownership. */
@@ -37,7 +37,7 @@ export class NativeEventTasks {
    if(!records.length)throw Error('Native EV empty task first-record semantics unresolved');
    const memory=new Uint8Array(272),v=new DataView(memory.buffer),r=new DataView(records[0].buffer,records[0].byteOffset,records[0].length),group=r.getUint16(8,true);
    v.setInt32(56,resource.id,true);v.setUint16(8,type,true);v.setUint16(10,chunk,true);v.setInt32(12,resource.id,true);v.setInt32(16,group,true);
-   const task:NativeEventTask={type,chunk,eventId:resource.id,group,active:true,memory,records,actors:type===33||type===38?Array(records.length).fill(null):null,manager:this.manager,phase:'initialized',current:null};this.tasks.push(task);
+   const task:NativeEventTask={type,chunk,eventId:resource.id,group,active:true,memory,records,actors:type===33||type===35||type===38?Array(records.length).fill(null):null,manager:this.manager,phase:'initialized',current:null};this.tasks.push(task);
    if(type===29){if(!this.scripts)throw Error('Native MSCRIPT shared registry owner unavailable');v.setInt32(104,-1,true);v.setInt32(108,0,true);this.scripts.register(records);}
    if(type===22)v.setInt32(120,-1,true);
    if(type===27||type===28)v.setInt32(104,-1,true);
@@ -47,6 +47,7 @@ export class NativeEventTasks {
    if(type===26){v.setInt32(120,-1,true);v.setInt32(148,-2,true);v.setInt32(152,-1,true);}
    // 04F010 -> virtual48. POST counts are signed char at144.
    if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33)v.setInt32(112,8*records.length+4,true);if(type===33||type===38)v.setInt32(120,records.length,true);}
+   if(type===35){v.setUint8(144,records.length);v.setInt32(148,2632,true);v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}
    if(type===38)task.objectSerials=new Uint16Array(records.length);
    // CEvtActPOSTWCM virtual48 (073B00) keeps records at +232/240/244.
    if(type===34){v.setUint8(240,records.length);v.setInt32(244,2636,true);}

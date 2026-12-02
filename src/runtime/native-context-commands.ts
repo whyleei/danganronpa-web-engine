@@ -1,5 +1,5 @@
 import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
-import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import type {NativeSceneTables,Placement} from './scene-data.ts';
+import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeSceneTables,type Placement} from './scene-data.ts';
 import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
@@ -15,6 +15,8 @@ const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
 export class NativeContextCommands {
  private pending?:{offset:number;ready:boolean;failed:boolean;error?:unknown};private task?:Promise<void>;
+ private itemTable?:NativeItemTable;
+ private itemTableJob?:Promise<NativeItemTable>;
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -159,11 +161,59 @@ export class NativeContextCommands {
    if(actor&&undo)undo(()=>owner.release(actor));
   }
  }
+ /** 06CB50 and 070A40 check name, group and native manager eligibility
+  * before 0752D0 selects an ITEM64 recipe. An unmatched name returns null. */
+ private *tbxRecords(resource:NativeEventDataResource,group=0,chunk?:number,flagBase=0){
+  let flag=flagBase;
+  for(const row of resource.placements){
+   if(row.type!=='tbx'||!row.name||(chunk!==undefined&&row.chunk!==chunk))continue;
+   const task=resource.runtime.tasks[row.chunk];
+   if(!task?.active||task.type!==35||task.records[row.index]!==row.data)throw Error('Native POST_TBX task/record mismatch');
+   if(group>0&&task.group!==group)continue;
+   if(flag){
+    const id=flag++;
+    if(id>=this.scan.flags.length*32)throw Error('Native A27B0 TBX flag outside the shared save view');
+    if(this.scan.flags[id>>>5]>>>(id&31)&1)continue;
+   }
+   if(task.manager&&!task.manager.eligible(task.group,row.id))continue;
+   yield {row,task};
+  }
+ }
+ private tbxSelection(p:Uint8Array){
+  const eventId=word(p),slot=this.contexts.events.find(e=>e.id===eventId);
+  if(!slot||slot.flags&255||!(slot.resource instanceof NativeEventDataResource))
+   throw Error('Native 06CB50 TBX event owner unavailable');
+  return this.tbxRecords(slot.resource,word(p,2),undefined,word(p,4));
+ }
+ private async prepareTbxRecords(records:ReturnType<NativeContextCommands['tbxRecords']>,current=()=>true){
+  for(const {row,task} of records){
+   if(!this.itemTable){
+    this.itemTableJob??=this.load('data/_dat/item64.bnd').then(bytes=>new NativeItemTable(bytes));
+    try{this.itemTable=await this.itemTableJob;}finally{this.itemTableJob=undefined;}
+   }
+   if(!task.active||!current())throw Error('Native POST_TBX preparation cancelled');
+   const item=this.itemTable.forPlacement(row);
+   if(item&&item.modelId>0){
+    const owner=this.objectResources;
+    if(!owner)throw Error('Native 073A50 TBX model preparation owner unavailable');
+    if(!owner.models.has(item.modelId))await owner.model(item.modelId);
+    if(!task.active||!current())throw Error('Native POST_TBX preparation cancelled');
+   }
+  }
+ }
+ private startTbxRecords(records:ReturnType<NativeContextCommands['tbxRecords']>){
+  for(const {row} of records){
+   if(!this.itemTable)throw Error('Native 0752D0 TBX item table owner unavailable');
+   const item=this.itemTable.forPlacement(row);
+   if(item)throw Error(`Native 06EFF0 TBX pickup owner unavailable for ITEM64 row ${item.id}`);
+  }
+ }
  /** 086B50 selects virtual +56 after the event loader has built the task. */
  prepareEventPlacements(resource:NativeEventDataResource,task:NativeEventTask,current:()=>boolean){
   if(task.type===34)return this.prepareWcmRecords(this.wcmRecords(resource,0,task.chunk),current);
+  if(task.type===35)return this.prepareTbxRecords(this.tbxRecords(resource,0,task.chunk),current);
   if(task.type===39)return this.prepareParticleRecords(this.particleRecords(resource,0,task.chunk),current,true);
-  throw Error('Native 086B50 expected a WCM or particle task');
+  throw Error('Native 086B50 expected a posted placement task');
  }
  /** 086670 selects virtual +64 in EV chunk order before the first sample. */
  startEventPlacements(resource:NativeEventDataResource){
@@ -172,6 +222,7 @@ export class NativeContextCommands {
    for(const task of resource.runtime.tasks){
     if(!task.active||task.eventId!==resource.id)continue;
     if(task.type===34)this.startWcmRecords(this.wcmRecords(resource,0,task.chunk),work=>rollback.push(work));
+    if(task.type===35)this.startTbxRecords(this.tbxRecords(resource,0,task.chunk));
     if(task.type===39)this.startParticleRecords(this.particleRecords(resource,0,task.chunk),work=>rollback.push(work));
    }
   }catch(error){
@@ -278,6 +329,10 @@ export class NativeContextCommands {
    this.placeWcm(c.operands);
    return {yield:false};
   }
+  if(c.opcode===0x702c){
+   this.startTbxRecords(this.tbxSelection(c.operands));
+   return {yield:false};
+  }
   if(c.opcode===0x703c){
    if(word(c.operands,4)>0)this.stopParticle(c.operands);
    else this.placeParticles(c.operands);
@@ -312,7 +367,7 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});return {yield:true,nextOffset:c.offset};
  }
- readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x703c,c=>this.preloadParticles(c)]]);
+ readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)]]);
 }
 
 

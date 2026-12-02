@@ -49,11 +49,39 @@ export class NativeSceneTables {
  }
  modelByName(name:string){const id=this.modelIdByName(name);if(!id)throw new Error('EV8 object missing from PCHR64: '+name);return this.model(id);}
 }
+
+export type NativeItemRecipe={id:number;kind:number;modelId:number};
+
+/** 077690 publishes the ITEM64 secondary array. 0752D0 scans byte-exact
+ * names from row 1 until the first null name pointer. */
+export class NativeItemTable {
+ private readonly rows=new Map<string,NativeItemRecipe>();
+ constructor(source:Uint8Array){
+  const b=new Bytes(source),base=b.ptr(40),count=b.u32(48);
+  if(!base||count>65535)throw Error('Native ITEM64 recipe table unavailable');
+  b.need(base,count*32);
+  for(let id=1;id<count;id++){
+   const at=base+id*32,name=b.ptr(at+24);
+   if(!name)break;
+   const end=source.indexOf(0,name);
+   if(end<0||end-name>=256)throw Error('Native ITEM64 name outside source');
+   const key=String.fromCharCode(...source.subarray(name,end));
+   if(!this.rows.has(key))this.rows.set(key,{id,kind:b.i16(at),modelId:b.i16(at+2)});
+  }
+ }
+ forPlacement(row:Placement){
+  if(row.type!=='tbx'||row.data.length!==2632)throw Error('Native POST_TBX2632 required');
+  const name=row.data.subarray(2560,2624),end=name.indexOf(0);
+  if(end<0)throw Error('Unterminated POST_TBX item name');
+  return end?this.rows.get(String.fromCharCode(...name.subarray(0,end)))??null:null;
+ }
+}
+
 export type EventChunk={name:string;offset:number;size:number};
 export type MScriptRecord={chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;script:[number,number,number];gate:boolean;data:Uint8Array};
 export type SceneAnimationType='OBJTYP_DSOMAP'|'OBJTYP_DSOCHR'|'OBJTYP_EVTMDL'|'OBJTYP_EVCAMPOS'|'OBJTYP_EVCAMTRG'|'OBJTYP_EVTSE'|'OBJTYP_EVTCOLOR'|'OBJTYP_EVTPTC';
 export type SceneAnimationRecord={type:SceneAnimationType;chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;data:Uint8Array};
-export type Placement={chunk:number;index:number;type:'player'|'character'|'object'|'particle'|'wcm';group:number;id:number;name:string;position:[number,number,number];rotationDegrees:number;data:Uint8Array};
+export type Placement={chunk:number;index:number;type:'player'|'character'|'object'|'particle'|'wcm'|'tbx';group:number;id:number;name:string;position:[number,number,number];rotationDegrees:number;data:Uint8Array};
 export type EventCameraRecord={chunk:number;index:number;kind:'position'|'target';startFrame:number;endFrame:number;group:number;id:number;data:Uint8Array};
 export type PreparedEventFile={chunks:EventChunk[];scripts:MScriptRecord[][];animations:SceneAnimationRecord[][];placements:Placement[]};
 export class NativeEventFile {
@@ -126,12 +154,14 @@ export class NativeEventFile {
     case 'OBJTYP_POST_OBJ':contract={type:'object',sizes:[80,2480,32,12,1,40],destinations:[0,80,2560,2632,2644,2592],length:2648};break;
     case 'OBJTYP_POST_PTC':contract={type:'particle',sizes:[80,2480,32,4,1],destinations:[0,80,2560,2592,2596],length:2600};break;
     case 'OBJTYP_POST_WCM':contract={type:'wcm',sizes:[80,2480,32,4,1,36],destinations:[0,80,2560,2592,2596,2600],length:2636};break;
+    case 'OBJTYP_POST_TBX':contract={type:'tbx',sizes:[80,2480,64,4,1],destinations:[0,80,2560,2624,2628],length:2632};break;
     default:continue;
    }
    const {type,sizes,destinations,length}=contract;
    for(const [i,data]of this.records(c,sizes,destinations,length,127).entries()){
     const v=new DataView(data.buffer),position=[80,84,88].map(o=>v.getFloat32(o,true)) as [number,number,number];if(position.some(n=>!Number.isFinite(n)))throw new Error('Nonfinite EV8 position');
-    const name=new Bytes(data).str(2560,32),rotationDegrees=type==='object'||type==='particle'?v.getFloat32(92,true)*180/Math.PI:v.getInt16(2592,true);
+    const name=new Bytes(data).str(2560,type==='tbx'?64:32);
+    const rotationDegrees=type==='object'||type==='particle'?v.getFloat32(92,true)*180/Math.PI:v.getInt16(type==='tbx'?2624:2592,true);
     out.push({chunk,index:i,type,group:v.getUint16(8,true),id:v.getUint16(10,true),name,position,rotationDegrees,data});
    }
   }return out;

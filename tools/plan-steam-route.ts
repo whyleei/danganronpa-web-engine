@@ -1,7 +1,7 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import {parseArgs} from 'node:util';
 import {decodeLin,decodeLinInstructions} from '../src/formats/lin.ts';
-import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
+import {NativeEventFile,NativeItemTable,NativeSceneTables} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
@@ -49,7 +49,7 @@ try{
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
  const flash=new NativeLinFlashTable(await readTable('params'));
- let portraitAnimations:NativePortraitAnimationTable|undefined;
+ let portraitAnimations:NativePortraitAnimationTable|undefined,itemTable:NativeItemTable|undefined;
  const effectResources=new NativeCharacterResources(models,effects,{
   settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
  },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
@@ -117,6 +117,10 @@ try{
    }else if(placement.type==='particle'){
     const id=effectResources.effectId(placement.name);
     if(id!==null)effect(id);
+   }else if(placement.type==='tbx'){
+    itemTable??=new NativeItemTable(await readTable('item'));
+    const item=itemTable.forPlacement(placement);
+    if(item&&item.modelId>0)model(item.modelId);
    }else if(placement.type==='wcm'){
     const id=tables.modelIdByName(placement.name);
     if(id)model(id);
@@ -181,6 +185,7 @@ try{
    if(opcode===0x7021)await map(word(p));
    if([0x7022,0x7028].includes(opcode))await event(word(p));
    if(opcode===0x702b){await event(word(p));model(259);}
+   if(opcode===0x702c)await event(word(p));
    if(opcode===0x7006&&p[3]<=100){
     const id=word(p,1);
     if(id<133||id===1018||id===1019){

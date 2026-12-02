@@ -250,7 +250,7 @@ export class NativeEventRuntimeMode {
    }else if(task.type===26){
     if(!this.eventSound)throw Error('Native 06ED80 EVTSE audio owner unavailable');
     resource.attachConsumer(()=>endNativeEventSound(task));
-   }else if(task.type===34||task.type===39){
+   }else if(task.type===34||task.type===35||task.type===39){
     if(!this.eventPlacements)throw Error('Native 086B50 posted placement owner unavailable');
     await this.eventPlacements.prepareEventPlacements(resource,task,()=>token===this.generation);
    }else if(task.type!==22&&task.type!==27&&task.type!==28&&task.type!==29){
@@ -307,7 +307,7 @@ export class NativeEventRuntimeMode {
     if(token!==this.generation){ui.dispose();throw Error('Native event UI preparation cancelled');}
     this.uiSubmission=ui;
    }
-   const staticChunks=new Set(resource.runtime.tasks.filter(task=>task.type===34||task.type===39).map(task=>task.chunk));
+   const staticChunks=new Set(resource.runtime.tasks.filter(task=>task.type===34||task.type===35||task.type===39).map(task=>task.chunk));
    const session=new EventScriptSession(resource.file,{work:this.game.work,flags:this.game.flags,nativeGlobals:this.contexts.globals,nativeBoot:this.game.nativeBoot,chaserSlots:this.game.chaserSlots},{contexts:this.contexts,staticChunks,loadScript:n=>this.load('data/_scr/ha/'+n),createHost:this.host,dialogueBusy:this.dialogueBusy,dialogue:this.dialogue,takeDialogueInput:this.takeDialogueInput,updateModal:this.updateModal,scriptRequested:r=>{const task=resource.runtime.tasks.find(t=>t.chunk===r.chunk&&t.type===29);if(!task)throw Error('Native MSCRIPT runtime task missing');new DataView(task.memory.buffer).setInt32(104,r.index,true);},animation:(r,sample)=>this.sampleAnimation(resource,r,sample),animationEnd:r=>{const task=resource.runtime.tasks[r.chunk];if(r.type==='OBJTYP_EVTMDL')endNativeEventModel(task);if(r.type==='OBJTYP_DSOCHR')endNativeEventCharacter(task,this.eventCharacters!,this.motionClock());if(r.type==='OBJTYP_EVTSE')endNativeEventSound(task);if(r.type==='OBJTYP_EVTPTC')endNativeEventParticle(task);},scriptStarted:r=>this.contexts.eventScripts.started(r.group,r.script)},this.contexts.eventScripts.dispatchClock);this.session=session;resource.attachConsumer(()=>session.stop());this.contexts.activeEvent=resource;this.trace.push('086430-BBB50-0865F0-04B870-086B50');
   }catch(error){try{this.releaseUiSubmission();}finally{await resource.dispose();if(this.resource===resource)this.resource=null;}throw error;}}
  private start(){if(!this.session||!this.resource)throw Error('Native086FA0 event mode not prepared');if(this.session.phase!=='ready')throw Error('Native086FA0 event mode already started');this.eventPlacements?.startEventPlacements(this.resource);this.session.start(this.clock.delta,this.clock.frame);this.resource.runtime.publishCamera(this.runtime);this.game.work[6]=0;this.call(0x25d0,60,0);this.memory[41]=Number(!!(this.runtime.getUint32(0x7ebbb4-0x760750,true)&0x800));this.runtime.setInt32(0x7ebbc0-0x760750,0,true);this.runtime.setInt32(0x802d44-0x760750,0,true);this.view.setUint32(36,65537,true);this.view.setInt32(24,1920,true);

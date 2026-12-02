@@ -1,3 +1,8 @@
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
+import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
+import {decodeLinInstructionAt} from '../../src/formats/lin.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
@@ -232,3 +237,36 @@ test('MSCRIPT factory initializes shared registry and suppresses dispatch during
 test('canonical EventScriptSession resumes the original EV sample after LIN IO and owns no second stack',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop(0);const event=new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200],gate:true}])),session=new EventScriptSession(event,{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader called');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;const ticks=session.timeline.tracks[0].ticks;assert.equal(f.h.depth,8);session.update(192,90);assert.equal(session.timeline.tracks[0].ticks,ticks);release(syntheticLin([...op(0x7017,0,3,1),...op(0x7025)]));await session.settled();assert.equal(f.h.depth,7);assert.equal(f.contexts.execution?.machine,session.machine);session.update(192,91);assert.equal(session.timeline.tracks[0].ticks,ticks);assert.equal(session.trace.at(-1)?.frame,1);assert.equal(f.b.game.flags[0]&8,8);assert.equal(f.contexts.pc,session.machine!.pc);session.stop();await f.contexts.pop(0);});
 test('cancelled event LIN load cannot resurrect an empty canonical root context',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop();const session=new EventScriptSession(new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200]}])),{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;session.stop();release(syntheticLin(op(0x7025)));await session.settled();assert.equal(session.phase,'stopped');assert.equal(f.h.depth,8);assert.equal(f.contexts.execution,undefined);assert.throws(()=>f.contexts.file,/owner missing|depth outside/);});
 test('native BGM stop obeys world/prepass gates and updates shared script state without playback-only fallback',()=>{const f=fixture();let queries=0,stops=0;const host=new GameplayHost({nativeBgm:{memory:f.b.memory,playing:()=>{queries++;return false;},stop:()=>{stops++;}}}),code=decodeLinInstructions(decodeLin(syntheticLin(op(0x7008,255,60,0))))[0];f.b.world.flags|=0x100;host.execute(code,f.vm);assert.equal(queries,0);f.b.world.flags&=~0x100;f.v.setUint8(f.at(0x760752),3);f.v.setInt32(f.at(0x7ebcd0),-1,true);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);f.g.scriptFlags|=0x10000;f.v.setUint8(f.at(0x760752),3);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);});
+
+test('actual POST_TBX survives 702C prepass and execution when ITEM64 returns the native miss',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [source,eventTable,itemTable]=await Promise.all(['data/_scr/ha/e50_002_001.lin','data/_dat/event64.bnd','data/_dat/item64.bnd'].map(path=>reader.bytes(path)));
+  const lin=decodeLin(source),command=decodeLinInstructionAt(lin,292);
+  assert.equal(command.opcode,0x702c);assert.deepEqual([...command.operands],[2,162,0,4,1,55]);
+  const tables=new NativeSceneTables(eventTable,eventTable,eventTable,eventTable),id=674;
+  const path='data/_evt/'+tables.event(id).file;
+  const raw=await reader.bytes(path);
+  for(const ev of [raw,prepareEventArtifact(raw)]){
+   const {b,g,contexts}=fixture(1,0x100000);
+   let requests=0;
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async file=>{if(file===path)return ev;if(file==='data/_dat/item64.bnd'){requests++;return itemTable;}throw Error('Unexpected asset '+file);},
+    {create:()=>{throw Error('Unexpected character');},tag:()=>{}},null);
+   await commands.event(id);
+   const resource=contexts.events.find(e=>e.id===id)?.resource;
+   assert.ok(resource instanceof NativeEventDataResource);
+   const task=resource.runtime.tasks.find(row=>row.type===35&&row.group===4)!;
+   assert.equal(task.records[0].length,2632);
+   b.game.flags[311>>>5]|=1<<(311&31);
+   await commands.prepassHandlers.get(0x702c)!(command);assert.equal(requests,0);
+   b.game.flags[311>>>5]&=~(1<<(311&31));
+   await commands.prepassHandlers.get(0x702c)!(command);assert.equal(requests,1);
+   await commands.prepareEventPlacements(resource,task,()=>true);assert.equal(requests,1);
+   b.world.flags&=~0x100000;
+   assert.deepEqual(commands.execute(command),{yield:false});
+   assert.deepEqual(task.actors,[null]);
+   await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);
+  }
+ }finally{await reader.close();}
+});

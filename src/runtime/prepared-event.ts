@@ -92,9 +92,13 @@ export function readPreparedEvent(bytes:Uint8Array):PreparedEvent{
       case 'character':return unpack<Placement>(v,3152,'OBJTYP_POST_ENM');
       case 'particle':return unpack<Placement>(v,2600,'OBJTYP_POST_PTC');
       case 'wcm':return unpack<Placement>(v,2636,'OBJTYP_POST_WCM');
+      case 'tbx':return unpack<Placement>(v,2632,'OBJTYP_POST_TBX');
       default:throw invalid();
     }
   });
+  const placementChunks=new Set(placements.filter(row=>row.type==='tbx').map(row=>row.chunk));
+  if(chunks.some((chunk,i)=>chunk.name==='OBJTYP_POST_TBX'&&!placementChunks.has(i)))
+    throw Error('Prepared EV lacks POST_TBX records. Rebuild the EV8 artifact.');
   const volumes=list(metadata.volumes,Math.floor(LIMIT/2572)).map(v=>{
     if(!record(v)||!point(v.cornerA)||!point(v.cornerB)||!Number.isInteger(v.action)||!natural(v.flags)||v.flags>0xffffffff)throw invalid();
     return unpack<RectVolume>(v,2572,'OBJTYP_RECT00');
