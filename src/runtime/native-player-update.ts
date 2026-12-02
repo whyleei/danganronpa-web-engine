@@ -7,9 +7,10 @@ import {nativeDegreesToRadians} from './native-camera.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import {requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
 import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-post-motion.ts';
-import {nativeAngleDifference,nativeBearing,nativeLocomotionPostStep,nativeLocomotionStep,nativeTurn,nativeWrapAngle,type NativeLinkedMotionActor} from './player-controller.ts';
+import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,nativeLocomotionPostStep,nativeLocomotionStep,nativeTurn,nativeWrapAngle,type NativeLinkedMotionActor} from './player-controller.ts';
 import {nativeBodyMovementView} from './native-body-movement.ts';
 import type {NativeActorBody} from './native-actor-pool.ts';
+import type {NativeCameraInput} from './native-camera-input.ts';
 const f=Math.fround;
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
@@ -19,6 +20,7 @@ export type NativePlayerUpdateOwners={
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
  playAimCue?:(id:number)=>void;
+ aimInput?:Pick<NativeCameraInput,'poll'|'rawType'>;
  updateWeaponCounter?:(count:number,selection:number)=>void;
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
  previewWeaponSelection?:(selection:number)=>void;
@@ -49,6 +51,8 @@ export class NativePlayerUpdate{
   else if(state===1)this.damageReaction(actor,hero);
   else if(state===2)this.walk(actor,hero,clock);
   else if(state===11)this.readyAim(actor,clock);
+  else if(state===12)this.holdAim(actor,clock);
+  else if(state===13)this.lowerAim(actor,clock);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -164,6 +168,141 @@ export class NativePlayerUpdate{
   }
   g.dword(0x2e4504,2);
   this.trace.push('053FC0-ready-aim');
+ }
+ /** 054480 keeps the existing weapon lease and drives the upper channel.
+  * Fire and reload edges remain explicit until their state owners are bound. */
+ private holdAim(actor:NativePoolActor,clock:NativeWorldClock){
+  const {g,owners}=this,model=actor.model!,weapon=actor.attachments[2],work=actor.workView;
+  if(!owners||!model.channels[1])throw Error('Native054480 aim motion owner unavailable');
+  const publishWeapon=()=>{
+   if(weapon&&!owners.actors.owns(weapon))throw Error('Native054480 stale weapon lease');
+   g.setAimingWeapon(weapon);
+   const pointer=g.aimingPointer?.model;
+   if(pointer)pointer.flags=weapon&&g.readWord(0x7b9372)!==7?pointer.flags&~1:pointer.flags|1;
+  };
+  publishWeapon();
+  const flags=g.readDword(0x7ebba0);
+  if(model.channels[1].clip!==25){
+   requestNativePlayerMotion(actor,25,1,false,false,owners.motion);
+  }else{
+   if(((g.readDword(0x7b9364)-1)&65535)<=2&&!(this.game.work[22]&2)){
+    const selected=this.updateIdleWeaponSelection(actor,flags,clock.integerDelta,owners);
+    if(selected!==-1){
+     if(!weapon)throw Error('Native054480 selected weapon actor unavailable');
+     g.word(0x7b9372,selected);
+     work.setUint32(100,work.getUint32(100,true)&~0x20000000,true);
+     weapon.word(1370,selected);
+     publishWeapon();
+    }
+   }
+   const selection=g.readWord(0x7b9372),edge=g.readWord(0x80352e);
+   if((flags&0x18800000)||!(g.readWord(0x80352c)&g.readWord(0x7b92c4))){
+    for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor)
+     chaser.workView.setUint32(112,chaser.workView.getUint32(112,true)&~4,true);
+    actor.word(38,12);actor.word(36,13);
+   }else if(selection!==7&&(edge&g.readWord(0x7b92c8))){
+    if(selection>=this.game.stock.length)throw Error('Native054480 weapon slot outside stock');
+    const count=this.game.stock[selection];
+    if(!(this.game.work[22]&4)&&count!==-2&&count<1)throw Error('Native054480/BD630 empty-weapon sound owner unavailable');
+    throw Error('Native054480/0345C0 shot-entry effect/weapon owner unavailable');
+   }else if((edge&g.readWord(0x7b92e0))&&!(this.game.work[22]&2)){
+    throw Error('Native054480/0589F0 reload owner unavailable');
+   }
+  }
+  this.aimLocomotion(actor,clock,owners,!!(flags&0x18800000));
+  g.dword(0x2e4504,3);
+  this.trace.push('054480/05E3D0-aim');
+ }
+ /** 05E3D0 steers the torso and facing from the shared right-stick/mouse
+  * sample. The left-stick direction controls strafe clips and translation. */
+ private aimLocomotion(actor:NativePoolActor,clock:NativeWorldClock,owners:NativePlayerUpdateOwners,blocked:boolean){
+  const g=this.g,model=actor.model!,body=actor.physics!,work=actor.workView,primary=model.channels[0];
+  if(!primary||!this.pose||!owners.aimInput)throw Error('Native05E3D0 shared aim pose/input unavailable');
+  if(!blocked)owners.aimInput.poll();
+  const magnitude=blocked?0:g.readFloat(0x803528);
+  if(magnitude){
+   if(g.readDword(0x7b93f4)&0x3c0000)throw Error('Native05E3D0/09A750 equipped aim-speed Skill64 table unavailable');
+   const angle=g.readFloat(0x803524),amount=f(f(magnitude/128)*g.readFloat(0x7ebc00));
+   const modifier=work.getFloat32(88,true),dt=clock.normalizedDelta;
+   const turn=(axis:number,multiplier:number)=>f(f(f(f(axis*amount)*modifier)*multiplier)*dt);
+   const pitch=Math.min(work.getFloat32(84,true),Math.max(work.getFloat32(80,true),f(g.readFloat(0x2e4500)-turn(f(Math.sin(angle)),g.readFloat(0x7b9308)))));
+   g.float(0x2e4500,pitch);
+   this.pose.setJointRotation(model,3,[nativeDegreesToRadians(pitch),0,0],1);
+   body.heading=model.heading=nativeWrapAngle(f(model.heading-nativeDegreesToRadians(turn(f(Math.cos(angle)),g.readFloat(0x7b9304)))));
+  }
+  const stick=blocked?0:g.readFloat(0x803520);
+  if(work.getUint32(100,true)&1){
+   const timer=work.getInt32(92,true);
+   if(stick&&timer>0)work.setInt32(92,timer-clock.integerDelta,true);
+   else work.setUint32(100,work.getUint32(100,true)&~1,true);
+   if(primary.clip!==25)requestNativePlayerMotion(actor,25,0,false,false,owners.motion);
+  }else{
+   const movement={
+    speed:work.getFloat32(40,true),targetSpeed:work.getFloat32(44,true),walkAcceleration:work.getFloat32(48,true),
+    walkSpeed:work.getFloat32(52,true),runAcceleration:work.getFloat32(56,true),runSpeed:work.getFloat32(60,true),
+    turnSlowdown:work.getFloat32(64,true),heading:work.getFloat32(68,true),targetHeading:work.getFloat32(72,true),turnRate:work.getFloat32(76,true)
+   };
+   let vectors=this.movementViews.get(body);
+   if(!vectors){vectors=nativeBodyMovementView(body);this.movementViews.set(body,vectors);}
+   let speed=32;
+   if(stick){
+    const direction=nativeWrapAngle(f(g.readFloat(0x80351c)+nativeWrapAngle(f(g.readFloat(0x2e4430)-f(Math.PI/2)))));
+    const quarter=f(Math.PI/4),threeQuarters=f(3*Math.PI/4);
+    const clip=direction>quarter&&direction<=threeQuarters?22:direction> -threeQuarters&&direction<= -quarter?23:direction> -quarter&&direction<=quarter?20:21;
+    const aimSprint=!!(g.readDword(0x7b93f4)&0x400000);
+    if(aimSprint&&owners.aimInput.rawType()===2)throw Error('Native05E3D0/116000 controller aim-sprint input unavailable');
+    const running=aimSprint&&!!(g.readWord(0x80352c)&0x40);
+    if(primary.clip!==clip)requestNativePlayerMotion(actor,clip,0,false,false,owners.motion);
+    if(running)speed=48;
+    nativeAccelerate(movement,vectors,{running,movementAngle:direction,facingAngle:model.heading,analogScale:running?1:f(stick/128),speedMultiplier:1,normalizedDelta:clock.normalizedDelta});
+   }else{
+    if(primary.clip!==25)requestNativePlayerMotion(actor,25,0,false,false,owners.motion);
+    nativeDecelerate(movement,vectors,{renderHeading:model.heading,normalizedDelta:clock.normalizedDelta});
+   }
+   primary.speed=speed;
+   for(const child of actor.attachments.slice(0,2))if(child){
+    const channel=child.model?.channels[0];
+    if(!channel)throw Error('Native022E20 aim attachment channel unavailable');
+    channel.speed=speed;
+   }
+   work.setFloat32(40,movement.speed,true);work.setFloat32(44,movement.targetSpeed,true);
+  }
+  this.postWalk(actor,owners);
+ }
+ /** 054760 returns the shared torso to channel 0 once clip 27 ends. */
+ private lowerAim(actor:NativePoolActor,clock:NativeWorldClock){
+  const {g,pose,owners}=this,model=actor.model!,channel=model.channels[1],work=actor.workView;
+  if(!channel||!pose||!owners?.playAimCue)throw Error('Native054760 aim release owner unavailable');
+  if(channel.clip!==27){
+   const clip=owners.motion.findClip(model,27);
+   if(!clip)throw Error('Native054760 aim release clip 27 unavailable');
+   requestNativePlayerMotion(actor,27,1,true,false,owners.motion);
+   requestNativePlayerMotion(actor,27,0,true,false,owners.motion);
+   const cameraPitch=g.readFloat(0x2e4434);
+   const initial=f(f(f(f(-cameraPitch*180)/f(Math.PI)))+6);
+   const pitch=Math.min(work.getFloat32(84,true),Math.max(work.getFloat32(80,true),initial));
+   g.float(0x2e4500,pitch);
+   pose.setJointRotation(model,3,[nativeDegreesToRadians(pitch),0,0],1);
+   g.float(0x2e44fc,Math.trunc(f(f(cameraPitch*360)/f(2*Math.PI))));
+   g.float(0x2e44f0,nativeDegreesToRadians(f(g.readFloat(0x7ebbf0)-pitch)));
+   work.setInt32(92,0,true);work.setInt32(96,32*nativeMotionClipDurationFrames(clip),true);
+   pose.clearJointTimer(model,3);
+   owners.playAimCue(110);
+  }
+  const duration=work.getInt32(96,true);
+  g.dword(0x2e4514,duration);
+  if(channel.flags&1){
+   g.dword(0x2e4510,0);
+   pose.setMotionChannel(model,4,0);
+   requestNativeActorMotion(actor,1,1);
+   actor.word(38,13);actor.word(36,0);
+  }else{
+   const elapsed=work.getInt32(92,true);
+   g.dword(0x2e4510,duration-elapsed);
+   work.setInt32(92,elapsed+clock.integerDelta,true);
+  }
+  g.dword(0x2e4504,2);
+  this.trace.push('054760-lower-aim');
  }
  /** 0516D0 -> 05EA20 ordinary playable movement. Native button branches
   * outside walking are checked before dispatch to their eventual owners. */

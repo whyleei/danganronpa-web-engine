@@ -2,6 +2,7 @@ import {NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
 import {NativePlayerStateExit} from '../../src/runtime/native-player-state-exit.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
+import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
 import {applyNativeActorMotion} from '../../src/runtime/native-player-post-motion.ts';
@@ -18,6 +19,38 @@ test('024340 empty slots follow the real native return without constructing or p
 test('failed exit on an explicit prefix fixture is latched and cannot replay earlier releases',async()=>{const x=await setup(),missing=()=>{throw Error('unreached prefix dependency');},entry=new NativePlayerStateEntry(x.pool,x.placement,x.game,x.chars,x.params,x.g,{alternate500:missing,spawnEffect64:missing,healthRoot:()=>null,continueAfterD0BE0:missing});assert.throws(()=>entry.enter(x.actor));x.actor.stateId=1;x.actor.workView.setInt32(144,-1,true);x.actor.workView.setInt32(248,7,true);x.actor.workView.setInt32(252,-1,true);const aim=new NativePlayerAiming(x.pool,x.g),exit=new NativePlayerStateExit(x.pool,x.game,x.g,entry,aim);let first:unknown;try{exit.exit(x.actor);}catch(e){first=e;}assert.match((first as Error).message,/active sound owner/);const trace=aim.trace.slice();assert.throws(()=>exit.exit(x.actor),e=>e===first);assert.deepEqual(aim.trace,trace);assert.equal(entry.ownsPrefix(x.actor),true);entry.discardPrefix(x.actor);x.factory.releaseAttachments(x.actor);x.pool.lifecycle.release(x.actor);});
 
 const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+
+test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes aim release over fire',async()=>{
+ const x=await setup(),{actor,g,pool}=x,model=actor.model!,weapon=actor.attachments[2]!;
+ const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+ const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
+  actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+  updateWeaponCounter:()=>{},aimInput:{poll:()=>{},rawType:()=>0},
+ });
+ update.bindPose(new NativeModelPose(pool));
+ x.players.player=actor;
+ x.game.work[22]=6;
+ actor.word(36,12);
+ model.channels[1]=pool.allocateChannel();
+ actor.workView.setInt32(248,-1,true);
+ actor.workView.setFloat32(48,1,true);actor.workView.setFloat32(52,1000,true);
+ g.word(0x7b92c4,1);g.word(0x7b92c8,2);g.word(0x80352c,1);g.word(0x80352e,2);
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),12);assert.equal(model.channels[1]?.clip,25);
+ assert.equal(g.aimingWeapon,weapon);assert.equal(g.readDword(0x317d74),weapon.serial);
+ assert.equal(g.readDword(0x2e4504),3);
+ assert.throws(()=>update.update(actor,tick),/shot-entry effect\/weapon owner/);
+ g.word(0x80352e,0);g.float(0x803520,64);
+ update.update(actor,tick);
+ assert.equal(model.channels[0]?.clip,23);
+ assert.ok(actor.physics!.pendingMovement[1]<0);
+ const chaser=pool.allocate(1)!;
+ x.players.chasers[0]=chaser;chaser.workView.setUint32(112,0xc,true);
+ g.word(0x80352c,0);g.word(0x80352e,2);
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),13);assert.equal(actor.u16(38),12);
+ assert.equal(chaser.workView.getUint32(112,true),8);
+});
 
 test('04FAA0 runs from the world pool, accepts an empty candidate and stops before phase 3 at the active-input boundary',async()=>{
  const x=await setup(),{actor,g}=x,body=actor.physics!,model=actor.model!,channel=model.channels[0]!;
