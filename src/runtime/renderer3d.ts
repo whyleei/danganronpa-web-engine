@@ -150,10 +150,12 @@ export class Renderer3D {
     this.draw(this.uiMesh!,model,quad.color,quad.texture);
   }
   /** FE6B0 type 9, using 120D10's alpha, additive and reverse-subtract states. */
-  drawParticleSprites<T extends {width:number;height:number}>(sprites:readonly NativeParticleSprite<T>[],view:Float32Array,resolve:(texture:T)=>number){
+  drawParticleSprites<T extends {width:number;height:number}>(sprites:readonly NativeParticleSprite<T>[],camera:{yaw:number;pitch:number},resolve:(texture:T)=>number){
     if(!sprites.length)return 0;
     this.ensureQuad();
     const gl=this.gl,model=identityMatrix();
+    const heading=camera.yaw+Math.PI/2,ch=Math.cos(heading),sh=Math.sin(heading);
+    const cp=Math.cos(-camera.pitch),sp=Math.sin(-camera.pitch);
     gl.enable(gl.DEPTH_TEST);gl.depthMask(false);
     try{
       for(const sprite of sprites){
@@ -162,9 +164,12 @@ export class Renderer3D {
         if(r>1||b>1)throw Error('Native BPE sprite atlas outside texture');
         const c=Math.cos(angle),s=Math.sin(angle),positions:number[]=[];
         for(let i=0;i<4;i++){
-          const dx=(i&1?1:-1)*scale[0],dy=(i&2?-1:1)*scale[1];
+          // 11F560 maps the positive local corner to the atlas origin.
+          const dx=(i&1?-1:1)*scale[0],dy=(i&2?-1:1)*scale[1];
           const horizontal=c*dx-s*dy,vertical=s*dx+c*dy;
-          for(let axis=0;axis<3;axis++)positions.push(position[axis]+view[4*axis]*horizontal+view[4*axis+1]*vertical);
+          const across=sprite.groundPlane?-vertical:sp*vertical;
+          positions.push(position[0]+ch*horizontal+sh*across,position[1]+sh*horizontal-ch*across,
+            position[2]+(sprite.groundPlane?0:cp*vertical));
         }
         if(blend){
           gl.enable(gl.BLEND);

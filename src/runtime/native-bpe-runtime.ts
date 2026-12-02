@@ -2,6 +2,7 @@ import type {PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {NativeParticleResetState} from './native-scene-lifecycle.ts';
 import {nativeEventAngleDelta} from './native-event-animation.ts';
+import {normalizeNativeCameraAngle} from './native-camera.ts';
 
 type Point=[number,number,number];
 type Range=[number,number];
@@ -10,14 +11,16 @@ type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;secondaryLife:Range;count:Range;offset:Range[];delay:Range;
- duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;randomRoll:boolean;keys:Key[]};
+ duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;keys:Key[]};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
- floor:number;remaining:number;lifetime:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number};
+ floor:number;remaining:number;lifetime:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
+ travel?:{previous:Point;roll:number}};
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
- atlas:AtlasFrame['rect'];blend:number};
+ atlas:AtlasFrame['rect'];blend:number;groundPlane?:boolean};
+export type NativeParticleCamera={nativeViewProjection:Float32Array;logicalWidth:number;logicalHeight:number};
 
 const f=Math.fround;
 const defaultHeading=f(-Math.PI/2);
@@ -29,6 +32,17 @@ function rotateParticleOffset(x:number,y:number,heading:number):Range{
  const distance=f(Math.sqrt(f(f(x*x)+f(y*y))));
  const angle=f(f(heading+f(Math.PI/2))+(x===y?0:f(Math.atan2(y,x))));
  return [f(f(Math.cos(angle))*distance),f(f(Math.sin(angle))*distance)];
+}
+function presentationPoint(position:Point,origin:Point,heading:number):Point{
+ if(heading===defaultHeading)return [...position];
+ const [x,y]=rotateParticleOffset(f(position[0]-origin[0]),f(position[1]-origin[1]),heading);
+ return [f(origin[0]+x),f(origin[1]+y),position[2]];
+}
+/** 10EAC0 projects to logical, top-left-origin screen coordinates. */
+function projectPoint([x,y,z]:Point,{nativeViewProjection:m,logicalWidth,logicalHeight}:NativeParticleCamera):Range{
+ const component=(i:number)=>f(f(f(f(x*m[i])+f(y*m[i+4]))+f(z*m[i+8]))+m[i+12]);
+ const inverse=f(1/component(3)),halfWidth=Math.trunc(logicalWidth/2),halfHeight=Math.trunc(logicalHeight/2);
+ return [f(halfWidth+f(f(halfWidth*component(0))*inverse)),f(halfHeight-f(f(halfHeight*component(1))*inverse))];
 }
 
 /** FD170/FD470/FF9B0/FD920 and FE6B0's keyed world sprites. The supported
@@ -52,7 +66,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
     orbit:mode===6?[spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range]:undefined};
   });
   const flags=v.getUint32(176,true);
-  if(flags&~0x801)throw Error('Native BPE unsupported world sprite packet');
+  if(flags&~0x1c01)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
   const animation=resource.effect.animations[v.getUint16(2,true)];
   const channels=Array.from({length:bytes[175]+1},(_,i)=>{
    const channel=bytes[161]+i;
@@ -82,7 +96,8 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   return {axes,interval,life,secondaryLife:range(u16(156),u16(170)),count,
    offset:[180,188,196].map(at=>checked([f(float(at)*.01),f(float(at+4)*.01)])),
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
-   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),randomRoll:!!(flags&0x800),keys};
+   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),randomRoll:!!(flags&0x800),
+   alignTravel:!!(flags&0x1000),groundPlane:!!(flags&0x400),keys};
  });
 }
 
@@ -170,7 +185,8 @@ export class NativeBpeRuntime<T>{
     }
    }
    this.particles[slot]={emitter,track,position:[...point],origin:point,heading:emitter.heading,distance,direction,velocity,acceleration,orbit,
-    floor:emitter.position[2],lifetime,remaining:lifetime,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale};
+    floor:emitter.position[2],lifetime,remaining:lifetime,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
+    travel:track.alignTravel?{previous:[...point],roll:angle}:undefined};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
   }
@@ -205,6 +221,8 @@ export class NativeBpeRuntime<T>{
   if(this.pools.emitterCount)for(let i=0;i<this.particles.length;i++){
    const p=this.particles[i];
    if(!p)continue;
+   // FD920 retains the projected-position input before advancing axial motion.
+   if(p.travel)p.travel.previous=presentationPoint(p.position,p.origin,p.heading);
    p.frameTicks-=delta;
    if(p.frameTicks<=0){
     p.frame=(p.frame+1)%p.channel.length;
@@ -244,7 +262,7 @@ export class NativeBpeRuntime<T>{
   }
   this.pools.particleCount=count;
  }
- sprites():NativeParticleSprite<T>[]{
+ sprites(camera?:NativeParticleCamera):NativeParticleSprite<T>[]{
   const result:NativeParticleSprite<T>[]=[];
   for(let i=0;i<this.pools.particleCount;i++){
    const particle=this.particles[this.pools.particleWords[i]]!;
@@ -253,15 +271,17 @@ export class NativeBpeRuntime<T>{
    const next=track.keys.findIndex(key=>key.time>t);
    const [a,b]=[track.keys[next-1],track.keys[next]];
    const factor=(t-a.time)/(b.time-a.time),blend=(x:number,y:number)=>f(x+(y-x)*factor);
-   const origin=particle.origin,heading=particle.heading;
-   const drawPosition:Point=[...position];
-   if(heading!==defaultHeading){
-    const [x,y]=rotateParticleOffset(f(position[0]-origin[0]),f(position[1]-origin[1]),heading);
-    drawPosition[0]=f(origin[0]+x);drawPosition[1]=f(origin[1]+y);
+   const drawPosition=presentationPoint(position,particle.origin,particle.heading),travel=particle.travel;
+   if(travel){
+    if(!camera)throw Error('Native FE6B0 travel-aligned sprite requires the committed camera');
+    const [x,y]=projectPoint(drawPosition,camera),[px,py]=projectPoint(travel.previous,camera);
+    const dx=f(x-px),dy=f(y-py);
+    if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))>f(.1)&&Number.isFinite(dx)&&Number.isFinite(dy))
+     travel.roll=normalizeNativeCameraAngle(f(f(Math.atan2(dy,dx))+f(Math.PI/2)));
    }
-   result.push({texture:particle.emitter.resource.textures[frame.textureSlot],position:drawPosition,angle:blend(a.angle,b.angle)+particle.angle,
+   result.push({texture:particle.emitter.resource.textures[frame.textureSlot],position:drawPosition,angle:f(blend(a.angle,b.angle)+(travel?.roll??particle.angle)),
     scale:[blend(a.scale[0],b.scale[0])*particle.scale,blend(a.scale[1],b.scale[1])*particle.scale],
-    color:a.color.map((n,i)=>Math.max(0,Math.min(1,blend(n,b.color[i])/128))),atlas:frame.rect,blend:frame.blend});
+    color:a.color.map((n,i)=>Math.max(0,Math.min(1,blend(n,b.color[i])/128))),atlas:frame.rect,blend:frame.blend,groundPlane:track.groundPlane});
   }
   return result;
  }

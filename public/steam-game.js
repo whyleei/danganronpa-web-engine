@@ -453,7 +453,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    };
    const matrices=nativeCameraMatrices(input);
    matrices.adjustedTarget.forEach((value,i)=>g.float(target[i],value));
-   pendingCamera={input:{...input,target:matrices.adjustedTarget},matrix:matrices.webglViewProjection,view:matrices.nativeView,
+   pendingCamera={input:{...input,target:matrices.adjustedTarget},matrix:matrices.webglViewProjection,
+    nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
     actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision};
    pendingUi=[];
   },
@@ -481,7 +482,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     displayCamera.revision===pendingCamera.revision&&!sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);
-   const sprites=drawWorld?particleRuntime.sprites():[];
+   const sprites=drawWorld?particleRuntime.sprites(displayCamera):[];
    bindParticleTextures(sprites);
    displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
@@ -513,8 +514,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined);
     mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;
    }
-   const view=interpolated?.nativeView??displayCamera.view;
-   const particleDraws=renderer.drawParticleSprites(sprites,view,texture=>{
+   const particleDraws=renderer.drawParticleSprites(sprites,interpolatedInput??displayCamera.input,texture=>{
     const handle=particleTextures.get(texture);
     if(handle===undefined)throw Error('Native BPE GPU texture unavailable');
     return handle;
