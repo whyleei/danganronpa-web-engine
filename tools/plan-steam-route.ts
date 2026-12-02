@@ -11,6 +11,7 @@ import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sou
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
+import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
@@ -197,6 +198,14 @@ try{
      deferred.add(name+'@'+offset+' portrait costume depends on game state');
     const animation=portraitAnimations.file(p[1],p[2]);
     if(animation)add(nativeFlashResourcePath(animation,27,3),{format:'bin'});
+   }
+   if(opcode===0x701c&&p[3]>=1&&p[3]<=3){
+    const id=word(p,1),base=nativeLinPicturePaths(id,3,0)[0];
+    add(base,{format:'png'});
+    for(const device of [1,2]){
+     const [preferred]=nativeLinPicturePaths(id,3,device);
+     if(available.has(preferred))add(preferred,{format:'png'});
+    }
    }
    if(opcode===0x700e||opcode===0x7010){
     const target=scriptName([word(p),word(p,2),word(p,4)]);

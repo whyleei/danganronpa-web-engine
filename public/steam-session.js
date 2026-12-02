@@ -1,6 +1,7 @@
 import {NativeModeCleanup} from './runtime/native-mode-cleanup.js';
 import {NativeLinFlash} from './runtime/native-lin-flash.js';
 import {NativePortraits} from './runtime/native-portrait.js';
+import {NativeLinPictures} from './runtime/native-lin-picture.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
 import {DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
@@ -60,7 +61,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   if(!response.ok)throw Error('Asset index unavailable');
   return (await response.json()).assets.some(asset=>asset.path===path);
  };
- let session,healthHud,uiResources,gameUi,linFlash,portraits,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
+ let session,healthHud,uiResources,gameUi,linFlash,portraits,pictures,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
 
  let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup;
  function dispose(){
@@ -84,6 +85,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
       if(playerStartup?.cameraBody){actorPool.releaseBody(playerStartup.cameraBody);playerStartup.cameraBody=null;}
       linFlash?.clear();
       portraits?.clear();
+      pictures?.clear();
       gameUi?.dispose();
       uiResources?.dispose();
       renderer?.dispose();
@@ -224,7 +226,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return uploadBitmap(await createImageBitmap(await response.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),{clampU:true,clampV:true});
   };
   portraits=new NativePortraits(uiResources,playerStartup,globals,params,()=>bytes('data/_dat/bustupanm64.bnd'),loadUiAtlas);
-  const advanceScriptUi=delta=>{portraits.advance(delta);linFlash.advance();};
+  pictures=new NativeLinPictures(uiResources,3,deviceMode,assetExists,loadUiAtlas);
+  const advanceScriptUi=delta=>{portraits.advance(delta);linFlash.advance();pictures.advance(delta);};
   let oneShotLayout,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;
   function oneShotGeometry(){
@@ -256,7 +259,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12]:[]});
    }catch(error){speakerNames=undefined;gameUi.releaseChoice();throw error;}
    const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(portraits.work(),portraits.eventFlashWork(),oneShotWork()))),
+    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),oneShotWork()))),
     additionalText:()=>gameUi.choiceText().concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
@@ -317,7 +320,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists);
-  cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();};
+  cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message));
@@ -327,7 +330,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotTexture=uiResources.textures.get(slot);
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12]});
    submitOneShot=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(portraits.work(),oneShotWork())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
    });
   }
   const gameplay=new GameplayHost({
@@ -374,7 +377,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
    return cleanup.call(address,...args);
   }
-  const executeGameplay=(c,m)=>linFlash.execute(c)??portraits.execute(c)??mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
+  const executeGameplay=(c,m)=>linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
@@ -440,7 +443,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let eventPose;
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
   const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m)}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null},dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,advanceScriptUi,scriptUiPending:()=>portraits.pending,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
-  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled()]);
+  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled()]);
   const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),missing('BDC80'));
   session=makePlaySession();
 

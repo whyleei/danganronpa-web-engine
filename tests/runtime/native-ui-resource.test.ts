@@ -6,6 +6,7 @@ import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/nati
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
+import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {setImmediate as settleIo} from 'node:timers/promises';
@@ -124,4 +125,33 @@ test('failed global UI preload releases staged records and can retry without pro
  assert.equal(owner.records.filter(Boolean).length,4);
  owner.dispose();
  assert.deepEqual(freed,[1,2,3,4,5]);
+});
+
+test('701C owns two picture leases, fades in stack order, and releases a cancelled texture',async()=>{
+ const {owner,freed}=backend();
+ const [keyboard,base]=nativeLinPicturePaths(22,3,2);
+ assert.equal(keyboard,'data/_cg/ha/pic_022_ky.btx');assert.equal(base,'data/_cg/ha/pic_022.btx');
+ let resume!:()=>void,enter!:()=>void,handle=0;
+ const gate=new Promise<void>(r=>resume=r),entered=new Promise<void>(r=>enter=r),loaded:string[]=[];
+ const pics=new NativeLinPictures(owner,3,()=>2,async()=>false,async path=>{
+  loaded.push(path);
+  const resource=++handle;
+  if(resource===3){enter();await gate;}
+  return {width:1024,height:1024,resource};
+ });
+ const command=(slot:number,id:number,mode:number)=>({opcode:0x701c,offset:24,nextOffset:30,operands:Uint8Array.of(slot,0,id,mode)});
+ const tick=()=>pics.advance(32);
+ pics.execute(command(0,22,1));tick();
+ assert.deepEqual(pics.execute(command(0,22,0)),{yield:true,nextOffset:24});
+ await pics.settled();assert.equal(pics.work().length,0);tick();
+ assert.deepEqual(pics.execute(command(0,22,0)),{yield:false});assert.deepEqual(loaded,[base]);
+ pics.execute(command(0,22,2));assert.equal(pics.work()[0].color[3],1);
+ pics.execute(command(1,21,3));tick();await pics.settled();tick();tick();
+ assert.deepEqual(pics.work().map(w=>[w.order,w.color[3]]),[[1,1],[0,50/255]]);
+ pics.execute(command(0,22,4));tick();assert.equal(pics.work()[0].color[3],204/255);
+ for(let n=0;n<64;n++)tick();
+ assert.deepEqual(freed,[1]);assert.equal(pics.work().length,1);
+ pics.execute(command(0,23,1));tick();await entered;pics.clear();resume();await pics.settled();
+ assert.deepEqual(freed,[1,2,3]);assert.equal(owner.textures.size,0);assert.equal(pics.work().length,0);
+ owner.dispose();
 });
