@@ -454,7 +454,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    previousRoots=continuous?displayRoots:new Map();
    displayRoots=new Map();
    if(drawWorld){
-    if(g.readByte(0x7ebbc0)&2)unavailable('11D140 overlay map packet');
+    // 117090 skips unpopulated PSB7 descriptors even when DSOMAP requests bit 2.
+    // NativeMapResources gates MAPS64 entries whose BNB is still unsupported.
     bindMapPresentation(g.readByte(0x7ebbc0)&1?session.publisher.active:null);
     for(const {object} of characterViews.values())for(const instance of object.instances)instance.flags=2;
     prepareCharacters();

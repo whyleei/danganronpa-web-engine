@@ -29,7 +29,29 @@ test('a group change releases old buffers only after the map worker drains',asyn
 });
 test('MAPS64 relocation/null names and A4300 framed scan use actual command fields',()=>{
  const t=table();assert.equal(t.record(2).geometry,'mp_test_2.bnm');assert.equal(t.record(2).overlay,null);assert.equal(t.record(2).group,42);assert.throws(()=>t.record(-1));
+ t.bytes.set(Buffer.from('EV_MAP_2\0'),1800);new DataView(t.bytes.buffer,t.bytes.byteOffset,t.bytes.byteLength).setBigUint64(128+104*2+96,1800n,true);
+ assert.equal(t.eventMapId('EV_MAP_2'),2);assert.equal(t.eventMapId('ev_map_2'),null);assert.equal(t.eventMapId('mp_test_2'),null);
  const b=state(),scan={work:b.game.work,flags:b.game.flags,metadata:b.scanMetadata},f=decodeLin(syntheticLin([...op(0x7000,0x70,0x21),...op(0x7021,0,5,1),...op(0x7021,0,1,0)]));assert.equal(nativeInitialMapId(f,scan),5);assert.throws(()=>nativeInitialMapId(decodeLin(syntheticLin(op(0x7025))),scan));
+});
+test('073690 prepares a different map while the worker is paused and preserves the active map across cancellation',async()=>{
+ const b=state();let finish!:()=>void,valid=true,loads=0;
+ const cache=new NativeMapCache(b.mapCache,table(),{prepare:async request=>{
+  loads++;
+  if(!request.initial)await new Promise<void>(resolve=>{finish=resolve;});
+  return {id:request.record.id};
+ }});
+ await cache.bootstrap(1);cache.pauseForMode(1);
+ const prior=cache.buffers[0];
+ const pending=cache.prepareForEvent(2,()=>valid);
+ assert.equal(cache.currentId(),1);assert.equal(cache.buffers[1],undefined);
+ valid=false;finish();
+ await assert.rejects(pending,/cancelled/);
+ assert.equal(cache.buffers[1],undefined);assert.strictEqual(cache.buffers[0],prior);
+ valid=true;const retry=cache.prepareForEvent(2,()=>valid);finish();
+ const ready=await retry;
+ assert.equal(ready.slot,1);assert.equal(cache.currentId(),1);assert.equal(loads,3);
+ assert.strictEqual((await cache.prepareForEvent(2,()=>true)).value,ready.value);
+ assert.equal(loads,3);
 });
 test('109A50 consumes128 packed entries including holes; B73C0 preserves prefix/suffix parameter choices',()=>{
  const b=Buffer.alloc(1024);b.writeUInt32LE(0x394d5350);b.writeBigUInt64LE(160n,128);let at=160;for(const s of ['Pname_u.tga','','Xname_uv.tga','Pname_v.tga','Xplain.tga']){b.write(s,at);at+=Buffer.byteLength(s)+1;}

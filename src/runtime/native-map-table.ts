@@ -1,5 +1,10 @@
 import type {LinFile} from '../formats/lin.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';
 export type NativeMapRecord={id:number;geometry:string|null;overlay:string|null;group:number;data:Uint8Array};
+export function nativeEventMapName(record:Uint8Array){
+ const bytes=record.subarray(80,112),end=bytes.indexOf(0);
+ if(end<0)throw Error('Native 075240 unterminated EV map name');
+ return new TextDecoder('shift_jis',{fatal:true}).decode(bytes.subarray(0,end));
+}
 /** MAPS64 primary records104; only offsets0/8 are filename pointers. Scalar
  * environment fields are retained as bytes, never interpreted as pointers. */
 export class NativeMapTable {
@@ -7,6 +12,19 @@ export class NativeMapTable {
  constructor(bytes:Uint8Array){this.bytes=bytes;this.view=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);if(bytes.length<40)throw Error('Truncated MAPS64');const base=this.view.getBigUint64(24,true);this.count=this.view.getUint32(32,true);if(base<40n||base>BigInt(bytes.length)||this.count>32768||Number(base)+104*this.count>bytes.length)throw Error('Invalid MAPS64 primary array');this.base=Number(base);}
  private name(at:number,extension:string){const offset=this.view.getBigUint64(at,true);if(!offset)return null;if(offset>=BigInt(this.bytes.length))throw Error('MAPS64 filename outside source');let end=Number(offset);while(end<this.bytes.length&&this.bytes[end]&&end-Number(offset)<256)end++;if(end===this.bytes.length||end-Number(offset)>=256)throw Error('Unterminated MAPS64 filename');const name=new TextDecoder('shift_jis',{fatal:true}).decode(this.bytes.subarray(Number(offset),end));if(!new RegExp('^[a-z0-9_]+\\.'+extension+'$','i').test(name))throw Error('Unsupported MAPS64 resource filename');return name;}
  record(id:number):NativeMapRecord{if(!Number.isInteger(id)||id<0||id>=this.count)throw Error('Native map ID outside table');const at=this.base+104*id;return {id,geometry:this.name(at,'bnm'),overlay:this.name(at+8,'bnb'),group:this.view.getInt32(at+88,true),data:this.bytes.subarray(at,at+104)};}
+ /** 075240 uses the authored MAPS64 name at +96, independent of BNM filenames. */
+ eventMapId(name:string){
+  const decoder=new TextDecoder('shift_jis',{fatal:true});
+  for(let id=1;id<this.count;id++){
+   const offset=this.view.getBigUint64(this.base+104*id+96,true);
+   if(!offset)continue;
+   if(offset>=BigInt(this.bytes.length))throw Error('Native MAPS64 event name outside source');
+   const start=Number(offset),end=this.bytes.indexOf(0,start);
+   if(end<0||end-start>255)throw Error('Unterminated MAPS64 event name');
+   if(decoder.decode(this.bytes.subarray(start,end))===name)return id;
+  }
+  return null;
+ }
 }
 /** A4300 -> AFB60 scans FRAMED commands from context code start, not current
  * dispatch PC. Conditions/RNG/metadata use shared scan state. Subsequent A5590

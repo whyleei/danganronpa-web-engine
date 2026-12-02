@@ -2,7 +2,7 @@ import {readFile,writeFile} from 'node:fs/promises';
 import {parseArgs} from 'node:util';
 import {decodeLin,decodeLinInstructions} from '../src/formats/lin.ts';
 import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
-import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
+import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
@@ -129,6 +129,10 @@ try{
   for(const track of ev.animationTracks()){
    const first=track[0];
    if(first?.type==='OBJTYP_EVTMDL')model(tables.modelByName(eventModelName(first.data)).id);
+   else if(first?.type==='OBJTYP_DSOMAP'){
+    const id=mapTable.eventMapId(nativeEventMapName(first.data));
+    if(id!==null)await map(id);
+   }
    else if(first?.type==='OBJTYP_DSOCHR'){
     const name=eventCharacterName(first.data);
     if(name){

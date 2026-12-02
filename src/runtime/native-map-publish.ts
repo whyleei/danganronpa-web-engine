@@ -1,4 +1,5 @@
 import type {PreparedNativeMap} from './native-map-resources.ts';import type {NativeMapRecord} from './native-map-table.ts';
+import type {NativeMapCache} from './native-map-cache.ts';
 const f=Math.fround,BASE=0x760750;
 export type NativeMapAudioOwner={enabled:boolean;applyPreset?:(id:number,frames:number)=>void};
 export type NativeMapMetadata={markers:DataView;markerCount:number;positions:Float32Array;neighbors:Int8Array;navigationCount:number};
@@ -25,6 +26,15 @@ export class NativeMapPublisher<T> {
   this.u32(0x7ebbc0,0);
   this.u32(0x7ee7e0,0);
   for(const at of [0x802c88,0x802c8c,0x802c90,0x802c94,0x802c98])this.u32(at,0);
+ }
+ /** 073690 → 075240/B4CA0 → B4B90 uses the existing collision publisher. */
+ async prepareEventMap(cache:NativeMapCache<PreparedNativeMap<T>>,name:string,current:()=>boolean){
+  const id=cache.table.eventMapId(name);
+  if(id===null)return; // 075240 miss deliberately leaves the current map resident.
+  const {slot,record,value}=await cache.prepareForEvent(id,current);
+  if(!current())throw Error('Native event map publication cancelled');
+  this.publish(record,value);
+  cache.state.activeSlot=slot;
  }
  publish(record:NativeMapRecord,map:PreparedNativeMap<T>,overlayLoaded=false){if(record.id!==map.id)throw Error('Native map record/resource identity mismatch');if(map.collision.noFloor!==1000)throw Error('Native BB3C0 requires no-floor1000');if(this.audio.enabled&&!this.audio.applyPreset)throw Error('Native map audio preset owner unavailable');let metadata=this.metadata.get(map);if(!metadata){metadata=decodeNativeMapMetadata(map.source);this.metadata.set(map,metadata);}const r=new DataView(record.data.buffer,record.data.byteOffset,record.data.length);if(r.byteLength!==104)throw Error('Native MAPS record104 required');
   this.active=map;this.activeMetadata=metadata;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(overlayLoaded?2:0));

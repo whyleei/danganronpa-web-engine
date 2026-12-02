@@ -6,6 +6,7 @@ import {endNativeEventCharacter,eventCharacterName,sampleNativeEventCharacter,ty
 import {endNativeEventSound,sampleNativeEventSound,type EventSoundBindings} from './native-event-sound.ts';
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
 import type {NativeContextCommands} from './native-context-commands.ts';
+import {nativeEventMapName} from './native-map-table.ts';
 type EventPlacements=Pick<NativeContextCommands,'prepareEventPlacements'|'startEventPlacements'>;
 type EventUiClock=Readonly<{delta:number;frame:number}>;
 type UiSubmission={prepared:number;gpuDraws:number};
@@ -33,6 +34,7 @@ export class NativeEventRuntimeMode {
  private finishReady=false;
  private finishError?:Error;
  private eventMapReady?:(file:string)=>boolean;
+ private prepareEventMap?:(name:string,current:()=>boolean)=>Promise<void>;
  private eventModels?:NativeEventModelBindings;
  private eventCharacters?:NativeEventCharacterBindings;
  private eventSound?:EventSoundBindings;
@@ -51,6 +53,7 @@ export class NativeEventRuntimeMode {
   prepareUiSubmission?:PrepareUiSubmission;
   loadUiSubmission?:()=>Promise<UiSubmissionLease>;
   eventMapReady?:(file:string)=>boolean;
+  prepareEventMap?:(name:string,current:()=>boolean)=>Promise<void>;
   eventModels?:NativeEventModelBindings;
   eventCharacters?:NativeEventCharacterBindings;
   eventSound?:EventSoundBindings;
@@ -74,6 +77,7 @@ export class NativeEventRuntimeMode {
   this.call=bindings.call;this.requestMode=bindings.requestMode;this.previous=bindings.previous;
   this.finishScripts=bindings.finishScripts;
   this.eventMapReady=bindings.eventMapReady;
+  this.prepareEventMap=bindings.prepareEventMap;
   this.eventModels=bindings.eventModels;
   this.eventCharacters=bindings.eventCharacters;
   this.eventSound=bindings.eventSound;
@@ -207,12 +211,9 @@ export class NativeEventRuntimeMode {
  private async prepareEventTasks(resource:NativeEventDataResource,token:number){
   for(const task of resource.runtime.tasks){
    if(task.type===21){
-    for(const row of task.records){
-     const bytes=row.subarray(80,112),end=bytes.indexOf(0);
-     if(end<0)throw Error('Native 075240 unterminated EV map name');
-     const file=new TextDecoder('shift_jis',{fatal:true}).decode(bytes.subarray(0,end));
-     if(!file||!this.eventMapReady?.(file))throw Error('Native 073690 EV map preparation unavailable: '+file);
-    }
+    const name=nativeEventMapName(task.records[0]);
+    if(this.prepareEventMap)await this.prepareEventMap(name,()=>token===this.generation);
+    else if(!name||!this.eventMapReady?.(name))throw Error('Native 073690 EV map preparation unavailable: '+name);
    }else if(task.type===23){
     const owner=this.eventCharacters;
     if(!owner)throw Error('Native 0735D0 DSOCHR character owner unavailable');

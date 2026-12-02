@@ -19,18 +19,24 @@ export class NativeMapResources<T> {
   if(this.releaseTexture)for(const resource of new Set(this.textureBank.flatMap(t=>t?[t.resource]:[])))this.releaseTexture(resource);
   this.used.fill(0);this.textureBank.fill(undefined);
  }
- async prepare({record,initial}:NativeMapRequest):Promise<PreparedNativeMap<T>>{
+ async prepare({record,initial,current=()=>true}:NativeMapRequest):Promise<PreparedNativeMap<T>>{
   if(this.busy)throw Error('Native shared map texture preparation must be serialized');if(!record.geometry)throw Error('Native empty-map B4CA0 inheritance owner unavailable');if(record.overlay)throw Error('Native BNB overlay/inheritance owner unavailable');this.busy=true;
-  try{const source=await this.loadBytes('data/_map/'+record.geometry);if(source.length>0x1fffff0)throw Error('Native map melt size over');const names=nativeMapTextureNames(source),geometry=decodeBnmMap(source,true),collision=new NativeMapCollision(source,this.noFloor),textures:NativeMapTexture<T>[]=[];
+  const added:number[]=[];
+  try{const source=await this.loadBytes('data/_map/'+record.geometry);if(!current())throw Error('Native map preparation cancelled');if(source.length>0x1fffff0)throw Error('Native map melt size over');const names=nativeMapTextureNames(source),geometry=decodeBnmMap(source,true),collision=new NativeMapCollision(source,this.noFloor),textures:NativeMapTexture<T>[]=[];
    if(initial)this.clearBank();
    for(const name of names){let slot=initial?name.sourceSlot:this.textureBank.findIndex((v,i)=>this.used[i]&&v?.key===name.key);if(slot<0)slot=this.used.findIndex(v=>!v);if(slot<0)throw Error('Native128 map texture bank capacity exhausted');let resource=this.textureBank[slot]?.resource;
-    if(!this.used[slot]||this.textureBank[slot]?.key!==name.key){resource=await this.loadTexture(name,slot);if(resource===undefined||resource===null)throw Error('Native map texture owner returned no resource');this.textureBank[slot]={key:name.key,resource};this.used[slot]=1;}
+    if(!this.used[slot]||this.textureBank[slot]?.key!==name.key){resource=await this.loadTexture(name,slot);if(resource===undefined||resource===null)throw Error('Native map texture owner returned no resource');this.textureBank[slot]={key:name.key,resource};this.used[slot]=1;added.push(slot);if(!current())throw Error('Native map preparation cancelled');}
     textures.push({...name,bankSlot:slot,resource:resource!});
    }
    // This port renderer supports the primary layer and requires an actual
    // binding for every draw. Other native render passes remain a consumer gate.
    for(const [slot]of geometry.primitives)if(!textures.some(t=>t.sourceSlot===slot))throw Error('Native map draw has no prepared texture');
    return {id:record.id,source,geometry,collision,textures};
+  }catch(error){
+   const discarded=new Set(added.map(slot=>this.textureBank[slot]!.resource));
+   for(const slot of added){this.textureBank[slot]=undefined;this.used[slot]=0;}
+   for(const texture of discarded)if(!this.textureBank.some(entry=>entry?.resource===texture))this.releaseTexture?.(texture);
+   throw error;
   }finally{this.busy=false;}
  }
 }

@@ -3,7 +3,7 @@ import {NativeMapTable,type NativeMapRecord} from './native-map-table.ts';
 export type NativeMapSlot={id:number;status:number};
 export type NativeMapJob={id:number;option:number;busy:number};
 export type NativeMapCacheState={activeSlot:number;slots:[NativeMapSlot,NativeMapSlot];jobs:[NativeMapJob,NativeMapJob];deferred:{id:number;slot:number;option:number};pause:number;acknowledged:number;world:NativeFlagWord};
-export type NativeMapRequest={record:NativeMapRecord;slot:number;initial:boolean};
+export type NativeMapRequest={record:NativeMapRecord;slot:number;initial:boolean;current?:()=>boolean};
 export type NativeMapBackend<T>={prepare(request:NativeMapRequest):Promise<T>;installCached?:(record:NativeMapRecord,prepared:T,slot:number)=>void};
 export function initializeNativeMapCache(state:NativeMapCacheState){state.activeSlot=0;for(const slot of state.slots){slot.id=-1;slot.status=-1;}}
 /** B6B40 storage part only; allocation and texture/render owners are separate. */
@@ -40,6 +40,26 @@ export class NativeMapCache<T> {
   }
  }).catch(e=>{const slot=this.state.jobs.findIndex(j=>j.busy===1);if(slot>=0)this.errors[slot]=e;}).finally(()=>{this.task=undefined;});}
  async settled(){await this.task;}
+ /** 073690 uses a synchronous B4CA0 load while the ordinary worker is paused.
+  * Keep the previous web buffer live until the replacement has been prepared. */
+ async prepareForEvent(id:number,current:()=>boolean){
+  const record=this.table.record(id);
+  if(!current())throw Error('Native event map preparation cancelled');
+  if(this.booting||this.task||this.state.jobs.some(j=>j.busy===1))throw Error('Native B4CA0 event map requires a drained worker');
+  for(const [slot,entry] of this.buffers.entries())
+   if(entry?.id===id&&this.state.slots[slot].status===1)return {slot,record,value:entry.value};
+  const slot=this.buffers[this.state.activeSlot]?1-this.state.activeSlot:this.state.activeSlot;
+  this.assertSlot(slot);
+  this.booting=true;
+  try{
+   const value=await this.backend.prepare({record,slot,initial:false,current});
+   if(!current())throw Error('Native event map preparation cancelled');
+   if(value===null||value===undefined)throw Error('Native B4CA0 returned no event map');
+   this.buffers[slot]={id,value};
+   Object.assign(this.state.slots[slot],{id,status:1});
+   return {slot,record,value};
+  }finally{this.booting=false;}
+ }
  /** B5170: discard only the deferred request, then drain both existing jobs.
   * Polling a browser promise replaces native sleeping, not worker completion.
   * The caller must hold simulation while this returns false. */
