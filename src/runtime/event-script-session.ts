@@ -20,6 +20,7 @@ export type EventScriptAdapters={
  updateModal?:(delta:number,input:DialogueInput)=>boolean;
  animation?:EventTimelineCallbacks['animation'];
  animationEnd?:EventTimelineCallbacks['animationEnd'];
+ staticChunks?:EventTimelineCallbacks['staticChunks'];
 };
 /** Shared event-owned LIN stack, recovered from 086BC0/074DA0/A5DC0.
  * Caller must establish the event owner/mode and its resources first. This
@@ -41,7 +42,7 @@ export class EventScriptSession {
   if(adapters.contexts&&adapters.contexts.globals!==state.nativeGlobals)throw Error('Event session native globals/context mismatch');
   if(!(state.work instanceof Int32Array)||state.work.length!==48||!(state.flags instanceof Uint32Array)||state.flags.length!==64)throw new Error('Explicit event script state required');
   this.work=state.work;this.flags=state.flags;this.scriptState=state;this.adapters=adapters;
-  this.timeline=new NativeEventTimeline(file,{dialogueBusy:()=>adapters.dialogueBusy()||!!adapters.dialogue?.busy,script:r=>this.request(r),animation:adapters.animation,animationEnd:adapters.animationEnd},dispatchClock);
+  this.timeline=new NativeEventTimeline(file,{dialogueBusy:()=>adapters.dialogueBusy()||!!adapters.dialogue?.busy,script:r=>this.request(r),animation:adapters.animation,animationEnd:adapters.animationEnd,staticChunks:adapters.staticChunks},dispatchClock);
  }
  get machine(){return this.adapters.contexts?this.adapters.contexts.execution?.machine:this.stack.at(-1)?.machine;}
  private get loading(){return this.phase==='loading';}

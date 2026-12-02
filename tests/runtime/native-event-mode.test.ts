@@ -54,6 +54,39 @@ test('EVTSE resolves both name columns, starts once and stops the marked cue at 
  assert.equal(state.getInt32(148,true),-2);
 });
 
+test('086C40 prepares posted WCM before phase 2 and accepts it through the existing mode owner',async()=>{
+ const {b,contexts,v,at}=fixture();
+ await contexts.pop(0);
+ const table=Buffer.alloc(104);
+ table.writeBigUInt64LE(40n,24);table.writeUInt32LE(2,32);
+ table.writeBigUInt64LE(88n,64);table.write('fixture.ev8',88);
+ v.setUint16(at(0x7ecad0),1,true);
+ const stride=56+2636,source=Buffer.alloc(324+stride);
+ source.write('EvtMake ver 0.1');source.writeUInt32LE(1,264);source.write('OBJTYP_POST_WCM',268);
+ source.writeUInt32LE(308,300);source.writeUInt32LE(16+stride,304);
+ source.writeUInt32LE(stride,308);source.writeUInt32LE(1,312);source.writeUInt32LE(16,316);
+ source.writeUInt32LE(0xc0010000,324);source.writeUInt32LE(4,344);
+ for(const [i,[offset,size]] of [[0,80],[80,2480],[2560,32],[2592,4]].entries()){
+  source.writeUInt32LE(offset,348+i*8);source.writeUInt32LE(size,352+i*8);
+ }
+ const empty=new Uint8Array(0),calls:string[]=[];
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(empty,table,empty,empty),b.game,async()=>source,{
+  host:()=>({execute:()=>undefined}),dialogueBusy:()=>false,
+  eventPlacements:{
+   async prepareEventPlacements(resource,task,current){
+    assert.equal(task.type,34);assert.equal(resource.id,1);assert.ok(current());calls.push('prepare');
+   },
+   startEventPlacements(resource){assert.equal(resource.runtime.tasks[0].active,true);calls.push('start');}
+  },
+  call:()=>{},requestMode:()=>{},previous:()=>({mode:1,submode:0})
+ });
+ await mode.phase(0);assert.deepEqual(calls,['prepare']);
+ mode.phase(2);assert.deepEqual(calls,['prepare','start']);
+ assert.throws(()=>mode.phase(2),/already started/);assert.deepEqual(calls,['prepare','start']);
+ const task=mode.resource!.runtime.tasks[0];
+ await mode.phase(6);assert.equal(task.active,false);
+});
+
 test('event UI phase owns the signed opening timer and preserves the suspended phase 3 clock',async()=>{
  const lin=syntheticLin([...op(0x7019,1),...op(0x7001,0,0),...op(0x7025)],['Fixture dialogue']);
  let release!:(bytes:Uint8Array)=>void;

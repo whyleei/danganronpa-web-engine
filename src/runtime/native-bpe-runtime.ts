@@ -15,7 +15,7 @@ type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;c
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
  floor:number;remaining:number;lifetime:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number};
-export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean};
+export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number};
 
@@ -97,11 +97,16 @@ export class NativeBpeRuntime<T>{
  private rng:NativeRandom;
  constructor(rng:NativeRandom){this.rng=rng;}
  uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
+ private removeEmitter(slot:number){
+  this.emitters[slot]=undefined;
+  this.pools.emitterFlags[slot]=0;
+  this.pools.emitterCount--;
+ }
  /** BBE10 evicts temporary resources before clearing the particle pool.
   * During a web transition the eviction and final reset can be split by IO. */
  retire(resource:PreparedNativeEffect<T>){
   for(const [i,emitter] of this.emitters.entries())if(emitter?.resource===resource){
-   this.emitters[i]=undefined;this.pools.emitterFlags[i]=0;this.pools.emitterCount--;
+   this.removeEmitter(i);
   }
   for(const [slot,particle] of this.particles.entries())if(particle?.emitter.resource===resource){
    this.particles[slot]=undefined;this.pools.particleBits[slot>>>5]&=~(1<<(slot&31));
@@ -131,6 +136,11 @@ export class NativeBpeRuntime<T>{
    if(size!==undefined)emitter.size=f(size);
   },
    stop:()=>{if(this.emitters[slot]===emitter&&!emitter.stopped){emitter.stopped=true;emitter.linger=3200;}},
+   cancelBeforeUpdate:()=>{
+    if(this.emitters[slot]!==emitter)return;
+    if(emitter.particles)throw Error('Cannot cancel an emitter after its particles were published');
+    this.removeEmitter(slot);
+   },
    alive:()=>this.emitters[slot]===emitter};
  }
  private value([low,high]:Range){return f(low+f(f(f(high-low)*f(this.rng.nextUint32()))*f(2**-32)));}
@@ -185,7 +195,7 @@ export class NativeBpeRuntime<T>{
    }
    if(e.stopped)e.linger-=delta;
    if(!e.particles&&(e.stopped?e.linger<=0:e.tracks.every(t=>!t.track.loop&&t.duration<0))){
-    this.emitters[i]=undefined;this.pools.emitterFlags[i]=0;this.pools.emitterCount--;
+    this.removeEmitter(i);
    }
   }
  }

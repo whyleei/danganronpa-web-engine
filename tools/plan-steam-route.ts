@@ -117,6 +117,7 @@ try{
     const id=tables.modelIdByName(placement.name);
     if(id)model(id);
     if(id===391)model(419);
+    model(259);
     deferred.add('EV POST_WCM active interaction resources');
    }else{
     const character=tables.characterByName(placement.name);

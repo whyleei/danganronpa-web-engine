@@ -9,6 +9,8 @@ export type EventTimelineCallbacks={
  /** Explicit recovered object backend. Without it mixed EV files still stop. */
  animation?(record:SceneAnimationRecord,sample:NativeEventSample):void;
  animationEnd?(record:SceneAnimationRecord):void;
+ /** Mode-owned chunks executed through 086670 rather than sampled tracks. */
+ staticChunks?:ReadonlySet<number>;
 };
 type Track={records:readonly (MScriptRecord|SceneAnimationRecord)[];enabled:boolean;ticks:number;index:number;lastTriggered:number};
 export type EventDispatchClock={lastScriptFrame:number};
@@ -22,7 +24,7 @@ export class NativeEventTimeline {
  private callbacks:EventTimelineCallbacks;
  constructor(file:NativeEventFile,callbacks:EventTimelineCallbacks,dispatchClock:EventDispatchClock={lastScriptFrame:0}){
   const animation=file.animationTracks(),supported=new Set(animation.map(t=>t[0]?.chunk));
-  const unsupported=file.chunks.find((c,i)=>c.name!=='OBJTYP_MSCRIPT'&&(!callbacks.animation||!supported.has(i)));if(unsupported)throw new Error('EV timeline object not recovered: '+unsupported.name);
+  const unsupported=file.chunks.find((c,i)=>c.name!=='OBJTYP_MSCRIPT'&&!callbacks.staticChunks?.has(i)&&(!callbacks.animation||!supported.has(i)));if(unsupported)throw new Error('EV timeline object not recovered: '+unsupported.name);
   if(!Number.isSafeInteger(dispatchClock.lastScriptFrame)||dispatchClock.lastScriptFrame<0)throw new Error('Invalid shared event frame guard');
   this.dispatchClock=dispatchClock;this.callbacks=callbacks;this.tracks=[...file.mscriptTracks(),...animation].sort((a,b)=>(a[0]?.chunk??0)-(b[0]?.chunk??0)).map(records=>({records,enabled:records.length>0,ticks:0,index:0,lastTriggered:-1}));
  }

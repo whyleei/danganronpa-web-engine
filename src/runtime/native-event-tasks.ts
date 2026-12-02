@@ -36,7 +36,7 @@ export class NativeEventTasks {
    const records=type===29?resource.scripts.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type>=21&&type<=28?resource.animations.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===31?resource.volumes.filter(r=>r.chunk===chunk).map(r=>r.data):resource.placements.filter(r=>r.chunk===chunk).map(r=>r.data);
    if(!records.length)throw Error('Native EV empty task first-record semantics unresolved');
    const memory=new Uint8Array(272),v=new DataView(memory.buffer),r=new DataView(records[0].buffer,records[0].byteOffset,records[0].length),group=r.getUint16(8,true);
-   v.setInt32(56,-1,true);v.setUint16(8,type,true);v.setUint16(10,chunk,true);v.setInt32(12,resource.id,true);v.setInt32(16,group,true);
+   v.setInt32(56,resource.id,true);v.setUint16(8,type,true);v.setUint16(10,chunk,true);v.setInt32(12,resource.id,true);v.setInt32(16,group,true);
    const task:NativeEventTask={type,chunk,eventId:resource.id,group,active:true,memory,records,actors:type===33||type===38?Array(records.length).fill(null):null,manager:this.manager,phase:'initialized',current:null};this.tasks.push(task);
    if(type===29){if(!this.scripts)throw Error('Native MSCRIPT shared registry owner unavailable');v.setInt32(104,-1,true);v.setInt32(108,0,true);this.scripts.register(records);}
    if(type===22)v.setInt32(120,-1,true);

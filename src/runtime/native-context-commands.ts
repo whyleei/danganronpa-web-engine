@@ -1,4 +1,4 @@
-import type {NativeEventManager} from './native-event-tasks.ts';
+import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import type {NativeSceneTables,Placement} from './scene-data.ts';
 import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
@@ -8,6 +8,8 @@ import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
+type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
+type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
 const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
@@ -27,11 +29,14 @@ export class NativeContextCommands {
  constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
  async event(id:number){await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);});}
  async characters(id:number,group:number,recordId=0){const slot=this.contexts.events.find(e=>e.id===id);if(!slot||!(slot.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native character EV runtime task owner unavailable');await spawnNativeEventCharactersAsync(slot.resource.runtime,id,group,recordId,this.actors);}
- private *particleRecords(p:Uint8Array){
+ private particleResource(p:Uint8Array){
   const eventId=word(p),group=word(p,2),resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
   if(!(resource instanceof NativeEventDataResource))throw Error('Native 06C850 particle event owner unavailable');
+  return this.particleRecords(resource,group);
+ }
+ private *particleRecords(resource:NativeEventDataResource,group=0,chunk?:number):Generator<ParticlePlacement>{
   for(const row of resource.placements){
-   if(row.type!=='particle'||!row.name)continue;
+   if(row.type!=='particle'||!row.name||(chunk!==undefined&&row.chunk!==chunk))continue;
    const task=resource.runtime.tasks[row.chunk];
    if(!task?.active||task.type!==39)throw Error('Native POST_PTC task unavailable');
    if(group>0&&task.group!==group)continue;
@@ -45,28 +50,39 @@ export class NativeContextCommands {
   const owner=this.particleResources,p=c.operands;
   if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native 06AFE0 particle prepass owner unavailable');
   if(word(p,4)>0){this.stopParticle(p);return;}
-  for(const {row,task} of this.particleRecords(p)){
+  await this.prepareParticleRecords(this.particleResource(p));
+ }
+ private async prepareParticleRecords(records:Iterable<ParticlePlacement>,current=()=>true,validateForEvent=false){
+  const owner=this.particleResources;
+  if(!owner)throw Error('Native 06AFE0 particle resource owner unavailable');
+  const runtime=this.particleWorld?.runtime;
+  if(validateForEvent&&!runtime)throw Error('Native 0709B0 particle world unavailable');
+  for(const {row,task} of records){
    const id=owner.effectId(row.name);
-   if(id===null||owner.effects.has(id))continue;
-   await owner.effect(id);
-   if(!task.active)throw Error('Native particle task disposed during preparation');
+   if(id===null)continue;
+   if(!owner.effects.has(id))await owner.effect(id);
+   if(!task.active||!current())throw Error('Native particle task disposed during preparation');
+   if(validateForEvent)runtime!.prepare(owner.effects.get(id)!);
   }
  }
  /** 06BE90 finds the first authored ID, clears its lookup entry, and stops
   * emission. Existing particles and slot reuse remain the world owner's job. */
  private stopParticle(p:Uint8Array){
   const id=word(p,4);
-  for(const {row,emitters} of this.particleRecords(p))if(row.id===id){
+  for(const {row,emitters} of this.particleResource(p))if(row.id===id){
    emitters[row.index]?.stop();
    emitters[row.index]=null;
    break;
   }
  }
  private placeParticles(p:Uint8Array){
+  this.startParticleRecords(this.particleResource(p));
+ }
+ private startParticleRecords(records:Iterable<ParticlePlacement>,undo?:(stop:()=>void)=>void){
   const owner=this.particleResources,world=this.particleWorld;
   if(!owner||!world)throw Error('Native 06ECB0 particle runtime owner unavailable');
   const rows:{emitters:(NativeEmitterHandle|null)[];index:number;asset:PreparedNativeEffect<unknown>;position:Placement['position'];heading:number;size:number}[]=[];
-  for(const {row,emitters} of this.particleRecords(p)){
+  for(const {row,emitters} of records){
    const id=owner.effectId(row.name);
    if(id===null)continue;
    const asset=owner.effects.get(id);
@@ -83,17 +99,23 @@ export class NativeContextCommands {
    world.runtime.prepare(asset);
    rows.push({emitters,index:row.index,asset,position,heading,size});
   }
-  for(const row of rows)row.emitters[row.index]=world.runtime.start(row.asset,row.position,row.heading,row.size)??null;
+  for(const row of rows){
+   const emitter=world.runtime.start(row.asset,row.position,row.heading,row.size)??null;
+   row.emitters[row.index]=emitter;
+   if(emitter&&undo)undo(()=>{emitter.cancelBeforeUpdate();row.emitters[row.index]=null;});
+  }
  }
  /** 09EF60 → 06CCA0 visits type 34 records in the selected group.
   * 0751D0 resolves the PCHR name. BA520 only prepares assets in prepass. */
- private *wcmRecords(p:Uint8Array){
+ private wcmResource(p:Uint8Array){
   const eventId=word(p),group=word(p,2),slot=this.contexts.events.find(e=>e.id===eventId);
   if(!slot||slot.flags&255||!(slot.resource instanceof NativeEventDataResource))
    throw Error('Native 06CCA0 WCM event owner unavailable');
-  const resource=slot.resource;
+  return this.wcmRecords(slot.resource,group);
+ }
+ private *wcmRecords(resource:NativeEventDataResource,group=0,chunk?:number):Generator<WcmPlacement>{
   for(const row of resource.placements){
-   if(row.type!=='wcm'||!row.name)continue;
+   if(row.type!=='wcm'||!row.name||(chunk!==undefined&&row.chunk!==chunk))continue;
    const task=resource.runtime.tasks[row.chunk];
    if(!task?.active||task.type!==34||task.records[row.index]!==row.data)
     throw Error('Native POST_WCM task/record mismatch');
@@ -103,28 +125,59 @@ export class NativeContextCommands {
   }
  }
  private async preloadWcm(c:LinInstruction){
+  if(!(this.contexts.globals.world.flags&0x100000))throw Error('Native 09EF60 WCM prepass owner unavailable');
+  await this.prepareWcmRecords(this.wcmResource(c.operands));
+ }
+ private async prepareWcmRecords(records:Iterable<WcmPlacement>,current=()=>true){
   const owner=this.objectResources;
-  if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native 09EF60 WCM prepass owner unavailable');
-  for(const {task,modelId} of this.wcmRecords(c.operands)){
+  if(!owner)throw Error('Native 073B00 WCM resource owner unavailable');
+  for(const {task,modelId} of records){
    if(!owner.models.has(modelId)){
     await owner.model(modelId);
-    if(!task.active)throw Error('Native POST_WCM task disposed during preparation');
+    if(!task.active||!current())throw Error('Native POST_WCM task disposed during preparation');
     if(modelId===391&&!owner.models.has(419))await owner.model(419);
    }
-   if(!task.active)throw Error('Native POST_WCM task disposed during preparation');
+   if(!task.active||!current())throw Error('Native POST_WCM task disposed during preparation');
   }
   // Native 09F028 loads the marker model after the record loop in prepass.
   if(!owner.models.has(259))await owner.model(259);
+  if(!current())throw Error('Native POST_WCM marker preparation cancelled');
  }
  private placeWcm(p:Uint8Array){
+  this.startWcmRecords(this.wcmResource(p));
+ }
+ private startWcmRecords(placements:Iterable<WcmPlacement>,undo?:(release:()=>void)=>void){
   const owner=this.objectPlacement,resources=this.objectResources;
   if(!owner?.createWcm||!resources)throw Error('Native 06F1B0 WCM placement owner unavailable');
-  const records=[...this.wcmRecords(p)];
+  const records=[...placements];
   for(const {modelId} of records){
    if(!resources.models.has(modelId))throw Error('Native 06F1B0 WCM model is not resident: '+modelId);
   }
-  // 06CCA0 does not store handles. 046E70 publishes to the world owner.
-  for(const {row,modelId} of records)owner.createWcm(row,modelId);
+  // 06CCA0 and 070AF0's ordinary zero +128 branch leave actors in the world pool.
+  for(const {row,modelId} of records){
+   const actor=owner.createWcm(row,modelId);
+   if(actor&&undo)undo(()=>owner.release(actor));
+  }
+ }
+ /** 086B50 selects virtual +56 after the event loader has built the task. */
+ prepareEventPlacements(resource:NativeEventDataResource,task:NativeEventTask,current:()=>boolean){
+  if(task.type===34)return this.prepareWcmRecords(this.wcmRecords(resource,0,task.chunk),current);
+  if(task.type===39)return this.prepareParticleRecords(this.particleRecords(resource,0,task.chunk),current,true);
+  throw Error('Native 086B50 expected a WCM or particle task');
+ }
+ /** 086670 selects virtual +64 in EV chunk order before the first sample. */
+ startEventPlacements(resource:NativeEventDataResource){
+  const rollback:(()=>void)[]=[];
+  try{
+   for(const task of resource.runtime.tasks){
+    if(!task.active||task.eventId!==resource.id)continue;
+    if(task.type===34)this.startWcmRecords(this.wcmRecords(resource,0,task.chunk),work=>rollback.push(work));
+    if(task.type===39)this.startParticleRecords(this.particleRecords(resource,0,task.chunk),work=>rollback.push(work));
+   }
+  }catch(error){
+   for(const undo of rollback.reverse())undo();
+   throw error;
+  }
  }
  private *objectRecords(id:number,group:number){
   const resource=this.contexts.events.find(e=>e.id===id)?.resource;
