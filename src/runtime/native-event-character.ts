@@ -7,6 +7,7 @@ import type {NativeSceneTables} from './scene-data.ts';
 import {placeNativeEventActor,type NativeEventModelBindings} from './native-event-model.ts';
 import {nativeMotionClipDurationFrames} from './native-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
+import {playNativeEventMotionSound,type NativeEventMotionSoundBindings} from './native-event-motion-sound.ts';
 
 export type NativeEventCharacterBindings=Omit<NativeEventModelBindings,'preload'|'allocate'>&{
  preloadCharacter:(id:number)=>Promise<void>;
@@ -14,6 +15,7 @@ export type NativeEventCharacterBindings=Omit<NativeEventModelBindings,'preload'
  createCharacter:(id:number)=>NativePoolActor|null;
  bindMotionSet:(actor:NativePoolActor,id:number)=>void;
  pose?:()=>NativeModelPose|undefined;
+ motionSound?:NativeEventMotionSoundBindings;
 };
 
 export function eventCharacterName(row:Uint8Array,offset=2560){
@@ -24,15 +26,6 @@ export function eventCharacterName(row:Uint8Array,offset=2560){
 
 const characterModels=(actor:NativePoolActor)=>[actor.model,...actor.attachments.map(part=>part?.model??null)];
 const f=Math.fround;
-function checkMotionSoundMarkers(actor:NativePoolActor,flags:number,worldFlags:number){
- if((worldFlags&0x8000)||(flags&0x1000))return;
- for(const part of [actor,actor.attachments[2]]){
-  const channel=part?.model?.channels[0];
-  if(channel&&(channel.flags&0x14)===4&&(channel.commands&0x7900))
-   throw Error('Native 002080 event motion sound marker unavailable');
- }
-}
-
 function requirePose(owner:NativeEventCharacterBindings){
  const pose=owner.pose?.();
  if(!pose)throw Error('Native DSOCHR joint override pose owner unavailable');
@@ -85,9 +78,9 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
  if(actor&&(task.modelActor!.generation!==actor.allocationGeneration||!owner.owns(actor)))throw Error('Native DSOCHR actor released during track');
  task.current=row;
  v.setUint32(40,sample.flags,true);
+ if(actor&&!sample.setup)playNativeEventMotionSound(actor,flags,worldFlags,owner.motionSound);
  if(sample.flags&8){
   if(sample.index===0)v.setInt32(212,-2,true);
-  if(actor)checkMotionSoundMarkers(actor,flags,worldFlags);
   return;
  }
  if(sample.flags&1)return;
@@ -134,7 +127,6 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
    });
   }
  }
- if(!born)checkMotionSoundMarkers(actor,flags,worldFlags);
  if(actor.model)updateOverride(task,actor.model,owner,sample.index,v.getInt32(144,true));
  for(const model of characterModels(actor))if(model)model.flags=(model.flags&~1)|(flags&2?1:0);
  if(!sample.frozen||sample.initial)

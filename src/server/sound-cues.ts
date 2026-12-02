@@ -44,6 +44,12 @@ export class AcbWaveResolver {
   return waves[0];
  }
  resolvePlayback(cueId:number,previous:AcbSelection={},random:()=>number=Math.random):AcbPlayback{
+  return this.walk(cueId,previous,random,false);
+ }
+ candidateWaves(cueId:number):AcbWave[]{
+  return this.walk(cueId,{},Math.random,true).waves;
+ }
+ private walk(cueId:number,previous:AcbSelection,random:()=>number,allTracks:boolean):AcbPlayback{
   integer(cueId,'ACB cue ID',0xffffffff);
   const cue=this.cues.get(cueId);
   if(!cue)throw new Error('ACB cue ID missing');
@@ -67,6 +73,11 @@ export class AcbWaveResolver {
    const values=binary(row,'TrackValues');
    if(values.length!==count*2)throw new Error('Invalid ACB random weights');
    const weights=Array.from({length:count},(_,i)=>values.readUInt16BE(i*2));
+   if(allTracks){
+    const eligible=weights.flatMap((weight,i)=>weight>0?[i]:[]);
+    if(!eligible.length)throw new Error('ACB random selection has no eligible tracks');
+    return eligible;
+   }
    const last=Object.hasOwn(selection,key)?selection[key]:-1;
    if(mode===4&&last>=0&&last<count&&weights.some((weight,i)=>i!==last&&weight>0))weights[last]=0;
    const sum=weights.reduce((total,n)=>total+n,0);
@@ -88,7 +99,7 @@ export class AcbWaveResolver {
    path.add(key);
    try{
     if(type===1){
-     if(waves.length>=32)throw new Error('ACB simultaneous wave limit');
+     if(!allTracks&&waves.length>=32)throw new Error('ACB simultaneous wave limit');
      waves.push(this.wave(index,cue,commands));
     }else if(type===2){
      const synth=this.row('SynthTable',index),items=binary(synth,'ReferenceItems'),next=[...commands];

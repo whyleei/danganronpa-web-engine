@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, stat, utimes,rename } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { request } from 'node:http';
@@ -61,6 +62,25 @@ async function prepared(base: string, assetId: string, options: unknown) {
   }
   assert.equal(job.state, 'ready', JSON.stringify(job)); assert.match(job.url, /^\/api\/files\/[a-f0-9]{64}$/); return job;
 }
+
+test('the Steam entry points can load their complete built module graph',{
+  skip: existsSync('dist/web/runtime/lin-machine.js') ? false : 'Run build:web to verify HTTP module delivery'
+}, async () => {
+  await fixture(({config})=>running(config,async base=>{
+    const queue=['/game.js','/steam-game.js','/session-check.js'];
+    const visited=new Set<string>();
+    const imports=/(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.\.?\/[^'"]+\.js)['"]/g;
+    for(const route of queue){
+      if(visited.has(route))continue;
+      visited.add(route);
+      const response=await call(base,route);
+      assert.equal(response.status,200,route);
+      assert.match(response.headers['content-type']??'',/^text\/javascript/,route);
+      for(const [,specifier] of response.bytes.toString().matchAll(imports))
+        queue.push(path.posix.resolve(path.posix.dirname(route),specifier));
+    }
+  }));
+});
 
 test('app imports a LIN derivative and reuses its file after reopening the server', async () => {
   await fixture(async ({config,index}) => {

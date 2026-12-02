@@ -5,6 +5,8 @@ import {NativeEventFile,NativeSceneTables} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
+import {eventCharacterName} from '../src/runtime/native-event-character.ts';
+import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
@@ -50,12 +52,15 @@ try{
   settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
  },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
  const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>(),eventSounds=new NativeEventSoundTable(sound);
- async function cue(entry:NativeSoundCue){
+ async function cue(entry:NativeSoundCue,allWaves=false){
   add(entry.acbPath,{format:'bin'});
   let sheet=sheets.get(entry.acbPath);
   if(!sheet){sheet=new AcbWaveResolver(await reader.bytes(entry.acbPath));sheets.set(entry.acbPath,sheet);}
-  const wave=sheet.resolve(entry.cueId);
-  add(entry.awbPath,{format:'m4a',waveId:wave.waveId},[entry.acbPath,'data/_dat/sound64.bnd']);
+  const waves=allWaves?sheet.candidateWaves(entry.cueId):[sheet.resolve(entry.cueId)];
+  for(const wave of waves){
+   const path=wave.streaming?entry.awbPath:entry.acbPath;
+   add(path,{format:'m4a',waveId:wave.waveId},wave.streaming?[entry.acbPath,'data/_dat/sound64.bnd']:['data/_dat/sound64.bnd']);
+  }
  }
  const texture=(name:string)=>add('data/_tex_pc/'+name,{format:'png'});
  function effect(id:number){
@@ -64,6 +69,9 @@ try{
   for(const name of recipe.names)texture(name);
  }
  const characterFile=(file:string)=>add('data/_chr/'+file,{format:'bin'});
+ const motionFiles=(motion:ReturnType<NativeSceneTables['motionSet']>)=>{
+  for(const bank of [motion.body,motion.face,motion.hair,...motion.accessories])if(bank)characterFile(bank.file);
+ };
  function model(id:number){
   if(id<=0)return;
   const entry=tables.model(id);
@@ -113,13 +121,27 @@ try{
    }else{
     const character=tables.characterByName(placement.name);
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
-    const motion=tables.motions(character.id);
-    for(const bank of [motion.body,motion.face,motion.hair,...motion.accessories])if(bank)characterFile(bank.file);
+    motionFiles(tables.motions(character.id));
    }
   }
+  const motionSounds=new Set<number>();
   for(const track of ev.animationTracks()){
    const first=track[0];
    if(first?.type==='OBJTYP_EVTMDL')model(tables.modelByName(eventModelName(first.data)).id);
+   else if(first?.type==='OBJTYP_DSOCHR'){
+    const name=eventCharacterName(first.data);
+    if(name){
+     const character=tables.characterByName(name);
+     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(a=>a.model)])model(id);
+     motionFiles(tables.motions(character.id));
+     if(track.some(({data})=>!(data[2645]&16))){
+      for(const id of [character.body,character.accessories[0].model])if(id>0)
+       for(const cueId of nativeEventMotionSoundCues(id))motionSounds.add(cueId);
+     }
+    }
+    const motionSets=new Set(track.map(({data})=>tables.characterMotionSetId(eventCharacterName(data,2592))));
+    for(const bank of motionSets)if(bank>0)motionFiles(tables.motionSet(bank));
+   }
    else if(first?.type==='OBJTYP_EVTPTC')for(const record of track){
     const name=nativeEventParticleName(record.data),id=name?effectResources.effectId(name):null;
     if(id!==null)effect(id);
@@ -127,10 +149,14 @@ try{
    else if(first?.type==='OBJTYP_EVTSE')for(const record of track){
     const id=eventSounds.id(record.data);
     if(id===null||record.data[2734]>=3)continue;
-    try{await cue(resolveNativeSe(sound,id));}
+    try{await cue(resolveNativeSe(sound,id),true);}
     catch(error){deferred.add(path+' EVTSE '+id+': '+(error instanceof Error?error.message:String(error)));}
    }
    else deferred.add('EV timeline/runtime-derived assets');
+  }
+  for(const id of motionSounds){
+   try{await cue(resolveNativeSe(sound,id),true);}
+   catch(error){deferred.add(path+' DSOCHR marker '+id+': '+(error instanceof Error?error.message:String(error)));}
   }
  }
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
@@ -176,7 +202,7 @@ try{
    try{
     if(opcode===0x7008&&p[0]!==255)await cue(resolveNativeBgm(sound,p[0]));
     if(opcode===0x7007&&p[0]!==99)await cue(resolveNativeVoice(sound,{speaker:p[0],bank:p[1],line:word(p,2)}));
-    if(opcode===0x7009&&word(p)!==255)await cue(resolveNativeSe(sound,word(p)));
+    if(opcode===0x7009&&word(p)!==255)await cue(resolveNativeSe(sound,word(p)),true);
    }catch(error){deferred.add(name+'@'+offset+' audio: '+(error instanceof Error?error.message:String(error)));}
    if(opcode===0x7005)deferred.add(name+'@'+offset+' movie variant from compact trace');
   }

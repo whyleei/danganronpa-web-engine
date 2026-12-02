@@ -1,7 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
 import {bindNativeEventModelAttachment} from '../../src/runtime/native-event-model.ts';
-import {NativeActorModel,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
+import {NativeActorBody,NativeActorChannel,NativeActorModel,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
+import {playNativeEventMotionSound} from '../../src/runtime/native-event-motion-sound.ts';
+import {NativeMapCollision,type NativeFloorSample} from '../../src/runtime/native-map-collision.ts';
 import type {NativeEventTask} from '../../src/runtime/native-event-tasks.ts';
 import {NativeMotionBank,type NativeMotionChannel} from '../../src/runtime/native-motion.ts';
 import type {EventCameraRecord,SceneAnimationRecord} from '../../src/runtime/scene-data.ts';
@@ -46,4 +48,34 @@ test('0744E0 applies five-part native motion masks, immediate restart and explic
  const data=new Uint8Array(2704),v=new DataView(data.buffer);v.setUint32(2624,1,true);const row:SceneAnimationRecord={type:'OBJTYP_DSOCHR',chunk:0,index:0,startFrame:0,endFrame:5,group:0,id:0,name:'',data},model={flags:0,channel,bank,bankFlags:0 as const};
  const result=applyNativeEventMotionSelection(row,[model,null,null,null,null],{restart:true,boneOverrideEnabled:false,clock:{integerDelta:32,floatingDelta:32}});assert.equal(result[0].clip,0);assert.equal(channel.previousClip,0);assert.equal(channel.interpolation,1);assert.equal(channel.flags&0x20,0);assert.equal(model.flags,0x30);
  data[2672]=1;assert.throws(()=>applyNativeEventMotionSelection(row,[model,null,null,null,null],{restart:true,boneOverrideEnabled:true,clock:{integerDelta:32,floatingDelta:32}}),/bone override/);
+});
+test('002080 selects one sound marker with body priority, native floor material and mute gates',()=>{
+ const actor=new NativePoolActor(0),child=new NativePoolActor(1);
+ actor.id=148;child.id=1;actor.attachments[2]=child;
+ actor.model=new NativeActorModel(0);child.model=new NativeActorModel(1);
+ const body=new NativeActorChannel(0),accessory=new NativeActorChannel(1);
+ actor.model.channels[0]=body;child.model.channels[0]=accessory;
+ actor.physics=new NativeActorBody(0);
+ const position=actor.physics.position;
+ position[0]=1;position[1]=2;position[2]=3;
+ const source=Buffer.alloc(64);source.write('PSM9');
+ const collision=new NativeMapCollision(source,1000);
+ let material=8,noFloor=false;
+ collision.sampleFloor=(x,y,z,mask,backface,out:NativeFloorSample)=>{
+  assert.deepEqual([x,y,z,mask,backface],[1,2,Math.fround(3.1),0,false]);
+  out.polygon=0;out.height=noFloor?1000:0;return out;
+ };
+ Object.defineProperty(collision.faces,0,{get:()=>({mask:material<<28})});
+ const ids:number[]=[];
+ const owner={collision:()=>collision,play:(id:number)=>ids.push(id)};
+ body.flags=accessory.flags=4;body.commands=0x4100;accessory.commands=0x1000;
+ playNativeEventMotionSound(actor,0x1000,0,owner);
+ playNativeEventMotionSound(actor,0,0x8000,owner);
+ assert.deepEqual(ids,[]);
+ playNativeEventMotionSound(actor,0,0,owner);
+ material=10;playNativeEventMotionSound(actor,0,0,owner);
+ noFloor=true;playNativeEventMotionSound(actor,0,0,owner);
+ body.commands=0x4800;playNativeEventMotionSound(actor,0,0,owner);
+ body.flags|=16;playNativeEventMotionSound(actor,0,0,owner);
+ assert.deepEqual(ids,[666,152,743,702]);
 });

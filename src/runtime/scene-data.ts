@@ -32,7 +32,9 @@ export class NativeSceneTables {
  }
  // CHARACTER64 secondary row selected by primary +26. 024A10/022C80
  // passes its body/face/hair bank IDs to BA6E0; B4480 uses 48-byte rows.
- motions(characterId:number){const b=this.characters,r=this.record(b,characterId,72),id=b.i16(r+26),base=b.ptr(40),count=b.u32(48);if(id<0||id>=count)throw new Error('Invalid character motion set');b.need(base,count*24);const at=base+id*24;return {body:this.motion(b.i16(at+2)),face:this.motion(b.i16(at+4)),hair:this.motion(b.i16(at+6)),accessories:[this.motion(b.i16(at+8)),this.motion(b.i16(at+10))]};}
+ motions(characterId:number){return this.motionSet(this.characters.i16(this.record(this.characters,characterId,72)+26));}
+ motionSet(id:number){const b=this.characters,at=this.recordMotionSet(id);return {body:this.motion(b.i16(at+2)),face:this.motion(b.i16(at+4)),hair:this.motion(b.i16(at+6)),accessories:[this.motion(b.i16(at+8)),this.motion(b.i16(at+10))]};}
+ private recordMotionSet(id:number){const b=this.characters,base=b.ptr(40),count=b.u32(48);if(!Number.isInteger(id)||id<0||id>=count)throw Error('Invalid character motion set');b.need(base,count*24);return base+id*24;}
  private motion(id:number){if(!id)return null;const b=this.models,base=b.ptr(40),count=b.u32(48);if(id<0||id>=count)throw new Error('Invalid motion bank');b.need(base,count*48);const file=b.str(b.ptr(base+id*48));if(!/^[a-z0-9_]+\.bnc$/i.test(file))throw new Error('Invalid motion resource');return {id,file};}
  objectMotion(p:Placement){if(p.type!=='object')throw new Error('Object motion requires POST_OBJ');const b=new Bytes(p.data),name=b.str(2600,32);if(!name)return null;const m=this.models,base=m.ptr(40),count=m.u32(48);m.need(base,count*48);for(let id=1;id<count;id++)if(m.str(m.ptr(base+id*48+16))===name)return this.motion(id);throw new Error('Object motion missing from PCHR64: '+name);}
  model(id:number){const b=this.models,r=this.record(b,id,224),file=b.str(b.ptr(r));if(!/^[a-z0-9_]+\.bnc$/i.test(file))throw new Error('Invalid PCHR model');const textures=Array.from({length:10},(_,j)=>b.str(b.ptr(r+8+j*8)));return {id,file,textures};}

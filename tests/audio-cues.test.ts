@@ -53,4 +53,5 @@ test('ACB mixes simultaneous notes and preserves weighted no-repeat selection pe
  assert.deepEqual(second.selection,{'3_0':1});
  assert.deepEqual(first.selection,{'3_0':0});
  assert.deepEqual(resolver.resolvePlayback(30,{},()=>.80).selection,{'3_0':1});
+ assert.deepEqual(resolver.candidateWaves(30).map(w=>w.waveId),[97,98,97]);
 });
