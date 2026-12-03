@@ -75,4 +75,23 @@ test('script projection/save/checkpoint/world bindings alias the same native sto
  binding.platform787024.flags=0x200000;binding.game.checkpoint.fill(0);assert.equal(binding.platform787024.flags,0); //787024 is inside checkpoint storage
 });
 
-test('05E9D0 shares live equipment/work with UI and gates the unresolved dual-item multiplier',()=>{const {s}=create(),{kotodama}=resources();s.equipment.fill(-1);assert.equal(kotodama.maximum(s,0),10);s.equipment[1]=0;assert.equal(kotodama.maximum(s,0),17);s.equipment[0]=0;assert.throws(()=>kotodama.maximum(s,0),/combination table/);s.work[22]=4;assert.equal(kotodama.maximum(s,0),-1);});
+test('05E210, 05E9D0 and 099360 use the same directional combination and native field widths',()=>{
+ const {s}=create(),data=table(400),equipment=352,combination=464;
+ data.writeBigUInt64LE(BigInt(equipment),40);data.writeUInt32LE(2,48);
+ data.writeBigUInt64LE(BigInt(combination),56);data.writeUInt32LE(2,64);
+ data.writeInt32LE(10,128);data.writeInt32LE(100,128+32);
+ data.writeInt32LE(5,equipment);data.writeInt32LE(7,equipment+4);data.writeInt8(120,equipment+8);
+ data.writeInt32LE(6,equipment+56);data.writeInt32LE(8,equipment+60);data.writeInt8(12,equipment+64);
+ for(let i=0;i<4;i++)data.writeBigUInt64LE(BigInt(496+i*4),combination+8*i);
+ data.writeUInt32LE(2,496);data.writeUInt32LE(2,500); // strong wins when both masks match
+ data.writeUInt32LE(1,504);
+ const kotodama=new NativeKotodamaReset(data);
+ s.equipment.fill(-1);assert.equal(kotodama.maximum(s,0),10);assert.equal(kotodama.damage(s,0),100);
+ s.equipment[1]=0;assert.equal(kotodama.maximum(s,0),17);assert.equal(kotodama.shotMotionRate(s,0),152);
+ s.equipment[0]=0;s.equipment[1]=1;
+ assert.equal(kotodama.maximum(s,0),32);assert.equal(kotodama.damage(s,0),116);assert.equal(kotodama.shotMotionRate(s,0),102);
+ s.equipment[0]=1;s.equipment[1]=0;
+ assert.equal(kotodama.maximum(s,0),28);assert.equal(kotodama.damage(s,0),113);assert.equal(kotodama.shotMotionRate(s,0),140);
+ s.work[22]=4;assert.equal(kotodama.maximum(s,0),-1);assert.equal(kotodama.damage(s,0),113);
+ assert.throws(()=>kotodama.damage(s,8),/id outside/);
+});

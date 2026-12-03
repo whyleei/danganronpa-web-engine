@@ -1,4 +1,4 @@
-import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery,nativeMaximumHealth} from './native-health-hud.ts';
+import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery,nativeMaximumHealth} from './native-health-hud.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
@@ -22,6 +22,7 @@ export type NativePlayerUpdateOwners={
  playHitVoice?:(id:number)=>void;
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
+ kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'>;
  showShot?:(selection:number)=>void;
  aimInput?:Pick<NativeCameraInput,'poll'|'rawType'>;
  updateWeaponCounter?:(count:number,selection:number)=>void;
@@ -243,12 +244,13 @@ export class NativePlayerUpdate{
    }
   };
   if(channel.clip<28||channel.clip>30){
-   if(this.game.equipment[0]>=0||this.game.equipment[1]>=0)throw Error('Native099360 equipment fire-rate owner unavailable');
+   if(!owners.kotodama)throw Error('Native099360 equipment fire-rate owner unavailable');
+   const rate=owners.kotodama.shotMotionRate(this.game,selection);
    const status=this.game.work[22],powered=!!(status&4)||!!g.readByte(0x7b936d);
    owners.shots.fire(weapon,powered,pose,clock);
    g.byte(0x7b936d,0);
    requestNativePlayerMotion(actor,28,1,true,false,owners.motion);
-   speed(32); // 54A94 reads the original 2E43E0 initializer in the unequipped branch.
+   speed(rate);
    const count=this.game.stock[0];
    if(!(status&4)&&count!==-2&&count!==-1)this.game.stock[0]=Math.max(0,count-1);
    actor.word(34,0);

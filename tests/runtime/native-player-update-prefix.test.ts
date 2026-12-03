@@ -65,6 +65,7 @@ test('0549A0 spends one round on entry and returns to aim after the upper clip',
   actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
   updateWeaponCounter:count=>counts.push(count),aimInput:{poll:()=>{},rawType:()=>0},playAimCue:()=>{},
   shots:{validateEntry:id=>assert.equal(id,0),fire:(source,powered)=>{assert.equal(source,weapon);fired.push(powered);}},
+  kotodama:{shotMotionRate:(game,id)=>{assert.equal(game,x.game);assert.equal(id,0);return 44;}},
   showShot:id=>shown.push(id),
  });
  update.bindPose(new NativeModelPose(pool));
@@ -75,12 +76,12 @@ test('0549A0 spends one round on entry and returns to aim after the upper clip',
  update.update(actor,tick);
  assert.equal(actor.u16(36),14);assert.deepEqual(shown,[0]);assert.deepEqual(fired,[]);
  update.update(actor,tick);
- assert.equal(upper.clip,28);assert.equal(upper.speed,32);assert.equal(x.game.stock[0],2);
+ assert.equal(upper.clip,28);assert.equal(upper.speed,44);assert.equal(x.game.stock[0],2);
  update.update(actor,tick);
  assert.deepEqual(fired,[false]);assert.deepEqual(counts,[3,2,2]);
  upper.flags|=1;
  update.update(actor,tick);
- assert.equal(actor.u16(36),12);assert.equal(actor.u16(38),14);
+ assert.equal(actor.u16(36),12);assert.equal(actor.u16(38),14);assert.equal(upper.speed,32);
  assert.equal(x.game.stock[0],2);
 });
 

@@ -68,18 +68,47 @@ class PrimaryTable {
  need(offset:number,size:number){if(offset<0||this.base+offset+size>this.data.length)throw Error('Truncated native initialization table');}
  i32(offset:number){this.need(offset,4);return this.view.getInt32(this.base+offset,true);}u16(offset:number){this.need(offset,2);return this.view.getUint16(this.base+offset,true);}
 }
-/** 09A000(0) with099280's reachable branches. Each equipment slot is cleared
- * BEFORE its cost is read; at least one of the two is always-1 here. */
+/** 077690 publishes the KOTODAMA64 main, equipment and combination tables. */
 export class NativeKotodamaReset {
  private primary:PrimaryTable;private view:DataView;private secondary:number;private count:number;
  constructor(bytes:Uint8Array){this.primary=new PrimaryTable(bytes);this.primary.need(0,224);this.view=this.primary.view;if(bytes.length<52)throw Error('Missing kotodama cost directory');const p=this.view.getBigUint64(40,true);this.count=this.view.getUint32(48,true);if(p>BigInt(bytes.length)||Number(p)+56*this.count>bytes.length)throw Error('Invalid kotodama cost directory');this.secondary=Number(p);}
  value(offset:number){return this.primary.i32(offset);}
- /** 05E9D0 ->099280. Dual equipment needs the unrecovered combination
-  * matrix; fresh game's empty equipment follows the actual1.0 branch. */
- maximum(state:NativeGameState,id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');if(state.work[22]&4)return -1;const items=[state.equipment[id*2],state.equipment[id*2+1]];let cost=0;for(const n of items)if(n>=0){if(n>=this.count)throw Error('Native equipped kotodama cost missing');cost=(cost+this.view.getInt32(this.secondary+56*n+4,true))|0;}if(items.every(n=>n>=0))throw Error('Native099280 equipment combination table owner unavailable');return (this.primary.i32(id*4)+(Math.fround(cost)|0))|0;}
+ private validateWeapon(id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');}
+ private multiplier(left:number,right:number){
+  if(left<0||right<0)return 1;
+  const view=this.view,size=view.byteLength;
+  if(size<68)throw Error('Native kotodama combination table missing');
+  const base=view.getBigUint64(56,true),count=view.getUint32(64,true);
+  if(base>BigInt(size)||Number(base)+16*count>size||left>=count)throw Error('Invalid kotodama combination table');
+  const row=Number(base)+16*left,word=4*(right>>>5),bit=1<<(right&31);
+  for(const column of [8,0]){
+   const flags=view.getBigUint64(row+column,true);
+   if(!flags||flags+BigInt(word+4)>BigInt(size))throw Error('Invalid kotodama combination bitset');
+   if(view.getUint32(Number(flags)+word,true)&bit)return column?1.5:Math.fround(1.2);
+  }
+  return 1;
+ }
+ private modifier(state:NativeGameState,id:number,field:0|4|8){
+  const left=state.equipment[id*2],right=state.equipment[id*2+1];
+  let sum=0;
+  for(const item of [left,right])if(item>=0){
+   if(item>=this.count)throw Error('Native equipped kotodama record missing');
+   const at=this.secondary+56*item+field;
+   sum=(sum+(field===8?this.view.getInt8(at):this.view.getInt32(at,true)))|0;
+  }
+  if(field===8)sum=(sum<<24)>>24;
+  return Math.trunc(Math.fround(Math.fround(sum)*this.multiplier(left,right)));
+ }
+ /** 05E9D0/099280. The unlimited work bit takes precedence over equipment. */
+ maximum(state:NativeGameState,id:number){this.validateWeapon(id);return state.work[22]&4?-1:(this.primary.i32(id*4)+this.modifier(state,id,4))|0;}
+ /** 05E210/0991A0, before target-specific defense and powered-shot overrides. */
+ damage(state:NativeGameState,id:number){this.validateWeapon(id);return (this.primary.i32(32+id*4)+this.modifier(state,id,0))|0;}
+ /** 054A94 adds the original base 32 in AL before 022E20 takes a byte. */
+ shotMotionRate(state:NativeGameState,id:number){this.validateWeapon(id);return (32+this.modifier(state,id,8))&0xff;}
  reset(state:NativeGameState){const table=this.primary;
   for(let i=0;i<8;i++){const raw=table.i32(192+i*4);state.stock[i]=table.i32(i*4)===-1&&raw!==-1?-2:raw;}
-  for(let i=0;i<8;i++)for(let side=0;side<2;side++){state.equipment[i*2+side]=-1;const other=state.equipment[i*2+1-side];let cost=0;if(other>=0){if(other>=this.count)throw Error('Native equipped kotodama cost missing');cost=this.view.getInt32(this.secondary+other*56+4,true);}const maximum=(table.i32(i*4)+(Math.fround(cost)|0))|0;if(state.stock[i]>maximum)state.stock[i]=maximum;}
+  // 09A000 clears each slot before reading the remaining equipment's cost.
+  for(let i=0;i<8;i++)for(let side=0;side<2;side++){state.equipment[i*2+side]=-1;const maximum=(table.i32(i*4)+this.modifier(state,i,4))|0;if(state.stock[i]>maximum)state.stock[i]=maximum;}
   const v=new DataView(state.bytes.buffer,state.bytes.byteOffset,state.bytes.length);v.setUint16(0x12,0,true);v.setUint8(0xd,0);
  }
 }
