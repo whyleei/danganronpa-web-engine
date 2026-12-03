@@ -1,5 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeMapTable,nativeInitialMapId,nativeMapTextureNames} from '../../src/runtime/native-map-table.ts';
+import {NativeMapResources} from '../../src/runtime/native-map-resources.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
 import {NativeMapCache,initializeNativeMapCache,initializeNativeMapWorker} from '../../src/runtime/native-map-cache.ts';
 import {NativeMapHost} from '../../src/runtime/native-map-host.ts';import {NativeMapTransition} from '../../src/runtime/native-map-transition.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
@@ -57,6 +61,22 @@ test('109A50 consumes128 packed entries including holes; B73C0 preserves prefix/
  const b=Buffer.alloc(1024);b.writeUInt32LE(0x394d5350);b.writeBigUInt64LE(160n,128);let at=160;for(const s of ['Pname_u.tga','','Xname_uv.tga','Pname_v.tga','Xplain.tga']){b.write(s,at);at+=Buffer.byteLength(s)+1;}
  const n=nativeMapTextureNames(b);assert.deepEqual(n.map(x=>x.sourceSlot),[0,2,3,4]);assert.deepEqual(n.map(x=>[x.file,x.parameter0,x.parameter1,x.parameter2]),[['name_u.btx',0,1,0],['name_uv.btx',undefined,1,1],['name_v.btx',0,0,1],['plain.btx',undefined,0,0]]);
  b.writeBigUInt64LE(1024n,128);assert.throws(()=>nativeMapTextureNames(b),/outside/);
+});
+test('actual Steam map 83 prepares its BMP-authored texture in the original PSM9 slot',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const maps=new NativeMapTable(await reader.bytes('data/_dat/maps64.bnd')),record=maps.record(83);
+  const texture=async (file:string)=>decodeBtx(await reader.bytes('data/_tex_pc/'+file));
+  const resources=new NativeMapResources(path=>reader.bytes(path),name=>texture(name.file),1000,undefined,texture);
+  const map=await resources.prepare({record,slot:0,initial:true});
+  const file='mp01_st02_obj05.btx',entry=map.textures.find(texture=>texture.sourceSlot===35)!;
+  assert.equal(entry.file,file);assert.equal(entry.bankSlot,35);assert.equal(entry.prefix,76);
+  assert.ok(entry.resource.width>0&&entry.resource.height>0);
+  assert.equal(map.geometry.names[35],file);
+  assert.equal(map.geometry.textureNames.length,map.textures.length);
+  for(const [slot] of map.geometry.primitives)assert.ok(map.textures.some(texture=>texture.sourceSlot===slot));
+  resources.clearForGroup();assert.equal(resources.textureBank.every(slot=>slot===undefined),true);
+ }finally{await reader.close();}
 });
 test('native map cache and worker fields alias supplied runtime memory',()=>{
  const b=state(),v=new DataView(b.memory.buffer);assert.deepEqual(b.mapCache.slots.map(s=>[s.id,s.status]),[[-1,-1],[-1,-1]]);b.mapCache.jobs[1].busy=1;assert.equal(v.getUint8(0x76b70d-0x760750),1);v.setInt16(0x7ec250-0x760750,1,true);assert.equal(b.mapCache.activeSlot,1);b.world.flags=0x2000000;assert.equal(b.mapCache.world.flags,0x2000000);

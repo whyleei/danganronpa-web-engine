@@ -37,6 +37,20 @@ export type NativeMapTextureName={sourceSlot:number;key:string;file:string;prefi
  * B73C0 selects native texture parameters from prefix/suffix. */
 export function nativeMapTextureNames(bytes:Uint8Array):NativeMapTextureName[]{
  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);if(bytes.length<136||v.getUint32(0,true)!==0x394d5350)throw Error('Native map texture names require PSM9');const offset=v.getBigUint64(128,true);if(offset===0n)return [];if(offset>=BigInt(bytes.length))throw Error('Native map names outside source');let at=Number(offset);const out:NativeMapTextureName[]=[];
- for(let sourceSlot=0;sourceSlot<128;sourceSlot++){const begin=at;while(at<bytes.length&&bytes[at]&&at-begin<256)at++;if(at===bytes.length||at-begin>=256)throw Error('Truncated native map texture name');const raw=new TextDecoder('shift_jis',{fatal:true}).decode(bytes.subarray(begin,at++));if(!raw)continue;const prefix=bytes[begin],name=raw.slice(1);if(!/^[a-z0-9_]+\.tga$/i.test(name))throw Error('Unsupported native map texture filename');const stem=name.slice(0,-4),suffix2=stem.slice(-2),both=['_uv','_vu','_UV','_VU'].includes(stem.slice(-3)),u=suffix2==='_u'||suffix2==='_U',vertical=suffix2==='_v'||suffix2==='_V',file=stem+'.btx';out.push({sourceSlot,key:raw[0]+file,file,prefix,parameter0:prefix===80?0:undefined,parameter1:u||both?1:0,parameter2:vertical||both?1:0});}
+ const decoder=new TextDecoder('shift_jis',{fatal:true});
+ for(let sourceSlot=0;sourceSlot<128;sourceSlot++){
+  const begin=at;
+  while(at<bytes.length&&bytes[at]&&at-begin<256)at++;
+  if(at===bytes.length||at-begin>=256)throw Error('Truncated native map texture name');
+  const raw=decoder.decode(bytes.subarray(begin,at++));
+  if(!raw)continue;
+  const prefix=bytes[begin],name=raw.slice(1);
+  if(!/^[a-z0-9_]+(?:\.[a-z0-9_]+)*\.?$/i.test(name))throw Error('Unsupported native map texture filename');
+  const dot=name.lastIndexOf('.'),stem=dot<0?name:name.slice(0,dot);
+  const suffix=stem.slice(-2),both=['_uv','_vu','_UV','_VU'].includes(stem.slice(-3));
+  const file=(dot<0?name:name.slice(0,dot+1))+'btx';
+  out.push({sourceSlot,key:raw[0]+file,file,prefix,parameter0:prefix===80?0:undefined,
+   parameter1:suffix==='_u'||suffix==='_U'||both?1:0,parameter2:suffix==='_v'||suffix==='_V'||both?1:0});
+ }
  return out;
 }

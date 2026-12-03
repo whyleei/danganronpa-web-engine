@@ -1,4 +1,5 @@
 import type{Geometry3D}from'./renderer3d.ts';
+import {nativeMapTextureNames} from './native-map-table.ts';
 export type BnmMapPass=0|2;
 export type BnmMapPacket={slot:number;geometry:Geometry3D;pass:BnmMapPass;twoSided:boolean};
 /** PSM9 primary geometry/UV layer from 109F70,109E50,11C160.
@@ -12,7 +13,8 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
  const vp=ptr(16),fp=ptr(24),cp=ptr(32),up=ptr(40),vertices=u32(vp),faces=u32(fp),uvCount=u32(up),colorCount=u16(cp);
  const animation=nativePackets?ptr(88):0,animated=animation!==0&&u16(animation)!==0;
  if(vertices>1000000||faces>1000000||uvCount>65535)throw new Error('Map exceeds supported counts');need(vp+4,vertices*16);need(fp+4,faces*44);need(up+4,uvCount*40);need(cp+2,colorCount*3);
- const names:string[]=[];let at=ptr(128);for(let i=0;i<128;i++){let name='';for(let j=0;j<256;j++){need(at,1);const c=source[at++];if(!c)break;name+=String.fromCharCode(c);if(j===255)throw new Error('Unterminated map texture');}if(!name)break;if(!/^[A-Za-z][A-Za-z0-9_]+\.tga$/i.test(name))throw new Error('Unsupported map texture name');names.push(name.slice(1).replace(/\.tga$/i,'.btx'));}
+ const names:string[]=[],textureNames=nativeMapTextureNames(source);
+ for(const entry of textureNames)names[entry.sourceSlot]=entry.file;
  type Group={slot:number;pass:BnmMapPass;twoSided:boolean;p:number[];uv:number[];c:number[];ix:number[]};const groups=new Map<number,Group>();
  let unsupported:string|undefined;
  for(let i=0;i<faces;i++){
@@ -26,7 +28,7 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
   if(uvIndex>=uvCount)throw new Error('Map UV index outside table');
   const u=up+4+uvIndex*40;
   tex=source[u+32];
-  if(tex>=names.length)throw new Error('Missing map texture slot');
+  if(!names[tex])throw new Error('Missing map texture slot');
   uv=Array.from({length:8},(_,j)=>f(u+j*4));
   // 11D4E0 classifies packets by the UV descriptor and face attributes.
   // The currently supported packets are base color and depth-disabled additive.
@@ -48,5 +50,5 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
  }
  const packets:BnmMapPacket[]=[...groups.values()].map(g=>({slot:g.slot,pass:g.pass,twoSided:g.twoSided,geometry:{positions:new Float32Array(g.p),uvs:new Float32Array(g.uv),colors:new Float32Array(g.c),indices:g.p.length/3>65535?new Uint32Array(g.ix):new Uint16Array(g.ix)}}));
  const primitives:[number,Geometry3D][]=packets.map(({slot,geometry})=>[slot,geometry]);
- return {vertices,faces,names,primitives,packets,unsupported,animated};
+ return {vertices,faces,names,textureNames,primitives,packets,unsupported,animated};
 }

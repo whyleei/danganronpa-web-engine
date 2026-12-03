@@ -1,5 +1,5 @@
 import {decodeBnmMap} from './bnm-map.ts';import {NativeMapCollision} from './native-map-collision.ts';
-import {nativeMapTextureNames,type NativeMapTextureName} from './native-map-table.ts';import type {NativeMapRequest} from './native-map-cache.ts';
+import type {NativeMapTextureName} from './native-map-table.ts';import type {NativeMapRequest} from './native-map-cache.ts';
 import {decodeBnbBackground,type BnbBackground} from './bnb-map.ts';
 export type NativeMapTexture<T>=NativeMapTextureName&{bankSlot:number;resource:T};
 export type PreparedNativeMap<T>={id:number;source:Uint8Array;geometry:ReturnType<typeof decodeBnmMap>;collision:NativeMapCollision;textures:NativeMapTexture<T>[];overlay?:{background:BnbBackground;textures:Map<number,T>}};
@@ -26,9 +26,9 @@ export class NativeMapResources<T> {
  async prepare({record,initial,current=()=>true}:NativeMapRequest):Promise<PreparedNativeMap<T>>{
   if(this.busy)throw Error('Native shared map texture preparation must be serialized');if(!record.geometry)throw Error('Native empty-map B4CA0 inheritance owner unavailable');this.busy=true;
   const added:number[]=[],addedBackground:string[]=[];
-  try{const source=await this.loadBytes('data/_map/'+record.geometry);if(!current())throw Error('Native map preparation cancelled');if(source.length>0x1fffff0)throw Error('Native map melt size over');const names=nativeMapTextureNames(source),geometry=decodeBnmMap(source,true),collision=new NativeMapCollision(source,this.noFloor),textures:NativeMapTexture<T>[]=[];
+  try{const source=await this.loadBytes('data/_map/'+record.geometry);if(!current())throw Error('Native map preparation cancelled');if(source.length>0x1fffff0)throw Error('Native map melt size over');const geometry=decodeBnmMap(source,true),collision=new NativeMapCollision(source,this.noFloor),textures:NativeMapTexture<T>[]=[];
    if(initial)this.clearBank();
-   for(const name of names){let slot=initial?name.sourceSlot:this.textureBank.findIndex((v,i)=>this.used[i]&&v?.key===name.key);if(slot<0)slot=this.used.findIndex(v=>!v);if(slot<0)throw Error('Native128 map texture bank capacity exhausted');let resource=this.textureBank[slot]?.resource;
+   for(const name of geometry.textureNames){let slot=initial?name.sourceSlot:this.textureBank.findIndex((v,i)=>this.used[i]&&v?.key===name.key);if(slot<0)slot=this.used.findIndex(v=>!v);if(slot<0)throw Error('Native128 map texture bank capacity exhausted');let resource=this.textureBank[slot]?.resource;
     if(!this.used[slot]||this.textureBank[slot]?.key!==name.key){resource=await this.loadTexture(name,slot);if(resource===undefined||resource===null)throw Error('Native map texture owner returned no resource');this.textureBank[slot]={key:name.key,resource};this.used[slot]=1;added.push(slot);if(!current())throw Error('Native map preparation cancelled');}
     textures.push({...name,bankSlot:slot,resource:resource!});
    }
