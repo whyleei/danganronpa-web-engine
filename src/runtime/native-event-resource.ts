@@ -17,7 +17,7 @@ export class NativeEventDataResource implements NativeContextResource {
   if(this.runtimeReady)return;
   const prepared=isPreparedEvent(this.source)?readPreparedEvent(this.source):undefined;
   const file=new NativeEventFile(prepared??this.source);
-  const supported=new Set(['OBJTYP_POST_PLY','OBJTYP_POST_ENM','OBJTYP_POST_OBJ','OBJTYP_POST_PTC','OBJTYP_POST_WCM','OBJTYP_POST_TBX','OBJTYP_DSOMAP','OBJTYP_DSOCHR','OBJTYP_EVTMDL','OBJTYP_EVTSE','OBJTYP_EVTCOLOR','OBJTYP_EVTPTC','OBJTYP_EVCAMPOS','OBJTYP_EVCAMTRG','OBJTYP_MSCRIPT','OBJTYP_RECT00']);
+  const supported=new Set(['OBJTYP_POST_PLY','OBJTYP_POST_ENM','OBJTYP_POST_OBJ','OBJTYP_POST_PTC','OBJTYP_POST_WCM','OBJTYP_POST_TBX','OBJTYP_DSOMAP','OBJTYP_DSOCHR','OBJTYP_EVTMDL','OBJTYP_EVTSE','OBJTYP_EVTCOLOR','OBJTYP_EVTPTC','OBJTYP_EVCAMPOS','OBJTYP_EVCAMTRG','OBJTYP_MSCRIPT','OBJTYP_RECT00','OBJTYP_PLIST']);
   for(const c of file.chunks)if(!supported.has(c.name))throw Error('Native EV chunk converter unavailable: '+c.name);
   const placements=file.placements(),animations=file.animationTracks(),scripts=file.mscriptTracks();
   const volumes=prepared?.volumes??decodeRectVolumes(this.source,file);

@@ -15,6 +15,7 @@ import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
+import {releaseNativePlayActors} from '../../src/runtime/native-scene-lifecycle.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
@@ -469,6 +470,63 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
    pool.lifecycle.release(player);assert.equal(pool.modelBusy.some(Boolean),false);
    await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);resources.dispose();
   }
+ }finally{await reader.close();}
+});
+
+test('actual EVENT765 PLIST drives the shared pickup flight and rebound in source and prepared EV',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [source,section,items,models,effects]=await Promise.all([
+   'data/_evt/MP02_UN02_04_P0.ev8','data/_map/mp02_un02_04.bnm','data/_dat/item64.bnd','data/_dat/pchr64.bnd','data/_dat/ptcl64.bnd'
+  ].map(path=>reader.bytes(path)));
+  const map=new NativeMapCollision(section,1000),motion=new NativeModelMotion(),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const recipe=new NativeItemTable(items).recipe(11);
+  const results=[];
+  for(const data of [source,prepareEventArtifact(source)]){
+   const event=new NativeEventDataResource(765,0,data,null,new NativeEventScriptRegistry());
+   await event.prepare();
+   const point=event.runtime.point(765,11,1)!;
+   assert.deepEqual(point.origin,[-88,110,7]);assert.deepEqual(point.destination,[-88,80,0]);
+   assert.equal(point.listFlag,2);
+   assert.equal(event.runtime.point(764,11,1),null);
+   assert.equal(event.runtime.point(765,11,99),null);
+   const random=NativeRandom.seeded(1),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
+   const resources=new NativeCharacterResources(models,effects,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},
+    path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path)),async path=>reader.index.assets.some(a=>a.path===path),()=>{});
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
+   const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:()=>{},
+    roll:random.inclusive,ownsAmmo:()=>false,showPrompt:()=>{},grant:()=>0,showReward:()=>{},play:()=>{},
+    rejection:{active:()=>false,show:()=>{},clear:()=>{}},collectFlag:()=>{}});
+   await prepareNativePickup(resources,particles,recipe);
+   const actor=pickups.throwFromPoint(recipe,point,random,map,0)!;
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   assert.deepEqual([...actor.physics!.position],point.origin);
+   const bodyIndex=actor.physics!.poolIndex;
+   let cycles=0,rebounding=false;
+   for(;actor.physics&&cycles<1000;cycles++){
+    actor.update!(actor,clock);
+    if(actor.physics){
+     if(actor.physics.verticalVelocity>0)rebounding=true;
+     solver.advance(actor.physics,[],clock);
+     for(let axis=0;axis<3;axis++)actor.model!.position[axis]=actor.physics.position[axis];
+    }
+    motion.update(actor.model!,clock);
+   }
+   assert.ok(rebounding,JSON.stringify({cycles,position:[...actor.model!.position],ground:actor.physics?.groundHeight}));
+   assert.equal(actor.physics,null);assert.equal(pool.bodyBusy[bodyIndex],0);
+   assert.ok(Math.abs(actor.model!.position[1]-point.destination[1])<15);
+   assert.equal(particles.pools.emitterCount,1);
+   results.push([cycles,[...actor.model!.position],random.index]);
+   await event.dispose();assert.equal(event.runtime.point(765,11,1),null);
+   assert.equal(pool.lifecycle.owns(actor),true);
+   releaseNativePlayActors(pool.lifecycle,particles.pools);
+   assert.equal(pool.lifecycle.size,0);
+   assert.equal(particles.pools.emitterCount,0);
+   resources.dispose();
+  }
+  assert.deepEqual(results[0],results[1]);
  }finally{await reader.close();}
 });
 

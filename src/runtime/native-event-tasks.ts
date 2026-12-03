@@ -1,6 +1,6 @@
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
-import type {SceneAnimationRecord} from './scene-data.ts';
+import type {NativeEventPoint,SceneAnimationRecord} from './scene-data.ts';
 import type {NativeEventSample} from './event-timeline.ts';
 import {evaluateNativeEventCamera} from './native-event-animation.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
@@ -8,7 +8,7 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {EventSoundHandle} from './native-event-sound.ts';
 export type NativeEventManager={eligible:(group:number,id:number)=>boolean}|null;
 export type NativeEventTask={type:number;chunk:number;eventId:number;group:number;active:boolean;memory:Uint8Array;records:Uint8Array[];rectangles?:Uint8Array;actors:(NativeWorldActor|null)[]|null;objectSerials?:Uint16Array;particleEmitters?:(NativeEmitterHandle|null)[];eventParticle?:NativeEmitterHandle|null;eventSound?:EventSoundHandle;manager:NativeEventManager;phase:'initialized'|'disposed';current:Uint8Array|null;modelActor?:{actor:NativePoolActor;generation:number};parentGeneration?:number;boneOverride?:{index:number;part:number;record:Uint8Array;rotation:[number,number,number]}};
-const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTCOLOR',22],['OBJTYP_DSOCHR',23],['OBJTYP_EVTMDL',24],['OBJTYP_EVTPTC',25],['OBJTYP_EVTSE',26],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_TBX',35],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
+const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTCOLOR',22],['OBJTYP_DSOCHR',23],['OBJTYP_EVTMDL',24],['OBJTYP_EVTPTC',25],['OBJTYP_EVTSE',26],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_PLIST',30],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_TBX',35],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
 const eventColorAddresses=[0x802d68,0x802d64,0x802d78,0x802d7c,0x802d48,0x802d44];
 type CameraSample=NonNullable<ReturnType<typeof evaluateNativeEventCamera>>;
 /** Shared318670/070DF0 registry. Metadata only; no LIN or resource ownership. */
@@ -31,14 +31,16 @@ export class NativeEventTasks {
  initialize(resource:NativeEventDataResource){
   if(this.tasks.length)throw Error('Native EV tasks already initialized');
   this.scripts?.clear();
+  const points=resource.file.pointLists();
   for(const [chunk,c]of resource.file.chunks.entries()){
    const type=types.get(c.name);if(type===undefined)throw Error('Native EV task factory unavailable: '+c.name);
-   const records=type===29?resource.scripts.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type>=21&&type<=28?resource.animations.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===31?resource.volumes.filter(r=>r.chunk===chunk).map(r=>r.data):resource.placements.filter(r=>r.chunk===chunk).map(r=>r.data);
+   const records=type===29?resource.scripts.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type>=21&&type<=28?resource.animations.flat().filter(r=>r.chunk===chunk).map(r=>r.data):type===30?points.filter(r=>r.chunk===chunk).map(r=>r.data):type===31?resource.volumes.filter(r=>r.chunk===chunk).map(r=>r.data):resource.placements.filter(r=>r.chunk===chunk).map(r=>r.data);
    if(!records.length)throw Error('Native EV empty task first-record semantics unresolved');
    const memory=new Uint8Array(272),v=new DataView(memory.buffer),r=new DataView(records[0].buffer,records[0].byteOffset,records[0].length),group=r.getUint16(8,true);
    v.setInt32(56,resource.id,true);v.setUint16(8,type,true);v.setUint16(10,chunk,true);v.setInt32(12,resource.id,true);v.setInt32(16,group,true);
    const task:NativeEventTask={type,chunk,eventId:resource.id,group,active:true,memory,records,actors:type===33||type===35||type===38?Array(records.length).fill(null):null,manager:this.manager,phase:'initialized',current:null};this.tasks.push(task);
    if(type===29){if(!this.scripts)throw Error('Native MSCRIPT shared registry owner unavailable');v.setInt32(104,-1,true);v.setInt32(108,0,true);this.scripts.register(records);}
+   if(type===30)v.setInt32(112,24*records.length+36,true);
    if(type===22)v.setInt32(120,-1,true);
    if(type===27||type===28)v.setInt32(104,-1,true);
    if(type===23){v.setInt32(120,-1,true);v.setInt32(136,-1,true);v.setInt32(212,-2,true);v.setInt16(220,-1,true);}
@@ -58,6 +60,20 @@ export class NativeEventTasks {
    if(type===21){task.current=records[0];v.setInt32(40,state,true);v.setUint8(144,0);if(!(state&9)){v.setInt32(40,state&~4,true);v.setInt32(120,0,true);v.setInt32(136,duration,true);v.setInt32(140,Math.min(8,duration),true);}}
   }
   // 04BBDD virtual8 is confirmed09B7B0 for these four vtables.
+ }
+ /** 06C180 searches the first active type 30 owner for the requested group. */
+ point(eventId:number,group:number,id:number):NativeEventPoint|null{
+  const task=this.tasks.find(t=>t.active&&t.type===30&&t.eventId===eventId&&t.group===group);
+  if(!task)return null;
+  for(const data of task.records){
+   const v=new DataView(data.buffer,data.byteOffset,data.byteLength);
+   if(v.getUint16(10,true)!==id)continue;
+   return {group:v.getUint16(8,true),id,kind:v.getInt16(2560,true),listFlag:v.getInt8(752),
+    origin:[80,84,88].map(at=>v.getFloat32(at,true)) as [number,number,number],
+    destination:[100,104,108].map(at=>v.getFloat32(at,true)) as [number,number,number],
+    spread:v.getFloat32(116,true)};
+  }
+  return null;
  }
  /** 074E70 → 070110 → 06EE30 publishes RGB to the map's existing render globals. */
  sampleColor(record:SceneAnimationRecord,sample:NativeEventSample,runtime:DataView){

@@ -4,7 +4,8 @@ import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeCharacterResources} from './native-character-preload.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
-import type {NativeItemRecipe,NativeItemTable,Placement} from './scene-data.ts';
+import type {NativeEventPoint,NativeItemRecipe,NativeItemTable,Placement} from './scene-data.ts';
+import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import {nativeBearing} from './player-controller.ts';
@@ -59,6 +60,9 @@ export function rollNativeEnemyDrops(table:NativeItemTable,groups:readonly [numb
  return [roll(0,first,bonus),roll(1,groups[1],0)].flatMap(id=>id===undefined?[]:[table.recipe(id)]);
 }
 const pickupLaunchSpeed=(height:number,gravity:number)=>f(Math.sqrt(f(f(height*2)*gravity)));
+const planarDistance=(x:number,y:number)=>f(Math.sqrt(f(f(x*x)+f(y*y))));
+type PickupPoint=readonly [number,number,number];
+type PickupFlight={verticalSpeed:number;spread:number}|{destination:PickupPoint;spread:number;collision:NativeMapCollision;visibility:number};
 function distanceSquared(a:NativePoolActor,b:NativePoolActor,vertical:boolean){
  const p=a.model!.position,q=b.model!.position,x=f(p[0]-q[0]),y=f(p[1]-q[1]),z=vertical?f(p[2]-q[2]):0;
  return f(f(f(x*x)+f(y*y))+f(z*z));
@@ -121,22 +125,35 @@ export class NativeWorldPickups<T>{
  /** 038DC0 / 045610 enter the body-driven branch of 044D40 at phase 1. */
  drop(item:NativeItemRecipe,source:NativePoolActor,count:number,random:NativeRandom){
   if(!source.model||!source.physics)throw Error('Native 038DC0 drop source unavailable');
+  const [x,y,z]=source.model.position;
+  return this.launch(item,[x,y,f(z+f(.1))],{verticalSpeed:pickupLaunchSpeed(1.5,source.physics.gravity),spread:count>1?f(.4):0},random);
+ }
+
+ /** B06B2 uses the selected PLIST origin and destination through 0454D0. */
+ throwFromPoint(item:NativeItemRecipe,point:NativeEventPoint,random:NativeRandom,collision:NativeMapCollision,visibility:number){
+  if(![...point.origin,...point.destination,point.spread,visibility].every(Number.isFinite))throw Error('Native 0454D0 invalid pickup path');
+  return this.launch(item,point.origin,{destination:point.destination,spread:point.spread,collision,visibility},random);
+ }
+
+ private launch(item:NativeItemRecipe,origin:PickupPoint,flight:PickupFlight,random:NativeRandom){
   if(item.modelId<=0)return null;
   const actor=this.pool.allocate(item.modelId);
   if(!actor)return null;
   const lease={actor,generation:actor.allocationGeneration,item},model=actor.model!,body=actor.physics!;
   try{
-   if(!model.channels[0])throw Error('Native 045610 pickup motion channel unavailable');
-   const [x,y,z]=source.model.position,spread=count>1?f(.4):0;
+   if(!model.channels[0])throw Error('Native 0454D0 pickup motion channel unavailable');
+   const scripted='destination' in flight,[x,y,z]=scripted?flight.destination:origin;
    actor.word(64,item.id);
-   this.placement.place(actor,[x,y,f(z+f(.1))],1);
-   body.flags|=0x8010;
+   this.placement.place(actor,origin,1);
+   body.flags|=scripted?0x8000:0x8010;
    body.ignoreMask|=0x01000000;
-   const radius=random.float(0,spread),angle=f(f(random.inclusive(-180,180)*f(2*Math.PI))/360);
-   model.heading=nativeBearing([...body.position],[f(x+f(f(Math.cos(angle))*radius)),f(y+f(f(Math.sin(angle))*radius)),z]);
-   requestNativeActorMotion(actor,0);
-   let phase=1,scaleTicks=0,speed=0,reboundHeight=0,bounces=0,remaining=0;
-   const launch=pickupLaunchSpeed(1.5,source.physics.gravity);
+   const radius=random.float(0,flight.spread),angle=f(f(random.inclusive(-180,180)*f(2*Math.PI))/360);
+   const destination:PickupPoint=[f(x+f(f(Math.cos(angle))*radius)),f(y+f(f(Math.sin(angle))*radius)),z];
+   model.heading=nativeBearing([...body.position],[...destination]);
+   requestNativeActorMotion(actor,scripted?1:0);
+   let phase=scripted?0:1,scaleTicks=0,speed=0,reboundHeight=0,bounces=0,remaining=0;
+   let elapsed=0,curveSpeed=0,curveHalfGravity=0,curveCenter=0,curveHeight=0;
+   const floorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
    const move=(clock:NativeWorldClock)=>{
     const distance=f(clock.normalizedDelta*speed);
     body.pendingMovement[0]=f(body.pendingMovement[0]+f(f(Math.cos(model.heading))*distance));
@@ -146,16 +163,45 @@ export class NativeWorldPickups<T>{
     model.float(120,1-scaleTicks/32);model.scaleZ=1-scaleTicks/32;
     if(scaleTicks>0)scaleTicks--;
    };
+   const rebound=()=>{
+    phase=6;reboundHeight=f(random.inclusive(500,1000)/1000);bounces=random.inclusive(2,3);
+    body.verticalVelocity=pickupLaunchSpeed(reboundHeight,body.gravity);
+   };
    actor.update=(_,clock)=>{
-    if(phase===1){phase=3;model.float(120,.5);model.scaleZ=.5;scaleTicks=16;}
+    if(phase===0){
+     phase=2;
+     for(let axis=0;axis<3;axis++)body.position[axis]=origin[axis];
+     body.groundHeight=origin[2];body.flags|=0x11;
+    }else if(phase===1){phase=3;model.float(120,.5);model.scaleZ=.5;scaleTicks=16;}
+    else if(phase===2&&scripted){
+     phase=4;body.flags&=~1;
+     if(flight.visibility<0)model.flags|=2;
+     curveSpeed=f(f(random.inclusive(100,120)/1000)*.03125);
+     const gravity=f(f(random.inclusive(15,25)/100000)*.03125);
+     const duration=f(planarDistance(f(destination[0]-origin[0]),f(destination[1]-origin[1]))/curveSpeed);
+     curveHalfGravity=f(gravity*.5);
+     curveCenter=f(f(f(origin[2]-destination[2])-f(f(curveHalfGravity*duration)*duration))/f(duration*gravity));
+     curveHeight=f(-origin[2]-f(f(curveHalfGravity*curveCenter)*curveCenter));
+     if(!Number.isFinite(curveHeight))throw Error('Native 103FF0 degenerate PLIST trajectory');
+    }
     else if(phase===3){
-     phase=5;body.verticalVelocity=launch;
-     speed=f(f(random.inclusive(50,100)/1000)*spread);
-    }else if(phase===5){
-     if(body.contactFlags&1){
-      phase=6;reboundHeight=f(random.inclusive(500,1000)/1000);bounces=random.inclusive(2,3);
-      body.verticalVelocity=pickupLaunchSpeed(reboundHeight,body.gravity);
+     if(scripted)throw Error('Native 045610 ballistic phase on a scripted pickup');
+     phase=5;body.verticalVelocity=flight.verticalSpeed;
+     speed=f(f(random.inclusive(50,100)/1000)*flight.spread);
+    }else if(phase===4&&scripted){
+     const distance=f(f(elapsed)*curveSpeed),t=f(f(elapsed)+curveCenter);
+     body.position[0]=f(origin[0]+f(f(Math.cos(model.heading))*distance));
+     body.position[1]=f(origin[1]+f(f(Math.sin(model.heading))*distance));
+     body.position[2]=-f(f(f(t*t)*curveHalfGravity)+curveHeight);
+     const floor=flight.collision.sampleFloor(...body.position,0,false,floorSample).height;
+     body.groundHeight=floor<flight.collision.noFloor?floor:body.position[2];
+     if(floor<flight.collision.noFloor&&body.position[2]<=destination[2]&&
+      planarDistance(f(destination[0]-body.position[0]),f(destination[1]-body.position[1]))<1){
+      body.position[2]=floor;speed=f(random.inclusive(50,100)/1000);rebound();
      }
+     elapsed+=clock.integerDelta;
+    }else if(phase===5){
+     if(body.contactFlags&1)rebound();
      move(clock);grow();this.offer(lease);
     }else if(phase===6){
      if(!(body.contactFlags&1))move(clock);

@@ -1,10 +1,10 @@
-import {NativeEventFile,type EventChunk,type MScriptRecord,type Placement,type PreparedEventFile,type SceneAnimationRecord} from './scene-data.ts';
+import {NativeEventFile,type EventChunk,type EventPointRecord,type MScriptRecord,type Placement,type PreparedEventFile,type SceneAnimationRecord} from './scene-data.ts';
 import {decodeRectVolumes,type RectVolume} from './world-interaction.ts';
 
 const MAGIC=0x32564550; // PEV2: POST_ENM command bytes start at 2602.
 const LIMIT=128*1024*1024;
 type PreparedEvent=PreparedEventFile&{volumes:RectVolume[]};
-type NativeRecord=MScriptRecord|SceneAnimationRecord|Placement|RectVolume;
+type NativeRecord=MScriptRecord|SceneAnimationRecord|Placement|RectVolume|EventPointRecord;
 
 export function isPreparedEvent(bytes:Uint8Array){
   return bytes.length>=8&&new DataView(bytes.buffer,bytes.byteOffset,8).getUint32(0,true)===MAGIC;
@@ -26,7 +26,8 @@ export function prepareEventArtifact(source:Uint8Array){
     scripts:file.mscriptTracks().map(track=>track.map(pack)),
     animations:file.animationTracks().map(track=>track.map(pack)),
     placements:file.placements().map(pack),
-    volumes:decodeRectVolumes(source,file).map(pack)
+    volumes:decodeRectVolumes(source,file).map(pack),
+    points:file.pointLists().map(pack)
   }));
   if(8+header.length+dataBytes>LIMIT)throw Error('Prepared EV exceeds byte limit');
   const output=new Uint8Array(8+header.length+dataBytes),view=new DataView(output.buffer);
@@ -103,6 +104,10 @@ export function readPreparedEvent(bytes:Uint8Array):PreparedEvent{
     if(!record(v)||!point(v.cornerA)||!point(v.cornerB)||!Number.isInteger(v.action)||!natural(v.flags)||v.flags>0xffffffff)throw invalid();
     return unpack<RectVolume>(v,2572,'OBJTYP_RECT00');
   });
+  const points=list(metadata.points??[],Math.floor(LIMIT/2568)).map(v=>unpack<EventPointRecord>(v,2568,'OBJTYP_PLIST'));
+  const pointChunks=new Set(points.map(row=>row.chunk));
+  if(chunks.some((chunk,i)=>chunk.name==='OBJTYP_PLIST'&&!pointChunks.has(i)))
+    throw Error('Prepared EV lacks PLIST records. Rebuild the EV8 artifact.');
   if(base+consumed!==bytes.length)throw invalid();
-  return {chunks,scripts,animations,placements,volumes};
+  return {chunks,scripts,animations,placements,volumes,points};
 }

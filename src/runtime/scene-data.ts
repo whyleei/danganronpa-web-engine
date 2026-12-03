@@ -151,7 +151,9 @@ export type SceneAnimationType='OBJTYP_DSOMAP'|'OBJTYP_DSOCHR'|'OBJTYP_EVTMDL'|'
 export type SceneAnimationRecord={type:SceneAnimationType;chunk:number;index:number;startFrame:number;endFrame:number;group:number;id:number;name:string;data:Uint8Array};
 export type Placement={chunk:number;index:number;type:'player'|'character'|'object'|'particle'|'wcm'|'tbx';group:number;id:number;name:string;position:[number,number,number];rotationDegrees:number;data:Uint8Array};
 export type EventCameraRecord={chunk:number;index:number;kind:'position'|'target';startFrame:number;endFrame:number;group:number;id:number;data:Uint8Array};
-export type PreparedEventFile={chunks:EventChunk[];scripts:MScriptRecord[][];animations:SceneAnimationRecord[][];placements:Placement[]};
+export type EventPointRecord={chunk:number;index:number;group:number;id:number;data:Uint8Array};
+export type NativeEventPoint={group:number;id:number;kind:number;listFlag:number;origin:[number,number,number];destination:[number,number,number];spread:number};
+export type PreparedEventFile={chunks:EventChunk[];scripts:MScriptRecord[][];animations:SceneAnimationRecord[][];placements:Placement[];points:EventPointRecord[]};
 export class NativeEventFile {
  readonly chunks:EventChunk[]=[];private b?:Bytes;private prepared?:PreparedEventFile;
  private animations?:SceneAnimationRecord[][];
@@ -212,6 +214,16 @@ export class NativeEventFile {
    const records=this.records(c,sizes,destinations,length,160);total+=records.length;if(total>4096)throw new Error('EV animation record safety limit');
    tracks.push(records.map((data,index)=>{const b=new Bytes(data),startFrame=b.view.getInt32(0,true),endFrame=b.view.getInt32(4,true);if(startFrame<0||endFrame<startFrame||endFrame>0x3ffffff)throw new Error('Invalid animation frame range');return {type:c.name as SceneAnimationType,chunk,index,startFrame,endFrame,group:b.u16(8),id:b.u16(10),name:b.str(16,64),data};}));
   }return this.animations=tracks;
+ }
+ /** 072340 normalizes the editor's four PLIST parts into the 2568-byte
+  * source record borrowed by the type 30 execution task. */
+ pointLists():EventPointRecord[]{
+  if(this.prepared)return this.prepared.points;
+  return this.chunks.flatMap((c,chunk)=>c.name==='OBJTYP_PLIST'?
+   this.records(c,[80,2480,2,4],[0,80,2560,2562],2568,65535).map((data,index)=>{
+    const b=new Bytes(data);
+    return {chunk,index,group:b.u16(8),id:b.u16(10),data};
+   }):[]);
  }
  placements():Placement[]{if(this.prepared)return this.prepared.placements;const out:Placement[]=[];
   for(const [chunk,c]of this.chunks.entries()){
