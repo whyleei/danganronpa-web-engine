@@ -91,5 +91,18 @@ test('shared BPE emitter preserves timed SPA keys, orbital movement and handle l
  camera.nativeViewProjection[0]=0;camera.nativeViewProjection[1]=1;
  facing.advanceParticles(32,.01); // Below FE6B0's 0.1 logical pixel threshold.
  assert.equal(facing.sprites(camera)[0].angle,Math.fround(Math.PI/2));
+
+ const following=Buffer.from(aligned);
+ following.writeUInt32LE(0x60,8+176);
+ const tethered=new NativeBpeRuntime<number>(NativeRandom.seeded(1));
+ const tether=tethered.start({...effect,source:following,effect:decodeNativeEffect(following)},[0,0,1])!;
+ tethered.advanceEmitters(32);tethered.advanceParticles(32,1);
+ assert.ok(Math.abs(tethered.sprites()[0].position[0]-.003)<.000001);
+ tether.move([5,6,7],0);
+ tethered.advanceParticles(32,1);
+ const [x,y,z]=tethered.sprites()[0].position;
+ assert.ok(Math.abs(x-5)<.000001);
+ assert.ok(Math.abs(y-6.006)<.000001);
+ assert.equal(z,7);
 });
 
