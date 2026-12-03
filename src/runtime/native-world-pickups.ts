@@ -41,6 +41,7 @@ type PickupBindings={
  showPrompt:()=>void;
  grant:(kind:number,amount:number)=>number;
  showReward:(kind:number,amount:number)=>void;
+ rejection:{active:()=>boolean;show:(kind:number)=>void;clear:()=>void};
  play:(cue:number)=>void;
  collectFlag:(flag:number)=>void;
 };
@@ -50,6 +51,7 @@ type PickupBindings={
 export class NativeWorldPickups<T>{
  private candidate?:Lease;
  private collected?:Lease;
+ private rejected?:Lease;
  private healthAura?:NativeEmitterHandle;
  private pool:NativeActorPool<T>;
  private placement:NativeActorPlacement;
@@ -124,7 +126,15 @@ export class NativeWorldPickups<T>{
   const player=this.pool.lifecycle.players.player;
   if(!(player instanceof NativePoolActor)||!player.model||distanceSquared(player,lease.actor,true)>4)return;
   const flags=player.workView.getUint32(100,true),state=player.u16(36);
-  if((flags&0x400)||!(flags&0x100)||state===15||state===16||(flags&0xe1f800)||(flags&0x100000))return;
+  if((flags&0x400)||!(flags&0x100)||state===15||state===16)return;
+  if(flags&0xe1f800){this.bindings.rejection.clear();this.rejected=undefined;return;}
+  if(this.bindings.rejection.active()&&this.live(this.rejected)){
+   const previous=this.rejected.actor;
+   if(previous===lease.actor||distanceSquared(player,lease.actor,false)>distanceSquared(player,previous,false))return;
+   this.bindings.rejection.clear();
+  }
+  this.rejected=undefined;
+  if(flags&0x100000)return;
   if(this.live(this.candidate)&&this.candidate.actor!==lease.actor&&distanceSquared(player,this.candidate.actor,false)<=distanceSquared(player,lease.actor,false))return;
   this.candidate=lease;
   player.workView.setUint32(100,(flags&0xff0e07ff)|0x100000,true);
@@ -141,7 +151,12 @@ export class NativeWorldPickups<T>{
   if(item.kind===1)this.bindings.validateRecovery();
   this.candidate=undefined;
   const applied=this.bindings.grant(item.kind,amount);
-  if(!applied)throw Error(`Native 05D7C0 pickup rejection presentation unavailable for item ${item.id}`);
+  if(!applied){
+   this.bindings.rejection.show(item.kind);
+   this.rejected=candidate;
+   this.bindings.play(0);
+   return;
+  }
   this.collected=candidate;
   actor.stageFlags|=0x10;
   this.bindings.showReward(item.kind,applied);

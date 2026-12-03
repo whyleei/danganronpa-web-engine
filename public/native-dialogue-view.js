@@ -92,11 +92,13 @@ export class NativeDialoguePresentation {
      const {glyph,y,width:w,height:h}=item,x=item.x+shift;
      const u=glyph.x/texture.width,v=glyph.y/texture.height,u1=(glyph.x+glyph.width)/texture.width,v1=(glyph.y+glyph.height)/texture.height;
      const color=item.rule.color;
+     const nativeShadow=options.nativeShadow;
      const packet={texture,bucket,order:0,positions:[x,y,x+w,y,x,y+h,x+w,y+h],
-      uvs:[u,v,u1,v,u,v1,u1,v1],color:[(color>>16&255)/255,(color>>8&255)/255,(color&255)/255,options.opacity??1]};
-     const batch=batches.at(-1);
-     if(batch?.[0].texture===texture&&batch[0].bucket===bucket&&batch.length<1024)batch.push(packet);
-     else batches.push([packet]);
+      uvs:[u,v,u1,v,u,v1,u1,v1],color:nativeShadow?[1,1,1,options.opacity??1]:[(color>>16&255)/255,(color>>8&255)/255,(color&255)/255,options.opacity??1]};
+     let batch=batches.at(-1);
+     if(batch?.[0].texture!==texture||batch[0].bucket!==bucket||batch.length+(nativeShadow?2:1)>1024){batch=[];batches.push(batch);}
+     if(nativeShadow)batch.push({...packet,positions:packet.positions.map(n=>n-1),color:[16/255,16/255,16/255,options.opacity??1]});
+     batch.push(packet);
     }
     return layout;
    };
@@ -105,11 +107,11 @@ export class NativeDialoguePresentation {
     const layout=stageText(host.sourceText,{visibleGlyphs,x:origin?.x,y:origin?.y},4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
-   for(const {sourceText,x,y,width,bucket,baseRule,opacity,lineSpacing} of additionalText?.()??[]){
+   for(const {sourceText,x,y,width,bucket,baseRule,opacity,lineSpacing,nativeShadow} of additionalText?.(sample)??[]){
     if(lineSpacing!==undefined){stageText(sourceText,{x,y,baseRule,opacity,lineSpacing},bucket);continue;}
     let lineY=y;
     for(const line of sourceText.split('\n')){
-     const layout=stageText(line,{x,y:lineY,width,baseRule,opacity},bucket);
+     const layout=stageText(line,{x,y:lineY,width,baseRule,opacity,nativeShadow},bucket);
      lineY+=Math.max(0,...layout.glyphs.map(g=>g.height))+2;
     }
    }

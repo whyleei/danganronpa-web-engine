@@ -30,7 +30,7 @@ import {NativePlayerShots} from './runtime/native-player-shots.js';
 import {NativeWorldPickups,prepareNativePickup} from './runtime/native-world-pickups.js';
 import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
-import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout} from './runtime/dialogue-window.js';
+import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
@@ -46,7 +46,7 @@ import {nativeMaximumBattery,nativeMaximumHealth} from './runtime/native-health-
 import {NativeFadeHost} from './runtime/native-fade-host.js';import {readFadePalette} from './runtime/fade.js';
 import {NativeRandom} from './runtime/native-random.js';import {createAssetClient} from './asset-client.js';
 import {NativeMapTable,nativeInitialMapId} from './runtime/native-map-table.js';import {NativeMapCache,initializeNativeMapCache,initializeNativeMapWorker} from './runtime/native-map-cache.js';import {NativeMapResources} from './runtime/native-map-resources.js';import {NativeMapHost} from './runtime/native-map-host.js';import {NativeMapTransition} from './runtime/native-map-transition.js';
-import {NativeScriptContexts} from './runtime/native-script-context.js';import {NativeScenePrepass} from './runtime/native-scene-prepass.js';import {NativeSceneTables} from './runtime/scene-data.js';
+import {NativeScriptContexts} from './runtime/native-script-context.js';import {NativeScenePrepass} from './runtime/native-scene-prepass.js';import {NativeSceneTables,NativeLocalizedTextTable} from './runtime/scene-data.js';
 import {NativeMapPublisher} from './runtime/native-map-publish.js';import {NativeMapActivation} from './runtime/native-map-activation.js';import {nativeSceneMapBindings} from './runtime/native-scene-bindings.js';
 
 /** Common asset-backed owners for the Steam entry point and the historical probe. */
@@ -133,7 +133,18 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   disposeContexts=async()=>{while(host.depth<8)await contexts.pop(0);};
   const scan={work:binding.game.work,flags:binding.game.flags,nativeGlobals:globals,metadata:binding.scanMetadata};
   const tables=new NativeSceneTables(maps,events,characters,models);
-  const commands=new NativeContextCommands(contexts,tables,scan,bytes,{
+  const noticeFiles=NATIVE_PICKUP_NOTICE_FILES;
+  let itemBytes,layoutBytes,pickupNoticeJob,pickupNotice,pickupNoticeTexture;
+  const loadItems=()=>itemBytes??=bytes(noticeFiles.items).catch(error=>{itemBytes=undefined;throw error;});
+  const loadOneShotLayout=()=>layoutBytes??=bytes(noticeFiles.layout).catch(error=>{layoutBytes=undefined;throw error;});
+  const preparePickupNotice=()=>pickupNoticeJob??=(async()=>{
+   const [layout,items,strings]=await Promise.all([loadOneShotLayout(),loadItems(),bytes(noticeFiles.strings)]);
+   const notice=new NativePickupNotice(layout,new NativeLocalizedTextTable(items),new NativeLocalizedTextTable(strings),3);
+   const slot=await uiResources.loadResolvedTexture(noticeFiles.texture,()=>loadUiAtlas(noticeFiles.texture),true);
+   pickupNoticeTexture=uiResources.textures.get(slot);
+   pickupNotice=notice;
+  })().catch(error=>{pickupNoticeJob=undefined;throw error;});
+  const commands=new NativeContextCommands(contexts,tables,scan,path=>path===noticeFiles.items?loadItems():bytes(path),{
    async create(record,chunk,current){
     if(binding.world.flags&0x100000){
      if((actorPool?.lifecycle.placedCount??0)>=17)return null;
@@ -151,7 +162,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindParticleResources(characterResources);
   const particleRuntime=new NativeBpeRuntime(globals.random);
   let pickups;
-  commands.bindPickups({prepare:item=>prepareNativePickup(characterResources,particleRuntime,item),create:(row,item,flag)=>{
+  commands.bindPickups({async prepare(item){
+   await prepareNativePickup(characterResources,particleRuntime,item);
+   if(input&&item.kind>=1&&item.kind<=10)await preparePickupNotice();
+  },create:(row,item,flag)=>{
    if(!pickups)throw Error('Native 06EFF0 world pickup owner unavailable');
    return pickups.create(row,item,flag);
   }});
@@ -214,6 +228,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
    grant:(kind,amount)=>binding.game.grantItem(kind,amount,itemGrantBindings),play:playEffect,
+   rejection:{active:()=>!!pickupNotice?.active,show:kind=>{
+    if(!pickupNotice)throw Error('Native 05D7C0 pickup notice owner unavailable');
+    pickupNotice.show(kind);
+   },clear:()=>pickupNotice?.clear()},
    collectFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals)
   });
   const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect):null;
@@ -262,11 +280,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const dialoguePlayback=gameUi.eventDialoguePlayback();
   let geometryStage,speakerNames;
-  const loadUiAtlas=async path=>{
+  async function loadUiAtlas(path){
    const response=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});
    if(!response.ok)throw Error('Native UI atlas unavailable: '+path);
    return uploadBitmap(await createImageBitmap(await response.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),{clampU:true,clampV:true});
-  };
+  }
   portraits=new NativePortraits(uiResources,playerStartup,globals,params,()=>bytes('data/_dat/bustupanm64.bnd'),loadUiAtlas);
   pictures=new NativeLinPictures(uiResources,3,deviceMode,assetExists,loadUiAtlas);
   const advanceScriptUi=delta=>{portraits.advance(delta);linFlash.advance();pictures.advance(delta);};
@@ -362,19 +380,26 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists);
-  cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();};
+  cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message));
    await shots.prepare();
-   const [layout,portraits]=await Promise.all([bytes('data/_scr/ONESHOT.bnl'),bytes('data/_scr/cicon_uv.bnu')]);
+   const [layout,portraits]=await Promise.all([loadOneShotLayout(),bytes('data/_scr/cicon_uv.bnu')]);
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12]});
-   submitOneShot=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),portraits.colorFlash())),additionalText:oneShotText,resolveTexture:id=>id,...fontOwner,stageDraw
+   const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash())),
+    additionalText:sample=>oneShotText().concat(sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
+   submitOneShot=sample=>{
+    const visible=!playerStartup.readWord(0x767098)&&!playerStartup.readByte(0x76a193)&&
+     !playerStartup.readByte(0x76709a)&&!playerStartup.readByte(0x76709c);
+    const notice=visible&&pickupNotice?.active?pickupNotice.sample(fontOwner.fonts,fontOwner.fontRules,pickupNoticeTexture):null;
+    return preparePlayUi({...sample,notice},null);
+   };
   }
   const gameplay=new GameplayHost({
    timer:{get enabled(){return playerStartup.readByte(0x76a173)===1;},set enabled(value){playerStartup.byte(0x76a173,Number(value));}},
@@ -493,7 +518,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   return {
    gl,renderer,gameInput,motionOwner,pickups,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
-   advanceOneShot:delta=>dialogue.advanceOneShot(delta),updateSoundMix:()=>sound?.updateEffectMix(),
+   advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:()=>sound?.updateEffectMix(),
    advanceScriptUi,advancePlayTimer:delta=>gameplay.update(delta,session.machine),
    stageLoadingUi(delta){
     const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);
@@ -503,7 +528,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     stageDraw(renderer.prepareUiWork([],uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1)),id=>id));
    },
    stagePlayUi(delta,geometry){
-    const receipt=submitOneShot({delta,geometry},null).submit();
+    const receipt=submitOneShot({delta,geometry}).submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;
    },
    oneShotStatus(){

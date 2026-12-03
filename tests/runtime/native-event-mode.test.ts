@@ -18,7 +18,8 @@ import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
 import {NativeEventSoundTable,endNativeEventSound,nativeEventSoundMix,sampleNativeEventSound,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
-import {NativeEventFile,NativeItemTable,NativeSceneTables} from '../../src/runtime/scene-data.ts';
+import {NativeEventFile,NativeItemTable,NativeLocalizedTextTable,NativeSceneTables} from '../../src/runtime/scene-data.ts';
+import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from '../../src/runtime/dialogue-window.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
@@ -261,9 +262,16 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
   const tables=new NativeSceneTables(maps,eventTable,eventTable,modelTable),id=674;
   const path='data/_evt/'+tables.event(id).file;
   const raw=await reader.bytes(path);
-  const [section,extra]=await Promise.all([
-   reader.bytes('data/_map/'+tables.map(26).file),reader.bytes('data/_evt/'+tables.event(7).file)
-  ]);
+  const [section,extra,layout,strings,shadow,ruleBytes,fontBytes,fontTexture]=await Promise.all([
+   'data/_map/'+tables.map(26).file,'data/_evt/'+tables.event(7).file,
+   NATIVE_PICKUP_NOTICE_FILES.layout,NATIVE_PICKUP_NOTICE_FILES.strings,NATIVE_PICKUP_NOTICE_FILES.texture,
+   'data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx'
+  ].map(path=>reader.bytes(path)));
+  const itemNames=new NativeLocalizedTextTable(itemTable),systemText=new NativeLocalizedTextTable(strings);
+  const {width,height}=decodeBtx(fontTexture),bitmapFont=new NativeBitmapFont(fontBytes,width,height);
+  const fonts=new Map([[0,bitmapFont]]),rules=new NativeFontRules(ruleBytes);
+  const region=decodeBtx(shadow),atlas={width:region.width,height:region.height,slot:3,addressU:3,addressV:3,
+   references:1,resource:region,name:NATIVE_PICKUP_NOTICE_FILES.texture};
   const map=new NativeMapCollision(section,1000);
   const stockTable=new NativeKotodamaReset(kotodama);
   for(const ev of [raw,prepareEventArtifact(raw)]){
@@ -273,9 +281,11 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
    const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
     {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),effects=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
+   const notice=new NativePickupNotice(layout,itemNames,systemText,3);
    const cues:number[]=[],rewards:number[][]=[];let prompts=0;
    const pickups=new NativeWorldPickups(pool,placement,motion,effects,{difficulty:()=>0,validateRecovery:()=>{},
     showPrompt:()=>{prompts++;},showReward:(kind,amount)=>rewards.push([kind,amount]),play:id=>cues.push(id),
+    rejection:{active:()=>notice.active,show:kind=>notice.show(kind),clear:()=>notice.clear()},
     grant:(kind,amount)=>b.game.grantItem(kind,amount,{kotodama:stockTable,maximumHealth:()=>3,maximumBattery:()=>3,healthChanged:()=>{},inventoryChanged:()=>{}}),
     collectFlag:id=>{b.game.flags[id>>>5]|=1<<(id&31);}});
    let requests=0;
@@ -307,9 +317,21 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
    player.model!.position[0]=actor.model!.position[0]+.1;
    actor.update!(actor,clock);assert.equal(prompts,1);assert.equal(player.workView.getUint32(100,true)&0x100000,0x100000);
    const capacity=stockTable.maximum(b.game,0);
-   assert.ok(capacity>0);b.game.stock[0]=capacity-2;
+   assert.ok(capacity>0);b.game.stock[0]=capacity;
+   pickups.activate(player);pickups.finish();
+   assert.equal(b.game.stock[0],capacity);assert.deepEqual(cues,[0]);assert.equal(b.game.flags[311>>>5],0);
+   assert.equal(actor.stageFlags&0x10,0);assert.equal(pool.lifecycle.owns(actor),true);
+   const banner=notice.sample(fonts,rules,atlas)!;
+   assert.ok(banner.text.sourceText.includes(itemNames.read(3,3)!));assert.equal(banner.text.nativeShadow,true);
+   assert.equal(banner.geometry.length,3);assert.ok(banner.geometry.every(quad=>quad.texture===atlas&&quad.bucket===4105));
+   assert.ok(Math.abs(banner.geometry[0].positions[0]+banner.geometry[2].positions[2]-960)<=1);
+   player.workView.setUint32(100,0x100,true);actor.update!(actor,clock);assert.equal(prompts,1);
+   for(let i=0;i<120;i++)notice.advance(32);
+   assert.equal(notice.active,true);notice.advance(32);assert.equal(notice.active,false);
+   actor.update!(actor,clock);assert.equal(prompts,2);
+   b.game.stock[0]=capacity-2;
    pickups.activate(player);assert.equal(b.game.stock[0],capacity);
-   assert.deepEqual(rewards,[[3,2]]);assert.deepEqual(cues,[19]);assert.equal(b.game.flags[311>>>5],0);
+   assert.deepEqual(rewards,[[3,2]]);assert.deepEqual(cues,[0,19]);assert.equal(b.game.flags[311>>>5],0);
    pickups.finish();assert.ok(b.game.flags[311>>>5]&(1<<(311&31)));
    assert.equal(actor.model!.channels[0]!.clip,2);
    for(let n=0;n<180&&pool.lifecycle.owns(actor);n++){

@@ -17,6 +17,7 @@ import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
 import {nativePickupMarker} from '../src/runtime/native-world-pickups.ts';
+import {NATIVE_PICKUP_NOTICE_FILES} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
@@ -135,6 +136,10 @@ try{
      const marker=nativePickupMarker(item);
      if(marker){model(marker[0]);effect(marker[1]);}
      if(item.kind===1)effect(60);
+     if(item.kind>=1&&item.kind<=10){
+      const {strings,layout,texture}=NATIVE_PICKUP_NOTICE_FILES;
+      add(strings,{format:'bin'});add(layout,{format:'bin'});add(texture,{format:'png'});
+     }
      const cues=item.kind===1?[20,807]:item.kind===2?[24]:item.kind>=3&&item.kind<=10?[19]:[];
      for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
      catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}

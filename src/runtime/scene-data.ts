@@ -52,6 +52,28 @@ export class NativeSceneTables {
 
 export type NativeItemRecipe={id:number;kind:number;modelId:number;amounts:readonly[number,number,number]};
 
+/** 077690 loads four UTF-16 pointers per primary row in ITEM64 and STRINGS64. */
+export class NativeLocalizedTextTable {
+ private readonly bytes:Bytes;
+ private readonly base:number;
+ private readonly count:number;
+ constructor(source:Uint8Array){
+  const b=this.bytes=new Bytes(source);
+  this.base=b.ptr(24);this.count=b.u32(32);
+  if(!this.base||this.count>65535)throw Error('Native localized table unavailable');
+  b.need(this.base,this.count*32);
+ }
+ read(id:number,language:number){
+  if(!Number.isInteger(id)||id<0||id>=this.count||!Number.isInteger(language)||language<0||language>3)
+   throw Error('Native localized text row outside table');
+  const at=this.bytes.ptr(this.base+id*32+language*8);
+  if(!at)return null;
+  let end=at;
+  while(this.bytes.u16(end))end+=2;
+  return new TextDecoder('utf-16le',{fatal:true}).decode(this.bytes.data.subarray(at,end));
+ }
+}
+
 /** 077690 publishes the ITEM64 secondary array. 0752D0 scans byte-exact
  * names from row 1 until the first null name pointer. */
 export class NativeItemTable {

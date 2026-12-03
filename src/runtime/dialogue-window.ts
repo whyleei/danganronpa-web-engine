@@ -1,3 +1,5 @@
+import type {NativeLocalizedTextTable} from './scene-data.ts';
+import type {NativeUiQuadWork} from './native-ui-resource.ts';
 /** Native dialogue presentation data. Steam E3110/E33F0/7E420/7D590,
  * B8F30/B8BF0/B91B0. This is the checked LLFS-v3 subset used by msg_*.pak,
  * not a general Flash or ActionScript interpreter. */
@@ -74,6 +76,55 @@ export class NativeOneShotLayout {
   return {u,v,width,height,x:this.layout.i16(icon+6),y:iconY,
    textX:this.layout.i16(text+6),textY:this.layout.i16(text+8),lineSpacing:this.layout.i16(8+28*72+8)-this.layout.i16(8+28*47+8),
    baseRule,slideIn:16*(this.layout.u16(2)+16-iconY)};
+ }
+}
+
+export const NATIVE_PICKUP_NOTICE_FILES={items:'data/_dat/item64.bnd',strings:'data/_dat/strings64.bnd',layout:'data/_scr/ONESHOT.bnl',texture:'data/_tex_pc/shd01.btx'} as const;
+
+/** 05D7C0 → A4950 is a short, non-modal text window in the common UI pass. */
+export class NativePickupNotice {
+ private readonly layout:Data;
+ private readonly items:NativeLocalizedTextTable;
+ private readonly strings:NativeLocalizedTextTable;
+ private readonly language:number;
+ private text:string|null=null;
+ private ticks=0;
+ constructor(layout:Uint8Array,items:NativeLocalizedTextTable,strings:NativeLocalizedTextTable,language:number){
+  this.layout=new Data(layout);this.layout.need(8+98*28,4*28);
+  this.items=items;this.strings=strings;this.language=language;
+ }
+ get active(){return this.text!==null;}
+ show(kind:number){
+  const id=kind===1?238:kind>=3&&kind<=8?241:kind===9||kind===10?244:kind===11?253:kind>=16&&kind<=18?247:252;
+  const template=this.strings.read(id,this.language)??this.strings.read(id,0);
+  if(!template)throw Error(`Native 05D7C0 rejection text ${id} unavailable`);
+  const name=kind===1?'':this.items.read(kind,this.language);
+  if(name===null)throw Error(`Native 05D7C0 item name ${kind} unavailable`);
+  this.text=kind===1?template:this.language?template.replace(/\u25cb\u25cb?/g,()=>name):name+template;
+  this.ticks=3840;
+ }
+ clear(){this.text=null;this.ticks=0;}
+ advance(delta:number){if(this.text===null)return;if(this.ticks>0)this.ticks-=delta;else this.clear();}
+ /** A4950 measures at 80%, removes trailing glyph spacing, then centers
+  * the three SHD01 regions in the original logical viewport. */
+ sample<T>(fonts:ReadonlyMap<number,NativeBitmapFont>,rules:NativeFontRules,texture:NonNullable<NativeUiQuadWork<T>['texture']>){
+  const sourceText=this.text;
+  if(sourceText===null)return null;
+  const baseRule=11,empty={x:0,y:0,baseRule},d=this.layout,at=8+98*28;
+  const measured=Math.trunc(layoutNativeDialogue(sourceText,rules,fonts,empty).endX-2);
+  const widths=[d.i16(at+18),measured,d.i16(at+2*28+18)],total=widths.reduce((sum,w)=>sum+w,0);
+  const left=Math.trunc((NATIVE_DIALOGUE_VIEW.width-total)/2),y=d.i16(at+8),bucket=4105;
+  let x=left;
+  const geometry=widths.map((width,i):NativeUiQuadWork<T>=>{
+   const a=at+28*i,height=d.i16(a+20),u=d.i16(a+14),v=d.i16(a+16),w=d.i16(a+10),h=d.i16(a+12);
+   if(width<=0||height<=0||u<0||v<0||w<=0||h<=0||u+w>texture.width||v+h>texture.height)
+    throw Error('Native A4950 rejection banner outside SHD01 atlas');
+   const right=x+width,bottom=y+height,positions=[x,y,right,y,x,bottom,right,bottom];x=right;
+   const l=u/texture.width,t=v/texture.height,r=(u+w)/texture.width,b=(v+h)/texture.height;
+   return {texture,bucket,order:12-i,positions,uvs:[l,t,r,t,l,b,r,b],color:[1,1,1,1]};
+  });
+  const text={sourceText,x:left+d.i16(at+3*28+6)-d.i16(at+6),y:d.i16(at+3*28+8),bucket,baseRule,nativeShadow:true};
+  return {geometry,text};
  }
 }
 type Tag={id:number;data:Uint8Array};export type NativeUiFrame={label:string;tags:Tag[]};
