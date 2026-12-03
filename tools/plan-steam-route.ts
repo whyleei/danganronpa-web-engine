@@ -1,6 +1,6 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import {parseArgs} from 'node:util';
-import {decodeLin,decodeLinInstructions} from '../src/formats/lin.ts';
+import {decodeLin,decodeLinInstructions,linPointDropItems} from '../src/formats/lin.ts';
 import {NativeEventFile,NativeItemTable,NativeSceneTables,type NativeItemRecipe} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
@@ -122,7 +122,7 @@ try{
   const marker=nativePickupMarker(item);
   if(marker){model(marker[0]);effect(marker[1]);}
   if(item.kind===1)effect(60);
-  if(item.kind===1||item.kind>=16&&item.kind<=18)add('data/_dat/skill64.bnd',{format:'bin'});
+  if(item.kind===1||item.kind===2||item.kind>=16&&item.kind<=18)add('data/_dat/skill64.bnd',{format:'bin'});
   if(nativePickupSupported(item.kind)){
    const {strings,layout,texture}=NATIVE_PICKUP_NOTICE_FILES;
    add(strings,{format:'bin'});add(layout,{format:'bin'});add(texture,{format:'png'});
@@ -217,7 +217,9 @@ try{
   if(observedScripts.size>=128)throw Error('Steam route script limit exceeded');
   observedScripts.add(name);externalScripts.delete(name);
   const path='data/_scr/ha/'+name;add(path,{format:'lin'});
-  for(const {opcode,offset,operands:p} of decodeLinInstructions(decodeLin(await reader.bytes(path)))){
+  const file=decodeLin(await reader.bytes(path));
+  for(const command of decodeLinInstructions(file)){
+   const {opcode,offset,operands:p}=command;
    if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x7021)await map(word(p));
@@ -256,6 +258,11 @@ try{
     if(!observedScripts.has(target))externalScripts.add(target);
    }
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
+   if(opcode===0x7030&&word(p)===0xf){
+    await event(word(p,2));
+    itemTable??=new NativeItemTable(await readTable('item'));
+    for(const id of linPointDropItems(file,command))await planPickup(itemTable.recipe(id));
+   }
    if(opcode===0x7030&&word(p)===0x42&&word(p,4)){
     const number=String(word(p,2)).padStart(3,'0');
     add(nativeFlashResourcePath('help_'+number+'.pak',28,3),{format:'bin'});

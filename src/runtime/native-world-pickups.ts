@@ -20,6 +20,11 @@ export function nativePickupMarker(item:NativeItemRecipe){
 }
 
 export function nativePickupSupported(kind:number){return (kind>=1&&kind<=10)||(kind>=12&&kind<=14)||(kind>=16&&kind<=18);}
+export function nativePickupAssetsReady<T>(resources:NativeCharacterResources<T>,item:NativeItemRecipe){
+ const marker=nativePickupMarker(item);
+ return resources.models.has(item.modelId)&&(!marker||resources.models.has(marker[0])&&resources.effects.has(marker[1]))
+  &&(item.kind!==1||resources.effects.has(60));
+}
 
 const randomAmmoSlots=[0,4,3,2,1] as const;
 const ammoKindBySlot=[3,7,6,5,4] as const;

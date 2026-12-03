@@ -285,6 +285,21 @@ export function readLinArgumentBlock(file:LinFile,command:LinInstruction){
  }
  throw new LinFormatError('LIN argument block end label is missing',jump.offset);
 }
+/** The preparation planner includes both arms of any conditions in the
+ * argument block. B02B0 resolves the active rows with the native scanner. */
+export function linPointDropItems(file:LinFile,command:LinInstruction){
+ const {jump,label}=readLinArgumentBlock(file,command);
+ const items=new Set<number>();
+ for(let pc=jump.nextOffset;pc<label.offset;){
+  const row=decodeLinInstructionAt(file,pc);
+  pc=row.nextOffset;
+  if(row.opcode===0x7039&&row.operands[0]===0&&row.operands[1]<8){
+   const id=(row.operands[2]<<24>>16)|row.operands[3];
+   if(id>0)items.add(id);
+  }
+ }
+ return items;
+}
 /** B34B0 reads 7039 selectors inside the following bounded jump block. */
 export function readLinChoice(file:LinFile,command:LinInstruction){
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];

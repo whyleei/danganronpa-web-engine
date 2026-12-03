@@ -13,6 +13,7 @@ import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
+import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
 import {releaseNativePlayActors} from '../../src/runtime/native-scene-lifecycle.ts';
@@ -473,19 +474,33 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
  }finally{await reader.close();}
 });
 
-test('actual EVENT765 PLIST drives the shared pickup flight and rebound in source and prepared EV',{skip:!existsSync('dataset.local.json')},async()=>{
+test('actual 7030/10 and 0F execute EVENT765 PLIST pickup, cooldown and rebound in source and prepared EV',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
-  const [source,section,items,models,effects]=await Promise.all([
-   'data/_evt/MP02_UN02_04_P0.ev8','data/_map/mp02_un02_04.bnm','data/_dat/item64.bnd','data/_dat/pchr64.bnd','data/_dat/ptcl64.bnd'
+  const [source,section,items,models,effects,script,maps,events,stockSource]=await Promise.all([
+   'data/_evt/MP02_UN02_04_P0.ev8','data/_map/mp02_un02_04.bnm','data/_dat/item64.bnd','data/_dat/pchr64.bnd','data/_dat/ptcl64.bnd',
+   'data/_scr/ha/e57_004_002.lin','data/_dat/maps64.bnd','data/_dat/event64.bnd','data/_dat/kotodama64.bnd'
   ].map(path=>reader.bytes(path)));
   const map=new NativeMapCollision(section,1000),motion=new NativeModelMotion(),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
-  const recipe=new NativeItemTable(items).recipe(11);
+  const tables=new NativeSceneTables(maps,events,events,models),stock=new NativeKotodamaReset(stockSource);
   const results=[];
   for(const data of [source,prepareEventArtifact(source)]){
-   const event=new NativeEventDataResource(765,0,data,null,new NativeEventScriptRegistry());
-   await event.prepare();
+   const {b,g,h,v,at,contexts}=fixture(1,0);
+   await contexts.pop(0);
+   const decoded=decodeLin(script),file=data===source?decoded:readPreparedLin(prepareLinArtifact(script));
+   h.commit([57,4,2],file);contexts.attachCurrent(file);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>{
+     if(path==='data/_dat/item64.bnd')return items;
+     if(path==='data/_evt/'+tables.event(765).file)return data;
+     throw Error('Unexpected PLIST dependency '+path);
+    },{create:()=>{throw Error('Unexpected actor creation');},tag:()=>{}},null);
+   b.world.flags|=0x100000;
+   await commands.event(765);
+   b.world.flags&=~0x100000;
+   const event=contexts.events.find(e=>e.id===765)!.resource;
+   assert.ok(event instanceof NativeEventDataResource);
    const point=event.runtime.point(765,11,1)!;
    assert.deepEqual(point.origin,[-88,110,7]);assert.deepEqual(point.destination,[-88,80,0]);
    assert.equal(point.listFlag,2);
@@ -499,8 +514,32 @@ test('actual EVENT765 PLIST drives the shared pickup flight and rebound in sourc
    const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:()=>{},
     roll:random.inclusive,ownsAmmo:()=>false,showPrompt:()=>{},grant:()=>0,showReward:()=>{},play:()=>{},
     rejection:{active:()=>false,show:()=>{},clear:()=>{}},collectFlag:()=>{}});
-   await prepareNativePickup(resources,particles,recipe);
-   const actor=pickups.throwFromPoint(recipe,point,random,map,0)!;
+   const controller=new NativePointDrops(h.state.globals,random),game=b.game;
+   commands.bindPickups({prepare:item=>prepareNativePickup(resources,particles,item),create:(placement,item,flag)=>pickups.create(placement,item,flag)});
+   commands.bindPointDrops({owner:controller,delta:()=>32,stock:kind=>game.pickupStock(kind,
+    {kotodama:stock,maximumHealth:()=>3,maximumBattery:()=>3}),
+    throwItem:(item,point)=>pickups.throwFromPoint(item,point,random,map,0)});
+   const vmAt=(offset:number)=>{
+    const vm=new LinMachine(file,{host:commands,work:game.work,flags:game.flags,nativeGlobals:g,stateOwnership:'shared'});
+    vm.enterBorrowed(offset);return vm;
+   };
+   assert.equal(vmAt(806).step().kind,'continue');
+   assert.equal(v.getInt32(at(0x76a000),true),3840);
+   const vm=vmAt(1366);
+   assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,1366);assert.equal(random.index,520);
+   await commands.settled();
+   assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,1396);
+   assert.equal(pool.lifecycle.size,0);
+   assert.equal(random.index,478); // One eight-slot shuffle consumes 1000 native draws.
+   for(let i=0;i<120;i++)controller.advance(32);
+   assert.equal(v.getInt32(at(0x76a000),true),0);
+   game.stock[0]=4;
+   assert.equal(vmAt(1366).step().kind,'continue');assert.equal(pool.lifecycle.size,0);
+   game.stock[0]=3;
+   assert.equal(vmAt(1366).step().kind,'continue');assert.equal(pool.lifecycle.size,1);
+   const actor=[...pool.lifecycle.ordered()][0] as NativePoolActor;
+   assert.equal(actor.u16(64),11);assert.equal(v.getUint8(at(0x76a008)),1);
+   assert.equal(v.getInt32(at(0x76a000),true),3840);
    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
    assert.deepEqual([...actor.physics!.position],point.origin);
    const bodyIndex=actor.physics!.poolIndex;
@@ -519,8 +558,21 @@ test('actual EVENT765 PLIST drives the shared pickup flight and rebound in sourc
    assert.ok(Math.abs(actor.model!.position[1]-point.destination[1])<15);
    assert.equal(particles.pools.emitterCount,1);
    results.push([cycles,[...actor.model!.position],random.index]);
-   await event.dispose();assert.equal(event.runtime.point(765,11,1),null);
-   assert.equal(pool.lifecycle.owns(actor),true);
+   for(let i=0;i<120;i++)controller.advance(32);
+   assert.equal(vmAt(1366).step().kind,'continue');assert.equal(v.getUint8(at(0x76a008)),1);
+   pool.lifecycle.release(actor);
+   assert.equal(vmAt(1366).step().kind,'continue');
+   assert.equal(v.getUint8(at(0x76a008)),0);
+   assert.equal(v.getInt32(at(0x76a000),true),3840);
+   for(let i=0;i<120;i++)controller.advance(32);
+   for(let i=0;i<8;i++)assert.equal(vmAt(1366).step().kind,'continue');
+   assert.equal(v.getUint8(at(0x76a008)),0);
+   assert.equal(vmAt(1366).step().kind,'continue');
+   assert.equal(v.getUint8(at(0x76a008)),1);
+   const replacement=[...pool.lifecycle.ordered()].find(a=>(a as NativePoolActor).u16(64)===11)!;
+   assert.notEqual(replacement,actor);
+   await contexts.pop(0);assert.equal(event.runtime.point(765,11,1),null);
+   assert.equal(pool.lifecycle.owns(replacement),true);
    releaseNativePlayActors(pool.lifecycle,particles.pools);
    assert.equal(pool.lifecycle.size,0);
    assert.equal(particles.pools.emitterCount,0);

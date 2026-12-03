@@ -22,6 +22,14 @@ export class NativeGameState {
  get gameFlags():NativeFlagWord{const v=this.view;return {get flags(){return v.getUint32(0,true);},set flags(n:number){v.setUint32(0,n,true);}};}
  get playerHealth(){return this.view.getInt16(14,true);}
  get playerBattery(){return this.view.getInt16(0x70,true);}
+ /** 057D80 probes only the finite status and ammunition item classes. */
+ pickupStock(kind:number,bindings:{kotodama:NativeKotodamaReset;maximumHealth:()=>number;maximumBattery:()=>number}):readonly [number,number]{
+  if(kind===1)return [this.playerHealth,bindings.maximumHealth()];
+  if(kind===2)return [this.playerBattery,bindings.maximumBattery()];
+  if(kind<3||kind>10)return [0,0];
+  const slot=itemStockSlots[kind-3];
+  return [this.stock[slot],bindings.kotodama.maximum(this,slot)<<16>>16];
+ }
  hasSkill(id:number){return !!(this.view.getUint32(0x94+4*(id>>>5),true)&(1<<(id&31)));}
  get medalBalance(){return this.view.getInt32(0x84,true);}
  get medalsEarned(){return this.view.getInt32(0x31790,true);}

@@ -18,6 +18,7 @@ export type EventScriptAdapters={
  dialogue?:DialogueHost;
  takeDialogueInput?:()=>DialogueInput;
  updateModal?:(delta:number,input:DialogueInput)=>boolean;
+ afterScriptPump?:(delta:number)=>void;
  animation?:EventTimelineCallbacks['animation'];
  animationEnd?:EventTimelineCallbacks['animationEnd'];
  staticChunks?:EventTimelineCallbacks['staticChunks'];
@@ -75,11 +76,13 @@ export class EventScriptSession {
   * before the LIN dispatch. Render cadence is deliberately not involved. */
  update(delta:number,frame:number,options:{holdScript?:boolean;holdTimeline?:boolean;dialogueInput?:DialogueInput}={}):LinEvent|undefined{
   if(this.phase!=='running')return;const resume=this.suspendedSample;if(resume){delta=resume.delta;frame=resume.frame;this.suspendedSample=undefined;}this.frame=frame;
+  let pumped=false;
   try{
    if(!resume&&!options.holdTimeline)this.timeline.update(delta,frame);if(this.loading){this.suspendedSample={delta,frame};return;}if(options.holdScript)return;
+   const context=this.adapters.contexts?this.adapters.contexts.execution:this.stack.at(-1);
+   pumped=!!context;
    const input=options.dialogueInput??this.adapters.takeDialogueInput?.()??{};
    if(this.adapters.updateModal?.(delta,input)||this.adapters.dialogue?.updateScript(delta,input).hold)return;
-   const context=this.adapters.contexts?this.adapters.contexts.execution:this.stack.at(-1);
    if(context){const vm=context.machine;if(vm.nativeGlobals&&nativeScriptFadeBlocked(vm.nativeGlobals))return {kind:'yield',offset:vm.pc,reason:'script-fade'};if(consumeNativeScriptDelay(this.work,delta))return {kind:'yield',offset:vm.pc,reason:'script-delay'};const event=vm.run(2048).event;
     if(this.adapters.contexts)this.adapters.contexts.pc=vm.pc;this.record({frame,effect:'script-update',script:context.script,pc:vm.pc,event});
     if(event.kind==='return'){if(this.adapters.contexts){this.phase='loading';const token=this.generation;this.task=this.adapters.contexts.pop(0).then(()=>{if(token===this.generation)this.phase='running';},e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});}else{context.host.resetContexts?.();this.stack.pop();}}
@@ -90,6 +93,7 @@ export class EventScriptSession {
    }
    if(!this.timeline.activeCount)this.phase='complete';
   }catch(e){this.phase='faulted';this.error=(e as Error).message;}
+  finally{if(pumped&&this.phase!=='blocked'&&this.phase!=='faulted')this.adapters.afterScriptPump?.(delta);}
  }
  completeMovie(offset:number){if(this.phase!=='running'||!this.machine)throw new Error('Event session has no active movie');this.machine.completeMovie(offset);}
  async settled(){await this.task;}

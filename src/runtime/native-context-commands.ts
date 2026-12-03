@@ -1,16 +1,18 @@
 import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
-import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
+import {linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
+import type {NativePointDrops} from './native-point-drops.ts';
+import type {NativeEventPoint} from './scene-data.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
-type TbxPlacementOwner={prepare:(item:NativeItemRecipe)=>Promise<void>;create:(row:Placement,item:NativeItemRecipe,flag:number)=>{actor:NativeWorldActor;discard:()=>void}|null};
+type TbxPlacementOwner={prepare:(item:NativeItemRecipe)=>Promise<void>;ready?:(item:NativeItemRecipe)=>boolean;create:(row:Placement,item:NativeItemRecipe,flag:number)=>{actor:NativeWorldActor;discard:()=>void}|null};
 const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
@@ -20,6 +22,8 @@ export class NativeContextCommands {
  private itemTableJob?:Promise<NativeItemTable>;
  private itemGrant?:(kind:number,amount:number)=>void;
  private pickupOwner?:TbxPlacementOwner;
+ private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
+ private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -28,6 +32,7 @@ export class NativeContextCommands {
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
+ bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
@@ -342,8 +347,49 @@ export class NativeContextCommands {
   this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});
   return {yield:true,nextOffset:c.offset};
  }
+ private pointDrop(c:LinInstruction,m:LinMachine|undefined){
+  const bindings=this.pointDrops,p=c.operands;
+  if(!bindings||!this.pickupOwner||!m)throw Error('Native B02B0 point drop owner unavailable');
+  const {owner,delta,stock,throwItem}=bindings,file=m.file;
+  let resources=this.pointResources.get(file);
+  if(!resources){resources=new Map();this.pointResources.set(file,resources);}
+  const ready=resources.get(c.offset),pickup=this.pickupOwner;
+  if(!ready||pickup.ready&&ready.some(item=>!pickup.ready!(item))){
+   const prepared=resources;
+   return this.waitForCommand(c,(async()=>{
+    const table=await this.prepareItems();
+    const items=ready??Array.from(linPointDropItems(file,c),id=>table.recipe(id)).filter(item=>item.modelId>0);
+    for(const item of items)if(!pickup.ready?.(item))await pickup.prepare(item);
+    prepared.set(c.offset,items);
+   })());
+  }
+  const {jump,label}=readLinArgumentBlock(file,c);
+  const event=word(p,2),group=word(p,4),id=word(p,6);
+  owner.offer(group,id,write=>{
+   for(let pc=jump.nextOffset;pc<label.offset;){
+    const row=nativeScanLin(file,0x7039,pc,this.scan,label.offset);
+    if(!row)break;
+    write(word(row.operands),word(row.operands,2));
+    pc=row.nextOffset;
+   }
+  },delta(),this.itemTable!,stock,item=>{
+   const slot=this.contexts.events.find(e=>e.id===event);
+   if(!slot||(slot.flags&255)||!(slot.resource instanceof NativeEventDataResource))throw Error('Native B02B0 point event unavailable');
+   const point=slot.resource.runtime.point(event,group,id);
+   if(!point)throw Error(`Native 06C180 point ${event}/${group}/${id} unavailable`);
+   return throwItem(item,point);
+  });
+  return {yield:false,nextOffset:label.nextOffset};
+ }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
-  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b)return {yield:c.opcode===0x7022};}
+  const selector=c.opcode===0x7030?word(c.operands):-1;
+  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf)return {yield:c.opcode===0x7022};}
+  if(selector===0xf)return this.pointDrop(c,m);
+  if(selector===0x10){
+   if(!this.pointDrops)throw Error('Native 09F7BD point drop capacity owner unavailable');
+   this.pointDrops.owner.configure(word(c.operands,2),word(c.operands,4));
+   return {yield:false};
+  }
   if(c.opcode===0x700b){
    if(!this.itemGrant)throw Error('Native 058DE0 item grant owner unavailable');
    if(!this.itemTable)return this.waitForCommand(c,this.prepareItems());
