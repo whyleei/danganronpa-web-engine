@@ -55,13 +55,15 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};deathEffect?:(position:Position)=>void};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
 const wait3Loop=new Int32Array([31,0,0,1,11,0,75,0]);
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
+const classZeroFalls=[new Int32Array([28,62,0,0,11,0,75]),new Int32Array([28,65,0,0,11,0,75])];
+const classZeroDeath=new Int32Array([28,63,0,0,11,0,75]);
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 /** 041380 resolves class-0 logical voice/cue IDs through PARAMS. */
@@ -104,6 +106,8 @@ class PlacedEnemyController {
  private hitEffectCooldown=0;
  private hitReaction=false;
  private layeredReaction=false;
+ private hitFromBehind=false;
+ private deathTimeout=0;
  readonly releaseActor:()=>void;
  constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack){
   this.actor=actor;
@@ -143,11 +147,13 @@ class PlacedEnemyController {
   const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210,true))/100);
   const command=work.getInt16(190,true),ai=this.aiOwner;
   if(!ai||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
+  const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
+  this.hitFromBehind=direction<=f(-Math.PI/2)||direction>=f(Math.PI/2);
   if(weak)frame.weakShot!.show();
   this.attack.playCue(weak?50028:50024);
   const roll=ai.random.inclusive(0,100);
   if(command===23||roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
-  else this.startFlinch(hit.bearing);
+  else this.startFlinch();
   this.pendingHit=null;
   this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
   if(weak){
@@ -156,15 +162,41 @@ class PlacedEnemyController {
   }
   else if(!this.hitEffectCooldown){frame.impact!(hit.origin);this.hitEffectCooldown=4;}
  }
- private startFlinch(bearing:number){
-  const model=this.actor.model!,work=this.actor.workView;
-  const direction=nativeAngleDifference(model.heading,bearing);
+ private startFlinch(){
+  const work=this.actor.workView;
+  this.clearPrimaryActions();
+  this.hitReaction=true;
+  this.startSequence(classZeroFlinch[Number(this.hitFromBehind)]);
+  work.setInt16(190,23,true);
+ }
+ private clearPrimaryActions(){
   this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
   this.queue.readIndex=this.queue.count=0;
-  this.hitReaction=true;
-  this.sequence.words=classZeroFlinch[direction<=f(-Math.PI/2)||direction>=f(Math.PI/2)?1:0];
+  this.hitReaction=false;
+ }
+ private startSequence(words:Int32Array){
+  this.sequence.words=words;
   this.sequence.pc=this.sequence.lastOpcode=this.sequence.delay=this.sequence.initialDelay=0;
-  work.setInt16(190,23,true);
+ }
+ /** 0369E0 -> 037D40(0), 039AC0 case 25 and case 28. */
+ private startFall(){
+  this.clearPrimaryActions();
+  this.actor.stageFlags&=~1;
+  this.actor.workView.setInt16(190,25,true);
+  this.startSequence(classZeroFalls[Number(this.hitFromBehind)]);
+ }
+ private advanceDeath(command:number){
+  if(this.sequence.words)return;
+  if(command!==25)throw Error('Native 039AC0(29) death rewards and persistence unavailable');
+  const body=this.actor.physics!;
+  this.actor.stageFlags&=~1;
+  this.actor.workView.setInt16(190,28,true);
+  body.flags|=0x80;
+  body.halfX=f(body.halfX/3);body.halfY=f(body.halfY/3);
+  if(!this.attack)throw Error('Native 039AC0(28) death cue owner unavailable');
+  this.attack.playCue(50025);
+  this.deathTimeout=600;
+  this.startSequence(classZeroDeath);
  }
  /** 03C790(1) runs 2E14E8: redirect part 6 to channel 1, play
   * semantic 9, wait on that channel, then restore the subtree. */
@@ -377,6 +409,7 @@ class PlacedEnemyController {
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
   const command=actor.workView.getInt16(190,true);
+  if(command===25||command===28){this.advanceDeath(command);this.updates++;return;}
   if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==60)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
@@ -405,6 +438,7 @@ class PlacedEnemyController {
   if(this.pendingDamage>0){
    work.setInt16(80,Math.max(0,((work.getInt16(80,true)-this.pendingDamage)<<16)>>16),true);
    this.pendingDamage=0;
+   if(work.getInt16(80,true)===0)this.startFall();
   }
   if(work.getInt16(80,true)>0&&!this.hitReaction)this.ai(frame);
   this.updates++;
@@ -456,7 +490,18 @@ class PlacedEnemyController {
   if(this.hitEffectCooldown>0)this.hitEffectCooldown--;
   this.consumeStandardHit(frame);
   const model=this.actor.model!;
-  if(this.hitReaction)this.tickFlinch(frame);
+  const command=this.actor.workView.getInt16(190,true);
+  if(this.sequence.words&&(this.hitReaction||command===25||command===28)){
+   if(command===28&&this.deathTimeout>0)this.deathTimeout--;
+   this.tickFlinch(frame);
+   // 026320 spawns the class-0 death effect only after the clip finishes
+   // without flag 0x10, or when the timer reaches zero.
+   if(command===28&&((!this.sequence.words&&!(this.actor.flags&0x10))||!this.deathTimeout)){
+    if(!this.attack||!frame.deathEffect)throw Error('Native 026320 death effect owner unavailable');
+    frame.deathEffect([...this.actor.physics!.position]);
+    this.attack.playCue(50022);
+   }
+  }
   if(this.layeredReaction){
    const flags=model.channels[1]!.flags;
    if(flags&0x801||(!(flags&0x20)&&flags&2)){
@@ -468,7 +513,7 @@ class PlacedEnemyController {
    frame.pose.evaluate(model,frame.clock);
    frame.pose.bonePosition(model,this.effectBone,this.bone,0);
   }
-  if(this.actor.workView.getInt16(80,true)<=0)throw Error('Native0369E0 class0 hit reaction unavailable');
+  if(this.actor.workView.getInt16(80,true)<=0&&command!==25&&command!==28)throw Error('Native0369E0 external class0 death source unavailable');
   applyNativeActorMotion(this.actor,frame.clock.floatingDelta);
   if(this.actor.workView.getInt16(190,true)===29){
    if(this.removalDelay>0)this.removalDelay--;
@@ -487,6 +532,7 @@ type PlacedEnemyBindings={
  playAttackCue?:(id:number)=>void;
  impact?:(position:Position)=>void;
  weakShot?:ClassZeroFrame['weakShot'];
+ deathEffect?:ClassZeroFrame['deathEffect'];
 };
 /** Normal 0247F0 / 03E160 placement over the same pool used by 7026. */
 export class NativePlacedEnemies<T> {
@@ -582,7 +628,7 @@ export class NativePlacedEnemies<T> {
    if(!controller)continue;
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
-   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered(),pool:this.factory.pool.actors,impact:this.bindings.impact,weakShot:this.bindings.weakShot};
+   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered(),pool:this.factory.pool.actors,impact:this.bindings.impact,weakShot:this.bindings.weakShot,deathEffect:this.bindings.deathEffect};
    if(phase===0)controller.update(frame);
    else if(phase===1)controller.advanceTimers(frame);
    else controller.finish(frame);
