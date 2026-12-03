@@ -14,6 +14,7 @@ import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
+import {NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
@@ -69,6 +70,11 @@ try{
   const recipe=effectResources.effectRecipe(id);
   add('data/_ptcl/'+recipe.file,{format:'bin'});
   for(const name of recipe.names)texture(name);
+ }
+ for(const id of NATIVE_STANDARD_SHOT_EFFECTS)effect(id);
+ for(const id of [0,61,84,85,800]){
+  try{await cue(resolveNativeSe(sound,id),true);}
+  catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
  const characterFile=(file:string)=>add('data/_chr/'+file,{format:'bin'});
  const motionFiles=(motion:ReturnType<NativeSceneTables['motionSet']>)=>{

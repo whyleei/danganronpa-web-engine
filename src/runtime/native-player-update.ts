@@ -11,6 +11,7 @@ import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,na
 import {nativeBodyMovementView} from './native-body-movement.ts';
 import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
+import type {NativePlayerShots} from './native-player-shots.ts';
 const f=Math.fround;
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
@@ -20,6 +21,8 @@ export type NativePlayerUpdateOwners={
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
  playAimCue?:(id:number)=>void;
+ shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
+ showShot?:(selection:number)=>void;
  aimInput?:Pick<NativeCameraInput,'poll'|'rawType'>;
  updateWeaponCounter?:(count:number,selection:number)=>void;
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
@@ -53,6 +56,7 @@ export class NativePlayerUpdate{
   else if(state===11)this.readyAim(actor,clock);
   else if(state===12)this.holdAim(actor,clock);
   else if(state===13)this.lowerAim(actor,clock);
+  else if(state===14)this.fireAim(actor,clock);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -203,11 +207,20 @@ export class NativePlayerUpdate{
    }else if(selection!==7&&(edge&g.readWord(0x7b92c8))){
     if(selection>=this.game.stock.length)throw Error('Native054480 weapon slot outside stock');
     const count=this.game.stock[selection];
-    if((this.game.work[22]&4)||count===-2||count>=1)
-     throw Error('Native054480/0345C0 shot-entry effect/weapon owner unavailable');
-    // BD630 tail-calls BD290(0,100,0); the held-aim update still runs.
-    if(!owners.playAimCue)throw Error('Native054480/BD630 empty-weapon sound owner unavailable');
-    owners.playAimCue(0);
+    if((this.game.work[22]&4)||count===-2||count>=1){
+     if(!owners.shots||!owners.showShot||!owners.playAimCue)throw Error('Native054480/0345C0 shot-entry effect/weapon owner unavailable');
+     owners.shots.validateEntry(selection);
+     if(!(work.getUint32(100,true)&0x20000000)){
+      if(!(this.game.work[22]&4))owners.playAimCue(800);
+      work.setUint32(100,work.getUint32(100,true)|0x20000000,true);
+     }
+     actor.word(38,12);actor.word(36,14);
+     owners.showShot(selection);
+    }else{
+     // BD630 tail-calls BD290(0,100,0); the held-aim update still runs.
+     if(!owners.playAimCue)throw Error('Native054480/BD630 empty-weapon sound owner unavailable');
+     owners.playAimCue(0);
+    }
    }else if((edge&g.readWord(0x7b92e0))&&!(this.game.work[22]&2)){
     throw Error('Native054480/0589F0 reload owner unavailable');
    }
@@ -215,6 +228,37 @@ export class NativePlayerUpdate{
   this.aimLocomotion(actor,clock,owners,!!(flags&0x18800000));
   g.dword(0x2e4504,3);
   this.trace.push('054480/05E3D0-aim');
+ }
+ /** 0549A0 standard round. The upper clip guards the single fire callback. */
+ private fireAim(actor:NativePoolActor,clock:NativeWorldClock){
+  const {g,owners,pose}=this,weapon=actor.attachments[2],channel=actor.model?.channels[1];
+  const selection=g.readWord(0x7b9372);
+  if(selection!==0||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
+  const speed=(value:number)=>{
+   channel.speed=value;
+   for(const child of actor.attachments.slice(0,2))if(child){
+    const other=child.model?.channels[0];
+    if(!other)throw Error('Native022E20 shot attachment motion unavailable');
+    other.speed=value;
+   }
+  };
+  if(channel.clip<28||channel.clip>30){
+   if(this.game.equipment[0]>=0||this.game.equipment[1]>=0)throw Error('Native099360 equipment fire-rate owner unavailable');
+   const status=this.game.work[22],powered=!!(status&4)||!!g.readByte(0x7b936d);
+   owners.shots.fire(weapon,powered,pose,clock);
+   g.byte(0x7b936d,0);
+   requestNativePlayerMotion(actor,28,1,true,false,owners.motion);
+   speed(32); // 54A94 reads the original 2E43E0 initializer in the unequipped branch.
+   const count=this.game.stock[0];
+   if(!(status&4)&&count!==-2&&count!==-1)this.game.stock[0]=Math.max(0,count-1);
+   actor.word(34,0);
+  }else if(channel.flags&1){
+   speed(32);
+   actor.word(38,14);actor.word(36,12);
+  }
+  this.aimLocomotion(actor,clock,owners,!!(g.readDword(0x7ebba0)&0x18800000));
+  g.dword(0x2e4504,3);
+  this.trace.push('0549A0/033510-shot');
  }
  /** 05E3D0 steers the torso and facing from the shared right-stick/mouse
   * sample. The left-stick direction controls strafe clips and translation. */

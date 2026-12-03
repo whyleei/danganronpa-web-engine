@@ -1,0 +1,163 @@
+import type {NativeActorPool,NativePoolActor} from './native-actor-pool.ts';
+import type {NativeActorPlacement} from './native-actor-placement.ts';
+import {nativeCapsuleContacts} from './native-actor-bounds.ts';
+import type {NativeBody,NativeBodySolver} from './native-body-solver.ts';
+import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
+import {NATIVE_PLAYER_STARTUP_BASE,type NativePlayerStartupGlobals} from './native-player-state.ts';
+import type {NativeKotodamaReset} from './native-game-state.ts';
+import type {NativeModelPose} from './native-model-pose.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
+import type {WorldPoint} from './native-world-state.ts';
+import {nativeLength3} from './player-controller.ts';
+
+export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11] as const;
+const [flashId,trailId]=NATIVE_STANDARD_SHOT_EFFECTS;
+const f=Math.fround;
+const registryBase=0x313d40;
+const registryStride=144;
+type Flight={actor:NativePoolActor;generation:number;trail?:NativeEmitterHandle};
+
+/** 033510/034690/0323E0. The registry borrows a BA520 actor and a BPE
+ * emitter from their common pools. Stage bit 2 keeps the projectile body
+ * out of the generic physics pass, as it advances in 0323E0's own substeps. */
+export class NativePlayerShots<T>{
+ private readonly slots:(Flight|undefined)[]=Array(96).fill(undefined);
+ private liveCount=0;
+ private readonly pool:NativeActorPool<T>;
+ private readonly g:NativePlayerStartupGlobals;
+ private readonly data:NativeKotodamaReset;
+ private readonly effects:NativeBpeRuntime<T>;
+ private readonly placement:NativeActorPlacement;
+ private readonly playCue:(id:number)=>void;
+ constructor(pool:NativeActorPool<T>,globals:NativePlayerStartupGlobals,data:NativeKotodamaReset,
+  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void){
+  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;
+ }
+ get active(){return this.liveCount>0;}
+ async prepare(){
+  for(const id of NATIVE_STANDARD_SHOT_EFFECTS){
+   if(!this.pool.resources.effects.has(id))await this.pool.resources.effect(id);
+   this.effects.prepare(this.resource(id));
+  }
+ }
+ private resource(id:number){
+  const effect=this.pool.resources.effects.get(id);
+  if(!effect)throw Error('Native 033510 missing prepared shot effect '+id);
+  return effect;
+ }
+ /** 0345C0 only removes live weapon-5 actors. Other slots are unaffected. */
+ validateEntry(selection:number){
+  if(selection!==0)throw Error('Native 033510 weapon branch unavailable: '+selection);
+  for(let i=0;i<this.slots.length;i++){
+   const address=registryBase+i*registryStride,flight=this.slots[i];
+   if(this.g.readDword(address+4)||this.g.readDword(address)!==(flight?flight.actor.poolIndex+1:0))
+    throw Error('Native 0345C0 untracked projectile registry entry');
+  }
+  this.resource(flashId);this.resource(trailId);
+ }
+ fire(weapon:NativePoolActor,powered:boolean,poses:Pick<NativeModelPose,'evaluate'|'bonePosition'>,clock:NativeWorldClock){
+  const g=this.g,model=weapon.model;
+  this.validateEntry(weapon.i16(1370));
+  if(!model||!this.pool.lifecycle.owns(weapon))throw Error('Native 033510 invalid weapon lease');
+  if(g.readDword(0x7ebba0)&0x100000)throw Error('Native 06AFE0 preload-only effect invocation');
+  const flash=this.resource(flashId),trail=this.resource(trailId);
+  poses.evaluate(model,clock);
+  const coordinates=new Float32Array(3);
+  poses.bonePosition(model,2,coordinates,0);
+  const flashPosition:WorldPoint=[coordinates[0],coordinates[1],coordinates[2]];
+  if(!g.readByte(0x317360)){
+   this.effects.start(flash,flashPosition,0);
+   this.playCue(84);
+   return;
+  }
+  if(g.readByte(0x769df5)&&g.readWord(0x769df0,true)>0&&!(g.readByte(0x769df4)&1))
+   throw Error('Native A54F0 shot-triggered script callback unavailable');
+  const probe=g.aimingBody;
+  if(!probe)throw Error('Native 033510 shared aim probe unavailable');
+  const muzzle:WorldPoint=[g.readFloat(0x317340),g.readFloat(0x317344),g.readFloat(0x317348)];
+  const direction:WorldPoint=muzzle.map((n,i)=>f(g.readFloat(0x317350+4*i)-n)) as WorldPoint;
+  const distance=nativeLength3(direction),speed=g.readFloat(0x317390);
+  const inverse=distance<f(.000001)?0:f(1/distance);
+  const velocity:WorldPoint=inverse?direction.map(n=>f(f(n*inverse)*speed)) as WorldPoint:[0,0,speed];
+  const index=this.slots.indexOf(undefined);
+  if(index<0)throw Error('Native 033510 projectile registry exhausted');
+  const actor=this.pool.allocate(256);
+  if(!actor)throw Error('Native 033510 projectile actor unavailable');
+  const {physics:body,model:round}=actor;
+  if(!body||!round){this.pool.lifecycle.release(actor);throw Error('Native 033510 projectile body or model unavailable');}
+  let muzzleFlash:NativeEmitterHandle|undefined,trailEmitter:NativeEmitterHandle|undefined;
+  try{
+   this.placement.place(actor,muzzle,1);
+   body.flags|=0x8000;
+   body.contactFlags|=0x8000;
+   actor.stageFlags|=2;
+   const scale=f((powered?this.data.value(392):g.readDword(0x313cf0,true))*f(.01)),work=actor.workView;
+   [44,48,52,56].forEach(at=>body.float(at,f(body.f32(at)*scale)));
+   velocity.forEach((n,i)=>work.setFloat32(8+4*i,n,true));
+   work.setFloat32(48,f(probe.halfX*scale),true);
+   work.setFloat32(52,1,true);work.setInt32(56,index,true);work.setUint8(60,Number(powered));
+   actor.word(1370,0);
+   muzzleFlash=this.effects.start(flash,flashPosition,0);
+   const size=f((powered?this.data.value(388):g.readDword(0x313cf0,true))*f(.01));
+   trailEmitter=this.effects.start(trail,[...body.position],round.heading,size);
+   this.playCue(powered?85:84);
+   const shot={actor,generation:actor.allocationGeneration,trail:trailEmitter};
+   this.slots[index]=shot;this.liveCount++;
+   g.dword(registryBase+index*registryStride,actor.poolIndex+1);
+   actor.update=(_,sample)=>this.advance(index,shot,sample);
+  }catch(error){
+   trailEmitter?.cancelBeforeUpdate();muzzleFlash?.cancelBeforeUpdate();
+   this.pool.lifecycle.release(actor);
+   throw error;
+  }
+ }
+ private owns(shot:Flight){return shot.generation===shot.actor.allocationGeneration&&this.pool.lifecycle.owns(shot.actor);}
+ private release(index:number,shot:Flight){
+  if(this.owns(shot))this.pool.lifecycle.release(shot.actor);
+  shot.trail?.stop();this.slots[index]=undefined;this.liveCount--;
+  const address=registryBase+index*registryStride;
+  const start=address+8-NATIVE_PLAYER_STARTUP_BASE;
+  new Uint8Array(this.g.external.buffer,this.g.external.byteOffset+start,128).fill(0);
+  this.g.dword(address,0);this.g.dword(address+136,-1);
+ }
+ clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);}
+ private advance(index:number,shot:Flight,clock:NativeWorldClock){
+  if(!this.owns(shot))throw Error('Native 034690 stale projectile callback');
+  const {actor}=shot,work=actor.workView,distance=work.getFloat32(44,true);
+  if(distance>=this.g.readFloat(0x317370)){this.release(index,shot);return;}
+  if(distance>=100&&shot.trail){shot.trail.stop();shot.trail=undefined;}
+  const delta:WorldPoint=[0,1,2].map(i=>f(work.getFloat32(8+4*i,true)*clock.normalizedDelta)) as WorldPoint;
+  const pending=actor.physics?.pendingMovement??actor.model!.position;
+  for(let i=0;i<3;i++)pending[i]=f(pending[i]+delta[i]);
+  work.setFloat32(44,f(distance+nativeLength3(actor.physics?[...pending]:delta)),true);
+ }
+ collide(solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock){
+  const profile=this.g.readDword(0x313d20);
+  if(profile>1)throw Error('Native 0323E0 projectile sample profile unavailable');
+  const substeps=profile===0?4:8;
+  for(const shot of this.slots){
+   if(!shot)continue;
+   if(!this.owns(shot))throw Error('Native 0323E0 stale projectile registry entry');
+   const {actor}=shot,{physics:body,model}=actor;
+   if(!model)throw Error('Native 0323E0 projectile model unavailable');
+   if(body){
+    const delta=body.pendingMovement.map(n=>f(n/substeps));
+    const radius=actor.workView.getFloat32(48,true);
+    for(let i=0;i<substeps;i++){
+     const from:WorldPoint=[...body.position],to:WorldPoint=from.map((n,j)=>f(n+delta[j])) as WorldPoint;
+     for(let j=0;j<3;j++)body.pendingMovement[j]=delta[j];
+     const hit=solver.advance(body,bodies,clock)&0x7c;
+     for(let j=0;j<3;j++)model.position[j]=body.position[j];
+     for(const _contact of nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,0x1400,0,0x31))
+      throw Error('Native 0323E0/03FC20 projectile hit dispatch unavailable');
+     if(hit){
+      this.pool.releaseBody(body);body.actor=null;actor.physics=null;
+      for(let j=0;j<3;j++)model.position[j]=from[j];
+      break;
+     }
+    }
+   }
+   shot.trail?.move([...model.position]);
+  }
+ }
+}

@@ -325,6 +325,11 @@ export class NativeGameUi<T>{
  }
  /** C07B0 has an actual early return while786608/work22 hide the UI. */
  shortcut(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||g.readByte(0x786608)||(this.game.work[22]&2))return;g.word(0x786658,selection);const r=this.r(this.handles[0]);r.seekLabel('fl_shortcut');this.kotodamaSelection(selection);for(const name of ['i_navi_tx_000','i_navi_tx_001','i_navi_tx_002','i_mc_bt_left_right','i_mc_bt_circle','i_mc_bt_cross'])r.visibleName(name,false);this.trace.push('C07B0');}
+ /** C00B0 uses the resident weapon HUD's normal or rapid-fire label. */
+ showShot(selection:number){
+  if(this.globals.readByte(0x2fcf68)&&selection>=0&&selection<=7&&this.handles[0]>=1&&!(this.game.work[22]&2))
+   this.r(this.handles[0]).seekLabel(selection===1?'fl_shoot_1':'fl_shoot_0');
+ }
  /** BFEA0. No main HUD handle is manufactured here to bypass boot. */
  initializeKotodama(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const r=this.r(this.handles[0]),num=this.r(this.handles[4]);if(this.game.work[22]&2){r.visible(false);num.visible(false);this.trace.push('BFEA0-hidden');return;}r.visible(true);num.visible(true);r.visibleName('alpha_add_ktdm_kanji_power',!selection&&(!!this.game.bytes[13]||!!(this.game.work[22]&4)));for(let i=0;i<8;i++){const k=ORDER[i];for(let j=0;j<3;j++)r.uv(`p_ktdm_ui_biri_${i}_${String(j).padStart(3,'0')}`,...this.flash.uv(3*(k+22)+j));r.uv(`p_ktdm_ui_dot_${i}`,...this.flash.uv(k+90));}this.shortcut(selection);r.seekLabel('fl_in');num.seekLabel('fl_in');g.byte(0x786614,1);g.byte(0x301990,1);g.word(0x786654,-10);this.trace.push('BFEA0');}
  /** BF5C0 uses current selection/count, not a synthesized full magazine. */
