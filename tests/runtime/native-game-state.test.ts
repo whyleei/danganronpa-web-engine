@@ -52,11 +52,25 @@ test('058DE0 health adjustment clamps the save-backed value and reports the amou
  assert.equal(s.playerHealth,3);
  assert.throws(()=>s.changePlayerHealth(Number.NaN,3),/Invalid/);
  let refresh=0;
- const bindings={kotodama:resources().kotodama,maximumHealth:()=>4,healthChanged:()=>{refresh++;},
+ const bindings={kotodama:resources().kotodama,maximumHealth:()=>4,maximumBattery:()=>3,healthChanged:()=>{refresh++;},
   inventoryChanged:()=>{throw Error('Unexpected inventory refresh');}};
  assert.equal(s.grantItem(1,10,bindings),1);
  assert.equal(s.grantItem(1,10,bindings),0);
  assert.equal(s.playerHealth,4);assert.equal(refresh,1);
+});
+test('058DE0 battery refill keeps partial progress and obeys the reserved final segment',()=>{
+ const {s}=create(),v=new DataView(s.bytes.buffer);
+ const changed=()=>{throw Error('Battery change must leave heart and inventory UI untouched');};
+ const grant=(amount:number)=>s.grantItem(2,amount,{kotodama:resources().kotodama,maximumHealth:()=>4,maximumBattery:()=>3,
+  healthChanged:changed,inventoryChanged:changed});
+ v.setInt16(0x70,2,true);v.setFloat32(0x74,100,true);
+ assert.equal(grant(1),0);assert.equal(s.playerBattery,2);assert.equal(v.getFloat32(0x74,true),100);
+ assert.equal(s.changePlayerBattery(-1,3),-1);assert.equal(s.playerBattery,1);
+ assert.equal(grant(5),2);assert.equal(s.playerBattery,3);assert.equal(v.getFloat32(0x74,true),0);
+ assert.equal(grant(1),0);assert.equal(s.changePlayerBattery(-5,3),-3);assert.equal(s.playerBattery,0);
+ v.setFloat32(0x74,99,true);
+ assert.equal(grant(2),2);assert.equal(v.getFloat32(0x74,true),99);
+ assert.equal(grant(1),1);assert.equal(v.getFloat32(0x74,true),0);
 });
 test('099A90 resets native storage from relocated resources and sets exactly100 default LIN flags',()=>{
  const {s,a}=create(),r=resources(),calls:string[]=[];s.bytes.fill(0xa5);s.checkpoint.fill(0xa5);

@@ -21,6 +21,7 @@ export class NativeGameState {
  }
  get gameFlags():NativeFlagWord{const v=this.view;return {get flags(){return v.getUint32(0,true);},set flags(n:number){v.setUint32(0,n,true);}};}
  get playerHealth(){return this.view.getInt16(14,true);}
+ get playerBattery(){return this.view.getInt16(0x70,true);}
  /** 0572D0/09A530 use the save-backed experience, rank, and skill points. */
  awardEnemyExperience(amount:number,weak:boolean,worldFlags:number,levelData:Uint8Array){
   const v=this.view,mode=v.getUint16(4,true);
@@ -96,13 +97,24 @@ export class NativeGameState {
   refresh();
   return delta;
  }
- grantItem(kind:number,amount:number,bindings:{kotodama:NativeKotodamaReset;maximumHealth:()=>number;healthChanged:()=>void;inventoryChanged:()=>void}){
+ /** 058DE0(2). BED10 → D0460 only queries 0580B0; its return is discarded. */
+ changePlayerBattery(amount:number,maximum:number){
+  if(!Number.isInteger(amount)||!Number.isInteger(maximum)||maximum<0||maximum>32767)throw Error('Invalid player battery change');
+  const before=this.playerBattery;
+  const delta=amount>0?Math.min(Math.max(0,maximum-before),amount):Math.max(-Math.max(0,before),amount);
+  if(!delta||(delta>0&&before+1>=maximum&&this.view.getFloat32(0x74,true)>=100))return 0;
+  const after=before+delta;
+  this.view.setInt16(0x70,after,true);
+  if(after===maximum)this.view.setFloat32(0x74,0,true);
+  return delta;
+ }
+ grantItem(kind:number,amount:number,bindings:{kotodama:NativeKotodamaReset;maximumHealth:()=>number;maximumBattery:()=>number;healthChanged:()=>void;inventoryChanged:()=>void}){
   if(kind===1){
    const applied=this.changePlayerHealth(amount,bindings.maximumHealth());
    if(applied)bindings.healthChanged();
    return applied;
   }
-  if(kind===2)throw Error('Native 058DE0 battery adjustment and D0460 presentation unavailable');
+  if(kind===2)return this.changePlayerBattery(amount,bindings.maximumBattery());
   const id=itemStockSlots[kind-3];
   if(id===undefined)return 0;
   return this.changeItemStock(id,amount,()=>bindings.kotodama.maximum(this,id),bindings.inventoryChanged);

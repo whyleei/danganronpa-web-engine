@@ -4,11 +4,12 @@ import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
 import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
+import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
 import {NativeEventSoundTable,endNativeEventSound,nativeEventSoundMix,sampleNativeEventSound,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
-import {NativeEventFile,NativeSceneTables} from '../../src/runtime/scene-data.ts';
+import {NativeEventFile,NativeItemTable,NativeSceneTables} from '../../src/runtime/scene-data.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
@@ -275,9 +276,9 @@ test('actual POST_TBX survives 702C prepass and execution when ITEM64 returns th
 test('actual 700B grants finite and special ammunition from shared ITEM64 in original and prepared LIN',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
-  const [finite,special,events,items,kotodama]=await Promise.all([
+  const [finite,special,events,items,kotodama,params]=await Promise.all([
    'data/_scr/ha/e52_005_001.lin','data/_scr/ha/e99_003_001.lin','data/_dat/event64.bnd',
-   'data/_dat/item64.bnd','data/_dat/kotodama64.bnd'
+   'data/_dat/item64.bnd','data/_dat/kotodama64.bnd','data/_dat/params64.bnd'
   ].map(path=>reader.bytes(path)));
   const tables=new NativeSceneTables(events,events,events,events),stockTable=new NativeKotodamaReset(kotodama);
   for(const read of [decodeLin,(bytes:Uint8Array)=>readPreparedLin(prepareLinArtifact(bytes))]){
@@ -290,7 +291,8 @@ test('actual 700B grants finite and special ammunition from shared ITEM64 in ori
     async path=>{assert.equal(path,'data/_dat/item64.bnd');requests++;return items;},
     {create:()=>{throw Error('Unexpected character');},tag:()=>{}},null);
    commands.bindItemGrant((kind,amount)=>b.game.grantItem(kind,amount,{kotodama:stockTable,
-    maximumHealth:()=>{throw Error('Unexpected health item');},healthChanged:()=>{throw Error('Unexpected health refresh');},inventoryChanged:()=>{refresh++;}}));
+    maximumHealth:()=>{throw Error('Unexpected health item');},maximumBattery:()=>{throw Error('Unexpected battery item');},
+    healthChanged:()=>{throw Error('Unexpected health refresh');},inventoryChanged:()=>{refresh++;}}));
    const capacity=stockTable.maximum(b.game,4);
    assert.ok(capacity>0);
    b.game.stock[4]=-1;b.game.stock[7]=-1;
@@ -310,5 +312,11 @@ test('actual 700B grants finite and special ammunition from shared ITEM64 in ori
    assert.deepEqual(commands.execute(last),{yield:false});assert.equal(b.game.stock[7],-2);
    assert.equal(refresh,2);assert.equal(requests,1);
   }
+  const {b}=fixture(),batteryKind=new NativeItemTable(items).kind(6);
+  const unexpected=()=>{throw Error('Unexpected battery item side effect');};
+  assert.equal(batteryKind,2);
+  assert.equal(b.game.grantItem(batteryKind,5,{kotodama:stockTable,maximumHealth:unexpected,
+   maximumBattery:()=>nativeMaximumBattery(params,b.game),healthChanged:unexpected,inventoryChanged:unexpected}),3);
+  assert.equal(b.game.playerBattery,3);
  }finally{await reader.close();}
 });
