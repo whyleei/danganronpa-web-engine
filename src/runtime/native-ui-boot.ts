@@ -331,6 +331,8 @@ export class NativeGameUi<T>{
  }
  /** C18F0 seeks the already loaded act_weakshot HUD animation. */
  showWeakShot(){if(this.globals.readByte(0x2fcf68)&&this.handles[5]>=1)this.r(this.handles[5]).seekLabel('fl_in');}
+ /** D1B50 cues the resident level root when rank advances. */
+ showLevelUp(){if(this.ready)this.r(view(this.level).getInt32(8,true)).seekLabel('fl_in');}
  private showGameplayOverlay(){
   const g=this.globals,overlay=g.readDword(0x76a0fc,true);
   if(overlay>0){g.byte(0x76a105,1);this.r(overlay).visible(true);}

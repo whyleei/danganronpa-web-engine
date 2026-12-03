@@ -207,7 +207,17 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
    impact:shots?position=>shots.enemyImpact(position):undefined,
    weakShot:shots?{show:()=>gameUi.showWeakShot(),charge:()=>{binding.game.bytes[13]=Number(!(binding.game.work[22]&4));},spark:position=>shots.weakImpact(position)}:undefined,
-   deathEffect:shots?position=>shots.defeatImpact(position):undefined,
+   defeat:shots?{
+    effect:position=>shots.defeatImpact(position),
+    experience(amount,weak){
+     const result=binding.game.awardEnemyExperience(amount,weak,binding.world.flags,level);
+     for(const id of result.trophies)playerStartup.recordTrophy(id);
+     if(result.advanced){gameUi.showLevelUp();playEffect(35);playEffect(790);}
+    },
+    record(actor){
+     for(const id of binding.game.recordEnemyDefeat(0,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))playerStartup.recordTrophy(id);
+    },
+   }:undefined,
    playAttackCue(id){
     // 041380 maps the class0 logical cue through PARAMS before BD420.
     const resolved=nativeClassZeroCue(combatParams,combatParamBase,id);
@@ -387,7 +397,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return cleanup.call(address,...args);
   }
   const executeGameplay=(c,m)=>linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4))??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))

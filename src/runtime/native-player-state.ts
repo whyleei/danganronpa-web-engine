@@ -23,6 +23,13 @@ export class NativePlayerStartupGlobals {
  private at(address:number){const runtime=address>=NATIVE_RUNTIME_STORAGE_BASE;return {v:runtime?this.runtime:this.external,p:address-(runtime?NATIVE_RUNTIME_STORAGE_BASE:NATIVE_PLAYER_STARTUP_BASE)};}
  byte(address:number,value:number){const {v,p}=this.at(address);v.setUint8(p,value);}readByte(address:number){const {v,p}=this.at(address);return v.getUint8(p);}readWord(address:number,signed=false){const {v,p}=this.at(address);return signed?v.getInt16(p,true):v.getUint16(p,true);}readDword(address:number,signed=false){const {v,p}=this.at(address);return signed?v.getInt32(p,true):v.getUint32(p,true);}
  word(address:number,value:number){const {v,p}=this.at(address);v.setUint16(p,value,true);}dword(address:number,value:number){const {v,p}=this.at(address);v.setUint32(p,value,true);}float(address:number,value:number){const {v,p}=this.at(address);v.setFloat32(p,value,true);}qwordZero(address:number){const {v,p}=this.at(address);v.setBigUint64(p,0n,true);}readFloat(address:number){const {v,p}=this.at(address);return v.getFloat32(p,true);}
+ /** BE1A0/09AF70 update the common trophy bitmap before the platform adapter. */
+ recordTrophy(id:number){
+  const oneBased=id+1;
+  if(!Number.isInteger(id)||id<0||oneBased>63)throw Error('Native trophy index unavailable');
+  const at=0x7b930c+4*(oneBased>>>5);
+  this.dword(at,this.readDword(at)|(1<<(oneBased&31)));
+ }
  setAimingWeapon(actor:NativePoolActor|null){
   this.aimingWeapon=actor;
   this.dword(0x317d74,actor?.serial??0);

@@ -67,7 +67,7 @@ export class LinMachine {
     if (index < 0 || index >= this.work.length) throw new Error('Work index outside supported state');
   }
   #flagId(id: number) { if (id >= this.flags.length * 32) throw new Error('Flag ID outside supported state'); }
-  #label(id: number): number {
+  labelOffset(id: number): number {
     let pc = this.file.bytecodeOffset;
     for (let n = 0; pc < this.file.bytecodeEnd && n < 100000; n++) {
       const instruction = decodeLinInstructionAt(this.file, pc);
@@ -82,7 +82,7 @@ export class LinMachine {
     // framed 7037 cases before that label; FFFF is the default case.
     const jump=decodeLinInstructionAt(this.file,pc);
     if(jump.opcode!==0x701b)throw new Error('Switch requires end-label jump');
-    const end=this.#label(be16(jump.operands));let fallback=end;
+    const end=this.labelOffset(be16(jump.operands));let fallback=end;
     if(end<=jump.nextOffset)throw new Error('Invalid switch end label');
     for(let at=jump.nextOffset,n=0;at<end&&n<100000;n++){
       const c=decodeLinInstructionAt(this.file,at);
@@ -122,7 +122,7 @@ export class LinMachine {
           const index = p[0], operation = p[1], operand = be16(p, 2); this.#workIndex(index);
           if(writeNativeScriptWork(this.work,index,operation,operand,this.nativeGlobals)){this.#pc=next;return {kind:'yield',offset,reason:'native-command'};}break;
         }
-        case 0x701b: next = this.#label(be16(p)); break;
+        case 0x701b: next = this.labelOffset(be16(p)); break;
         case 0x7036: this.#pc=this.#switch(be16(p),next);return {kind:'yield',offset,reason:'context-switch'};
         case 0x7030: {
           const selector=be16(p),value=be16(p,2);

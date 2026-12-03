@@ -95,3 +95,31 @@ test('05E210, 05E9D0 and 099360 use the same directional combination and native 
  s.work[22]=4;assert.equal(kotodama.maximum(s,0),-1);assert.equal(kotodama.damage(s,0),113);
  assert.throws(()=>kotodama.damage(s,8),/id outside/);
 });
+
+test('Enemy removal records a unique saved defeat tuple and LIN 7030/11 selects its guarded block',()=>{
+ const {s}=create(),v=new DataView(s.bytes.buffer);
+ for(let at=0x634;at<0xe34;at+=4)v.setInt16(at,-1,true);
+ const file=decodeLin(syntheticLin([...op(0x7030,0,0x11,2,0x89,0,2,0,1),...op(0x701b,0,3),...op(0x7025),...op(0x7018,0,3),...op(0x7025)]));
+ const machine=()=>new LinMachine(file,{work:s.work,flags:s.flags,host:{execute:(c,m)=>s.executeScriptSave(c,0,0,m)}});
+ const missing=machine();assert.equal(missing.step().kind,'continue');assert.equal(missing.pc,missing.labelOffset(3));
+ s.snapshot();
+ assert.deepEqual(s.recordEnemyDefeat(0,649,2,1,0x1004),[13]);
+ const found=machine();assert.equal(found.step().kind,'continue');assert.equal(found.pc,file.bytecodeOffset+14);
+ assert.deepEqual(s.recordEnemyDefeat(0,649,2,1,0x1004),[]);assert.equal(v.getInt16(0x638,true),-1);
+ s.recordEnemyDefeat(0,649,2,2,0x200);assert.equal(s.isEnemyDefeated(649,2,2),false);
+ s.restore();assert.equal(s.isEnemyDefeated(649,2,1),false);
+});
+
+test('0572D0 uses the save mode, applies weak-point experience, then publishes rank and points',()=>{
+ const {s}=create(),v=new DataView(s.bytes.buffer),level=table(24);
+ for(const [rank,threshold,points] of [[0,0,0],[1,100,1],[2,-1,5]]){
+  level.writeInt32LE(threshold,128+8*rank);level.writeUInt16LE(points,132+8*rank);
+ }
+ v.setUint16(4,1,true);v.setUint8(12,1);
+ assert.deepEqual(s.awardEnemyExperience(70,true,0x100,level),{advanced:false,trophies:[]});
+ assert.equal(v.getInt32(0x28,true),0);
+ assert.deepEqual(s.awardEnemyExperience(70,true,0,level),{advanced:true,trophies:[34]});
+ assert.deepEqual([v.getInt32(0x28,true),v.getUint8(12),v.getUint16(0x24,true)],[105,2,5]);
+ assert.deepEqual(s.awardEnemyExperience(100,false,0,level),{advanced:false,trophies:[]});
+ assert.equal(v.getInt32(0x28,true),105);
+});

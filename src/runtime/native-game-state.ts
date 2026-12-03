@@ -2,7 +2,8 @@
  * recovered storage fields, not emulated pointers. Actor/render owners share
  * these same arrays; no per-LIN copies are needed. Full UI/mode boot is separate. */
 import type {NativeBootState} from './boot-state.ts';
-import type {LinInstruction} from '../formats/lin.ts';
+import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
+import type {LinMachine} from './lin-machine.ts';
 import type {NativeFlagWord} from './native-script-globals.ts';
 const BASE=0x7b9360;export const NATIVE_GAME_STATE_BYTES=0x32768;
 export type NativeGameAux={sentinelByte:number;modeByte:number;auxiliaryByte:number;optionsTag:number};
@@ -19,6 +20,58 @@ export class NativeGameState {
  }
  get gameFlags():NativeFlagWord{const v=this.view;return {get flags(){return v.getUint32(0,true);},set flags(n:number){v.setUint32(0,n,true);}};}
  get playerHealth(){return this.view.getInt16(14,true);}
+ /** 0572D0/09A530 use the save-backed experience, rank, and skill points. */
+ awardEnemyExperience(amount:number,weak:boolean,worldFlags:number,levelData:Uint8Array){
+  const v=this.view,mode=v.getUint16(4,true);
+  if((worldFlags&0x500)||mode<1||mode>3)return {advanced:false,trophies:[]};
+  const table=new PrimaryTable(levelData),first=v.getUint8(12);
+  let rank=first,threshold=table.i32(8*rank);
+  if(threshold===-1)return {advanced:false,trophies:[]};
+  if(v.getUint32(0x94,true)&0x7000)throw Error('Native 0572D0 experience skill modifiers unavailable');
+  const experience=(v.getInt32(0x28,true)+Math.trunc(Math.imul(amount,weak?150:100)/100))|0;
+  const trophies:number[]=[];
+  while(threshold!==-1&&experience>=threshold){
+   const next=table.i32(8*++rank);
+   if(rank>255||next!==-1&&next<=threshold)throw Error('Invalid native level experience thresholds');
+   threshold=next;
+   if(rank===20)trophies.push(27);else if(threshold===-1)trophies.push(34);
+  }
+  v.setInt32(0x28,experience,true);
+  if(rank!==first){v.setUint8(12,rank);v.setUint16(0x24,table.u16(8*rank+4),true);}
+  return {advanced:rank!==first,trophies};
+ }
+ /** 0997D0/0996A0 store the defeat before the controller releases its actor. */
+ recordEnemyDefeat(kind:number,event:number,group:number,id:number,actorFlags:number){
+  const v=this.view,trophies:number[]=[];
+  if(kind<=7){
+   const counter=0xe34,previous=v.getInt16(counter,true);
+   if(previous!==-1){
+    const count=(previous+1)<<16>>16;v.setInt16(counter,count,true);
+    if(count===1)trophies.push(13);else if(count===100)trophies.push(14);else if(count===1000)trophies.push(15);
+   }
+   const mask=v.getUint8(counter+2)|(1<<kind);
+   v.setUint8(counter+2,mask);if(mask===255)trophies.push(16);
+  }
+  if(event<0||group>=100||id>=100||actorFlags&0x20200)return trophies;
+  let free=-1;
+  for(let at=0x634;at<0xe34;at+=4){
+   const recorded=v.getUint16(at,true);
+   if(recorded&0x8000){if(free<0)free=at;}
+   else if(recorded===event&&v.getUint8(at+2)===group&&v.getUint8(at+3)===id)return trophies;
+  }
+  if(free<0)throw Error('Native 0996A0 enemy defeat list full');
+  v.setUint16(free,event,true);v.setUint8(free+2,group);v.setUint8(free+3,id);
+  return trophies;
+ }
+ /** 099770 checks the same saved tuple from 09F570's defeat condition. */
+ isEnemyDefeated(event:number,group:number,id:number){
+  if(event<0||group>=100||id>=100)return false;
+  const v=this.view;
+  for(let at=0x634;at<0xe34;at+=4){
+   if(v.getInt16(at,true)===event&&v.getUint8(at+2)===group&&v.getUint8(at+3)===id)return true;
+  }
+  return false;
+ }
  /** 058DE0(1): change the save-backed value once and return the applied delta. */
  changePlayerHealth(delta:number,maximum:number){
   if(!Number.isInteger(delta)||!Number.isInteger(maximum)||maximum<0||maximum>32767)
@@ -36,10 +89,18 @@ export class NativeGameState {
  setPlacementCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native placement coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3d2+i*2,id,true));}
  /** 09A3D0/09A1C0 copy data into existing storage; typed views stay valid. */
  snapshot(){this.checkpoint.set(this.bytes);}restore(){this.bytes.set(this.checkpoint);}
- /** 09F570 saves either the checkpoint or a signed HP comparison operand. */
- executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number){
+ /** 09F570 reads the saved defeat list or publishes checkpoint/HP state. */
+ executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number,machine?:Pick<LinMachine,'file'|'labelOffset'>){
   const p=command.operands;
   if(command.opcode!==0x7030||p[0]!==0)return undefined;
+  if(p[1]===0x11){
+   if(!machine)throw Error('Native 7030/11 LIN owner unavailable');
+   const jump=decodeLinInstructionAt(machine.file,command.nextOffset);
+   if(jump.opcode!==0x701b)throw Error('Native 7030/11 requires a 701B label');
+   const label=machine.labelOffset(jump.operands[0]*256+jump.operands[1]);
+   const matched=this.isEnemyDefeated(p[2]*256+p[3],p[4]*256+p[5],p[6]*256+p[7]);
+   return {yield:false,nextOffset:matched?jump.nextOffset:label};
+  }
   if(p[1]===0x45){
    const slot=p[2]*256+p[3];
    if(slot>=this.work.length)throw Error('Native selector45 work index outside save');
