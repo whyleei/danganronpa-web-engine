@@ -15,7 +15,10 @@ export function nativePickupMarker(item:NativeItemRecipe){
  return null;
 }
 
-export function nativePickupSupported(kind:number){return (kind>=1&&kind<=10)||(kind>=16&&kind<=18);}
+export function nativePickupSupported(kind:number){return (kind>=1&&kind<=10)||(kind>=12&&kind<=14)||(kind>=16&&kind<=18);}
+
+const randomAmmoSlots=[0,4,3,2,1] as const;
+const ammoKindBySlot=[3,7,6,5,4] as const;
 
 export async function prepareNativePickup<T>(resources:NativeCharacterResources<T>,effects:NativeBpeRuntime<T>,item:NativeItemRecipe){
  const marker=nativePickupMarker(item);
@@ -41,6 +44,7 @@ type PickupBindings={
  difficulty:()=>number;
  validateRecovery:()=>void;
  roll:(low:number,high:number)=>number;
+ ownsAmmo:(slot:number)=>boolean;
  showPrompt:()=>void;
  grant:(kind:number,amount:number)=>number;
  showReward:(kind:number,amount:number)=>void;
@@ -149,29 +153,49 @@ export class NativeWorldPickups<T>{
   if(!this.live(this.candidate)||player!==this.pool.lifecycle.players.player){this.candidate=undefined;return;}
   const candidate=this.candidate,{actor,item}=candidate;
   if(this.live(this.collected))throw Error('Native 058100 previous pickup still pending');
-  let amount=item.amounts[this.bindings.difficulty()];
-  if(amount===undefined||!nativePickupSupported(item.kind))throw Error(`Native 05DCD0 pickup type ${item.kind} unavailable`);
+  const difficulty=this.bindings.difficulty();
+  let kind=item.kind,amount=item.amounts[difficulty];
+  if(amount===undefined||!nativePickupSupported(kind))throw Error(`Native 05DCD0 pickup type ${kind} unavailable`);
   if(item.kind===1)this.bindings.validateRecovery();
-  if(item.kind>=16&&!amount){
+  if(kind>=12&&kind<=14)[kind,amount]=this.resolveRandomAmmo(actor,item,difficulty);
+  if(kind>=16&&!amount){
    if(!item.medalRange)throw Error('Native 044B60 medal range unavailable');
    amount=this.bindings.roll(...item.medalRange);
   }
   this.candidate=undefined;
-  const applied=this.bindings.grant(item.kind,amount);
-  if(!applied){
-   this.bindings.rejection.show(item.kind);
+  const applied=kind?this.bindings.grant(kind,amount):0;
+  if(kind&&!applied){
+   this.bindings.rejection.show(kind);
    this.rejected=candidate;
    this.bindings.play(0);
    return;
   }
   this.collected=candidate;
   actor.stageFlags|=0x10;
-  this.bindings.showReward(item.kind,applied);
-  this.bindings.play(item.kind===1?20:item.kind===2?24:item.kind>=16?21:19);
-  if(item.kind===1){
+  if(kind)this.bindings.showReward(kind,applied);
+  this.bindings.play(kind===0?894:kind===1?20:kind===2?24:kind>=16?21:19);
+  if(kind===1){
    this.healthAura=this.effects.start(this.effect(60),[...player.model!.position]);
    this.bindings.play(807);
   }
+ }
+
+ /** 0449C0 filters owned slots, then performs the original 500 swaps.
+  * 05DCD0 keeps the choice in actor work +88/+92 across a failed grant. */
+ private resolveRandomAmmo(actor:NativePoolActor,item:NativeItemRecipe,difficulty:number):[number,number]{
+  const work=actor.workView,previous=work.getInt32(88,true);
+  if(previous)return [previous,work.getInt32(92,true)];
+  const amounts=item.randomAmmo?.[difficulty];
+  if(!amounts)return [0,0];
+  const candidates=randomAmmoSlots.flatMap((slot,col)=>amounts[col]&&this.bindings.ownsAmmo(slot)?[col]:[]);
+  if(!candidates.length)return [0,0];
+  for(let i=0;i<500;i++){
+   const a=this.bindings.roll(0,candidates.length-1),b=this.bindings.roll(0,candidates.length-1);
+   [candidates[a],candidates[b]]=[candidates[b],candidates[a]];
+  }
+  const column=candidates[0],kind=ammoKindBySlot[randomAmmoSlots[column]],amount=amounts[column];
+  work.setInt32(88,kind,true);work.setInt32(92,amount,true);
+  return [kind,amount];
  }
 
  /** 086100 → 058100 → 044B90. Save the flag and start the exit clip once. */

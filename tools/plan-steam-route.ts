@@ -141,7 +141,7 @@ try{
       const {strings,layout,texture}=NATIVE_PICKUP_NOTICE_FILES;
       add(strings,{format:'bin'});add(layout,{format:'bin'});add(texture,{format:'png'});
      }
-     const cues=item.kind===1?[20,807]:item.kind===2?[24]:item.kind>=16&&item.kind<=18?[21]:item.kind>=3&&item.kind<=10?[19]:[];
+     const cues=item.kind===1?[20,807]:item.kind===2?[24]:item.kind>=16&&item.kind<=18?[21]:item.kind>=12&&item.kind<=14?[19,894]:item.kind>=3&&item.kind<=10?[19]:[];
      for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
      catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
     }

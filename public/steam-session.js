@@ -231,6 +231,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(id<1||id>3)throw Error('Native 05DCD0 alternate-player recovery owner unavailable');
    },
    roll:globals.random.inclusive,
+   ownsAmmo:slot=>gameUi.hasKotodama(slot),
    showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
    grant(kind,amount){
     if(kind>=16&&kind<=18){

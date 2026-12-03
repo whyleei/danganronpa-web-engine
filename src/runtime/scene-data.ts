@@ -50,7 +50,7 @@ export class NativeSceneTables {
  modelByName(name:string){const id=this.modelIdByName(name);if(!id)throw new Error('EV8 object missing from PCHR64: '+name);return this.model(id);}
 }
 
-export type NativeItemRecipe={id:number;kind:number;modelId:number;amounts:readonly[number,number,number];medalRange?:readonly [number,number]};
+export type NativeItemRecipe={id:number;kind:number;modelId:number;amounts:readonly[number,number,number];medalRange?:readonly [number,number];randomAmmo?:readonly (readonly number[]|undefined)[]};
 
 /** 077690 loads four UTF-16 pointers per primary row in ITEM64 and STRINGS64. */
 export class NativeLocalizedTextTable {
@@ -98,6 +98,17 @@ export class NativeItemTable {
     if(!base||row>=b.u32(80))throw Error('Native ITEM64 medal range unavailable');
     const start=base+4*row;
     item.medalRange=[b.i16(start),b.i16(start+2)];
+   }
+   if(kind>=12&&kind<=14){
+    // 0449C0 matches the ITEM64 +120 row by kind and difficulty key.
+    const base=b.ptr(120),count=b.u32(128),rows=new Map<number,number[]>();
+    if(!base||count>65535)throw Error('Native ITEM64 random ammunition table unavailable');
+    b.need(base,count*14);
+    for(let row=1;row<count;row++){
+     const start=base+14*row,key=b.i16(start);
+     if(b.i16(start+12)===kind&&!rows.has(key))rows.set(key,Array.from({length:5},(_,i)=>b.i16(start+2+2*i)));
+    }
+    item.randomAmmo=item.amounts.map(key=>rows.get(key));
    }
    this.rows.set(key,item);
   }

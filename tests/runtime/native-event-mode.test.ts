@@ -283,10 +283,11 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),effects=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
    const notice=new NativePickupNotice(layout,itemNames,systemText,3);
-   const cues:number[]=[],rewards:number[][]=[],trophies:number[]=[];let prompts=0,rolled=0;
+   const cues:number[]=[],rewards:number[][]=[],trophies:number[]=[];let prompts=0,rolled=0,rolls=0;
    const random=NativeRandom.seeded(0);
    const pickups=new NativeWorldPickups(pool,placement,motion,effects,{difficulty:()=>0,validateRecovery:()=>{},
-    roll:(low,high)=>rolled=random.inclusive(low,high),
+    roll:(low,high)=>{rolls++;return rolled=random.inclusive(low,high);},
+    ownsAmmo:slot=>b.game.stock[slot]!==-1||!!(b.game.work[22]&4),
     showPrompt:()=>{prompts++;},showReward:(kind,amount)=>rewards.push([kind,amount]),play:id=>cues.push(id),
     rejection:{active:()=>notice.active,show:kind=>notice.show(kind),clear:()=>notice.clear()},
     grant(kind,amount){
@@ -381,6 +382,36 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     assert.equal(b.game.medalBalance,99999);assert.deepEqual(trophies,[19,20]);
     assert.deepEqual(rewards.at(-1),[16,1]);assert.equal(cues.at(-1),21);
     discard();assert.equal(pool.lifecycle.size,1);assert.equal(effects.pools.emitterCount,0);
+    // This placement uses an actual ITEM64 recipe on a supplied EV position.
+    // It checks the pickup routine without claiming an authored random box site.
+    const source=new DataView(itemTable.buffer,itemTable.byteOffset,itemTable.byteLength);
+    const base=Number(source.getBigUint64(40,true)),name=Number(source.getBigUint64(base+32*32+24,true));
+    const row={...medalRow,data:medalRow.data.slice()};
+    row.data.fill(0,2592,2624);row.data.set(itemTable.subarray(name,itemTable.indexOf(0,name)),2592);
+    const supply=new NativeItemTable(itemTable).forPlacement(row)!;
+    assert.equal(supply.kind,12);assert.deepEqual(supply.randomAmmo?.[0],[3,3,3,3,3]);
+    await prepareNativePickup(resources,effects,supply);
+    const {actor:box,discard:releaseBox}=pickups.create(row,supply,0)!;
+    const cap=stockTable.maximum(b.game,4);
+    b.game.stock.fill(-1);b.game.stock[4]=cap;
+    player.workView.setUint32(100,0x100,true);box.update!(box,clock);
+    const previousRolls=rolls;
+    pickups.activate(player);assert.equal(rolls-previousRolls,1000);assert.equal(cues.at(-1),0);
+    assert.equal(box.workView.getInt32(88,true),4);assert.equal(box.workView.getInt32(92,true),3);
+    assert.equal(pool.lifecycle.owns(box),true);
+    notice.advance(3840);notice.advance(32);b.game.stock[4]=cap-5;
+    player.workView.setUint32(100,0x100,true);box.update!(box,clock);
+    pickups.activate(player);pickups.finish();
+    assert.equal(rolls-previousRolls,1000);assert.equal(b.game.stock[4],cap-2);
+    assert.deepEqual(rewards.at(-1),[4,3]);assert.equal(cues.at(-1),19);
+    releaseBox();assert.equal(pool.lifecycle.size,1);
+    const empty=pickups.create(row,supply,0)!;
+    b.game.stock.fill(-1);
+    player.workView.setUint32(100,0x100,true);empty.actor.update!(empty.actor,clock);
+    pickups.activate(player);pickups.finish();
+    assert.equal(cues.at(-1),894);assert.equal(rolls-previousRolls,1000);
+    assert.deepEqual(rewards.at(-1),[4,3]);assert.ok(b.game.stock.every(value=>value===-1));
+    assert.equal(empty.actor.model!.channels[0]!.clip,2);empty.discard();
    }
    pool.lifecycle.release(player);assert.equal(pool.modelBusy.some(Boolean),false);
    await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);resources.dispose();
