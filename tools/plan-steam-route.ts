@@ -74,7 +74,7 @@ try{
   for(const name of recipe.names)texture(name);
  }
  for(const id of NATIVE_STANDARD_SHOT_EFFECTS)effect(id);
- for(const id of [0,35,61,84,85,94,101,790,800,...[50003,50022,50024,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [0,35,61,84,85,94,101,790,800,...[50003,50017,50018,50019,50022,50024,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}

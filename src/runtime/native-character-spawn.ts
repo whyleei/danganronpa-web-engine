@@ -64,6 +64,10 @@ const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
 const classZeroFalls=[new Int32Array([28,62,0,0,11,0,75]),new Int32Array([28,65,0,0,11,0,75])];
 const classZeroDeath=new Int32Array([28,63,0,0,11,0,75]);
+// 2E15C0/2E1550 launch and landing clips; 02A400 maps recovery 13/14.
+const classZeroLaunch=[[56,57,58],[59,60,61]].map(([launch,air,land])=>new Int32Array([
+ 24,50017,44,0,51,28,launch,0,0,11,0,28,air,0,1,8,1,49,24,50018,28,land,0,0,11,0,75]));
+const classZeroRecover=[64,67].map(clip=>new Int32Array([29,clip,0,0,11,0,75]));
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 /** 041380 resolves class-0 logical voice/cue IDs through PARAMS. */
@@ -110,6 +114,7 @@ class PlacedEnemyController {
  private hitFromBehind=false;
  private weakDefeat=false;
  private deathTimeout=0;
+ private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean}|null=null;
  readonly releaseActor:()=>void;
  constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack){
   this.actor=actor;
@@ -145,19 +150,22 @@ class PlacedEnemyController {
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1)return;
   if(!hit.priority){this.pendingHit=null;return;}
-  if(hit.powered||hit.priority>2)throw Error('Native 038A00 powered or specialized enemy reaction unavailable');
+  if(hit.priority>2)throw Error('Native 0371A0 specialized enemy reaction unavailable');
   const weak=hit.priority===2;
   const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210,true))/100);
   const command=work.getInt16(190,true),ai=this.aiOwner;
-  if(!ai||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
+  if((!hit.powered&&!ai)||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
   const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
   this.hitFromBehind=direction<=f(-Math.PI/2)||direction>=f(Math.PI/2);
   this.weakDefeat=weak;
   if(weak)frame.weakShot!.show();
-  this.attack.playCue(weak?50028:50024);
-  const roll=ai.random.inclusive(0,100);
-  if(command===23||roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
-  else this.startFlinch();
+  this.attack.playCue(weak&&!hit.powered?50028:50024);
+  if(hit.powered)this.startLaunch(hit.bearing);
+  else {
+   const roll=ai!.random.inclusive(0,100);
+   if(command===23||roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
+   else this.startFlinch();
+  }
   this.pendingHit=null;
   this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
   if(weak){
@@ -177,6 +185,7 @@ class PlacedEnemyController {
   this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
   this.queue.readIndex=this.queue.count=0;
   this.hitReaction=false;
+  this.launch=null;
  }
  private startSequence(words:Int32Array){
   this.sequence.words=words;
@@ -189,10 +198,61 @@ class PlacedEnemyController {
   this.actor.workView.setInt16(190,25,true);
   this.startSequence(classZeroFalls[Number(this.hitFromBehind)]);
  }
+ /** 038720/037570 selects +120/1000 horizontal and +35/1000 vertical
+  * for weapon 0. 039AC0(47) uses the opposite of the stored hit bearing. */
+ private startLaunch(bearing:number){
+  this.clearPrimaryActions();
+  const {actor}=this,travel=nativeWrapAngle(f(bearing+f(Math.PI)));
+  actor.stageFlags|=1;
+  actor.model!.heading=this.hitFromBehind?travel:bearing;
+  actor.workView.setInt16(190,47,true);
+  this.launch={x:f(f(Math.cos(travel))*f(.12)),y:f(f(Math.sin(travel))*f(.12)),lift:f(.035),lastVertical:0,zeroTicks:0,active:false,bounce:false};
+  this.startSequence(classZeroLaunch[Number(this.hitFromBehind)]);
+ }
+ private advanceLaunch(frame:ClassZeroFrame){
+  const launch=this.launch!,model=this.actor.model!,body=this.actor.physics!;
+  const [x,y]=model.position,ground=frame.collision.sampleFloor(x,y,body.groundHeight,0,false,this.floor).height;
+  const dx=f(launch.x*frame.clock.normalizedDelta),dy=f(launch.y*frame.clock.normalizedDelta);
+  const destination=ground===frame.collision.noFloor||body.flags&0x80?body.position:body.pendingMovement;
+  if(destination===body.position){
+   model.position[0]=f(x+dx);model.position[1]=f(y+dy);
+  }
+  destination[0]=f(destination[0]+dx);destination[1]=f(destination[1]+dy);
+  if(ground!==frame.collision.noFloor)body.groundHeight=ground;
+  if(launch.lift){body.verticalVelocity=launch.lift;launch.lift=0;}
+  else if(ground!==frame.collision.noFloor){
+   if(launch.bounce&&body.contactFlags&2){
+    launch.x=f(launch.x*f(.55));launch.y=f(launch.y*f(.55));
+    body.verticalVelocity=f(launch.lastVertical*f(-.44));
+   }
+   if(body.contactFlags&1){launch.x=f(launch.x*f(.6));launch.y=f(launch.y*f(.6));}
+   if(body.contactFlags&0x30){launch.x=f(launch.x*f(1.07));launch.y=f(launch.y*f(1.07));}
+  }
+  launch.lastVertical=body.verticalVelocity;
+ }
+ private launchLanded(frame:ClassZeroFrame){
+  const launch=this.launch!,model=this.actor.model!,body=this.actor.physics!;
+  if(body.verticalVelocity!==0){launch.zeroTicks=0;return false;}
+  const [x,y,z]=model.position;
+  if(z===body.groundHeight){
+   if(frame.collision.sampleFloor(x,y,body.groundHeight,0,false,this.floor).height!==frame.collision.noFloor)return true;
+   return launch.zeroTicks++>=3;
+  }
+  return ++launch.zeroTicks>=3;
+ }
+ private startRecovery(){
+  const {actor}=this;
+  if(actor.physics!.floorMask&0x1000000)throw Error('Native 039AC0(26) hazard-floor reaction unavailable');
+  this.launch=null;
+  actor.stageFlags&=~1;
+  actor.physics!.flags&=0xdfef;
+  actor.workView.setInt16(190,26,true);
+  this.startSequence(classZeroRecover[Number(this.hitFromBehind)]);
+ }
  private advanceDeath(command:number,frame:ClassZeroFrame){
   if(this.sequence.words)return;
-  const body=this.actor.physics!;
   if(command===28){
+   const body=this.actor.physics!;
    const placement=this.actor.eventPlacement;
    if(!placement||!frame.defeat)throw Error('Native 039AC0(29) defeat owner unavailable');
    const recipe=new DataView(placement.buffer,placement.byteOffset,placement.byteLength);
@@ -202,6 +262,10 @@ class PlacedEnemyController {
    this.actor.workView.setInt16(190,29,true);
    return;
   }
+  this.startDeathClip();
+ }
+ private startDeathClip(){
+  const body=this.actor.physics!;
   this.actor.stageFlags&=~1;
   this.actor.workView.setInt16(190,28,true);
   body.flags|=0x80;
@@ -421,10 +485,15 @@ class PlacedEnemyController {
  update(frame:ClassZeroFrame){
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
-  const command=actor.workView.getInt16(190,true);
+  let command=work.getInt16(190,true);
   if(command===29)return;
   if(command===25||command===28){this.advanceDeath(command,frame);this.updates++;return;}
-  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==60)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command===26){
+   if(work.getInt16(80,true)===0){this.startDeathClip();return;}
+   if(this.sequence.words){this.updates++;return;}
+   command=0;work.setInt16(190,0,true);
+  }
+  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==47&&command!==60)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));
@@ -448,21 +517,32 @@ class PlacedEnemyController {
    if(floor.height!==frame.collision.noFloor)body.groundHeight=floor.height;
   }
   body.ignoreMask|=0x1000000;
+  if(command===47&&this.launch?.active)this.advanceLaunch(frame);
   // 02AA70 consumes the damage queued by phase 4c on the preceding sample.
   if(this.pendingDamage>0){
    work.setInt16(80,Math.max(0,((work.getInt16(80,true)-this.pendingDamage)<<16)>>16),true);
    this.pendingDamage=0;
-   if(work.getInt16(80,true)===0)this.startFall();
+   if(work.getInt16(80,true)===0&&command!==47)this.startFall();
   }
-  if(work.getInt16(80,true)>0&&!this.hitReaction)this.ai(frame);
+  if(command===47){if(!this.sequence.words)this.startRecovery();}
+  else if(work.getInt16(80,true)>0&&!this.hitReaction)this.ai(frame);
   this.updates++;
  }
- private tickFlinch(frame:ClassZeroFrame){
+ private tickReaction(frame:ClassZeroFrame){
   const model=this.actor.model!,channel=model.channels[0];
   if(!channel)throw Error('Native02BFE0 hit reaction channel unavailable');
   if(updateNativeAiSequence(this.sequence,{
    motion:request=>this.hitMotion(frame,request),
-   motionFlags:()=>channel.flags
+   motionFlags:()=>channel.flags,
+   playCue:id=>{
+    if(!this.attack)throw Error('Native 041380 class0 audio owner unavailable');
+    const [x,y,z]=model.position;
+    const mask=id===50018?frame.collision.sampleFloor(x,y,z,0,false,this.floor).mask>>>28:0;
+    this.attack.playCue(id+(mask===6||mask===10?1:0));
+   },
+   setImpulse:index=>{if(index!==0||!this.launch)throw Error('Native 02A9D0 class0 impulse vector unavailable');this.launch.active=true;},
+   enableBounce:()=>{if(!this.launch)throw Error('Native 02BF30 class0 launch owner unavailable');this.launch.bounce=true;},
+   landed:()=>this.launchLanded(frame),
   },frame.clock.normalizedDelta)){
    this.hitReaction=false;
    this.sequence.words=null;
@@ -505,9 +585,9 @@ class PlacedEnemyController {
   this.consumeStandardHit(frame);
   const model=this.actor.model!;
   const command=this.actor.workView.getInt16(190,true);
-  if(this.sequence.words&&(this.hitReaction||command===25||command===28)){
+  if(this.sequence.words&&(this.hitReaction||command===25||command===26||command===28||command===47)){
    if(command===28&&this.deathTimeout>0)this.deathTimeout--;
-   this.tickFlinch(frame);
+   this.tickReaction(frame);
    // 026320 spawns the class-0 death effect only after the clip finishes
    // without flag 0x10, or when the timer reaches zero.
    if(command===28&&((!this.sequence.words&&!(this.actor.flags&0x10))||!this.deathTimeout)){
@@ -527,7 +607,7 @@ class PlacedEnemyController {
    frame.pose.evaluate(model,frame.clock);
    frame.pose.bonePosition(model,this.effectBone,this.bone,0);
   }
-  if(this.actor.workView.getInt16(80,true)<=0&&command!==25&&command!==28&&command!==29)throw Error('Native0369E0 external class0 death source unavailable');
+  if(this.actor.workView.getInt16(80,true)<=0&&command!==25&&command!==26&&command!==28&&command!==29&&command!==47)throw Error('Native0369E0 external class0 death source unavailable');
   applyNativeActorMotion(this.actor,frame.clock.floatingDelta);
   if(this.actor.workView.getInt16(190,true)===29){
    if(this.removalDelay>0)this.removalDelay--;

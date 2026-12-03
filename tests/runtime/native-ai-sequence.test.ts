@@ -37,3 +37,12 @@ test('native sequence delay counts owner updates while float timers use normaliz
  assert.equal(updateNativeAiSequence(s,backend,3),true);assert.equal(s.timers[0],0);
  const bad=state(new Int32Array([41,100,0]));assert.throws(()=>updateNativeAiSequence(bad,backend,1),/not recovered/);assert.equal(bad.pc,0);
 });
+test('class0 knockback commands consume impulse and cues once and keep the PC at landing while airborne',()=>{
+ const s=state(Int32Array.of(24,50017,44,0,51,49,24,50018,75));
+ const calls:(string|number)[]=[];let grounded=false;
+ const owner={motion:()=>assert.fail(),motionFlags:()=>0,playCue:(id:number)=>calls.push(id),setImpulse:(arg:number)=>calls.push(arg),enableBounce:()=>calls.push('bounce'),landed:()=>grounded};
+ assert.equal(updateNativeAiSequence(s,owner,1),false);assert.equal(s.pc,5);assert.equal(s.lastOpcode,49);
+ assert.equal(updateNativeAiSequence(s,owner,1),false);assert.deepEqual(calls,[50017,0,'bounce']);
+ grounded=true;assert.equal(updateNativeAiSequence(s,owner,1),true);assert.deepEqual(calls,[50017,0,'bounce',50018]);
+ assert.equal(updateNativeAiSequence(s,owner,1),true);assert.equal(calls.length,4);
+});

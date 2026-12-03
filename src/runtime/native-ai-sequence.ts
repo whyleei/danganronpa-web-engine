@@ -44,7 +44,7 @@ export function requestNativeAiMotion(actor:NativeAiMotionActor,request:NativeAi
 }
 
 export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:number;delay:number;initialDelay:number;timers:Float32Array;timerIndex:number;variables:Int16Array;propagateMotion:boolean};
-export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void};
+export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;setImpulse?:(vector:number)=>void;enableBounce?:()=>void;landed?:()=>boolean};
 /** Recovered02BFE0 clock, motion opcodes26..31, waits8..11, yield2 and
  * terminators0/75. This executes native command WORDS, separately from LIN.
  * Unrecovered movement/attack opcodes stop before consumption. No chase AI,
@@ -64,10 +64,14 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===8||op===9){let delay=op===8?word(pc+1):variable(pc+1);if(delay>0)delay=(2*delay)|0;s.delay=s.initialDelay=delay;s.pc+=2;s.lastOpcode=op;return false;}
   if(op===10){if(!Number.isInteger(s.timerIndex)||s.timerIndex<0||s.timerIndex>=8)throw new Error('Native AI timer index invalid');if(s.timers[s.timerIndex]>0){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===11){const flags=backend.motionFlags(word(pc+1));if(!Number.isInteger(flags))throw new Error('Native AI motion flags missing');if(!(flags&0x801)&&((flags&0x20)||!(flags&2))){s.lastOpcode=op;return false;}s.pc+=2;continue;}
+  if(op===24){if(!backend.playCue)throw Error('Native 041380 AI audio owner unavailable');backend.playCue(word(pc+1));s.pc+=2;continue;}
   if(op===25){if(!backend.setCue)throw Error('Native02BEC0 AI cue owner unavailable');backend.setCue(word(pc+1),word(pc+2));s.pc+=3;continue;}
   if(op>=26&&op<=31){const semantic=op===28||op===29?word(pc+1):variable(pc+1),part=word(pc+2),flags=word(pc+3);
    backend.motion({semantic,channel:part,loop:!!(flags&1),reuse:!!(op&1),mergeAllowed:!(flags&2),propagate:s.propagateMotion});s.pc+=4;continue;
   }
+  if(op===44){if(!backend.setImpulse)throw Error('Native 02A9D0 AI impulse owner unavailable');backend.setImpulse(word(pc+1));s.pc+=2;continue;}
+  if(op===49){if(!backend.landed)throw Error('Native 02BFE0 AI landing owner unavailable');if(!backend.landed()){s.lastOpcode=op;return false;}s.pc++;continue;}
+  if(op===51){if(!backend.enableBounce)throw Error('Native 02BF30 AI bounce owner unavailable');backend.enableBounce();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }
  throw new Error('Native AI sequence failed to yield within bounded source');
