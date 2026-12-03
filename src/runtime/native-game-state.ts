@@ -34,18 +34,19 @@ export class NativeGameState {
   return {applied,trophies:[...(balance>=100?[19]:[]),...(balance>=10000?[20]:[])]};
  }
  awardPickupMedals(amount:number,values:NativeSkillValues){
-  const percentage=[9,10,11].reduce((sum,id)=>{const value=values.get(this,id);return sum+(value>0?value-100:value);},100);
+  const percentage=100+values.percentageBonus(this,9);
   return this.awardMedals(Math.trunc(Math.imul(amount,percentage)/100));
  }
  /** 0572D0/09A530 use the save-backed experience, rank, and skill points. */
- awardEnemyExperience(amount:number,weak:boolean,worldFlags:number,levelData:Uint8Array){
+ awardEnemyExperience(amount:number,weak:boolean,worldFlags:number,levelData:Uint8Array,skills?:NativeSkillValues){
   const v=this.view,mode=v.getUint16(4,true);
   if((worldFlags&0x500)||mode<1||mode>3)return {advanced:false,trophies:[]};
   const table=new PrimaryTable(levelData),first=v.getUint8(12);
   let rank=first,threshold=table.i32(8*rank);
   if(threshold===-1)return {advanced:false,trophies:[]};
-  if(v.getUint32(0x94,true)&0x7000)throw Error('Native 0572D0 experience skill modifiers unavailable');
-  const experience=(v.getInt32(0x28,true)+Math.trunc(Math.imul(amount,weak?150:100)/100))|0;
+  if(!skills&&(v.getUint32(0x94,true)&0x7000))throw Error('Native 0572D0 experience skill table unavailable');
+  const percentage=(weak?150:100)+(skills?.percentageBonus(this,12)??0);
+  const experience=(v.getInt32(0x28,true)+Math.trunc(Math.imul(amount,percentage)/100))|0;
   const trophies:number[]=[];
   while(threshold!==-1&&experience>=threshold){
    const next=table.i32(8*++rank);
@@ -188,6 +189,14 @@ export class NativeSkillValues {
   if(!Number.isInteger(id)||id<0||id>=64||!game.hasSkill(id))return 0;
   if(id>=this.table.view.getUint32(32,true))throw Error('Native equipped skill row unavailable');
   return this.table.i32(id*80+4);
+ }
+ percentageBonus(game:NativeGameState,first:number){
+  let total=0;
+  for(let id=first;id<first+3;id++){
+   const value=this.get(game,id);
+   total+=value>0?value-100:value;
+  }
+  return total;
  }
 }
 /** 077690 publishes the KOTODAMA64 main, equipment and combination tables. */

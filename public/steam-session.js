@@ -135,7 +135,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const tables=new NativeSceneTables(maps,events,characters,models);
   const noticeFiles=NATIVE_PICKUP_NOTICE_FILES;
   let itemBytes,layoutBytes,pickupNoticeJob,pickupNotice,pickupNoticeTexture;
-  let pickupSkills,skillJob,dropTable;
+  let skills,skillJob,dropTable;
   const loadItems=()=>itemBytes??=bytes(noticeFiles.items).catch(error=>{itemBytes=undefined;throw error;});
   const loadOneShotLayout=()=>layoutBytes??=bytes(noticeFiles.layout).catch(error=>{layoutBytes=undefined;throw error;});
   const preparePickupNotice=()=>pickupNoticeJob??=(async()=>{
@@ -163,17 +163,17 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindParticleResources(characterResources);
   const particleRuntime=new NativeBpeRuntime(globals.random);
   let pickups;
-  const preparePickupSkills=()=>skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{pickupSkills=new NativeSkillValues(source);}).catch(error=>{skillJob=undefined;throw error;});
+  const prepareSkills=()=>skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{skills=new NativeSkillValues(source);}).catch(error=>{skillJob=undefined;throw error;});
   const preparePickup=async item=>{
    await prepareNativePickup(characterResources,particleRuntime,item);
    if(input&&nativePickupSupported(item.kind))await preparePickupNotice();
-   if(item.kind===1||item.kind>=16&&item.kind<=18)await preparePickupSkills();
+   if(item.kind===1||item.kind>=16&&item.kind<=18)await prepareSkills();
   };
   const prepareDrops=async record=>{
+   await prepareSkills();
    const groups=nativeClassZeroDropGroups(record);
    if(!groups)return;
    dropTable=await commands.prepareItems();
-   await preparePickupSkills();
    for(const item of nativeEnemyDropDependencies(dropTable,groups))if(item.modelId>0)await preparePickup(item);
   };
   commands.bindPickups({prepare:preparePickup,create:(row,item,flag)=>{
@@ -242,14 +242,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
    grant(kind,amount){
     if(kind>=16&&kind<=18){
-     if(!pickupSkills)throw Error('Native 09A750 pickup skill table unavailable');
-     const result=binding.game.awardPickupMedals(amount,pickupSkills);
+     if(!skills)throw Error('Native 09A750 pickup skill table unavailable');
+     const result=binding.game.awardPickupMedals(amount,skills);
      for(const id of result.trophies)playerStartup.recordTrophy(id);
      return result.applied;
     }
     if(kind===1){
-     if(!pickupSkills)throw Error('Native 09A750 pickup skill table unavailable');
-     amount+=[3,4,5].reduce((sum,id)=>sum+pickupSkills.get(binding.game,id),0);
+     if(!skills)throw Error('Native 09A750 pickup skill table unavailable');
+     amount+=[3,4,5].reduce((sum,id)=>sum+skills.get(binding.game,id),0);
     }
     return binding.game.grantItem(kind,amount,itemGrantBindings);
    },play:playEffect,
@@ -278,15 +278,15 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    defeat:shots?{
     effect:position=>shots.defeatImpact(position),
     drop(actor,weak){
-     if(!dropTable||!pickupSkills)throw Error('Native 038B30 item or skill table unavailable');
+     if(!dropTable||!skills)throw Error('Native 038B30 item or skill table unavailable');
      const groups=nativeClassZeroDropGroups(actor.eventPlacement);
      if(!groups)throw Error('Native 038B30 drop dispatcher received an excluded placement');
-     const bonus=[15,16,17].reduce((sum,id)=>sum+pickupSkills.get(binding.game,id),0);
+     const bonus=[15,16,17].reduce((sum,id)=>sum+skills.get(binding.game,id),0);
      const items=rollNativeEnemyDrops(dropTable,groups,weak,bonus,globals.random);
      for(const item of items)pickups.drop(item,actor,items.length,globals.random);
     },
     experience(amount,weak){
-     const result=binding.game.awardEnemyExperience(amount,weak,binding.world.flags,level);
+     const result=binding.game.awardEnemyExperience(amount,weak,binding.world.flags,level,skills);
      for(const id of result.trophies)playerStartup.recordTrophy(id);
      if(result.advanced){gameUi.showLevelUp();playEffect(35);playEffect(790);}
     },

@@ -1,5 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {NativeGameState,NativeKotodamaReset,NATIVE_GAME_STATE_BYTES,resetNativeGameStorage,nativeGameEntryScript} from '../../src/runtime/native-game-state.ts';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {NativeGameState,NativeKotodamaReset,NativeSkillValues,NATIVE_GAME_STATE_BYTES,resetNativeGameStorage,nativeGameEntryScript} from '../../src/runtime/native-game-state.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {ScriptTransitionHost} from '../../src/runtime/script-host.ts';
 import {LinMachine} from '../../src/runtime/lin-machine.ts';
@@ -142,4 +144,27 @@ test('0572D0 uses the save mode, applies weak-point experience, then publishes r
  assert.deepEqual([v.getInt32(0x28,true),v.getUint8(12),v.getUint16(0x24,true)],[105,2,5]);
  assert.deepEqual(s.awardEnemyExperience(100,false,0,level),{advanced:false,trophies:[]});
  assert.equal(v.getInt32(0x28,true),105);
+});
+
+test('0572D0 stacks equipped experience modifiers from the actual Steam SKILL64 table',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [skill,level]=await Promise.all(['skill','level'].map(name=>reader.bytes(`data/_dat/${name}64.bnd`)));
+  const {s}=create(),v=new DataView(s.bytes.buffer),values=new NativeSkillValues(skill);
+  v.setUint16(4,1,true);v.setUint8(12,1);v.setInt32(0x28,1150,true);
+  v.setUint32(0x94,0x7000,true);
+  assert.equal(values.percentageBonus(s,12),100);
+  assert.throws(()=>s.awardEnemyExperience(80,true,0,level),/skill table/);
+  assert.deepEqual(s.awardEnemyExperience(80,true,0x400,level,values),{advanced:false,trophies:[]});
+  assert.equal(v.getInt32(0x28,true),1150);
+  assert.deepEqual(s.awardEnemyExperience(80,true,0,level,values),{advanced:true,trophies:[]});
+  assert.deepEqual([v.getInt32(0x28,true),v.getUint8(12),v.getUint16(0x24,true)],[1350,2,2]);
+  s.snapshot();
+  v.setUint32(0x94,1<<13,true);
+  assert.deepEqual(s.awardEnemyExperience(99,false,0,level,values),{advanced:false,trophies:[]});
+  assert.equal(v.getInt32(0x28,true),1478);
+  s.restore();
+  assert.equal(v.getInt32(0x28,true),1350);
+  assert.equal(values.percentageBonus(s,12),100);
+ }finally{await reader.close();}
 });

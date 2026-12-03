@@ -162,10 +162,10 @@ try{
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
     motionFiles(tables.motions(character.id));
     if(placement.type==='character'&&characterRows.getInt16(characterRowsStart+72*character.id+2,true)===6){
+     add('data/_dat/skill64.bnd',{format:'bin'});
      const groups=nativeClassZeroDropGroups(placement.data);
      if(groups){
       itemTable??=new NativeItemTable(await readTable('item'));
-      add('data/_dat/skill64.bnd',{format:'bin'});
       for(const item of nativeEnemyDropDependencies(itemTable,groups))await planPickup(item);
      }
     }
