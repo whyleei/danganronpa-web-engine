@@ -1,10 +1,13 @@
-import {NativePoolActor,type NativeActorPool} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorBody,type NativeActorPool} from './native-actor-pool.ts';
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeCharacterResources} from './native-character-preload.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
-import type {NativeItemRecipe,Placement} from './scene-data.ts';
+import type {NativeItemRecipe,NativeItemTable,Placement} from './scene-data.ts';
+import type {NativeRandom} from './native-random.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
+import {nativeBearing} from './player-controller.ts';
 
 export function nativePickupMarker(item:NativeItemRecipe){
  if([388,412,413].includes(item.modelId))return null;
@@ -35,6 +38,27 @@ export async function prepareNativePickup<T>(resources:NativeCharacterResources<
 
 type Lease={actor:NativePoolActor;generation:number;item:NativeItemRecipe};
 const f=Math.fround;
+const rareDropGroups=[13,14,15] as const;
+/** Class 0 uses row 2 in both native defaults. The two authored overrides
+ * are read from POST_ENM before the placement callback copies them to work. */
+export function nativeClassZeroDropGroups(record:Uint8Array){
+ if(record.length<3152)throw Error('Native 038B30 POST_ENM3152 required');
+ const data=new DataView(record.buffer,record.byteOffset,record.byteLength),first=data.getInt16(2596,true);
+ return first===1?null:[first||2,data.getInt16(2598,true)||2] as const;
+}
+export function nativeEnemyDropDependencies(table:NativeItemTable,groups:readonly [number,number]){
+ const ids=new Set([...table.dropRow(0,groups[0]),...rareDropGroups.flatMap(id=>table.dropRow(0,id)),...table.dropRow(1,groups[1])]);
+ ids.delete(0);
+ return Array.from(ids,id=>table.recipe(id));
+}
+/** 038B30 rolls both pools before 038DC0 allocates either result. */
+export function rollNativeEnemyDrops(table:NativeItemTable,groups:readonly [number,number],rare:boolean,skillBonus:number,random:NativeRandom){
+ const chances=table.dropChances(),first=rare?rareDropGroups[random.inclusive(0,2)]:groups[0],bonus=f(f(skillBonus)/100);
+ const roll=(pool:0|1,group:number,extra:number)=>table.dropRow(pool,group)
+  .find((id,slot)=>id!==0&&f(chances[slot]+extra)>=random.float(0,1));
+ return [roll(0,first,bonus),roll(1,groups[1],0)].flatMap(id=>id===undefined?[]:[table.recipe(id)]);
+}
+const pickupLaunchSpeed=(height:number,gravity:number)=>f(Math.sqrt(f(f(height*2)*gravity)));
 function distanceSquared(a:NativePoolActor,b:NativePoolActor,vertical:boolean){
  const p=a.model!.position,q=b.model!.position,x=f(p[0]-q[0]),y=f(p[1]-q[1]),z=vertical?f(p[2]-q[2]):0;
  return f(f(f(x*x)+f(y*y))+f(z*z));
@@ -86,12 +110,82 @@ export class NativeWorldPickups<T>{
    this.placement.heading(actor,f(f(row.rotationDegrees*f(6.2831855))/360));
    actor.word(64,item.id);
    if(flag){actor.dword(60,flag);actor.flags8|=0x1000;}
-   if(actor.physics){const body=actor.physics;this.pool.releaseBody(body);body.actor=null;actor.physics=null;}
+   if(actor.physics)this.detachBody(actor,actor.physics);
    if(this.motion.findClip(model,1))requestNativeActorMotion(actor,1);
    cleanupMarker=this.createMarker(lease);
    actor.update=()=>this.offer(lease);
    return {actor,discard};
   }catch(error){discard();throw error;}
+ }
+
+ /** 038DC0 / 045610 enter the body-driven branch of 044D40 at phase 1. */
+ drop(item:NativeItemRecipe,source:NativePoolActor,count:number,random:NativeRandom){
+  if(!source.model||!source.physics)throw Error('Native 038DC0 drop source unavailable');
+  if(item.modelId<=0)return null;
+  const actor=this.pool.allocate(item.modelId);
+  if(!actor)return null;
+  const lease={actor,generation:actor.allocationGeneration,item},model=actor.model!,body=actor.physics!;
+  try{
+   if(!model.channels[0])throw Error('Native 045610 pickup motion channel unavailable');
+   const [x,y,z]=source.model.position,spread=count>1?f(.4):0;
+   actor.word(64,item.id);
+   this.placement.place(actor,[x,y,f(z+f(.1))],1);
+   body.flags|=0x8010;
+   body.ignoreMask|=0x01000000;
+   const radius=random.float(0,spread),angle=f(f(random.inclusive(-180,180)*f(2*Math.PI))/360);
+   model.heading=nativeBearing([...body.position],[f(x+f(f(Math.cos(angle))*radius)),f(y+f(f(Math.sin(angle))*radius)),z]);
+   requestNativeActorMotion(actor,0);
+   let phase=1,scaleTicks=0,speed=0,reboundHeight=0,bounces=0,remaining=0;
+   const launch=pickupLaunchSpeed(1.5,source.physics.gravity);
+   const move=(clock:NativeWorldClock)=>{
+    const distance=f(clock.normalizedDelta*speed);
+    body.pendingMovement[0]=f(body.pendingMovement[0]+f(f(Math.cos(model.heading))*distance));
+    body.pendingMovement[1]=f(body.pendingMovement[1]+f(f(Math.sin(model.heading))*distance));
+   };
+   const grow=()=>{
+    model.float(120,1-scaleTicks/32);model.scaleZ=1-scaleTicks/32;
+    if(scaleTicks>0)scaleTicks--;
+   };
+   actor.update=(_,clock)=>{
+    if(phase===1){phase=3;model.float(120,.5);model.scaleZ=.5;scaleTicks=16;}
+    else if(phase===3){
+     phase=5;body.verticalVelocity=launch;
+     speed=f(f(random.inclusive(50,100)/1000)*spread);
+    }else if(phase===5){
+     if(body.contactFlags&1){
+      phase=6;reboundHeight=f(random.inclusive(500,1000)/1000);bounces=random.inclusive(2,3);
+      body.verticalVelocity=pickupLaunchSpeed(reboundHeight,body.gravity);
+     }
+     move(clock);grow();this.offer(lease);
+    }else if(phase===6){
+     if(!(body.contactFlags&1))move(clock);
+     else{
+      reboundHeight=f(reboundHeight*f(.35));
+      if(--bounces>0)body.verticalVelocity=pickupLaunchSpeed(reboundHeight,body.gravity);
+      if(bounces<=0||body.verticalVelocity<f(.001)){
+       phase=7;remaining=random.inclusive(48000,57600);
+       model.flags&=~2;body.flags&=~0x10;
+       this.detachBody(actor,body);this.createMarker(lease);
+      }
+     }
+     grow();this.offer(lease);
+    }else if(remaining>0){remaining-=clock.integerDelta;this.offer(lease);}
+    else{
+     requestNativeActorMotion(actor,3);
+     actor.update=()=>{
+      if(model.channels[0]!.flags&1)this.pool.lifecycle.release(actor);
+      else this.offer(lease);
+     };
+    }
+    const channel=model.channels[0]!;
+    if(channel.clip===0&&channel.flags&1)requestNativeActorMotion(actor,1);
+   };
+   return actor;
+  }catch(error){this.pool.lifecycle.release(actor);throw error;}
+ }
+
+ private detachBody(actor:NativePoolActor,body:NativeActorBody){
+  this.pool.releaseBody(body);body.actor=null;actor.physics=null;
  }
 
  private live(lease:Lease|undefined):lease is Lease{

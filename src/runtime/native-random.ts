@@ -13,5 +13,10 @@ export class NativeRandom {
   return new NativeRandom(words,520);
  }
  nextUint32=()=>{const i=this.index+1>=521?0:this.index+1;this.index=i;const other=i<32?i+489:i-32;return this.words[i]=(this.words[i]^this.words[other])>>>0;};
+ /** 104440 rounds the unsigned draw and each SSE arithmetic step to float32. */
+ float=(minimum:number,maximum:number)=>{
+  const f=Math.fround,low=f(minimum),range=f(f(maximum)-low);
+  return f(low+f(f(range*f(this.nextUint32()))*2**-32));
+ };
  inclusive=(minimum:number,maximum:number)=>{if(!Number.isInteger(minimum)||!Number.isInteger(maximum)||minimum< -0x80000000||maximum>0x7fffffff||minimum>maximum||maximum-minimum+1>0xffffffff)throw Error('Invalid native RNG integer interval');return (minimum+this.nextUint32()%(maximum-minimum+1))|0;};
 }

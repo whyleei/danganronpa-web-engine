@@ -27,7 +27,7 @@ import {bindNativePlayerMotionBanks,requestNativeActorMotion} from './runtime/na
 import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
 import {NativePlayerAiming} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
-import {NativeWorldPickups,nativePickupSupported,prepareNativePickup} from './runtime/native-world-pickups.js';
+import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupSupported,prepareNativePickup,rollNativeEnemyDrops} from './runtime/native-world-pickups.js';
 import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
@@ -135,7 +135,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const tables=new NativeSceneTables(maps,events,characters,models);
   const noticeFiles=NATIVE_PICKUP_NOTICE_FILES;
   let itemBytes,layoutBytes,pickupNoticeJob,pickupNotice,pickupNoticeTexture;
-  let pickupSkills,skillJob;
+  let pickupSkills,skillJob,dropTable;
   const loadItems=()=>itemBytes??=bytes(noticeFiles.items).catch(error=>{itemBytes=undefined;throw error;});
   const loadOneShotLayout=()=>layoutBytes??=bytes(noticeFiles.layout).catch(error=>{layoutBytes=undefined;throw error;});
   const preparePickupNotice=()=>pickupNoticeJob??=(async()=>{
@@ -163,13 +163,20 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindParticleResources(characterResources);
   const particleRuntime=new NativeBpeRuntime(globals.random);
   let pickups;
-  commands.bindPickups({async prepare(item){
+  const preparePickupSkills=()=>skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{pickupSkills=new NativeSkillValues(source);}).catch(error=>{skillJob=undefined;throw error;});
+  const preparePickup=async item=>{
    await prepareNativePickup(characterResources,particleRuntime,item);
    if(input&&nativePickupSupported(item.kind))await preparePickupNotice();
-   if(item.kind===1||item.kind>=16&&item.kind<=18){
-    await (skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{pickupSkills=new NativeSkillValues(source);}).catch(error=>{skillJob=undefined;throw error;}));
-   }
-  },create:(row,item,flag)=>{
+   if(item.kind===1||item.kind>=16&&item.kind<=18)await preparePickupSkills();
+  };
+  const prepareDrops=async record=>{
+   const groups=nativeClassZeroDropGroups(record);
+   if(!groups)return;
+   dropTable=await commands.prepareItems();
+   await preparePickupSkills();
+   for(const item of nativeEnemyDropDependencies(dropTable,groups))if(item.modelId>0)await preparePickup(item);
+  };
+  commands.bindPickups({prepare:preparePickup,create:(row,item,flag)=>{
    if(!pickups)throw Error('Native 06EFF0 world pickup owner unavailable');
    return pickups.create(row,item,flag);
   }});
@@ -265,10 +272,19 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }});
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
+   prepareDrops:shots?prepareDrops:undefined,
    impact:shots?position=>shots.enemyImpact(position):undefined,
    weakShot:shots?{show:()=>gameUi.showWeakShot(),charge:()=>{binding.game.bytes[13]=Number(!(binding.game.work[22]&4));},spark:position=>shots.weakImpact(position)}:undefined,
    defeat:shots?{
     effect:position=>shots.defeatImpact(position),
+    drop(actor,weak){
+     if(!dropTable||!pickupSkills)throw Error('Native 038B30 item or skill table unavailable');
+     const groups=nativeClassZeroDropGroups(actor.eventPlacement);
+     if(!groups)throw Error('Native 038B30 drop dispatcher received an excluded placement');
+     const bonus=[15,16,17].reduce((sum,id)=>sum+pickupSkills.get(binding.game,id),0);
+     const items=rollNativeEnemyDrops(dropTable,groups,weak,bonus,globals.random);
+     for(const item of items)pickups.drop(item,actor,items.length,globals.random);
+    },
     experience(amount,weak){
      const result=binding.game.awardEnemyExperience(amount,weak,binding.world.flags,level);
      for(const id of result.trophies)playerStartup.recordTrophy(id);

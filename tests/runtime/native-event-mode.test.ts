@@ -12,7 +12,9 @@ import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
-import {NativeWorldPickups,prepareNativePickup} from '../../src/runtime/native-world-pickups.ts';
+import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
+import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
+import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
@@ -412,6 +414,57 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     assert.equal(cues.at(-1),894);assert.equal(rolls-previousRolls,1000);
     assert.deepEqual(rewards.at(-1),[4,3]);assert.ok(b.game.stock.every(value=>value===-1));
     assert.equal(empty.actor.model!.channels[0]!.clip,2);empty.discard();
+
+    const dropItems=await commands.prepareItems();
+    const enemyRow=new NativeEventFile(extra).placements().find(p=>p.type==='character'&&p.name)!;
+    const groups=nativeClassZeroDropGroups(enemyRow.data)!;
+    assert.deepEqual(groups,[2,2]);
+    assert.deepEqual(nativeEnemyDropDependencies(dropItems,groups).map(item=>item.id),[1,88,90]);
+    const dropRandom=NativeRandom.seeded(0),drops=rollNativeEnemyDrops(dropItems,groups,false,0,dropRandom);
+    assert.deepEqual(drops.map(i=>i.id),[88]);
+    assert.equal(dropRandom.index,2); // The first zero slot and the empty second pool take no draws.
+    assert.deepEqual(rollNativeEnemyDrops(dropItems,groups,false,0,NativeRandom.seeded(2)),[]);
+    assert.deepEqual(rollNativeEnemyDrops(dropItems,groups,true,0,NativeRandom.seeded(0)).map(i=>i.id),[90]);
+    // A supplied second group covers a double drop using the real ITEM64 pool.
+    assert.deepEqual(rollNativeEnemyDrops(dropItems,[2,10],false,0,NativeRandom.seeded(0)).map(i=>i.id),[88,16]);
+    const sourceActor=pool.allocate(413)!;
+    const localEnemy=new NativeEventFile(raw).placements().find(p=>p.type==='character'&&p.name)!;
+    assert.equal(nativeClassZeroDropGroups(localEnemy.data),null);
+    placement.place(sourceActor,localEnemy.position,2);
+    pool.lifecycle.players.player=null;
+    const drop=pickups.drop(drops[0],sourceActor,1,dropRandom)!;
+    const dropBody=drop.physics!,ground=dropBody.groundHeight,dropIndex=dropBody.poolIndex;
+    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const origin=[...dropBody.position],airVelocities:number[]=[];
+    assert.equal(drop.u16(64),88);assert.equal(pool.bodyBusy[dropIndex],1);
+    assert.ok(origin[2]>ground);assert.equal(effects.pools.emitterCount,0);
+    let peakHeight=origin[2],cycles=0;
+    for(;drop.physics&&cycles<600;cycles++){
+     drop.update!(drop,clock);
+     if(drop.physics){
+      airVelocities.push(dropBody.verticalVelocity);
+      solver.advance(dropBody,[],clock);
+      for(let axis=0;axis<3;axis++)drop.model!.position[axis]=dropBody.position[axis];
+      peakHeight=Math.max(peakHeight,dropBody.position[2]);
+     }
+     motion.update(drop.model!,clock);
+    }
+    assert.ok(peakHeight>origin[2]&&cycles>32);
+    assert.ok(airVelocities.filter((v,i)=>i&&airVelocities[i-1]<=0&&v>0).length>=3);
+    assert.equal(drop.physics,null);assert.equal(pool.bodyBusy[dropIndex],0);assert.equal(dropBody.actor,null);
+    assert.equal(drop.model!.position[0],origin[0]);assert.equal(drop.model!.position[1],origin[1]);
+    assert.equal(drop.model!.position[2],ground);assert.equal(effects.pools.emitterCount,1);
+    const dropMarker=[...pool.lifecycle.ordered()].find(a=>a!==player&&a!==sourceActor&&a!==drop) as NativePoolActor;
+    assert.equal(dropMarker.id,293);
+    drop.update!(drop,{...clock,integerDelta:57600});assert.equal(drop.model!.channels[0]!.clip,1);
+    drop.update!(drop,clock);assert.equal(drop.model!.channels[0]!.clip,3);
+    for(let n=0;n<2400&&(pool.lifecycle.size>2||effects.pools.emitterCount>0);n++){
+     for(const a of [drop,dropMarker])if(pool.lifecycle.owns(a)){motion.update(a.model!,clock);a.update!(a,clock);}
+     effects.advanceEmitters(32);effects.advanceParticles(32,1);
+    }
+    assert.equal(pool.lifecycle.size,2);
+    assert.equal(effects.pools.emitterCount,0);
+    pool.lifecycle.release(sourceActor);pool.lifecycle.players.player=player;
    }
    pool.lifecycle.release(player);assert.equal(pool.modelBusy.some(Boolean),false);
    await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);resources.dispose();

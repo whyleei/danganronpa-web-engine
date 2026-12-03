@@ -55,7 +55,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
@@ -157,7 +157,7 @@ class PlacedEnemyController {
   if((!hit.powered&&!ai)||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
   const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
   this.hitFromBehind=direction<=f(-Math.PI/2)||direction>=f(Math.PI/2);
-  this.weakDefeat=weak;
+  if(weak)this.weakDefeat=true; // 038870/038A00 latch +698h until the controller exits.
   if(weak)frame.weakShot!.show();
   this.attack.playCue(weak&&!hit.powered?50028:50024);
   if(hit.powered)this.startLaunch(hit.bearing);
@@ -256,9 +256,13 @@ class PlacedEnemyController {
    const placement=this.actor.eventPlacement;
    if(!placement||!frame.defeat)throw Error('Native 039AC0(29) defeat owner unavailable');
    const recipe=new DataView(placement.buffer,placement.byteOffset,placement.byteLength);
+   const weak=this.weakDefeat&&!(this.actor.flags&8);
    // 38B30 returns before drop selection for excluded floor masks or recipe mode 1.
-   if(!(body.floorMask&0x0d000000)&&recipe.getInt16(3144,true)!==1)throw Error('Native 038B30 active enemy item drop unavailable');
-   frame.defeat.experience(this.defeatExperience,this.weakDefeat&&!(this.actor.flags&8));
+   if(!(body.floorMask&0x0d000000)&&recipe.getInt16(3144,true)!==1){
+    if(!frame.defeat.drop)throw Error('Native 038B30 enemy drop owner unavailable');
+    frame.defeat.drop(this.actor,this.weakDefeat);
+   }
+   frame.defeat.experience(this.defeatExperience,weak);
    this.actor.workView.setInt16(190,29,true);
    return;
   }
@@ -631,6 +635,7 @@ type PlacedEnemyBindings={
  playAttackCue?:(id:number)=>void;
  impact?:(position:Position)=>void;
  weakShot?:ClassZeroFrame['weakShot'];
+ prepareDrops?:(record:Uint8Array)=>Promise<void>;
  defeat?:ClassZeroFrame['defeat'];
 };
 /** Normal 0247F0 / 03E160 placement over the same pool used by 7026. */
@@ -746,7 +751,8 @@ export class NativePlacedEnemies<T> {
      if(actors.placedCount>=17)return null;
      const base=Number(this.chars.getBigUint64(24,true)),row=base+72*p.characterId;
      if(this.chars.getInt16(row+2,true)!==6)throw Error('Native03DEA0 unverified enemy class for character '+p.characterId);
-     const [tuning,ai]=await Promise.all([this.enemyRow(p.characterId),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi())]);
+     const [tuning,ai]=await Promise.all([this.enemyRow(p.characterId),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),this.bindings.prepareDrops?.(record)]);
+     if(!current())throw Error('Native06BCF0 character creation cancelled');
      const actor=await this.factory.createCharacter(p.characterId,current,true);
      if(!actor)return null;
      allocated=actor;

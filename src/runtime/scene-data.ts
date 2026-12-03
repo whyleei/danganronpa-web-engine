@@ -79,18 +79,17 @@ export class NativeLocalizedTextTable {
 export class NativeItemTable {
  private readonly rows=new Map<string,NativeItemRecipe>();
  private readonly kinds:Int16Array;
+ private readonly recipes:NativeItemRecipe[]=[];
+ private readonly data:Bytes;
  constructor(source:Uint8Array){
   const b=new Bytes(source),base=b.ptr(40),count=b.u32(48);
+  this.data=b;
   if(!base||count>65535)throw Error('Native ITEM64 recipe table unavailable');
   b.need(base,count*32);
   this.kinds=Int16Array.from({length:count},(_,id)=>b.i16(base+id*32));
+  let scanningNames=true;
   for(let id=1;id<count;id++){
    const at=base+id*32,name=b.ptr(at+24);
-   if(!name)break;
-   const end=source.indexOf(0,name);
-   if(end<0||end-name>=256)throw Error('Native ITEM64 name outside source');
-   const key=String.fromCharCode(...source.subarray(name,end));
-   if(this.rows.has(key))continue;
    const kind=b.i16(at),item:NativeItemRecipe={id,kind,modelId:b.i16(at+2),amounts:[b.i16(at+4),b.i16(at+6),b.i16(at+8)]};
    // 044B60 selects ITEM64 directory +72, row kind−15.
    if(kind>=16&&kind<=18){
@@ -110,8 +109,27 @@ export class NativeItemTable {
     }
     item.randomAmmo=item.amounts.map(key=>rows.get(key));
    }
-   this.rows.set(key,item);
+   this.recipes[id]=item;
+   if(!name)scanningNames=false;
+   if(scanningNames){
+    const end=source.indexOf(0,name);
+    if(end<0||end-name>=256)throw Error('Native ITEM64 name outside source');
+    const key=String.fromCharCode(...source.subarray(name,end));
+    if(!this.rows.has(key))this.rows.set(key,item);
+   }
   }
+ }
+ /** 038DC0 indexes the same recipe table by the results of 038B30. */
+ recipe(id:number){const item=this.recipes[id];if(!item)throw Error(`Native ITEM64 recipe ${id} unavailable`);return item;}
+ dropRow(pool:0|1,id:number){
+  const b=this.data,dir=pool?88:104,base=b.ptr(dir);
+  if(!base||!Number.isInteger(id)||id<0||id>=b.u32(dir+8))throw Error(`Native 038B30 ITEM64 drop row ${pool}/${id} unavailable`);
+  return Array.from({length:4},(_,slot)=>b.i16(base+id*8+slot*2));
+ }
+ dropChances(){
+  const b=this.data,base=b.ptr(56);
+  if(!base||b.u32(64)<4)throw Error('Native 038B30 ITEM64 chances unavailable');
+  return [1,...[4,8,12].map(offset=>Math.fround((b.u32(base+offset)|0)/1000))];
  }
  /** 09CB90 indexes ITEM64 directly, independent of the placement name table. */
  kind(id:number){

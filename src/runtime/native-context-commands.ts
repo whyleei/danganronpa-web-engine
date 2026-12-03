@@ -191,7 +191,7 @@ export class NativeContextCommands {
    throw Error('Native 06CB50 TBX event owner unavailable');
   return this.tbxRecords(slot.resource,word(p,2),undefined,word(p,4));
  }
- private async prepareItems(){
+ async prepareItems(){
   if(this.itemTable)return this.itemTable;
   this.itemTableJob??=this.load('data/_dat/item64.bnd').then(bytes=>this.itemTable=new NativeItemTable(bytes));
   try{return await this.itemTableJob;}finally{this.itemTableJob=undefined;}
