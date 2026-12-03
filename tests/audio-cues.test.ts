@@ -33,9 +33,23 @@ test('ACB direct/synth/sequence graphs select the same AWB ID, retaining loop/sa
  const acb=fixture(),resolver=new AcbWaveResolver(acb);for(const id of[10,20,30]){const wave=resolver.resolve(id);assert.equal(wave.waveId,51);assert.equal(wave.duration,1);assert.equal(wave.sampleRate,48000);assert.equal(wave.channels,1);assert.equal(wave.loop,true);assert.equal(wave.loopStartSample,12000);assert.equal(wave.loopEndSample,48000);assert.equal(wave.cueDurationMs,1000);assert.equal(wave.parameterSemantics,'preserved-not-applied');}
  assert.equal(resolveAcbWave(acb,30).waveId,51);assert.throws(()=>resolver.resolve(999),/missing/);
 });
-test('ACB timed commands, circular references and corrupt indices fail closed in a single-wave projection',()=>{
+test('Unknown ACB commands, circular references and corrupt indices fail closed in a single-wave projection',()=>{
  const cases=[fixture({SequenceTable:[{Type:1,NumTracks:1,TrackIndex:Buffer.from([0,0])}]}),fixture({SequenceTable:[{Type:0,NumTracks:2,TrackIndex:Buffer.from([0,0,0,1])}]}),fixture({SynthTable:[{Type:0,ReferenceItems:Buffer.concat([pair(1,0),pair(1,0)])}]}),fixture({SynthTable:[{Type:0,ReferenceItems:pair(2,0)}]}),fixture({TrackEventTable:[{Command:Buffer.from([0,1,0])}]}),fixture({TrackEventTable:[{Command:Buffer.from([7,208,4,0,2])}]}),fixture({TrackEventTable:[{Command:Buffer.concat([note().subarray(0,7),note()])}]}),fixture({SynthTable:[{Type:0,ReferenceItems:pair(1,99)}]})];for(const source of cases)assert.throws(()=>resolveAcbWave(source,30));
  const bad=fixture();bad.writeUInt32BE(0xffffffff,4);assert.throws(()=>new AcbWaveResolver(bad));
+});
+test('ACB 2001 accumulates relative waits on each track and passes the time through nested notes',()=>{
+ const wait=(ms:number)=>Buffer.concat([Buffer.of(7,209,4),pair(0,ms)]);
+ const body=note().subarray(0,7);
+ const resolver=new AcbWaveResolver(fixture({
+  SequenceTable:[{Type:0,NumTracks:2,TrackIndex:Buffer.of(0,0,0,1)},{Type:0,NumTracks:1,TrackIndex:Buffer.of(0,2)}],
+  TrackTable:[{EventIndex:0},{EventIndex:1},{EventIndex:2}],
+  TrackEventTable:[{Command:Buffer.concat([wait(150),Buffer.of(7,208,4),pair(3,1),wait(35),note()])},
+   {Command:note()},{Command:Buffer.concat([wait(10),note()])}]
+ }));
+ assert.deepEqual(resolver.resolvePlayback(30).waves.map(w=>[w.waveId,w.startMs]),[[51,160],[51,185],[51,0]]);
+ assert.deepEqual(resolver.candidateWaves(30).map(w=>w.startMs),[160,185,0]);
+ const trailing=new AcbWaveResolver(fixture({TrackEventTable:[{Command:Buffer.concat([body,wait(10),Buffer.alloc(3)])}]}));
+ assert.throws(()=>trailing.resolvePlayback(30),/trailing track wait/);
 });
 test('ACB mixes simultaneous notes and preserves weighted no-repeat selection per playback client',()=>{
  const event=Buffer.concat([note().subarray(0,7),Buffer.from([7,208,4]),pair(1,1),Buffer.alloc(3)]);

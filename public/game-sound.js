@@ -32,7 +32,12 @@ export function createGameSound(client,controller,onStatus){
   const cue=await (kind==='se'?resolveEffect(fields,signal):resolve(kind,fields,signal));
   if(cue.silent)return;
   const waves=cue.waves??[cue];
-  const buffers=await Promise.all(waves.map(wave=>decodeWave(cue.awbPath,wave,signal)));
+  const decoding=new Map();
+  const buffers=await Promise.all(waves.map(wave=>{
+   const key=JSON.stringify([wave.sourcePath??cue.awbPath,wave.waveId]);
+   if(!decoding.has(key))decoding.set(key,decodeWave(cue.awbPath,wave,signal));
+   return decoding.get(key);
+  }));
   signal.throwIfAborted();if(disposed)throw new Error('Audio disposed');
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null,sources=buffers.map((buffer,i)=>{
@@ -71,7 +76,10 @@ export function createGameSound(client,controller,onStatus){
    voices.add(record);signal.addEventListener('abort',cancel,{once:true});
    try{
     const when=context.currentTime;
-    for(const source of sources){source.onended=()=>{if(!--remaining)finish();};source.start(when);}
+    sources.forEach((source,i)=>{
+     source.onended=()=>{if(!--remaining)finish();};
+     source.start(when+(waves[i].startMs??0)/1000);
+    });
     onPlaying?.();
    }catch(error){stop(error);}
   });

@@ -2,7 +2,7 @@ import {parseUtf,type UtfRow} from '../assets/utf.ts';
 
 export type NativeVoice={speaker:number;bank:number;line:number};
 export type NativeSoundCue={cueId:number;sheetId:number;acbPath:string;awbPath:string};
-export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
+export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;startMs:number;parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
 function integer(n:number,label:string,max=0x7fffffff){if(!Number.isInteger(n)||n<0||n>max)throw new Error('Invalid '+label);return n;}
 class SoundData {
  readonly b:Buffer;constructor(b:Buffer){this.b=b;if(b.length>32*1024*1024)throw new Error('Sound table byte limit');}
@@ -31,8 +31,8 @@ function number(row:UtfRow,key:string,fallback?:number){const n=row[key];if(n===
 function binary(row:UtfRow,key:string){const b=row[key];if(!Buffer.isBuffer(b))throw new Error('Missing ACB binary '+key);return b;}
 export type AcbSelection=Readonly<Record<string,number>>;
 export type AcbPlayback={waves:AcbWave[];selection:AcbSelection};
-/** Resolves simultaneous notes and weighted random (including no repeat).
- * Timed commands, action tracks and AISAC still need playback owners. */
+/** Resolves parallel and delayed notes, plus weighted random (including no repeat).
+ * Action tracks and AISAC still need playback owners. */
 export class AcbWaveResolver {
  private header:UtfRow;private tables=new Map<string,UtfRow[]>();private cues=new Map<number,UtfRow>();
  constructor(acb:Buffer){if(acb.length>32*1024*1024)throw new Error('ACB byte limit');const header=parseUtf(acb);if(header.rows.length!==1)throw new Error('Invalid ACB header row count');this.header=header.rows[0];for(const row of this.table('CueTable')){const id=number(row,'CueId');if(this.cues.has(id))throw new Error('Duplicate ACB cue ID');this.cues.set(id,row);}}
@@ -92,7 +92,7 @@ export class AcbWaveResolver {
    }
    return [selected];
   };
-  const reference=(type:number,index:number,commands:AcbWave['parameterCommands'])=>{
+  const reference=(type:number,index:number,commands:AcbWave['parameterCommands'],startMs:number)=>{
    if(--remaining<0||path.size>=16)throw new Error('ACB reference limit');
    const key=type+'_'+index;
    if(path.has(key))throw new Error('Cyclic ACB reference');
@@ -100,12 +100,12 @@ export class AcbWaveResolver {
    try{
     if(type===1){
      if(!allTracks&&waves.length>=32)throw new Error('ACB simultaneous wave limit');
-     waves.push(this.wave(index,cue,commands));
+     waves.push(this.wave(index,cue,commands,startMs));
     }else if(type===2){
      const synth=this.row('SynthTable',index),items=binary(synth,'ReferenceItems'),next=[...commands];
      if(items.length%4)throw new Error('Invalid ACB synth references');
      parameters(synth,'SynthCommandTable',next);
-     for(const i of choices(synth,key,items.length/4))reference(items.readUInt16BE(i*4),items.readUInt16BE(i*4+2),next);
+     for(const i of choices(synth,key,items.length/4))reference(items.readUInt16BE(i*4),items.readUInt16BE(i*4+2),next,startMs);
     }else if(type===3){
      const sequence=this.row('SequenceTable',index),ids=binary(sequence,'TrackIndex'),count=number(sequence,'NumTracks'),next=[...commands];
      if(ids.length!==2*count||number(sequence,'PlaybackRatio',100)!==100)throw new Error('ACB track layout or playback ratio not supported');
@@ -117,8 +117,9 @@ export class AcbWaveResolver {
        throw new Error('ACB external track target not supported');
       const event=this.row(Buffer.isBuffer(this.header.TrackEventTable)?'TrackEventTable':'TrackCommandTable',number(track,'EventIndex'));
       const data=binary(event,'Command');
-      let notes=0;
+      let notes=0,trackMs=startMs,waiting=false;
       for(let at=0;at<data.length;){
+       if(--remaining<0)throw new Error('ACB event command limit');
        if(at+3>data.length)throw new Error('Truncated ACB event command');
        const code=data.readUInt16BE(at),length=data[at+2];
        at+=3;
@@ -127,24 +128,33 @@ export class AcbWaveResolver {
         if(data.subarray(at).some(n=>n!==0))throw new Error('ACB event data after terminator');
         break;
        }
-       if(code!==2000||length!==4)throw new Error('ACB timed/unknown event command not supported');
-       reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands);
-       notes++;
+       if(length!==4)throw new Error('ACB timed/unknown event command not supported');
+       if(code===2001){
+        // Steam 195301 reads a big-endian interval and subtracts it from the track's time budget.
+        const delay=data.readUInt32BE(at);
+        trackMs=integer(trackMs+delay,'ACB track time');
+        waiting||=delay>0;
+       }else if(code===2000){
+        reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands,trackMs);
+        notes++;
+        waiting=false;
+       }else throw new Error('ACB timed/unknown event command not supported');
        at+=length;
       }
       if(!notes)throw new Error('ACB event has no playable reference');
+      if(waiting)throw new Error('ACB trailing track wait not supported');
      }
     }else throw new Error('ACB cue reference type not supported: '+type);
    }finally{path.delete(key);}
   };
-  reference(number(cue,'ReferenceType'),number(cue,'ReferenceIndex'),[]);
+  reference(number(cue,'ReferenceType'),number(cue,'ReferenceIndex'),[],0);
   return {waves,selection};
  }
- private wave(waveformIndex:number,cue:UtfRow,commands:AcbWave['parameterCommands']):AcbWave{
+ private wave(waveformIndex:number,cue:UtfRow,commands:AcbWave['parameterCommands'],startMs:number):AcbWave{
   const wave=this.row('WaveformTable',waveformIndex),streaming=number(wave,'Streaming',0);if(streaming>1)throw new Error('ACB prefetched hybrid wave not supported');
   const waveId=number(wave,streaming?'StreamAwbId':'MemoryAwbId',number(wave,'Id',65535));if(waveId===65535)throw new Error('ACB wave has no AWB ID');if(streaming&&number(wave,'StreamAwbPortNo',0)!==0)throw new Error('ACB multi-port stream not supported');
   const sampleRate=number(wave,'SamplingRate'),numSamples=number(wave,'NumSamples'),channels=number(wave,'NumChannels'),loopFlag=number(wave,'LoopFlag',0);if(!sampleRate||sampleRate>384000||!channels||channels>16)throw new Error('Invalid ACB waveform format');
-  const result:AcbWave={waveId,waveformIndex,streaming,loopFlag,numSamples,duration:numSamples/sampleRate,channels,sampleRate,encodeType:number(wave,'EncodeType'),parameterCommands:commands,parameterSemantics:'preserved-not-applied'};
+  const result:AcbWave={waveId,waveformIndex,streaming,loopFlag,numSamples,duration:numSamples/sampleRate,channels,sampleRate,encodeType:number(wave,'EncodeType'),startMs,parameterCommands:commands,parameterSemantics:'preserved-not-applied'};
   if(loopFlag===1)result.loop=false;else if(loopFlag===2){result.loop=true;const extension=number(wave,'ExtensionData',65535);if(extension!==65535){const row=this.row('WaveformExtensionDataTable',extension),start=number(row,'LoopStart'),end=number(row,'LoopEnd');if(start>=end||end>numSamples)throw new Error('Invalid ACB loop samples');result.loopStartSample=start;result.loopEndSample=end;}}
   const duration=number(cue,'Length',0xffffffff);if(duration!==0xffffffff)result.cueDurationMs=duration;return result;
  }

@@ -129,6 +129,7 @@ export async function createAssetServer(config: Config, datasetId: string, optio
           return {...wave,sourcePath,assetId:asset.assetId};
         });
         if(kind==='bgm'&&!waves[0].streaming)throw new RepositoryError('Embedded BGM is not supported',422);
+        if(kind==='bgm'&&waves[0].startMs)throw new RepositoryError('Delayed streaming BGM is not supported',422);
         const selection=Object.entries(playback.selection).map(([key,value])=>key+':'+value).join(',');
         const wave=waves.length===1?waves[0]:{};
         json(response,200,{...cue,...wave,...(kind==='se'?{waves,selection}:{})},method==='HEAD');return;
