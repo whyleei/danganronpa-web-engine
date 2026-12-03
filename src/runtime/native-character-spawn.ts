@@ -55,7 +55,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
@@ -90,6 +90,7 @@ class PlacedEnemyController {
  private readonly aiOwner?:ClassZeroAi;
  private readonly attack?:EnemyAttack;
  private readonly approachRadius:number;
+ private readonly weakPointDamage:number;
  private readonly queue:NativeAiQueueState={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),variables:new Int16Array(8)};
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
@@ -110,6 +111,7 @@ class PlacedEnemyController {
   this.aiOwner=aiOwner;
   this.attack=attack;
   this.approachRadius=f(tuning.getInt16(30,true)/105);
+  this.weakPointDamage=tuning.getInt16(34,true);
   this.origin=[...actor.model!.position];
   this.heading=actor.model!.heading;
   this.smoothedHeading=this.heading;
@@ -135,18 +137,24 @@ class PlacedEnemyController {
   if(!hit)return;
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1)return;
-  const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(210,true))/100);
   if(!hit.priority){this.pendingHit=null;return;}
-  if(hit.priority!==1||hit.powered)throw Error('Native 038870 critical or powered enemy reaction unavailable');
+  if(hit.powered||hit.priority>2)throw Error('Native 038A00 powered or specialized enemy reaction unavailable');
+  const weak=hit.priority===2;
+  const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210,true))/100);
   const command=work.getInt16(190,true),ai=this.aiOwner;
-  if(!ai||!this.attack||!frame.impact)throw Error('Native 038870 class0 hit reaction owner unavailable');
-  this.attack.playCue(50024);
+  if(!ai||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
+  if(weak)frame.weakShot!.show();
+  this.attack.playCue(weak?50028:50024);
   const roll=ai.random.inclusive(0,100);
   if(command===23||roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
   else this.startFlinch(hit.bearing);
   this.pendingHit=null;
   this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
-  if(!this.hitEffectCooldown){frame.impact(hit.origin);this.hitEffectCooldown=4;}
+  if(weak){
+   this.attack.playCue(101);frame.weakShot!.charge();
+   if(this.effectBone>0)frame.weakShot!.spark(hit.origin);
+  }
+  else if(!this.hitEffectCooldown){frame.impact!(hit.origin);this.hitEffectCooldown=4;}
  }
  private startFlinch(bearing:number){
   const model=this.actor.model!,work=this.actor.workView;
@@ -478,6 +486,7 @@ type PlacedEnemyBindings={
  loadAi?:()=>Promise<ClassZeroAi>;
  playAttackCue?:(id:number)=>void;
  impact?:(position:Position)=>void;
+ weakShot?:ClassZeroFrame['weakShot'];
 };
 /** Normal 0247F0 / 03E160 placement over the same pool used by 7026. */
 export class NativePlacedEnemies<T> {
@@ -573,7 +582,7 @@ export class NativePlacedEnemies<T> {
    if(!controller)continue;
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
-   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered(),pool:this.factory.pool.actors,impact:this.bindings.impact};
+   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered(),pool:this.factory.pool.actors,impact:this.bindings.impact,weakShot:this.bindings.weakShot};
    if(phase===0)controller.update(frame);
    else if(phase===1)controller.advanceTimers(frame);
    else controller.finish(frame);

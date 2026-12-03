@@ -11,8 +11,8 @@ import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import {nativeLength3} from './player-controller.ts';
 
-export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12] as const;
-const [flashId,trailId,impactId]=NATIVE_STANDARD_SHOT_EFFECTS;
+export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12,85] as const;
+const [flashId,trailId,impactId,weakId]=NATIVE_STANDARD_SHOT_EFFECTS;
 const f=Math.fround;
 const registryBase=0x313d40;
 const registryStride=144;
@@ -131,6 +131,8 @@ export class NativePlayerShots<T>{
   this.effects.start(this.resource(impactId),position,0);
   this.playCue(94);
  }
+ /** 03DC30 uses the contact origin directly for the weak-point particle. */
+ weakImpact(origin:readonly [number,number,number]){this.effects.start(this.resource(weakId),[...origin],0);}
  private advance(index:number,shot:Flight,clock:NativeWorldClock){
   if(!this.owns(shot))throw Error('Native 034690 stale projectile callback');
   const {actor}=shot,work=actor.workView,distance=work.getFloat32(44,true);

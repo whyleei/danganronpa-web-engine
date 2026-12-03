@@ -206,6 +206,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
    impact:shots?position=>shots.enemyImpact(position):undefined,
+   weakShot:shots?{show:()=>gameUi.showWeakShot(),charge:()=>{binding.game.bytes[13]=Number(!(binding.game.work[22]&4));},spark:position=>shots.weakImpact(position)}:undefined,
    playAttackCue(id){
     // 041380 maps the class0 logical cue through PARAMS before BD420.
     const resolved=nativeClassZeroCue(combatParams,combatParamBase,id);

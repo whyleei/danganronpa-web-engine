@@ -221,8 +221,7 @@ export class NativeGameUi<T>{
   const g=this.globals;
   for(const at of [0x786878,0x786608,0x78687a,0x78687b,0x786880,0x786881,0x78661e])g.byte(at,0);
   for(const at of [0x786884,0x786888,0x786874])g.dword(at,0);
-  const overlay=g.readDword(0x76a0fc,true);
-  if(overlay>0){g.byte(0x76a105,1);this.r(overlay).visible(true);}
+  this.showGameplayOverlay();
   if(g.readByte(0x2fcf68)&&this.handles[1]>0){
    const emergency=this.r(this.handles[1]),action=this.r(this.handles[6]);
    for(const r of [emergency,action]){r.visible(false);r.seekLabel('fl_stop');}
@@ -330,6 +329,12 @@ export class NativeGameUi<T>{
   if(this.globals.readByte(0x2fcf68)&&selection>=0&&selection<=7&&this.handles[0]>=1&&!(this.game.work[22]&2))
    this.r(this.handles[0]).seekLabel(selection===1?'fl_shoot_1':'fl_shoot_0');
  }
+ /** C18F0 seeks the already loaded act_weakshot HUD animation. */
+ showWeakShot(){if(this.globals.readByte(0x2fcf68)&&this.handles[5]>=1)this.r(this.handles[5]).seekLabel('fl_in');}
+ private showGameplayOverlay(){
+  const g=this.globals,overlay=g.readDword(0x76a0fc,true);
+  if(overlay>0){g.byte(0x76a105,1);this.r(overlay).visible(true);}
+ }
  /** BFEA0. No main HUD handle is manufactured here to bypass boot. */
  initializeKotodama(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const r=this.r(this.handles[0]),num=this.r(this.handles[4]);if(this.game.work[22]&2){r.visible(false);num.visible(false);this.trace.push('BFEA0-hidden');return;}r.visible(true);num.visible(true);r.visibleName('alpha_add_ktdm_kanji_power',!selection&&(!!this.game.bytes[13]||!!(this.game.work[22]&4)));for(let i=0;i<8;i++){const k=ORDER[i];for(let j=0;j<3;j++)r.uv(`p_ktdm_ui_biri_${i}_${String(j).padStart(3,'0')}`,...this.flash.uv(3*(k+22)+j));r.uv(`p_ktdm_ui_dot_${i}`,...this.flash.uv(k+90));}this.shortcut(selection);r.seekLabel('fl_in');num.seekLabel('fl_in');g.byte(0x786614,1);g.byte(0x301990,1);g.word(0x786654,-10);this.trace.push('BFEA0');}
  /** BF5C0 uses current selection/count, not a synthesized full magazine. */
@@ -344,16 +349,27 @@ export class NativeGameUi<T>{
  /** D2A60 state 0 advances the selected HUD label before BE520 updates
   * the regular player health presentation. Active alternate modes have
   * their own timing and task owners. */
- advancePlayerHud(params:Uint8Array){
+ advancePlayerHud(params:Uint8Array,selectedEnemy:boolean){
   this.requireReady();
   const g=this.globals,h=this.health,r=this.r(this.handles[0]),selection=g.readWord(0x7b9372);
   const label=(record:typeof r)=>new TextDecoder().decode(record.bytes.subarray(144,208)).split('\0',1)[0];
   const done=(record:typeof r)=>!record.bytes[4]||!!record.bytes[6];
   if(g.readDword(0x786874)||g.readByte(0x786880))throw Error('Native D2A60 active HUD transition owner unavailable');
   if(g.readByte(0x2fcf68)&&selection<=7&&this.handles[0]>=1&&!(this.game.work[22]&2)&&g.readByte(0x786609)!==1){
-   const current=label(r);
-   if(done(r)&&['fl_change_ok','fl_change_cancel','fl_shoot_0'].includes(current))
-    throw Error('Native BFCD0 completed selection transition owner unavailable');
+   let current=label(r);
+   if(done(r)&&['fl_change_ok','fl_change_cancel','fl_shoot_0'].includes(current)){
+    if(current!=='fl_shoot_0')throw Error('Native BFCD0 completed selection transition owner unavailable');
+    const flags=g.readDword(0x76075c);
+    if((flags&0x20000)&&g.readDword(0x767298,true)>0){
+     const index=g.readDword(0x767290,true),state=0x767e30+1032*index;
+     if(index<0||state-0x760750>=g.runtime.byteLength)throw Error('Native A5420 saved dialogue index unavailable');
+     const saved=g.readByte(state);
+     if(saved>1&&saved<128)throw Error('Native A5420 resumed dialogue owner unavailable');
+    }
+    current='fl_wait_0';r.seekLabel(current);
+    if(flags&0x20000)g.dword(0x76075c,flags&~0x40000);
+    if(!selectedEnemy)this.showGameplayOverlay();
+   }
    const power=!!(g.readByte(0x7b936d)||(this.game.work[22]&4));
    if(!selection&&power&&done(r)&&current!=='fl_wait_1'&&current!=='fl_change_in')r.seekLabel('fl_wait_1');
    r.visibleName('alpha_add_ktdm_kanji_power',!selection&&power);

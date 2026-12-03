@@ -376,7 +376,7 @@ export async function prepareSteamGame(canvas,controller,notify){
      if(!(binding.world.flags&0x18800000)&&g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
     }
     if(g.readDword(0x786968)||g.readDword(0x78696c))unavailable('F16D0 active game menu owner');
-    session.gameUi.advancePlayerHud(session.params);
+    session.gameUi.advancePlayerHud(session.params,!!players.controllers[players.selectedController]);
    }
    if(g.readDword(0x313cd0))unavailable('031B90 active transition effect');
    if(g.readDword(0x317950)||g.readDword(0x317954))unavailable('04B250 active phase5 task owner');
