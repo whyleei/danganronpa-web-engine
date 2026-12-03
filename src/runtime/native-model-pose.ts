@@ -1,11 +1,25 @@
 import {BncAnimation,nativePoseQuaternion,poseMatrixFromQuaternion} from './bnc-animation.ts';
 import {multiplyAffine,nativeModelMatrixInto,selectPoseRecords} from './model-transform.ts';
-import type {NativeActorModel,NativeActorPool} from './native-actor-pool.ts';
+import type {NativeActorModel,NativeActorPool,NativePoolActor} from './native-actor-pool.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 
 const f=Math.fround;
 const valid=0x1000;
 const blend=(a:number,b:number,t:number)=>t===1?b:t===0?a:f(a+f(f(b-a)*t));
+
+/** 002D77/002DCD apply the committed view before the model is evaluated. */
+export function prepareNativeCameraFacing(actor:NativePoolActor,yaw:number,pitch:number){
+ const {model,physics}=actor;
+ if(!(actor.stageFlags&0x4000)||!model)return;
+ const heading=f(f(yaw)+f(Math.PI));
+ const rotation=f(pitch);
+ const useParentRoot=model.parent!==null&&model.i16(224)===0;
+ if(model.heading!==heading||model.f32(128)!==rotation||useParentRoot)model.flags&=~valid;
+ model.heading=heading;
+ model.float(128,rotation);
+ if(physics)physics.heading=heading;
+ if(useParentRoot)model.word(224,0x7fff);
+}
 
 /** 120830 follows the shortest arc, using a linear blend for nearby quaternions. */
 function blendRotation(a:Float32Array,b:Float32Array,t:number,out:Float32Array){

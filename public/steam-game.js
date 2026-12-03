@@ -3,7 +3,7 @@ import {NativeWorldLoop} from './runtime/native-world-loop.js';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from './runtime/native-body-solver.js';
 import {NativeBodyFloorProbe} from './runtime/native-body-floor.js';
 import {refreshNativeActorBounds} from './runtime/native-actor-bounds.js';
-import {NativeModelPose} from './runtime/native-model-pose.js';
+import {NativeModelPose,prepareNativeCameraFacing} from './runtime/native-model-pose.js';
 import {World3D} from './runtime/world3d.js';
 import {CharacterObject} from './runtime/character-object.js';
 import {identityMatrix} from './runtime/model-transform.js';
@@ -106,7 +106,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(!model||(stageFlags&6)||paused&&!(stageFlags&0x8000))continue;
    const aimPointer=model===g.aimingPointer?.model;
    if(aimPointer&&pendingBeam?.model!==model)continue;
-   if(stageFlags&0x4000)unavailable('002D86 camera-facing character model');
+   if(stageFlags&0x4000)prepareNativeCameraFacing(actor,pendingCamera.input.yaw,pendingCamera.input.pitch);
    if((model.flags&1)||(model.parent&&!(model.parent.flags&0x2000))){
     model.flags=(model.flags&~0x2000)|0x10;
     continue;
