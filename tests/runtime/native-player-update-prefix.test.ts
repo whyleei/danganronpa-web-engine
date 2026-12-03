@@ -23,9 +23,10 @@ const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
 test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes aim release over fire',async()=>{
  const x=await setup(),{actor,g,pool}=x,model=actor.model!,weapon=actor.attachments[2]!;
  const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+ const cues:number[]=[];
  const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
   actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
-  updateWeaponCounter:()=>{},aimInput:{poll:()=>{},rawType:()=>0},
+  updateWeaponCounter:()=>{},aimInput:{poll:()=>{},rawType:()=>0},playAimCue:id=>cues.push(id),
  });
  update.bindPose(new NativeModelPose(pool));
  x.players.player=actor;
@@ -40,6 +41,10 @@ test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes
  assert.equal(g.aimingWeapon,weapon);assert.equal(g.readDword(0x317d74),weapon.serial);
  assert.equal(g.readDword(0x2e4504),3);
  assert.throws(()=>update.update(actor,tick),/shot-entry effect\/weapon owner/);
+ x.game.work[22]=2;x.game.stock[0]=0;
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),12);assert.equal(x.game.stock[0],0);
+ assert.deepEqual(cues,[0]);assert.equal(g.readDword(0x2e4504),3);
  g.word(0x80352e,0);g.float(0x803520,64);
  update.update(actor,tick);
  assert.equal(model.channels[0]?.clip,23);

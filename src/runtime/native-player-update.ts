@@ -203,8 +203,11 @@ export class NativePlayerUpdate{
    }else if(selection!==7&&(edge&g.readWord(0x7b92c8))){
     if(selection>=this.game.stock.length)throw Error('Native054480 weapon slot outside stock');
     const count=this.game.stock[selection];
-    if(!(this.game.work[22]&4)&&count!==-2&&count<1)throw Error('Native054480/BD630 empty-weapon sound owner unavailable');
-    throw Error('Native054480/0345C0 shot-entry effect/weapon owner unavailable');
+    if((this.game.work[22]&4)||count===-2||count>=1)
+     throw Error('Native054480/0345C0 shot-entry effect/weapon owner unavailable');
+    // BD630 tail-calls BD290(0,100,0); the held-aim update still runs.
+    if(!owners.playAimCue)throw Error('Native054480/BD630 empty-weapon sound owner unavailable');
+    owners.playAimCue(0);
    }else if((edge&g.readWord(0x7b92e0))&&!(this.game.work[22]&2)){
     throw Error('Native054480/0589F0 reload owner unavailable');
    }
