@@ -3,7 +3,7 @@ import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
 import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
-import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
+import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
@@ -262,14 +262,15 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
   const tables=new NativeSceneTables(maps,eventTable,eventTable,modelTable),id=674;
   const path='data/_evt/'+tables.event(id).file;
   const raw=await reader.bytes(path);
-  const [section,extra,layout,strings,shadow,ruleBytes,fontBytes,fontTexture]=await Promise.all([
+  const [section,extra,layout,strings,shadow,ruleBytes,fontBytes,fontTexture,skills]=await Promise.all([
    'data/_map/'+tables.map(26).file,'data/_evt/'+tables.event(7).file,
    NATIVE_PICKUP_NOTICE_FILES.layout,NATIVE_PICKUP_NOTICE_FILES.strings,NATIVE_PICKUP_NOTICE_FILES.texture,
-   'data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx'
+   'data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx','data/_dat/skill64.bnd'
   ].map(path=>reader.bytes(path)));
   const itemNames=new NativeLocalizedTextTable(itemTable),systemText=new NativeLocalizedTextTable(strings);
   const {width,height}=decodeBtx(fontTexture),bitmapFont=new NativeBitmapFont(fontBytes,width,height);
   const fonts=new Map([[0,bitmapFont]]),rules=new NativeFontRules(ruleBytes);
+  const skillValues=new NativeSkillValues(skills);
   const region=decodeBtx(shadow),atlas={width:region.width,height:region.height,slot:3,addressU:3,addressV:3,
    references:1,resource:region,name:NATIVE_PICKUP_NOTICE_FILES.texture};
   const map=new NativeMapCollision(section,1000);
@@ -282,11 +283,16 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),effects=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
    const notice=new NativePickupNotice(layout,itemNames,systemText,3);
-   const cues:number[]=[],rewards:number[][]=[];let prompts=0;
+   const cues:number[]=[],rewards:number[][]=[],trophies:number[]=[];let prompts=0,rolled=0;
+   const random=NativeRandom.seeded(0);
    const pickups=new NativeWorldPickups(pool,placement,motion,effects,{difficulty:()=>0,validateRecovery:()=>{},
+    roll:(low,high)=>rolled=random.inclusive(low,high),
     showPrompt:()=>{prompts++;},showReward:(kind,amount)=>rewards.push([kind,amount]),play:id=>cues.push(id),
     rejection:{active:()=>notice.active,show:kind=>notice.show(kind),clear:()=>notice.clear()},
-    grant:(kind,amount)=>b.game.grantItem(kind,amount,{kotodama:stockTable,maximumHealth:()=>3,maximumBattery:()=>3,healthChanged:()=>{},inventoryChanged:()=>{}}),
+    grant(kind,amount){
+     if(kind>=16&&kind<=18){const result=b.game.awardPickupMedals(amount,skillValues);trophies.push(...result.trophies);return result.applied;}
+     return b.game.grantItem(kind,amount,{kotodama:stockTable,maximumHealth:()=>3,maximumBattery:()=>3,healthChanged:()=>{},inventoryChanged:()=>{}});
+    },
     collectFlag:id=>{b.game.flags[id>>>5]|=1<<(id&31);}});
    let requests=0;
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
@@ -360,6 +366,21 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
      effects.advanceEmitters(32);effects.advanceParticles(32,1);peak=Math.max(peak,effects.pools.particleCount);
     }
     assert.ok(peak>0);assert.equal(effects.pools.emitterCount,0);assert.equal(pool.lifecycle.size,1);
+    const medalRow=new NativeEventFile(extra).placements().find(row=>row.type==='tbx'&&row.group===3&&row.id===4)!;
+    const medal=new NativeItemTable(itemTable).forPlacement(medalRow)!;
+    assert.equal(medal.kind,16);assert.deepEqual(medal.medalRange,[30,50]);
+    await prepareNativePickup(resources,effects,medal);
+    const {actor:coin,discard}=pickups.create(medalRow,medal,0)!;
+    b.game.awardMedals(99998);
+    const saved=new DataView(b.game.bytes.buffer,b.game.bytes.byteOffset,b.game.bytes.byteLength);
+    saved.setInt32(0x31790,0,true);saved.setUint32(0x94,1<<9,true);
+    for(let i=0;i<3;i++)player.model!.position[i]=coin.model!.position[i];
+    player.workView.setUint32(100,0x100,true);coin.update!(coin,clock);
+    pickups.activate(player);pickups.finish();
+    assert.ok(rolled>=30&&rolled<=50);assert.equal(b.game.medalsEarned,Math.trunc(rolled*1.2));
+    assert.equal(b.game.medalBalance,99999);assert.deepEqual(trophies,[19,20]);
+    assert.deepEqual(rewards.at(-1),[16,1]);assert.equal(cues.at(-1),21);
+    discard();assert.equal(pool.lifecycle.size,1);assert.equal(effects.pools.emitterCount,0);
    }
    pool.lifecycle.release(player);assert.equal(pool.modelBusy.some(Boolean),false);
    await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);resources.dispose();

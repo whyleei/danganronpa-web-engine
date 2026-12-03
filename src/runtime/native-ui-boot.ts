@@ -355,6 +355,7 @@ export class NativeGameUi<T>{
   }
   if(kind===1){record.visibleName('p_icon_001',true);record.uv('p_icon_001',368,10);}
   else if(kind===2){record.visibleName('p_icon_002',true);record.uv('p_icon_002',0,0);}
+  else if(kind>=16&&kind<=18){record.visibleName('p_icon_003',true);record.uv('p_icon_003',64,0);}
   else{
    const icon=[[840,0],[0,840],[840,552],[840,368],[840,184],[184,840],[552,840],[368,840]][kind-3];
    if(!icon)throw Error(`Native BED20 item icon unavailable for type ${kind}`);

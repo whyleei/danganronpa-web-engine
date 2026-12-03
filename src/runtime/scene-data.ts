@@ -50,7 +50,7 @@ export class NativeSceneTables {
  modelByName(name:string){const id=this.modelIdByName(name);if(!id)throw new Error('EV8 object missing from PCHR64: '+name);return this.model(id);}
 }
 
-export type NativeItemRecipe={id:number;kind:number;modelId:number;amounts:readonly[number,number,number]};
+export type NativeItemRecipe={id:number;kind:number;modelId:number;amounts:readonly[number,number,number];medalRange?:readonly [number,number]};
 
 /** 077690 loads four UTF-16 pointers per primary row in ITEM64 and STRINGS64. */
 export class NativeLocalizedTextTable {
@@ -90,7 +90,16 @@ export class NativeItemTable {
    const end=source.indexOf(0,name);
    if(end<0||end-name>=256)throw Error('Native ITEM64 name outside source');
    const key=String.fromCharCode(...source.subarray(name,end));
-   if(!this.rows.has(key))this.rows.set(key,{id,kind:b.i16(at),modelId:b.i16(at+2),amounts:[b.i16(at+4),b.i16(at+6),b.i16(at+8)]});
+   if(this.rows.has(key))continue;
+   const kind=b.i16(at),item:NativeItemRecipe={id,kind,modelId:b.i16(at+2),amounts:[b.i16(at+4),b.i16(at+6),b.i16(at+8)]};
+   // 044B60 selects ITEM64 directory +72, row kind−15.
+   if(kind>=16&&kind<=18){
+    const base=b.ptr(72),row=kind-15;
+    if(!base||row>=b.u32(80))throw Error('Native ITEM64 medal range unavailable');
+    const start=base+4*row;
+    item.medalRange=[b.i16(start),b.i16(start+2)];
+   }
+   this.rows.set(key,item);
   }
  }
  /** 09CB90 indexes ITEM64 directly, independent of the placement name table. */

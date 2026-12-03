@@ -22,6 +22,21 @@ export class NativeGameState {
  get gameFlags():NativeFlagWord{const v=this.view;return {get flags(){return v.getUint32(0,true);},set flags(n:number){v.setUint32(0,n,true);}};}
  get playerHealth(){return this.view.getInt16(14,true);}
  get playerBattery(){return this.view.getInt16(0x70,true);}
+ hasSkill(id:number){return !!(this.view.getUint32(0x94+4*(id>>>5),true)&(1<<(id&31)));}
+ get medalBalance(){return this.view.getInt32(0x84,true);}
+ get medalsEarned(){return this.view.getInt32(0x31790,true);}
+ /** 09A330 caps the current balance and counts positive income separately. */
+ awardMedals(amount:number){
+  if(!Number.isSafeInteger(amount))throw Error('Invalid native medal award');
+  if(amount>0)this.view.setInt32(0x31790,Math.min(99999,this.medalsEarned+amount),true);
+  const before=this.medalBalance,applied=Math.min(amount,99999-before),balance=before+applied;
+  this.view.setInt32(0x84,balance,true);
+  return {applied,trophies:[...(balance>=100?[19]:[]),...(balance>=10000?[20]:[])]};
+ }
+ awardPickupMedals(amount:number,values:NativeSkillValues){
+  const percentage=[9,10,11].reduce((sum,id)=>{const value=values.get(this,id);return sum+(value>0?value-100:value);},100);
+  return this.awardMedals(Math.trunc(Math.imul(amount,percentage)/100));
+ }
  /** 0572D0/09A530 use the save-backed experience, rank, and skill points. */
  awardEnemyExperience(amount:number,weak:boolean,worldFlags:number,levelData:Uint8Array){
   const v=this.view,mode=v.getUint16(4,true);
@@ -164,6 +179,16 @@ class PrimaryTable {
  constructor(data:Uint8Array){this.data=data;this.view=new DataView(data.buffer,data.byteOffset,data.byteLength);if(data.length<40)throw Error('Native initialization table missing');const base=this.view.getBigUint64(24,true);if(base>BigInt(data.length)||!this.view.getUint32(32,true))throw Error('Invalid initialization primary table');this.base=Number(base);}
  need(offset:number,size:number){if(offset<0||this.base+offset+size>this.data.length)throw Error('Truncated native initialization table');}
  i32(offset:number){this.need(offset,4);return this.view.getInt32(this.base+offset,true);}u16(offset:number){this.need(offset,2);return this.view.getUint16(this.base+offset,true);}
+}
+/** 09A750 supplies the first signed value of an equipped SKILL64 row. */
+export class NativeSkillValues {
+ private table:PrimaryTable;
+ constructor(source:Uint8Array){this.table=new PrimaryTable(source);}
+ get(game:NativeGameState,id:number){
+  if(!Number.isInteger(id)||id<0||id>=64||!game.hasSkill(id))return 0;
+  if(id>=this.table.view.getUint32(32,true))throw Error('Native equipped skill row unavailable');
+  return this.table.i32(id*80+4);
+ }
 }
 /** 077690 publishes the KOTODAMA64 main, equipment and combination tables. */
 export class NativeKotodamaReset {

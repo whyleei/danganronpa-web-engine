@@ -27,7 +27,7 @@ import {bindNativePlayerMotionBanks,requestNativeActorMotion} from './runtime/na
 import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
 import {NativePlayerAiming} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
-import {NativeWorldPickups,prepareNativePickup} from './runtime/native-world-pickups.js';
+import {NativeWorldPickups,nativePickupSupported,prepareNativePickup} from './runtime/native-world-pickups.js';
 import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
@@ -41,7 +41,7 @@ import {createPreparedLinLoader} from './formats/lin.js';
 import {LinMachine} from './runtime/lin-machine.js';
 import {ScriptSession,ScriptTransitionHost,scriptName} from './runtime/script-host.js';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from './runtime/native-runtime-storage.js';
-import {resetNativeGameStorage,NativeKotodamaReset,nativeGameEntryScript} from './runtime/native-game-state.js';
+import {resetNativeGameStorage,NativeKotodamaReset,NativeSkillValues,nativeGameEntryScript} from './runtime/native-game-state.js';
 import {nativeMaximumBattery,nativeMaximumHealth} from './runtime/native-health-hud.js';
 import {NativeFadeHost} from './runtime/native-fade-host.js';import {readFadePalette} from './runtime/fade.js';
 import {NativeRandom} from './runtime/native-random.js';import {createAssetClient} from './asset-client.js';
@@ -135,6 +135,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const tables=new NativeSceneTables(maps,events,characters,models);
   const noticeFiles=NATIVE_PICKUP_NOTICE_FILES;
   let itemBytes,layoutBytes,pickupNoticeJob,pickupNotice,pickupNoticeTexture;
+  let pickupSkills,skillJob;
   const loadItems=()=>itemBytes??=bytes(noticeFiles.items).catch(error=>{itemBytes=undefined;throw error;});
   const loadOneShotLayout=()=>layoutBytes??=bytes(noticeFiles.layout).catch(error=>{layoutBytes=undefined;throw error;});
   const preparePickupNotice=()=>pickupNoticeJob??=(async()=>{
@@ -164,7 +165,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let pickups;
   commands.bindPickups({async prepare(item){
    await prepareNativePickup(characterResources,particleRuntime,item);
-   if(input&&item.kind>=1&&item.kind<=10)await preparePickupNotice();
+   if(input&&nativePickupSupported(item.kind))await preparePickupNotice();
+   if(item.kind===1||item.kind>=16&&item.kind<=18){
+    await (skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{pickupSkills=new NativeSkillValues(source);}).catch(error=>{skillJob=undefined;throw error;}));
+   }
   },create:(row,item,flag)=>{
    if(!pickups)throw Error('Native 06EFF0 world pickup owner unavailable');
    return pickups.create(row,item,flag);
@@ -224,10 +228,23 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   pickups=new NativeWorldPickups(actorPool,placement,motionOwner,particleRuntime,{
    difficulty:()=>playerStartup.readByte(0x7eaac4),validateRecovery:()=>{
     const id=binding.game.nativeBoot.playerModelId;
-    if(id<1||id>3||(playerStartup.readDword(0x7b93f4)&0x38))throw Error('Native 05DCD0 alternate-player or recovery skill owner unavailable');
+    if(id<1||id>3)throw Error('Native 05DCD0 alternate-player recovery owner unavailable');
    },
+   roll:globals.random.inclusive,
    showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
-   grant:(kind,amount)=>binding.game.grantItem(kind,amount,itemGrantBindings),play:playEffect,
+   grant(kind,amount){
+    if(kind>=16&&kind<=18){
+     if(!pickupSkills)throw Error('Native 09A750 pickup skill table unavailable');
+     const result=binding.game.awardPickupMedals(amount,pickupSkills);
+     for(const id of result.trophies)playerStartup.recordTrophy(id);
+     return result.applied;
+    }
+    if(kind===1){
+     if(!pickupSkills)throw Error('Native 09A750 pickup skill table unavailable');
+     amount+=[3,4,5].reduce((sum,id)=>sum+pickupSkills.get(binding.game,id),0);
+    }
+    return binding.game.grantItem(kind,amount,itemGrantBindings);
+   },play:playEffect,
    rejection:{active:()=>!!pickupNotice?.active,show:kind=>{
     if(!pickupNotice)throw Error('Native 05D7C0 pickup notice owner unavailable');
     pickupNotice.show(kind);

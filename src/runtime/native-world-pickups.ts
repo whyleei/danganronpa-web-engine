@@ -15,6 +15,8 @@ export function nativePickupMarker(item:NativeItemRecipe){
  return null;
 }
 
+export function nativePickupSupported(kind:number){return (kind>=1&&kind<=10)||(kind>=16&&kind<=18);}
+
 export async function prepareNativePickup<T>(resources:NativeCharacterResources<T>,effects:NativeBpeRuntime<T>,item:NativeItemRecipe){
  const marker=nativePickupMarker(item);
  for(const id of marker?[item.modelId,marker[0]]:[item.modelId])if(!resources.models.has(id))await resources.model(id);
@@ -38,6 +40,7 @@ function distanceSquared(a:NativePoolActor,b:NativePoolActor,vertical:boolean){
 type PickupBindings={
  difficulty:()=>number;
  validateRecovery:()=>void;
+ roll:(low:number,high:number)=>number;
  showPrompt:()=>void;
  grant:(kind:number,amount:number)=>number;
  showReward:(kind:number,amount:number)=>void;
@@ -146,9 +149,13 @@ export class NativeWorldPickups<T>{
   if(!this.live(this.candidate)||player!==this.pool.lifecycle.players.player){this.candidate=undefined;return;}
   const candidate=this.candidate,{actor,item}=candidate;
   if(this.live(this.collected))throw Error('Native 058100 previous pickup still pending');
-  const amount=item.amounts[this.bindings.difficulty()];
-  if(amount===undefined||item.kind<1||item.kind>10)throw Error(`Native 05DCD0 pickup type ${item.kind} unavailable`);
+  let amount=item.amounts[this.bindings.difficulty()];
+  if(amount===undefined||!nativePickupSupported(item.kind))throw Error(`Native 05DCD0 pickup type ${item.kind} unavailable`);
   if(item.kind===1)this.bindings.validateRecovery();
+  if(item.kind>=16&&!amount){
+   if(!item.medalRange)throw Error('Native 044B60 medal range unavailable');
+   amount=this.bindings.roll(...item.medalRange);
+  }
   this.candidate=undefined;
   const applied=this.bindings.grant(item.kind,amount);
   if(!applied){
@@ -160,7 +167,7 @@ export class NativeWorldPickups<T>{
   this.collected=candidate;
   actor.stageFlags|=0x10;
   this.bindings.showReward(item.kind,applied);
-  this.bindings.play(item.kind===1?20:item.kind===2?24:19);
+  this.bindings.play(item.kind===1?20:item.kind===2?24:item.kind>=16?21:19);
   if(item.kind===1){
    this.healthAura=this.effects.start(this.effect(60),[...player.model!.position]);
    this.bindings.play(807);
