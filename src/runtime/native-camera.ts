@@ -6,6 +6,13 @@ const PI=f(Math.PI),TAU=f(2*Math.PI);
 const add=(a:number,b:number)=>f(a+b),sub=(a:number,b:number)=>f(a-b),mul=(a:number,b:number)=>f(a*b),div=(a:number,b:number)=>f(a/b);
 const sin=(a:number)=>f(Math.sin(a)),cos=(a:number)=>f(Math.cos(a));
 export type NativeVector=readonly [number,number,number];
+export type NativeScreenProjection={nativeViewProjection:Float32Array;logicalWidth:number;logicalHeight:number};
+/** 10EAC0 projects to the top-left-origin logical viewport. */
+export function projectNativeScreenPoint([x,y,z]:NativeVector,{nativeViewProjection:m,logicalWidth,logicalHeight}:NativeScreenProjection):[number,number]{
+ const component=(i:number)=>add(add(add(mul(x,m[i]),mul(y,m[i+4])),mul(z,m[i+8])),m[i+12]);
+ const inverse=div(1,component(3)),halfWidth=Math.trunc(logicalWidth/2),halfHeight=Math.trunc(logicalHeight/2);
+ return [add(halfWidth,mul(mul(halfWidth,component(0)),inverse)),sub(halfHeight,mul(mul(halfHeight,component(1)),inverse))];
+}
 /** eyeXYZ, targetXYZ, yaw, pitch, zoom, distance. Native stride 40 bytes. */
 export type NativeCameraFrame=Float32Array;
 export type NativeCameraParameters={pitchDegrees:number;distance:number;lateralOffset:number;heightOffset:number;inputSpeed:number;minPitchDegrees:number;maxPitchDegrees:number;zoom:number};

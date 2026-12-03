@@ -2,7 +2,7 @@ import type {PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {NativeParticleResetState} from './native-scene-lifecycle.ts';
 import {nativeEventAngleDelta} from './native-event-animation.ts';
-import {normalizeNativeCameraAngle} from './native-camera.ts';
+import {normalizeNativeCameraAngle,projectNativeScreenPoint,type NativeScreenProjection} from './native-camera.ts';
 
 type Point=[number,number,number];
 type Range=[number,number];
@@ -20,7 +20,7 @@ type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;hea
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number;groundPlane?:boolean};
-export type NativeParticleCamera={nativeViewProjection:Float32Array;logicalWidth:number;logicalHeight:number};
+export type NativeParticleCamera=NativeScreenProjection;
 
 const f=Math.fround;
 const defaultHeading=f(-Math.PI/2);
@@ -37,12 +37,6 @@ function presentationPoint(position:Point,origin:Point,heading:number):Point{
  if(heading===defaultHeading)return [...position];
  const [x,y]=rotateParticleOffset(f(position[0]-origin[0]),f(position[1]-origin[1]),heading);
  return [f(origin[0]+x),f(origin[1]+y),position[2]];
-}
-/** 10EAC0 projects to logical, top-left-origin screen coordinates. */
-function projectPoint([x,y,z]:Point,{nativeViewProjection:m,logicalWidth,logicalHeight}:NativeParticleCamera):Range{
- const component=(i:number)=>f(f(f(f(x*m[i])+f(y*m[i+4]))+f(z*m[i+8]))+m[i+12]);
- const inverse=f(1/component(3)),halfWidth=Math.trunc(logicalWidth/2),halfHeight=Math.trunc(logicalHeight/2);
- return [f(halfWidth+f(f(halfWidth*component(0))*inverse)),f(halfHeight-f(f(halfHeight*component(1))*inverse))];
 }
 
 /** FD170/FD470/FF9B0/FD920 and FE6B0's keyed world sprites. The supported
@@ -274,7 +268,7 @@ export class NativeBpeRuntime<T>{
    const drawPosition=presentationPoint(position,particle.origin,particle.heading),travel=particle.travel;
    if(travel){
     if(!camera)throw Error('Native FE6B0 travel-aligned sprite requires the committed camera');
-    const [x,y]=projectPoint(drawPosition,camera),[px,py]=projectPoint(travel.previous,camera);
+    const [x,y]=projectNativeScreenPoint(drawPosition,camera),[px,py]=projectNativeScreenPoint(travel.previous,camera);
     const dx=f(x-px),dy=f(y-py);
     if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))>f(.1)&&Number.isFinite(dx)&&Number.isFinite(dy))
      travel.roll=normalizeNativeCameraAngle(f(f(Math.atan2(dy,dx))+f(Math.PI/2)));

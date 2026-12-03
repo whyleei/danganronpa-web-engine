@@ -1,6 +1,6 @@
 import {multiplyAffine} from './model-transform.ts';
 import {nativePoseMatrix} from './bnc-animation.ts';
-export type ModelPrimitive={positions:Float32Array;uvs:Float32Array;normals:Float32Array;colors:Float32Array;indices:Uint16Array;textureSlot:number;flags:number;palette:number[];skin:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array;offsets:Float32Array}};
+export type ModelPrimitive={positions:Float32Array;uvs:Float32Array;normals:Float32Array;colors:Float32Array;indices:Uint16Array;textureSlot:number;uvGroup:number;materialFlags:number;flags:number;palette:number[];skin:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array;offsets:Float32Array}};
 /** Steam 108910/119540/117A40 native GPU packet, frame-zero pose only.
  * No scanning for geometry, texture pairing or guessed UV records.
  */
@@ -59,7 +59,7 @@ export function decodeNativeBnc(source:Uint8Array){
    }
    positions.push(...transformed);normals.push(...n);uvs.push(f32(at+24),f32(at+28));for(let j=0;j<4;j++)colors.push(u8(at+32+j)/255);
   }
-  primitives.push({positions:new Float32Array(positions),uvs:new Float32Array(uvs),normals:new Float32Array(normals),colors:new Float32Array(colors),indices:new Uint16Array(out),textureSlot:v.getInt8(m+46),flags,palette,skin:{positions:new Float32Array(raw),boneIndices:new Float32Array(bones),weights:new Float32Array(weights),offsets:Float32Array.from({length:48},(_,i)=>i<paletteCount*3?f32(offsets+i*4):0)}});
+  primitives.push({positions:new Float32Array(positions),uvs:new Float32Array(uvs),normals:new Float32Array(normals),colors:new Float32Array(colors),indices:new Uint16Array(out),textureSlot:v.getInt8(m+46),uvGroup:u8(m+50),materialFlags:u8(m+51),flags,palette,skin:{positions:new Float32Array(raw),boneIndices:new Float32Array(bones),weights:new Float32Array(weights),offsets:Float32Array.from({length:48},(_,i)=>i<paletteCount*3?f32(offsets+i*4):0)}});
  }
  return {name:string(pptr(120)),primitives,nodeCount:count,bindPose:matrices as Float32Array[],pose:'frame-zero' as const};
 }

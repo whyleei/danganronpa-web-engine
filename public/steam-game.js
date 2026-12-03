@@ -75,7 +75,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   // view here; the active map branch is gated before consuming it.
   mapAngleSpeed:0,mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0}))
  };
- let solver,clock,pendingCamera,displayCamera,previousCamera,displayState;
+ let solver,clock,pendingCamera,displayCamera,previousCamera,displayState,pendingBeam;
  let inputSamples=0,lastLin,lastPhase,phase3Count=0,phase4Count=0,phase5Count=0,queueTicks=0,phase3Acknowledgements=0;
  let mapGpuDraws=0,mapFrames=0,mapFrameDraws=0,characterGpuDraws=0,uiGpuDraws=0,fadeGpuDraws=0,gameplayFrames=0,playerFrames=0;
  let movementSamples=0,actionEdges=0,interactiveSamples=0,dialogueAdvances=0,firstCharacterFrame=null;
@@ -104,6 +104,8 @@ export async function prepareSteamGame(canvas,controller,notify){
   for(const actor of actors.ordered()){
    const {model,stageFlags}=actor;
    if(!model||(stageFlags&6)||paused&&!(stageFlags&0x8000))continue;
+   const aimPointer=model===g.aimingPointer?.model;
+   if(aimPointer&&pendingBeam?.model!==model)continue;
    if(stageFlags&0x4000)unavailable('002D86 camera-facing character model');
    if((model.flags&1)||(model.parent&&!(model.parent.flags&0x2000))){
     model.flags=(model.flags&~0x2000)|0x10;
@@ -151,7 +153,15 @@ export async function prepareSteamGame(canvas,controller,notify){
      !(sameVector(old.position,display.position)&&sameVector(old.rotation,display.rotation))?{position:old.position,rotation:old.rotation}:null;
     displayRoots.set(rootModel,display);
    }
-   for(const instance of view.object.instances){instance.flags=0;instance.presentationTransform=display.matrix;}
+   for(const [index,instance] of view.object.instances.entries()){
+    instance.flags=0;
+    instance.presentationTransform=display.matrix;
+    if(aimPointer){
+     const part=resource.model.primitives[index];
+     if(part.uvGroup!==1||part.materialFlags!==2)unavailable('119900 alternate aiming model material');
+     instance.style={uvOffset:pendingBeam.uvOffset,blend:'one-one'};
+    }
+   }
    poses.counts.renderModels++;
    model.flags|=0x2000;
   }
@@ -352,9 +362,14 @@ export async function prepareSteamGame(canvas,controller,notify){
   }
   if(phase===5){
    if(binding.world.flags&0x200000)return;
+   let work=[];
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
     if(g.readWord(0x317d90))unavailable('057880 alternate player presentation');
-    if(g.aimingWeapon&&!(binding.world.flags&0x10))unavailable('0582D0 active aiming presentation');
+    if(g.aimingWeapon&&!(binding.world.flags&0x10)){
+     const {packets,beam}=session.aiming.preparePresentation(players.player,poses,currentSolver(),world.collisionBodies,clock,pendingCamera);
+     work=packets;
+     pendingBeam=beam;
+    }
     if(!(binding.world.flags&0x10)){
      if(g.actionTasks?.task.count||g.inventory?.task.count)unavailable('058770 active player menu task owner');
      if(!(binding.world.flags&0x18800000)&&g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
@@ -370,12 +385,11 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-clock.integerDelta);
    const enabled=!(g.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
    g.byte(0x2fcf68,Number(enabled));
-   let work=[];
    if(enabled){
     const first=session.uiResources.advanceDisplayPass(0);
     session.gameUi.updateStartupHudBetweenPasses();
     const second=session.uiResources.advanceDisplayPass(1);
-    work=first.concat(second);
+    work=work.concat(first,second);
    }
    session.stagePlayUi(clock.integerDelta,work);
    phase5Count++;
@@ -461,6 +475,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
     actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision};
    pendingUi=[];
+   pendingBeam=undefined;
   },
   preparePresentation(sample){
    session.updateSoundMix();

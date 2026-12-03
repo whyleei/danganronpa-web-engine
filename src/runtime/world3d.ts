@@ -1,6 +1,6 @@
 import { ModelPipeline, type ModelPass } from './model-pipeline.ts';
 import { identityMatrix, multiplyAffine, requireMatrix } from './model-transform.ts';
-import type { Geometry3D, MapDrawState, Renderer3D, SkinPose } from './renderer3d.ts';
+import type { Geometry3D, MapDrawState, NativeModelDrawStyle, Renderer3D, SkinPose } from './renderer3d.ts';
 export type ModelInstance3D = {
   id:number; geometry:number; flags:number; parent?:number;
   local:Float32Array; world:Float32Array; tint:readonly number[];
@@ -8,6 +8,7 @@ export type ModelInstance3D = {
   texture?:number;
   skin?:SkinPose;
   mapDraw?:MapDrawState;
+  style?:NativeModelDrawStyle;
 };
 /** Common runtime model ownership and render submission. Transforms are supplied
  * by recovered gameplay/pose adapters. Bone-specific attachment is not inferred.
@@ -18,6 +19,7 @@ export class World3D {
   private geometryRefs=new Map<number,number>();
   private pipeline=new ModelPipeline();
   private ready:number[]=[];
+  private readonly blended:ModelInstance3D[]=[];
   private readonly emptyReady:number[]=[];
   private readonly reusablePass:ModelPass={prepared:[],unresolved:[]};
   readonly renderer:Renderer3D;
@@ -48,15 +50,26 @@ export class World3D {
       this.renderer.drawMapBackground(packet.geometry,background.transform,packet.texture);
       mapDraws++;
     }
-    for(const id of this.ready){
-      const instance=this.instances.get(id);
-      if(!instance)continue;
-      const {geometry,world,tint,texture,skin,mapDraw}=instance;
-      if(!mapDraw){this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin);if(skin)skinnedDraws++;continue;}
-      if(texture===undefined)throw Error('Native map draw lost its texture');
-      this.renderer.drawMap(mapDraw,geometry,world,tint,texture);
-      mapDraws++;
-    }
+    try{
+      for(const id of this.ready){
+        const instance=this.instances.get(id);
+        if(!instance)continue;
+        const {geometry,world,tint,texture,skin,mapDraw,style}=instance;
+        if(!mapDraw){
+          if(style){this.blended.push(instance);continue;}
+          this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin);
+          if(skin)skinnedDraws++;
+          continue;
+        }
+        if(texture===undefined)throw Error('Native map draw lost its texture');
+        this.renderer.drawMap(mapDraw,geometry,world,tint,texture);
+        mapDraws++;
+      }
+      for(const {geometry,world,presentationTransform,tint,texture,skin,style} of this.blended){
+        this.renderer.draw(geometry,presentationTransform??world,tint,texture,skin,style);
+        if(skin)skinnedDraws++;
+      }
+    }finally{this.blended.length=0;}
     return {mapDraws,skinnedDraws};
   }
   remove(id:number):void{

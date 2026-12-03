@@ -23,6 +23,7 @@ export type NativeUiQuadWork<T>={
  readonly positions:ReadonlyArray<number>;
  readonly uvs:ReadonlyArray<number>;
  readonly color:ReadonlyArray<number>;
+ readonly blend?:'one-one';
 };
 export type NativeUiSolidWork=Omit<NativeUiQuadWork<never>,'texture'>&{readonly texture:null};
 /** 115440 routes tags below30 (or forced allocations) through FC4A0,

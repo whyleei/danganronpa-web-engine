@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
 import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
+import {identityMatrix} from '../../src/runtime/model-transform.ts';
 async function setup(){const x=createNativePlayerFixture(),actor=(await x.factory.createCharacter(1))!,g=new NativePlayerStartupGlobals(new Uint8Array(x.game.bytes.buffer),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),map=new NativeMapCollision(collisionFixture([square(0,-100,-100,100,100)]),1000),mouse:NativeCameraMouse={frame:0,sampledFrame:0,x:0,y:0,width:0,height:0,sensitivity:0,captured:false},input=new NativeCameraInput(g,()=>3,mouse,null);x.players.player=actor;actor.physics!.flags|=0x8000;for(const [a,n]of [[0x7ebbd0,-10],[0x7ebbd4,1.4],[0x7ebbd8,.4],[0x7ebbdc,1.35],[0x7ebbe0,1],[0x7ebbe4,-50],[0x7ebbe8,70],[0x7ebbec,.85]])g.float(a,n);initializeNativePlayerDirections(g,0);initializeNativeCameraStaticState(g);g.byte(0x2e5528,1);const camera=new NativePlayerCamera(g,x.players,()=>g.readDword(0x7ebba0),()=>x.pool.lifecycle.ordered(),()=>map,()=>0,input);return {...x,g,map,actor,input,mouse,camera};}
 test('060F80 borrows all four byte histories, preserves staging-eye values and consumes real collision',async()=>{const x=await setup();[1,2,3,4,5,6].forEach((n,i)=>x.g.float(0x802cc4+4*i,n));[7,8,9].forEach((n,i)=>x.g.float(0x2e44c8+4*i,n));const count=x.pool.lifecycle.size;x.camera.initialize(.75);assert.equal(x.g.cameraActor,x.actor);assert.equal(x.camera.initializations,1);assert.equal(x.camera.updates,1);assert.equal(x.camera.state.resetCount,2);assert.deepEqual([...x.camera.state.current.slice(0,3)],[7,8,9]);assert.equal(x.camera.state.current[6],.75);assert.equal(x.g.readFloat(0x802cb0),Math.fround(.05));assert.ok([...x.camera.state.output].every(Number.isFinite));assert.equal(x.g.readFloat(0x802cc4),x.camera.state.output[0]);x.camera.state.goal[3]=99;assert.equal(x.g.external.getFloat32(0x2e4424-0x2e43d8,true),99);assert.equal(x.pool.lifecycle.size,count);});
 test('05BF00 nonzero right-stick rotation uses shared sensitivity, work modifier and normalized clock',async()=>{const x=await setup();x.camera.initialize(.75);x.g.float(0x803524,0);x.g.float(0x803528,32);x.g.float(0x7b9304,1);x.g.float(0x7b9308,1);x.g.float(0x802ca4,1);x.actor.workView.setFloat32(88,1,true);const before=x.g.readFloat(0x2e44ec);x.camera.update();assert.ok(x.g.readFloat(0x2e44ec)<before);assert.equal(x.camera.updates,2);assert.equal(x.g.readFloat(0x2e4490),Math.fround(.4));});
@@ -60,6 +61,17 @@ test('032B70 reuses weapon pose and probe while stopping at eligible committed a
  update();assert.equal(g.readFloat(0x317354),3);
  target.flags|=0x10;
  update();assert.equal(g.readFloat(0x317354),clearY);
+ g.aimingPointer=pool.allocate(9,1);
+ g.setAimingWeapon(weapon);
+ const present=()=>aiming.preparePresentation(actor,pose,solver,[],{integerDelta:32,floatingDelta:32,normalizedDelta:1},
+  {nativeViewProjection:identityMatrix(),logicalWidth:960,logicalHeight:544});
+ const prepared=present();
+ assert.equal(prepared.beam?.model,g.aimingPointer!.model);
+ assert.equal(prepared.beam?.model.scaleZ,clearY);
+ assert.deepEqual(prepared.beam?.uvOffset,[0,0]);
+ assert.deepEqual(prepared.packets,[]);
+ g.dword(0x317d74,weapon.serial+1);
+ assert.deepEqual(present(),{packets:[]});
  pool.lifecycle.release(weapon);
  assert.throws(update,/canonical aim actor, weapon or probe/);
  assert.equal(g.readByte(0x317360),0);

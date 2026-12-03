@@ -4,8 +4,9 @@ import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
 export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
 export type MapDrawState={pass:0|2;twoSided:boolean};
+export type NativeModelDrawStyle={uvOffset:readonly [number,number];blend:'one-one'};
 type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
-type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'>&{texture?:number};
+type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'|'blend'>&{texture?:number};
 /** Browser backend. Native D3D calls are replaced here; original material shaders
  * are partially reconstructed: base texture/color and weighted skin only. No frame-rate gate.
  */
@@ -21,6 +22,8 @@ export class Renderer3D {
   private submittedDraws=0;
   get drawCount():number{return this.submittedDraws;}
   private textured:WebGLUniformLocation;private sampler:WebGLUniformLocation;
+  private uvOffset:WebGLUniformLocation;
+  private uvX=0;private uvY=0;
   private skinned:WebGLUniformLocation;private bones:WebGLUniformLocation;private offsets:WebGLUniformLocation;
   private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;private background:WebGLUniformLocation;
   private uiMesh?:number;
@@ -34,8 +37,8 @@ export class Renderer3D {
       out vec2 texcoord;out vec4 vcolor;
       layout(location=3) in vec4 boneIndex;layout(location=4) in vec4 weight;
       uniform bool skinned;uniform mat4 bones[16];uniform vec3 offsets[16];
-      uniform mat4 model;uniform mat4 viewProjection;
-      void main(){vec4 p=vec4(position,1.0);if(skinned){ivec4 bi=ivec4(boneIndex);p=vec4(0.0);for(int j=0;j<4;j++){if(weight[j]>0.0){vec3 local=position;if(j>0)local+=offsets[bi.x]-offsets[bi[j]];p+=weight[j]*(bones[bi[j]]*vec4(local,1.0));}}}gl_Position=viewProjection*model*p;texcoord=uv;vcolor=vertexColor;}`);
+      uniform mat4 model;uniform mat4 viewProjection;uniform vec2 uvOffset;
+      void main(){vec4 p=vec4(position,1.0);if(skinned){ivec4 bi=ivec4(boneIndex);p=vec4(0.0);for(int j=0;j<4;j++){if(weight[j]>0.0){vec3 local=position;if(j>0)local+=offsets[bi.x]-offsets[bi[j]];p+=weight[j]*(bones[bi[j]]*vec4(local,1.0));}}}gl_Position=viewProjection*model*p;texcoord=uv+uvOffset;vcolor=vertexColor;}`);
     let fs:WebGLShader|undefined;const p=gl.createProgram();
     if(!p){gl.deleteShader(vs);throw new Error('Program allocation failed');}
     try{fs=compile(gl.FRAGMENT_SHADER,`#version 300 es
@@ -47,6 +50,7 @@ export class Renderer3D {
     this.model=uniform('model');this.vp=uniform('viewProjection');this.color=uniform('tint');
     this.background=uniform('background');
     this.textured=uniform('textured');this.sampler=uniform('baseTexture');
+    this.uvOffset=uniform('uvOffset');
     this.skinned=uniform('skinned');this.bones=uniform('bones[0]');this.offsets=uniform('offsets[0]');
   }
   upload(data:Geometry3D):number{
@@ -71,14 +75,14 @@ export class Renderer3D {
   /** Resolve the existing texture lease before entering the overlay draw pass. */
   prepareUiQuads<T>(work:readonly (NativeUiQuadWork<T>|NativeUiSolidWork)[],resolve:(value:T)=>number):RendererUiQuad[]{
     if(this.gl.isContextLost())throw new Error('UI renderer context lost');
-    return work.map(({texture,positions,uvs,color})=>{
+    return work.map(({texture,positions,uvs,color,blend})=>{
       if((texture!==null&&texture.references<1)||positions.length!==8||uvs.length!==8||color.length!==4||
          positions.some(v=>!Number.isFinite(v))||uvs.some(v=>!Number.isFinite(v))||
          color.some(v=>!Number.isFinite(v)||v<0||v>1))throw new Error('Invalid UI quad work');
       if(texture===null)return {positions,uvs,color};
       const handle=resolve(texture.resource);
       if(!this.textures.has(handle))throw new Error('Unknown UI GPU texture');
-      return {texture:handle,positions,uvs,color};
+      return blend?{texture:handle,positions,uvs,color,blend}:{texture:handle,positions,uvs,color};
     });
   }
   /** 078560 sorts texture work by descending draw order before 11FA90 pushes it.
@@ -126,7 +130,15 @@ export class Renderer3D {
     gl.blendFuncSeparate(gl.SRC_ALPHA,additive?gl.ONE:gl.ONE_MINUS_SRC_ALPHA,gl.ONE,additive?gl.ZERO:gl.ONE_MINUS_SRC_ALPHA);
     const model=identityMatrix();
     try{
-      for(const quad of quads)this.drawQuad(quad,model,2);
+      let oneOne=false;
+      for(const quad of quads){
+        const next=quad.blend==='one-one';
+        if(next!==oneOne){
+          gl.blendFuncSeparate(next?gl.ONE:gl.SRC_ALPHA,next||additive?gl.ONE:gl.ONE_MINUS_SRC_ALPHA,gl.ONE,next||additive?gl.ZERO:gl.ONE_MINUS_SRC_ALPHA);
+          oneOne=next;
+        }
+        this.drawQuad(quad,model,2);
+      }
     }finally{
       gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
       gl.uniformMatrix4fv(this.vp,false,this.viewProjection);
@@ -199,12 +211,20 @@ export class Renderer3D {
     try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,addressing.clampU?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,addressing.clampV?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.generateMipmap(gl.TEXTURE_2D);}catch(e){gl.deleteTexture(texture);throw e;}
     const id=this.nextId++;this.textures.set(id,texture);return id;
   }
-  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose):void{
+  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose,style?:NativeModelDrawStyle):void{
     requireMatrix(model);if(tint.length!==4||tint.some(n=>!Number.isFinite(n)))throw new Error('Invalid material tint');
     const mesh=this.meshes.get(id);if(!mesh)throw new Error('Unknown GPU mesh');
     const gl=this.gl;gl.useProgram(this.program);gl.bindVertexArray(mesh.vao);gl.uniformMatrix4fv(this.model,false,model);gl.uniform4f(this.color,tint[0],tint[1],tint[2],tint[3]);
+    const u=style?.uvOffset[0]??0,v=style?.uvOffset[1]??0;
+    if(u!==this.uvX||v!==this.uvY){gl.uniform2f(this.uvOffset,u,v);this.uvX=u;this.uvY=v;}
     gl.uniform1i(this.skinned,skin?1:0);if(skin){if(skin.matrices.length!==256||skin.offsets.length!==48)throw new Error('Invalid skin palette');gl.uniformMatrix4fv(this.bones,false,skin.matrices);gl.uniform3fv(this.offsets,skin.offsets);}
-    if(texture!==undefined&&!this.textures.has(texture))throw new Error('Unknown texture');gl.uniform1i(this.textured,texture===undefined?0:1);gl.uniform1i(this.sampler,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture===undefined?null:this.textures.get(texture)!);gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
+    if(texture!==undefined&&!this.textures.has(texture))throw new Error('Unknown texture');gl.uniform1i(this.textured,texture===undefined?0:1);gl.uniform1i(this.sampler,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture===undefined?null:this.textures.get(texture)!);
+    if(style?.blend==='one-one'){
+      gl.enable(gl.BLEND);gl.depthMask(false);gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.ONE,gl.ONE,gl.ONE,gl.ZERO);
+      try{gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);}
+      finally{gl.disable(gl.BLEND);gl.depthMask(true);}
+    }else gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
     this.submittedDraws++;
   }
   /** 11BE90/126BF0 bind backface culling and the descriptor's depth/blend
