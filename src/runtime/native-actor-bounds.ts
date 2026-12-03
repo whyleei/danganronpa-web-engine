@@ -70,7 +70,7 @@ export function* nativeCapsuleContacts(pool:Iterable<NativePoolActor>,source:Nat
    if(combined<length)continue;
    const arm=f(r-f(f(combined-length)*.5));
    const impact=position(target,offset,length?f(arm/length):0);
-   yield {actor,impact};
+   yield {actor,impact,region:i};
    if(++matches===64)return;
   }
  }

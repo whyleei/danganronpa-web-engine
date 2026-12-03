@@ -347,7 +347,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     if(g.readByte(0x313d28))unavailable('033100 active aiming UI');
     session.placedEnemies.updateControllers(0,clock,poses,session.motionOwner);
     if(players.attachmentCount)unavailable('031610 active attachment owner');
-    if(session.shots?.active)session.shots.collide(currentSolver(),world.collisionBodies,clock);
+    if(session.shots?.active)session.shots.collide(currentSolver(),world.collisionBodies,clock,{game:binding.game,enemies:session.placedEnemies});
     else for(let i=0;i<96;i++){
      const at=0x313d40+i*144;
      if(g.readDword(at)||g.readDword(at+4))unavailable('0323E0 active aiming registry owner');

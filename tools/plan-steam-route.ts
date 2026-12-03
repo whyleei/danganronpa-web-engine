@@ -15,6 +15,7 @@ import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
+import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
@@ -49,7 +50,8 @@ try{
  };
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
- const flash=new NativeLinFlashTable(await readTable('params'));
+ const params=await readTable('params'),flash=new NativeLinFlashTable(params);
+ const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength),combatParamBase=Number(combatParams.getBigUint64(24,true));
  let portraitAnimations:NativePortraitAnimationTable|undefined,itemTable:NativeItemTable|undefined;
  const effectResources=new NativeCharacterResources(models,effects,{
   settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
@@ -72,7 +74,8 @@ try{
   for(const name of recipe.names)texture(name);
  }
  for(const id of NATIVE_STANDARD_SHOT_EFFECTS)effect(id);
- for(const id of [0,61,84,85,800]){
+ for(const id of [0,61,84,85,94,800,...[50003,50024,50027].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+  if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
  }

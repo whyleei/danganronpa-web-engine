@@ -33,7 +33,7 @@ import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/nativ
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
-import {decodeNativePlacedCharacter,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
+import {decodeNativePlacedCharacter,nativeClassZeroCue,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
 import {createPreparedLinLoader} from './formats/lin.js';
 import {LinMachine} from './runtime/lin-machine.js';
@@ -205,9 +205,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }});
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
+   impact:shots?position=>shots.enemyImpact(position):undefined,
    playAttackCue(id){
     // 041380 maps the class0 logical cue through PARAMS before BD420.
-    const resolved=id>=50000?combatParams.getInt32(combatParamBase+1344+4*(id-50000),true):id;
+    const resolved=nativeClassZeroCue(combatParams,combatParamBase,id);
     if(resolved>=0)playEffect(resolved);
    },
    loadAi:async()=>{

@@ -1,5 +1,16 @@
 /** Native0363A0 action dispatch and03CF00 command consumption. This does not
  * invent perception, path finding, attack hit tests or class-specific overrides. */
+import {nativeAngleDifference} from './player-controller.ts';
+
+/** 037900/0385E0. A missed weak-point arc still returns an ordinary
+ * reaction for profiles whose configured priority is 2. */
+export function nativeClassZeroHitPriority(profile:{left:number;right:number;action:number},heading:number,bearing:number,resistance:number){
+ if(!resistance)return 0;
+ const f=Math.fround,angle=nativeAngleDifference(profile.left,nativeAngleDifference(heading,bearing));
+ const directed=angle<0?f(f(Math.PI)-angle):angle;
+ const inArc=profile.left===profile.right||directed<f(Math.abs(f(profile.left-profile.right))+f(.1));
+ return inArc?profile.action:Number(profile.action===2);
+}
 export type NativeAiQueueState={readIndex:number;count:number;commands:Int32Array;arguments:Int16Array;extras:Int16Array;history:Int32Array;variables:Int16Array};
 export type NativeAiCommand={command:number;argument:number;extra:number};
 function valid(s:NativeAiQueueState){if(!Number.isInteger(s.count)||s.count<0||s.count>64||!Number.isInteger(s.readIndex)||s.readIndex<0||s.readIndex>64||s.commands.length!==64||s.arguments.length!==64||s.extras.length!==64||s.history.length!==8||s.variables.length!==8)throw new Error('Explicit native AI queue/history state required');}

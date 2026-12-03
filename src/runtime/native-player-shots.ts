@@ -4,18 +4,20 @@ import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeBody,NativeBodySolver} from './native-body-solver.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import {NATIVE_PLAYER_STARTUP_BASE,type NativePlayerStartupGlobals} from './native-player-state.ts';
-import type {NativeKotodamaReset} from './native-game-state.ts';
+import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';
+import type {NativePlacedEnemies} from './native-character-spawn.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import {nativeLength3} from './player-controller.ts';
 
-export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11] as const;
-const [flashId,trailId]=NATIVE_STANDARD_SHOT_EFFECTS;
+export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12] as const;
+const [flashId,trailId,impactId]=NATIVE_STANDARD_SHOT_EFFECTS;
 const f=Math.fround;
 const registryBase=0x313d40;
 const registryStride=144;
 type Flight={actor:NativePoolActor;generation:number;trail?:NativeEmitterHandle};
+type HitOwners={game:NativeGameState;enemies:Pick<NativePlacedEnemies<unknown>,'offerStandardHit'>};
 
 /** 033510/034690/0323E0. The registry borrows a BA520 actor and a BPE
  * emitter from their common pools. Stage bit 2 keeps the projectile body
@@ -121,6 +123,14 @@ export class NativePlayerShots<T>{
   this.g.dword(address,0);this.g.dword(address+136,-1);
  }
  clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);}
+ /** 0321E0/032140: bias the impact particle .3 toward the camera. */
+ enemyImpact(origin:readonly [number,number,number]){
+  const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;
+  const distance=nativeLength3(toward);
+  const position=origin.map((n,i)=>f(n+(distance?f(f(toward[i]/distance)*f(.3)):0))) as WorldPoint;
+  this.effects.start(this.resource(impactId),position,0);
+  this.playCue(94);
+ }
  private advance(index:number,shot:Flight,clock:NativeWorldClock){
   if(!this.owns(shot))throw Error('Native 034690 stale projectile callback');
   const {actor}=shot,work=actor.workView,distance=work.getFloat32(44,true);
@@ -131,11 +141,11 @@ export class NativePlayerShots<T>{
   for(let i=0;i<3;i++)pending[i]=f(pending[i]+delta[i]);
   work.setFloat32(44,f(distance+nativeLength3(actor.physics?[...pending]:delta)),true);
  }
- collide(solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock){
+ collide(solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock,owners?:HitOwners){
   const profile=this.g.readDword(0x313d20);
   if(profile>1)throw Error('Native 0323E0 projectile sample profile unavailable');
   const substeps=profile===0?4:8;
-  for(const shot of this.slots){
+  for(const [index,shot] of this.slots.entries()){
    if(!shot)continue;
    if(!this.owns(shot))throw Error('Native 0323E0 stale projectile registry entry');
    const {actor}=shot,{physics:body,model}=actor;
@@ -148,8 +158,22 @@ export class NativePlayerShots<T>{
      for(let j=0;j<3;j++)body.pendingMovement[j]=delta[j];
      const hit=solver.advance(body,bodies,clock)&0x7c;
      for(let j=0;j<3;j++)model.position[j]=body.position[j];
-     for(const _contact of nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,0x1400,0,0x31))
-      throw Error('Native 0323E0/03FC20 projectile hit dispatch unavailable');
+     const contacts=[...nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,0x1400,0,0x31)];
+     if(contacts.length){
+      if(!owners)throw Error('Native 0323E0 projectile hit owner unavailable');
+      // 017C10 intercepts tutorial targets before the ordinary enemy dispatch.
+      for(const {actor:target} of contacts){
+       if([118,119,121,122].includes(target.id))throw Error('Native 017C10 tutorial target dispatch unavailable');
+       if(!(target.flags&4)||target.flags&(0x400|0x800|0x4000)||target.flags8&8)
+        throw Error('Native 0323E0 object or specialized projectile target unavailable');
+      }
+      const powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,0);
+      for(const {actor:target,region} of contacts){
+       if(!(target.stageFlags&1))owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered);
+      }
+      this.release(index,shot);
+      break;
+     }
      if(hit){
       this.pool.releaseBody(body);body.actor=null;actor.physics=null;
       for(let j=0;j<3;j++)model.position[j]=from[j];
@@ -157,7 +181,7 @@ export class NativePlayerShots<T>{
      }
     }
    }
-   shot.trail?.move([...model.position]);
+   if(this.slots[index]===shot)shot.trail?.move([...model.position]);
   }
  }
 }
