@@ -113,7 +113,7 @@ export function initializeNativeActorBounds(actor:NativePoolActor,source:Uint8Ar
  if(count>=3&&body){body.dword(1584,0);for(let i=2;i<48&&used!==count;i++){const q=at+36*i;if(q+36>source.length)throw Error('Native PSCa active bounds count unresolved');if(!b.source[q])continue;const n=body.u32(1584);if(n>=46)throw Error('Native body bounds capacity exceeded');for(let j=0;j<6;j++)body.float(296+24*n+4*j,f(scale*v.getFloat32(q+12+4*j,true)));body.dword(112+4*n,v.getUint32(q+8,true));body.dword(1400+4*n,v.getUint32(q+4,true));body.dword(1584,n+1);used++;}}}}
  model.float(120,scale);model.float(124,scale);
 }
-export type NativeActorPoolBindings={worldFlags:()=>number;scale:()=>number;stateExit:ReadonlyMap<number,((actor:NativeWorldActor)=>void)|null>;releasePlayerAttachments:(actor:NativeWorldActor)=>void;initializeSpecialModel?:(model:NativeActorModel)=>void};
+export type NativeActorPoolBindings={worldFlags:()=>number;scale:()=>number;stateExit:ReadonlyMap<number,((actor:NativeWorldActor)=>void)|null>;releasePlayerAttachments:(actor:NativeWorldActor)=>void};
 /** BA520/BA030/BA3E0/BAA50. 085350 capacities, 0013F0/B9C20 list
  * and 107E40 joints share the existing map/world lifecycle owner. */
 export class NativeActorPool<T> {
@@ -185,7 +185,9 @@ export class NativeActorPool<T> {
  allocateModel(id:number){const row=this.resources.modelRecipe(id),resource=this.resources.models.get(id);if(!resource||!(resource.flags&2))throw Error('Native BA030 model not resident: '+id);const i=this.slot('model');if(i<0)return null;const model=this.models[i];if(model.bytes[0])this.releaseModel(model);model.bytes.fill(0);model.actor=null;model.parent=null;model.shadow=null;model.channels=[null,null];model.motionSet=null;model.resource=resource;model.psca=sourceView(resource.source);model.word(212,-1);
  model.allocationGeneration++;
  try{const ps=model.psca,v=new DataView(ps.buffer,ps.byteOffset,ps.length);if(v.getUint32(0,true)!==0x61435350)throw Error('Native model PSCa missing');for(let t=0;t<10;t++)model.word(146+2*t,resource.textures[t]?.slot??-1);
- if(ps[8]&0x20){model.word(144,model.u16(144)|0x100);if(!this.bindings.initializeSpecialModel)throw Error('Native1014B0 special model initialization owner unavailable');this.bindings.initializeSpecialModel(model);}
+ // 1085C0 calls 1014B0 before BA030 allocates the first channel. Its
+ // 1013D0 tail returns on the null channel, leaving byte 217 at zero.
+ if(ps[8]&0x20)model.word(144,model.u16(144)|0x100);
  model.float(120,1);model.float(124,1);model.bytes[220]=255;model.flags=16;let previous=-1;
  for(let n=0;n<ps[4];n++){const joint=this.joint();if(joint<0){this.freeJoints(model.i16(212));model.word(212,-1);return null;}if(previous<0)model.word(212,joint);else this.jointLinks[previous]=joint;previous=joint;}
  const b=bounds(ps);if(b.count){if(ps[b.at])for(const [from,to]of [[4,108],[20,112],[32,116]])model.dword(to,b.v.getUint32(b.at+from,true));if(b.count>=2&&ps[b.at+36]){model.dword(100,b.v.getUint32(b.at+40,true));model.dword(104,b.v.getUint32(b.at+68,true));}}

@@ -16,6 +16,7 @@ import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/na
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
+import {nativePickupMarker} from '../src/runtime/native-world-pickups.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
@@ -118,7 +119,7 @@ try{
   const ev=new NativeEventFile(await reader.bytes(path));
   for(const row of ev.mscriptTracks().flat())scriptQueue.push(scriptName(row.script));
   for(const placement of ev.placements()){
-   if(!placement.name)continue;
+   if(placement.type==='tbx'?!placement.data[2592]:!placement.name)continue;
    if(placement.type==='object'){
     model(tables.modelByName(placement.name).id);
     const motion=tables.objectMotion(placement);
@@ -129,7 +130,15 @@ try{
    }else if(placement.type==='tbx'){
     itemTable??=new NativeItemTable(await readTable('item'));
     const item=itemTable.forPlacement(placement);
-    if(item&&item.modelId>0)model(item.modelId);
+    if(item&&item.modelId>0){
+     model(item.modelId);
+     const marker=nativePickupMarker(item);
+     if(marker){model(marker[0]);effect(marker[1]);}
+     if(item.kind===1)effect(60);
+     const cues=item.kind===1?[20,807]:item.kind===2?[24]:item.kind>=3&&item.kind<=10?[19]:[];
+     for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
+     catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
+    }
    }else if(placement.type==='wcm'){
     const id=tables.modelIdByName(placement.name);
     if(id)model(id);

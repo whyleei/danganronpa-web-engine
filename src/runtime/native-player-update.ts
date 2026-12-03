@@ -30,6 +30,7 @@ export type NativePlayerUpdateOwners={
  previewWeaponSelection?:(selection:number)=>void;
  playWeaponSelectionCue?:()=>void;
  interactionPrompt?:(id:number)=>void;
+ activatePickup?:(player:NativePoolActor)=>void;
  secondaryInteractionPressed?:()=>boolean;
 };
 /** 0590C0 uses the player installed in the world and its existing channel/body.
@@ -393,8 +394,7 @@ export class NativePlayerUpdate{
   if(result.kind==='accelerate')body.heading=model.heading=result.renderHeading;
   this.postWalk(actor,owners);
   w.setUint32(100,w.getUint32(100,true)|0x100,true);
-  if(!(worldFlags&0x18800000)&&(pressed&g.readWord(0x7b92d0))&&(w.getUint32(100,true)&0x00f1f800))
-   throw Error('Native05ECE0 moving interaction unavailable');
+  if(!(worldFlags&0x18800000)&&(pressed&g.readWord(0x7b92d0)))this.activateInteraction(actor,owners);
   if(result.kind==='decelerate'&&result.motion.stopped){actor.word(38,2);actor.word(36,0);}
   g.dword(0x2e4504,1);
   for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor)
@@ -501,10 +501,18 @@ export class NativePlayerUpdate{
    if(controlsEnabled&&!(g.readDword(0x7b9360)&4)&&g.readWord(0x7b9366)&&
       (pressed&g.readWord(0x7b92d4)))throw Error('Native04FAA0/050003 alternate mode control owner unavailable');
    w.setUint32(100,w.getUint32(100,true)|0x100,true);
-   if(controlsEnabled&&(pressed&g.readWord(0x7b92d0)))throw Error('Native04FAA0/05ECE0 interaction activation unavailable');
+   if(controlsEnabled&&(pressed&g.readWord(0x7b92d0)))this.activateInteraction(actor,owners);
   }
   g.dword(0x2e4504,1);
   this.trace.push('04FAA0-idle-return');
+ }
+ private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){
+  const flags=player.workView.getUint32(100,true);
+  if(flags&0x00e1f800)throw Error('Native 05ECE0 other interaction activation unavailable');
+  if(flags&0x100000){
+   if(!owners.activatePickup)throw Error('Native 05DCD0 pickup owner unavailable');
+   owners.activatePickup(player);
+  }
  }
  /** 05EFA0 has a guarded facing scan and a second input route. The latter
   * tests a raw pointer in Steam, so a stale lease must never be activated. */

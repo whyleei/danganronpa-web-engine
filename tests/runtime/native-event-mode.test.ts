@@ -5,6 +5,15 @@ import {NativeContextCommands} from '../../src/runtime/native-context-commands.t
 import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
+import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
+import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
+import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
+import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
+import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
+import {NativeRandom} from '../../src/runtime/native-random.ts';
+import {NativeWorldPickups,prepareNativePickup} from '../../src/runtime/native-world-pickups.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
@@ -240,21 +249,40 @@ test('canonical EventScriptSession resumes the original EV sample after LIN IO a
 test('cancelled event LIN load cannot resurrect an empty canonical root context',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop();const session=new EventScriptSession(new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200]}])),{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;session.stop();release(syntheticLin(op(0x7025)));await session.settled();assert.equal(session.phase,'stopped');assert.equal(f.h.depth,8);assert.equal(f.contexts.execution,undefined);assert.throws(()=>f.contexts.file,/owner missing|depth outside/);});
 test('native BGM stop obeys world/prepass gates and updates shared script state without playback-only fallback',()=>{const f=fixture();let queries=0,stops=0;const host=new GameplayHost({nativeBgm:{memory:f.b.memory,playing:()=>{queries++;return false;},stop:()=>{stops++;}}}),code=decodeLinInstructions(decodeLin(syntheticLin(op(0x7008,255,60,0))))[0];f.b.world.flags|=0x100;host.execute(code,f.vm);assert.equal(queries,0);f.b.world.flags&=~0x100;f.v.setUint8(f.at(0x760752),3);f.v.setInt32(f.at(0x7ebcd0),-1,true);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);f.g.scriptFlags|=0x10000;f.v.setUint8(f.at(0x760752),3);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);});
 
-test('actual POST_TBX survives 702C prepass and execution when ITEM64 returns the native miss',{skip:!existsSync('dataset.local.json')},async()=>{
+test('actual 702C resolves the POST_TBX item name, collects ammo and honors the saved flag',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
-  const [source,eventTable,itemTable]=await Promise.all(['data/_scr/ha/e50_002_001.lin','data/_dat/event64.bnd','data/_dat/item64.bnd'].map(path=>reader.bytes(path)));
+  const [source,eventTable,itemTable,modelTable,effectTable,maps,kotodama]=await Promise.all([
+   'data/_scr/ha/e50_002_001.lin','data/_dat/event64.bnd','data/_dat/item64.bnd','data/_dat/pchr64.bnd',
+   'data/_dat/ptcl64.bnd','data/_dat/maps64.bnd','data/_dat/kotodama64.bnd'
+  ].map(path=>reader.bytes(path)));
   const lin=decodeLin(source),command=decodeLinInstructionAt(lin,292);
   assert.equal(command.opcode,0x702c);assert.deepEqual([...command.operands],[2,162,0,4,1,55]);
-  const tables=new NativeSceneTables(eventTable,eventTable,eventTable,eventTable),id=674;
+  const tables=new NativeSceneTables(maps,eventTable,eventTable,modelTable),id=674;
   const path='data/_evt/'+tables.event(id).file;
   const raw=await reader.bytes(path);
+  const [section,extra]=await Promise.all([
+   reader.bytes('data/_map/'+tables.map(26).file),reader.bytes('data/_evt/'+tables.event(7).file)
+  ]);
+  const map=new NativeMapCollision(section,1000);
+  const stockTable=new NativeKotodamaReset(kotodama);
   for(const ev of [raw,prepareEventArtifact(raw)]){
    const {b,g,contexts}=fixture(1,0x100000);
+   const resources=new NativeCharacterResources(modelTable,effectTable,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>b.game.work[22]},
+    path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path)),async path=>reader.index.assets.some(a=>a.path===path),()=>{});
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),effects=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
+   const cues:number[]=[],rewards:number[][]=[];let prompts=0;
+   const pickups=new NativeWorldPickups(pool,placement,motion,effects,{difficulty:()=>0,validateRecovery:()=>{},
+    showPrompt:()=>{prompts++;},showReward:(kind,amount)=>rewards.push([kind,amount]),play:id=>cues.push(id),
+    grant:(kind,amount)=>b.game.grantItem(kind,amount,{kotodama:stockTable,maximumHealth:()=>3,maximumBattery:()=>3,healthChanged:()=>{},inventoryChanged:()=>{}}),
+    collectFlag:id=>{b.game.flags[id>>>5]|=1<<(id&31);}});
    let requests=0;
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async file=>{if(file===path)return ev;if(file==='data/_dat/item64.bnd'){requests++;return itemTable;}throw Error('Unexpected asset '+file);},
     {create:()=>{throw Error('Unexpected character');},tag:()=>{}},null);
+   commands.bindPickups({prepare:item=>prepareNativePickup(resources,effects,item),create:(row,item,flag)=>pickups.create(row,item,flag)});
    await commands.event(id);
    const resource=contexts.events.find(e=>e.id===id)?.resource;
    assert.ok(resource instanceof NativeEventDataResource);
@@ -267,8 +295,52 @@ test('actual POST_TBX survives 702C prepass and execution when ITEM64 returns th
    await commands.prepareEventPlacements(resource,task,()=>true);assert.equal(requests,1);
    b.world.flags&=~0x100000;
    assert.deepEqual(commands.execute(command),{yield:false});
-   assert.deepEqual(task.actors,[null]);
-   await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);
+   const actor=task.actors![0];assert.ok(actor instanceof NativePoolActor);
+   assert.equal(actor.id,413);assert.equal(actor.characterId,100);assert.equal(actor.u32(60),311);assert.equal(actor.physics,null);
+   assert.equal(pool.lifecycle.size,1);assert.equal(pool.bodyBusy.some(Boolean),false);
+   const player=pool.allocate(413,1)!; // Feed a nearby live model to the real interaction callback.
+   pool.lifecycle.players.player=player;
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   player.model!.position[0]=actor.model!.position[0]+2.01;
+   player.model!.position[1]=actor.model!.position[1];player.model!.position[2]=actor.model!.position[2];
+   player.workView.setUint32(100,0x100,true);actor.update!(actor,clock);assert.equal(prompts,0);
+   player.model!.position[0]=actor.model!.position[0]+.1;
+   actor.update!(actor,clock);assert.equal(prompts,1);assert.equal(player.workView.getUint32(100,true)&0x100000,0x100000);
+   const capacity=stockTable.maximum(b.game,0);
+   assert.ok(capacity>0);b.game.stock[0]=capacity-2;
+   pickups.activate(player);assert.equal(b.game.stock[0],capacity);
+   assert.deepEqual(rewards,[[3,2]]);assert.deepEqual(cues,[19]);assert.equal(b.game.flags[311>>>5],0);
+   pickups.finish();assert.ok(b.game.flags[311>>>5]&(1<<(311&31)));
+   assert.equal(actor.model!.channels[0]!.clip,2);
+   for(let n=0;n<180&&pool.lifecycle.owns(actor);n++){
+    motion.update(actor.model!,clock);actor.update!(actor,clock);
+   }
+   assert.equal(pool.lifecycle.owns(actor),false);
+   assert.deepEqual(commands.execute(command),{yield:false});assert.equal(pool.lifecycle.size,1);
+   if(ev===raw){
+    const healthRow=new NativeEventFile(extra).placements().find(row=>row.type==='tbx'&&row.group===3&&row.id===1)!;
+    const health=new NativeItemTable(itemTable).forPlacement(healthRow)!;
+    assert.equal(health.kind,1);assert.equal(health.modelId,497);
+    await prepareNativePickup(resources,effects,health);
+    const {actor:heart}=pickups.create(healthRow,health,0)!;
+    const marker=[...pool.lifecycle.ordered()].find(a=>a!==player&&a!==heart);
+    assert.ok(heart instanceof NativePoolActor&&marker instanceof NativePoolActor);
+    assert.equal(marker.id,292);assert.equal(effects.pools.emitterCount,1);
+    b.game.changePlayerHealth(1,3);
+    for(let i=0;i<3;i++)player.model!.position[i]=heart.model!.position[i];
+    player.workView.setUint32(100,0x100,true);heart.update!(heart,clock);
+    pickups.activate(player);pickups.finish();
+    assert.equal(b.game.playerHealth,2);assert.deepEqual(rewards.at(-1),[1,1]);assert.deepEqual(cues.slice(-2),[20,807]);
+    assert.equal(effects.pools.emitterCount,2);
+    let peak=0;
+    for(let n=0;n<300;n++){
+     for(const a of [heart,marker])if(pool.lifecycle.owns(a)){motion.update(a.model!,clock);a.update!(a,clock);}
+     effects.advanceEmitters(32);effects.advanceParticles(32,1);peak=Math.max(peak,effects.pools.particleCount);
+    }
+    assert.ok(peak>0);assert.equal(effects.pools.emitterCount,0);assert.equal(pool.lifecycle.size,1);
+   }
+   pool.lifecycle.release(player);assert.equal(pool.modelBusy.some(Boolean),false);
+   await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);resources.dispose();
   }
  }finally{await reader.close();}
 });

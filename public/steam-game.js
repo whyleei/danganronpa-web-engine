@@ -355,6 +355,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     session.placedEnemies.updateControllers(1,clock,poses,session.motionOwner);
     if(players.player&&(g.readDword(0x317db8)||g.readDword(0x317dbc)||
       [176,180,216,220].some(at=>players.player.workView.getUint32(at,true))))unavailable('058100 active player effect owner');
+    session.pickups.finish();
     session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
     if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
    }

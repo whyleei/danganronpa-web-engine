@@ -50,7 +50,7 @@ export class NativeSceneTables {
  modelByName(name:string){const id=this.modelIdByName(name);if(!id)throw new Error('EV8 object missing from PCHR64: '+name);return this.model(id);}
 }
 
-export type NativeItemRecipe={id:number;kind:number;modelId:number};
+export type NativeItemRecipe={id:number;kind:number;modelId:number;amounts:readonly[number,number,number]};
 
 /** 077690 publishes the ITEM64 secondary array. 0752D0 scans byte-exact
  * names from row 1 until the first null name pointer. */
@@ -68,7 +68,7 @@ export class NativeItemTable {
    const end=source.indexOf(0,name);
    if(end<0||end-name>=256)throw Error('Native ITEM64 name outside source');
    const key=String.fromCharCode(...source.subarray(name,end));
-   if(!this.rows.has(key))this.rows.set(key,{id,kind:b.i16(at),modelId:b.i16(at+2)});
+   if(!this.rows.has(key))this.rows.set(key,{id,kind:b.i16(at),modelId:b.i16(at+2),amounts:[b.i16(at+4),b.i16(at+6),b.i16(at+8)]});
   }
  }
  /** 09CB90 indexes ITEM64 directly, independent of the placement name table. */
@@ -78,7 +78,8 @@ export class NativeItemTable {
  }
  forPlacement(row:Placement){
   if(row.type!=='tbx'||row.data.length!==2632)throw Error('Native POST_TBX2632 required');
-  const name=row.data.subarray(2560,2624),end=name.indexOf(0);
+  // 06EFF0 passes +2592 to 0752D0. The first 32 bytes are the editor name.
+  const name=row.data.subarray(2592,2624),end=name.indexOf(0);
   if(end<0)throw Error('Unterminated POST_TBX item name');
   return end?this.rows.get(String.fromCharCode(...name.subarray(0,end)))??null:null;
  }

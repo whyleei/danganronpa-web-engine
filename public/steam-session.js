@@ -27,6 +27,8 @@ import {bindNativePlayerMotionBanks,requestNativeActorMotion} from './runtime/na
 import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
 import {NativePlayerAiming} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
+import {NativeWorldPickups,prepareNativePickup} from './runtime/native-world-pickups.js';
+import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
@@ -147,6 +149,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   },null);
   commands.bindObjectResources(characterResources);
   commands.bindParticleResources(characterResources);
+  const particleRuntime=new NativeBpeRuntime(globals.random);
+  let pickups;
+  commands.bindPickups({prepare:item=>prepareNativePickup(characterResources,particleRuntime,item),create:(row,item,flag)=>{
+   if(!pickups)throw Error('Native 06EFF0 world pickup owner unavailable');
+   return pickups.create(row,item,flag);
+  }});
   const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false)});
   onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
   const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();
@@ -169,7 +177,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const memory=new DataView(binding.memory.buffer,binding.memory.byteOffset,binding.memory.length),readFloat=address=>memory.getFloat32(address-0x760750,true),missing=address=>()=>{throw Error('Native'+address+' owner unavailable');};
   let queuedGroupMap;
-  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particleRuntime=new NativeBpeRuntime(globals.random),particles=particleRuntime.pools,screenEffects=new NativeScreenEffects(characterResources,particleRuntime),publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,{...nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game),requestMode(mode,submode,flags,id){
+  const stateExits=new Map();const players={player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};actorPool=new NativeActorPool(characterResources,players,{worldFlags:()=>binding.world.flags,scale:()=>1,stateExit:stateExits,releasePlayerAttachments:a=>playerCreation.releaseAttachments(a)});const actors=actorPool.lifecycle,particles=particleRuntime.pools,screenEffects=new NativeScreenEffects(characterResources,particleRuntime),publisher=new NativeMapPublisher(binding.memory,params,{enabled:false}),activation=new NativeMapActivation(mapCache,publisher,actors,particles),mapTransition=new NativeMapTransition(mapCache,globals,binding.modeState,{...nativeSceneMapBindings(binding.memory,contexts,prepass,activation,binding.game),requestMode(mode,submode,flags,id){
    if(mode!==1||submode!==0||queuedGroupMap!==undefined)throw Error('Native 09E3D0 ordinary map queue owner unavailable');
    modeQueue.request(mode,submode,flags);queuedGroupMap=id;
   }}),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
@@ -185,6 +193,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   // 09AE50 -> 09B2F0, default Steam keyboard/mouse combat bindings.
   playerStartup.dword(0x7b92c4,1);
   playerStartup.dword(0x7b92c8,2);
+  playerStartup.dword(0x7b92d0,32);
   playerStartup.float(0x7b9304,1);
   playerStartup.float(0x7b9308,1);
   const motionOwner=new NativeModelMotion();
@@ -198,8 +207,17 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength);
   const combatParamBase=Number(combatParams.getBigUint64(24,true));
   const placement=new NativeActorPlacement(()=>publisher.active?.collision??null,()=>readFloat(0x802b4c),()=>readFloat(0x802b44));
+  pickups=new NativeWorldPickups(actorPool,placement,motionOwner,particleRuntime,{
+   difficulty:()=>playerStartup.readByte(0x7eaac4),validateRecovery:()=>{
+    const id=binding.game.nativeBoot.playerModelId;
+    if(id<1||id>3||(playerStartup.readDword(0x7b93f4)&0x38))throw Error('Native 05DCD0 alternate-player or recovery skill owner unavailable');
+   },
+   showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
+   grant:(kind,amount)=>binding.game.grantItem(kind,amount,itemGrantBindings),play:playEffect,
+   collectFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals)
+  });
   const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect):null;
-  const cameraInput=new NativeCameraInput(playerStartup,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},gameInput?clearRelativePointer:null),camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput),playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:()=>playEffect(61),playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAimCue:playEffect,aimInput:cameraInput,shots,kotodama:kotodamaData,showShot:selection=>gameUi.showShot(selection)});
+  const cameraInput=new NativeCameraInput(playerStartup,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},gameInput?clearRelativePointer:null),camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput),playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:()=>playEffect(61),playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAimCue:playEffect,aimInput:cameraInput,shots,kotodama:kotodamaData,showShot:selection=>gameUi.showShot(selection),activatePickup:a=>pickups.activate(a)});
   aiming=new NativePlayerAiming(actorPool,playerStartup,uiResources,()=>shots?.clear());
   stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:missing('060BD0'),spawnEffect64:missing('06AFE0'),healthRoot:()=>healthHud.requireRoot(),discardContinuation:()=>aiming.disposePrefix(),continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player)});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>stateExit.exit(a));playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],special81:missing('023B10'),update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,missing('063230'));commands.bindPlayer(new NativePlayerCommand(contexts,binding.game,playerCreation,placement,{debug:false,chasers:current=>chasers.create(current),camera:angle=>camera.initialize(angle),restorePlayer:missing('09AAB0'),restoreChasers:missing('09AA20'),floor:missing('FB610'),noFloorMode:missing('BBBF0/002630'),scheduleAC1D0:missing('AC1D0')}));
   commands.bindObjectPlacement({create:(object,model,motion)=>placement.createObject(actorPool,object,model,motion),release:actor=>actors.release(actor),
@@ -473,7 +491,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   session=makePlaySession();
 
   return {
-   gl,renderer,gameInput,motionOwner,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
+   gl,renderer,gameInput,motionOwner,pickups,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>dialogue.advanceOneShot(delta),updateSoundMix:()=>sound?.updateEffectMix(),
    advanceScriptUi,advancePlayTimer:delta=>gameplay.update(delta,session.machine),

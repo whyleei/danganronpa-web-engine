@@ -313,9 +313,66 @@ export class NativeGameUi<T>{
    v.setFloat32(60,anchor[0],true);v.setFloat32(64,anchor[1],true);
   }
   if((mode===3||mode===7)&&!health.bytes[74])throw Error('Native D09A0 HUD size transition owner unavailable');
-  if(g.readByte(0x786615)||g.readByte(0x786616)||g.readByte(0x78661d)||g.readDword(0x301988,true)!==-1)
-   throw Error('Native BE790 active HUD label transition owner unavailable');
+  const action=this.r(this.handles[2]),finished=(record:typeof action)=>!record.bytes[4]||!!record.bytes[6];
+  const hide=!!g.readByte(0x786615)||g.readDword(0x30198c,true)===-1;
+  if(hide&&!(g.readDword(0x7ebba0)&0x10000000)){
+   g.byte(0x786615,0);
+   if(g.readDword(0x301988,true)!==-1||g.readByte(0x786616)){
+    g.byte(0x786616,0);
+    if(finished(action)){action.seekLabel('fl_out');g.dword(0x301988,-1);}
+    else g.byte(0x786615,1);
+   }
+  }
   g.dword(0x30198c,-1);
+  if(g.readByte(0x78661d)&&finished(this.r(this.handles[4]))&&!(this.game.work[22]&2)){
+   const remaining=g.readWord(0x786654,true)-Math.trunc(g.readFloat(0x802ca4));
+   if(remaining>=0)g.word(0x786654,remaining);
+   else{
+    g.byte(0x78661d,0);g.word(0x786654,-10);
+    this.updateCounter(g.readWord(0x786650,true),g.readWord(0x7b9372));
+    this.r(this.handles[4]).seekLabel('fl_num_add_out');
+   }
+  }
+ }
+ /** BE8E0(2) presents the pickup action using the common device atlas. */
+ showPickupPrompt(){
+  const g=this.globals;
+  if(!g.readByte(0x2fcf68)||this.handles[2]<1||(g.readDword(0x7ebba0)&0x10000000))return;
+  g.dword(0x30198c,2);
+  if(g.readDword(0x301988,true)===2&&!g.readByte(0x786616))return;
+  const action=this.r(this.handles[2]);
+  g.byte(0x786616,0);action.uv('p_act_cmnd_tx_000',0,64);action.seekLabel('fl_in');g.dword(0x301988,2);
+ }
+ /** BED20 uses the resident act_get movie and the same inventory selection. */
+ showPickupReward(kind:number,amount:number){
+  const g=this.globals;
+  if(!g.readByte(0x2fcf68)||this.handles[3]<1)return;
+  const record=this.r(this.handles[3]);
+  for(let i=0;i<4;i++)record.visibleName(`p_icon_00${i}`,false);
+  for(let group=0;group<3;group++){
+   record.visibleName(`p_num_fuchi_s_get_${group}_batsu`,false);
+   for(let i=0;i<=group;i++)record.visibleName(`p_num_fuchi_s_get_${group}_${i}`,false);
+  }
+  if(kind===1){record.visibleName('p_icon_001',true);record.uv('p_icon_001',368,10);}
+  else if(kind===2){record.visibleName('p_icon_002',true);record.uv('p_icon_002',0,0);}
+  else{
+   const icon=[[840,0],[0,840],[840,552],[840,368],[840,184],[184,840],[552,840],[368,840]][kind-3];
+   if(!icon)throw Error(`Native BED20 item icon unavailable for type ${kind}`);
+   record.visibleName('p_icon_000',true);record.uv('p_icon_000',icon[0],icon[1]);
+   const selected=[0,4,3,2,1,5,7,6][kind-3]===g.readWord(0x7b9372);
+   if(selected&&!(this.game.work[22]&2)&&this.handles[4]>=1){
+    g.byte(0x78661d,1);g.word(0x786654,10);this.r(this.handles[4]).seekLabel('fl_num_add_in');
+   }
+  }
+  if(amount>0){
+   const group=amount>=100?2:amount>=10?1:0;
+   record.visibleName(`p_num_fuchi_s_get_${group}_batsu`,true);
+   for(let i=0;i<=group;i++){
+    const label=`p_num_fuchi_s_get_${group}_${i}`,digit=i===2?Math.trunc(amount/100):Math.trunc(amount/10**i)%10;
+    record.visibleName(label,true);record.uv(label,24*digit,40);
+   }
+  }
+  record.seekLabel('fl_in');
  }
  /** 05E390 reads the SAME save stock/work as LIN and inventory. */
  hasKotodama(id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');return !!(this.game.work[22]&4)||this.game.stock[id]!==-1;}

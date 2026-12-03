@@ -1,5 +1,5 @@
 import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
-import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeSceneTables,type Placement} from './scene-data.ts';
+import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
 import {readLinArgumentBlock,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
@@ -10,6 +10,7 @@ import {NativePoolActor} from './native-actor-pool.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
+type TbxPlacementOwner={prepare:(item:NativeItemRecipe)=>Promise<void>;create:(row:Placement,item:NativeItemRecipe,flag:number)=>{actor:NativeWorldActor;discard:()=>void}|null};
 const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
@@ -18,6 +19,7 @@ export class NativeContextCommands {
  private itemTable?:NativeItemTable;
  private itemTableJob?:Promise<NativeItemTable>;
  private itemGrant?:(kind:number,amount:number)=>void;
+ private pickupOwner?:TbxPlacementOwner;
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -25,6 +27,7 @@ export class NativeContextCommands {
  private particleWorld?:{runtime:Pick<NativeBpeRuntime<unknown>,'prepare'|'start'>;collision:()=>NativeMapCollision|null};
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
+ bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
@@ -168,17 +171,18 @@ export class NativeContextCommands {
  private *tbxRecords(resource:NativeEventDataResource,group=0,chunk?:number,flagBase=0){
   let flag=flagBase;
   for(const row of resource.placements){
-   if(row.type!=='tbx'||!row.name||(chunk!==undefined&&row.chunk!==chunk))continue;
+   if(row.type!=='tbx'||!row.data[2592]||(chunk!==undefined&&row.chunk!==chunk))continue;
    const task=resource.runtime.tasks[row.chunk];
    if(!task?.active||task.type!==35||task.records[row.index]!==row.data)throw Error('Native POST_TBX task/record mismatch');
    if(group>0&&task.group!==group)continue;
-   if(flag){
-    const id=flag++;
+   if((task.records.length<<24>>24)<=0)continue;
+   const id=flag?flag++:0;
+   if(id){
     if(id>=this.scan.flags.length*32)throw Error('Native A27B0 TBX flag outside the shared save view');
     if(this.scan.flags[id>>>5]>>>(id&31)&1)continue;
    }
    if(task.manager&&!task.manager.eligible(task.group,row.id))continue;
-   yield {row,task};
+   yield {row,task,flag:id};
   }
  }
  private tbxSelection(p:Uint8Array){
@@ -198,19 +202,25 @@ export class NativeContextCommands {
    if(!task.active||!current())throw Error('Native POST_TBX preparation cancelled');
    const item=items.forPlacement(row);
    if(item&&item.modelId>0){
-    const owner=this.objectResources;
-    if(!owner)throw Error('Native 073A50 TBX model preparation owner unavailable');
-    if(!owner.models.has(item.modelId))await owner.model(item.modelId);
+    if(!this.pickupOwner)throw Error('Native 073A50 TBX preparation owner unavailable');
+    await this.pickupOwner.prepare(item);
     if(!task.active||!current())throw Error('Native POST_TBX preparation cancelled');
    }
   }
  }
- private startTbxRecords(records:ReturnType<NativeContextCommands['tbxRecords']>){
-  for(const {row} of records){
-   if(!this.itemTable)throw Error('Native 0752D0 TBX item table owner unavailable');
-   const item=this.itemTable.forPlacement(row);
-   if(item)throw Error(`Native 06EFF0 TBX pickup owner unavailable for ITEM64 row ${item.id}`);
-  }
+ private startTbxRecords(records:ReturnType<NativeContextCommands['tbxRecords']>,undo?:(release:()=>void)=>void){
+  const rollback:(()=>void)[]=[];
+  try{
+   for(const {row,task,flag} of records){
+    if(!this.itemTable||!task.actors)throw Error('Native 0752D0 TBX item table or task owner unavailable');
+    const handles=task.actors,previous=handles[row.index],item=this.itemTable.forPlacement(row);
+    if(item&&!this.pickupOwner)throw Error(`Native 06EFF0 TBX pickup owner unavailable for ITEM64 row ${item.id}`);
+    const created=item?this.pickupOwner!.create(row,item,flag):null;
+    handles[row.index]=created?.actor??null;
+    rollback.push(()=>{handles[row.index]=previous;created?.discard();});
+   }
+  }catch(error){for(const discard of rollback.reverse())discard();throw error;}
+  if(undo)for(const discard of rollback)undo(discard);
  }
  /** 086B50 selects virtual +56 after the event loader has built the task. */
  prepareEventPlacements(resource:NativeEventDataResource,task:NativeEventTask,current:()=>boolean){
@@ -226,7 +236,7 @@ export class NativeContextCommands {
    for(const task of resource.runtime.tasks){
     if(!task.active||task.eventId!==resource.id)continue;
     if(task.type===34)this.startWcmRecords(this.wcmRecords(resource,0,task.chunk),work=>rollback.push(work));
-    if(task.type===35)this.startTbxRecords(this.tbxRecords(resource,0,task.chunk));
+    if(task.type===35)this.startTbxRecords(this.tbxRecords(resource,0,task.chunk),work=>rollback.push(work));
     if(task.type===39)this.startParticleRecords(this.particleRecords(resource,0,task.chunk),work=>rollback.push(work));
    }
   }catch(error){
