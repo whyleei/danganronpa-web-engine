@@ -51,6 +51,12 @@ test('058DE0 health adjustment clamps the save-backed value and reports the amou
  s.restore();
  assert.equal(s.playerHealth,3);
  assert.throws(()=>s.changePlayerHealth(Number.NaN,3),/Invalid/);
+ let refresh=0;
+ const bindings={kotodama:resources().kotodama,maximumHealth:()=>4,healthChanged:()=>{refresh++;},
+  inventoryChanged:()=>{throw Error('Unexpected inventory refresh');}};
+ assert.equal(s.grantItem(1,10,bindings),1);
+ assert.equal(s.grantItem(1,10,bindings),0);
+ assert.equal(s.playerHealth,4);assert.equal(refresh,1);
 });
 test('099A90 resets native storage from relocated resources and sets exactly100 default LIN flags',()=>{
  const {s,a}=create(),r=resources(),calls:string[]=[];s.bytes.fill(0xa5);s.checkpoint.fill(0xa5);

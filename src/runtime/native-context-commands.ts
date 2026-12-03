@@ -14,15 +14,17 @@ const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
 export class NativeContextCommands {
- private pending?:{offset:number;ready:boolean;failed:boolean;error?:unknown};private task?:Promise<void>;
+ private pending?:{offset:number;opcode:number;ready:boolean;failed:boolean;error?:unknown};private task?:Promise<void>;
  private itemTable?:NativeItemTable;
  private itemTableJob?:Promise<NativeItemTable>;
+ private itemGrant?:(kind:number,amount:number)=>void;
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
  private particleWorld?:{runtime:Pick<NativeBpeRuntime<unknown>,'prepare'|'start'>;collision:()=>NativeMapCollision|null};
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
+ bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
@@ -185,14 +187,16 @@ export class NativeContextCommands {
    throw Error('Native 06CB50 TBX event owner unavailable');
   return this.tbxRecords(slot.resource,word(p,2),undefined,word(p,4));
  }
+ private async prepareItems(){
+  if(this.itemTable)return this.itemTable;
+  this.itemTableJob??=this.load('data/_dat/item64.bnd').then(bytes=>this.itemTable=new NativeItemTable(bytes));
+  try{return await this.itemTableJob;}finally{this.itemTableJob=undefined;}
+ }
  private async prepareTbxRecords(records:ReturnType<NativeContextCommands['tbxRecords']>,current=()=>true){
   for(const {row,task} of records){
-   if(!this.itemTable){
-    this.itemTableJob??=this.load('data/_dat/item64.bnd').then(bytes=>new NativeItemTable(bytes));
-    try{this.itemTable=await this.itemTableJob;}finally{this.itemTableJob=undefined;}
-   }
+   const items=await this.prepareItems();
    if(!task.active||!current())throw Error('Native POST_TBX preparation cancelled');
-   const item=this.itemTable.forPlacement(row);
+   const item=items.forPlacement(row);
    if(item&&item.modelId>0){
     const owner=this.objectResources;
     if(!owner)throw Error('Native 073A50 TBX model preparation owner unavailable');
@@ -323,8 +327,19 @@ export class NativeContextCommands {
  get preparationPending(){return !!this.pending&&!this.pending.ready&&!this.pending.failed;}
  get preparationError(){return this.pending?.failed?(this.pending.error??Error('Native context preparation failed')):null;}
  async settled(){await this.task;}
+ private waitForCommand(c:LinInstruction,execution:Promise<unknown>){
+  const p={offset:c.offset,opcode:c.opcode,ready:false,failed:false,error:undefined as unknown};this.pending=p;
+  this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});
+  return {yield:true,nextOffset:c.offset};
+ }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
-  if(this.pending){const p=this.pending;if(c.offset!==p.offset)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;return {yield:c.opcode===0x7022};}
+  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b)return {yield:c.opcode===0x7022};}
+  if(c.opcode===0x700b){
+   if(!this.itemGrant)throw Error('Native 058DE0 item grant owner unavailable');
+   if(!this.itemTable)return this.waitForCommand(c,this.prepareItems());
+   this.itemGrant(this.itemTable.kind(c.operands[0]),c.operands[2]);
+   return {yield:false};
+  }
   if(c.opcode===0x702b){
    this.placeWcm(c.operands);
    return {yield:false};
@@ -362,10 +377,9 @@ export class NativeContextCommands {
    return this.objectMotionSequence(c,m);
   }
   if(c.opcode===0x7026&&!this.playerOwner)throw Error('Native A7AF0 normal player allocation/placement owner unavailable');if(![0x701d,0x7022,0x7026,0x7027].includes(c.opcode))return undefined;
-  const p={offset:c.offset,ready:false,failed:false,error:undefined as unknown};this.pending=p;
   const eventId=c.operands[0]*256+c.operands[1];
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
-  this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});return {yield:true,nextOffset:c.offset};
+  return this.waitForCommand(c,execution);
  }
  readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)]]);
 }

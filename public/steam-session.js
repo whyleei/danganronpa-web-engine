@@ -40,6 +40,7 @@ import {LinMachine} from './runtime/lin-machine.js';
 import {ScriptSession,ScriptTransitionHost,scriptName} from './runtime/script-host.js';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from './runtime/native-runtime-storage.js';
 import {resetNativeGameStorage,NativeKotodamaReset,nativeGameEntryScript} from './runtime/native-game-state.js';
+import {nativeMaximumHealth} from './runtime/native-health-hud.js';
 import {NativeFadeHost} from './runtime/native-fade-host.js';import {readFadePalette} from './runtime/fade.js';
 import {NativeRandom} from './runtime/native-random.js';import {createAssetClient} from './asset-client.js';
 import {NativeMapTable,nativeInitialMapId} from './runtime/native-map-table.js';import {NativeMapCache,initializeNativeMapCache,initializeNativeMapWorker} from './runtime/native-map-cache.js';import {NativeMapResources} from './runtime/native-map-resources.js';import {NativeMapHost} from './runtime/native-map-host.js';import {NativeMapTransition} from './runtime/native-map-transition.js';
@@ -176,6 +177,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   disposeActors=()=>{releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
+  const itemGrantBindings={kotodama:kotodamaData,maximumHealth:()=>nativeMaximumHealth(params,binding.game)<<16>>16,
+   healthChanged:()=>{if(healthHud.prepared)healthHud.refreshPlayerHealth(!!playerStartup.readByte(0x786609));},
+   inventoryChanged:()=>{if(gameUi.ready)gameUi.updateInventory();}};
+  commands.bindItemGrant((kind,amount)=>binding.game.grantItem(kind,amount,itemGrantBindings));
   // 09AE50 -> 09B2F0, default Steam keyboard/mouse combat bindings.
   playerStartup.dword(0x7b92c4,1);
   playerStartup.dword(0x7b92c8,2);

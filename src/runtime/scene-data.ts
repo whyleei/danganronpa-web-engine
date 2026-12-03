@@ -56,10 +56,12 @@ export type NativeItemRecipe={id:number;kind:number;modelId:number};
  * names from row 1 until the first null name pointer. */
 export class NativeItemTable {
  private readonly rows=new Map<string,NativeItemRecipe>();
+ private readonly kinds:Int16Array;
  constructor(source:Uint8Array){
   const b=new Bytes(source),base=b.ptr(40),count=b.u32(48);
   if(!base||count>65535)throw Error('Native ITEM64 recipe table unavailable');
   b.need(base,count*32);
+  this.kinds=Int16Array.from({length:count},(_,id)=>b.i16(base+id*32));
   for(let id=1;id<count;id++){
    const at=base+id*32,name=b.ptr(at+24);
    if(!name)break;
@@ -68,6 +70,11 @@ export class NativeItemTable {
    const key=String.fromCharCode(...source.subarray(name,end));
    if(!this.rows.has(key))this.rows.set(key,{id,kind:b.i16(at),modelId:b.i16(at+2)});
   }
+ }
+ /** 09CB90 indexes ITEM64 directly, independent of the placement name table. */
+ kind(id:number){
+  if(!Number.isInteger(id)||id<0||id>=this.kinds.length)throw Error(`Native 09CB90 ITEM64 row ${id} unavailable`);
+  return this.kinds[id];
  }
  forPlacement(row:Placement){
   if(row.type!=='tbx'||row.data.length!==2632)throw Error('Native POST_TBX2632 required');

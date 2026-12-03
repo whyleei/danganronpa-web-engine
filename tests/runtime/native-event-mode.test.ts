@@ -2,7 +2,8 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
-import {decodeLinInstructionAt} from '../../src/formats/lin.ts';
+import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
+import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
@@ -267,6 +268,47 @@ test('actual POST_TBX survives 702C prepass and execution when ITEM64 returns th
    assert.deepEqual(commands.execute(command),{yield:false});
    assert.deepEqual(task.actors,[null]);
    await contexts.pop(0);assert.equal(task.active,false);assert.equal(task.actors,null);
+  }
+ }finally{await reader.close();}
+});
+
+test('actual 700B grants finite and special ammunition from shared ITEM64 in original and prepared LIN',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [finite,special,events,items,kotodama]=await Promise.all([
+   'data/_scr/ha/e52_005_001.lin','data/_scr/ha/e99_003_001.lin','data/_dat/event64.bnd',
+   'data/_dat/item64.bnd','data/_dat/kotodama64.bnd'
+  ].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(events,events,events,events),stockTable=new NativeKotodamaReset(kotodama);
+  for(const read of [decodeLin,(bytes:Uint8Array)=>readPreparedLin(prepareLinArtifact(bytes))]){
+   const first=decodeLinInstructionAt(read(finite),817),last=decodeLinInstructionAt(read(special),139);
+   assert.equal(first.opcode,0x700b);assert.deepEqual([...first.operands],[12,0,10]);
+   assert.equal(last.opcode,0x700b);assert.deepEqual([...last.operands],[40,1,1]);
+   const {b,g,contexts}=fixture();
+   let requests=0,refresh=0;
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>{assert.equal(path,'data/_dat/item64.bnd');requests++;return items;},
+    {create:()=>{throw Error('Unexpected character');},tag:()=>{}},null);
+   commands.bindItemGrant((kind,amount)=>b.game.grantItem(kind,amount,{kotodama:stockTable,
+    maximumHealth:()=>{throw Error('Unexpected health item');},healthChanged:()=>{throw Error('Unexpected health refresh');},inventoryChanged:()=>{refresh++;}}));
+   const capacity=stockTable.maximum(b.game,4);
+   assert.ok(capacity>0);
+   b.game.stock[4]=-1;b.game.stock[7]=-1;
+   assert.deepEqual(commands.execute(first),{yield:true,nextOffset:817});
+   assert.deepEqual(commands.execute(first),{yield:true,nextOffset:817});
+   assert.equal(b.game.stock[4],-1);assert.equal(refresh,0);
+   await commands.settled();
+   assert.deepEqual(commands.execute(first),{yield:false});
+   assert.equal(b.game.stock[4],Math.min(10,capacity));assert.equal(refresh,1);
+   b.game.stock[4]=capacity-1;
+   assert.deepEqual(commands.execute(first),{yield:false});
+   assert.equal(b.game.stock[4],capacity);assert.equal(refresh,2);
+   b.game.work[22]=4;
+   assert.deepEqual(commands.execute(last),{yield:false});assert.equal(b.game.stock[7],-1);
+   b.game.work[22]=0;
+   assert.deepEqual(commands.execute(last),{yield:false});assert.equal(b.game.stock[7],-2);
+   assert.deepEqual(commands.execute(last),{yield:false});assert.equal(b.game.stock[7],-2);
+   assert.equal(refresh,2);assert.equal(requests,1);
   }
  }finally{await reader.close();}
 });

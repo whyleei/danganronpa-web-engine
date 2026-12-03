@@ -6,6 +6,7 @@ import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
 import type {LinMachine} from './lin-machine.ts';
 import type {NativeFlagWord} from './native-script-globals.ts';
 const BASE=0x7b9360;export const NATIVE_GAME_STATE_BYTES=0x32768;
+const itemStockSlots=[0,4,3,2,1,5,7,6] as const;
 export type NativeGameAux={sentinelByte:number;modeByte:number;auxiliaryByte:number;optionsTag:number};
 export class NativeGameState {
  readonly bytes:Uint8Array;readonly checkpoint:Uint8Array;readonly work:Int32Array;readonly flags:Uint32Array;readonly chaserSlots:Uint16Array;readonly equipment:Int32Array;readonly stock:Int16Array;readonly nativeBoot:NativeBootState;
@@ -82,6 +83,29 @@ export class NativeGameState {
   if(!applied)return 0;
   this.view.setInt16(14,before+applied,true);
   return applied;
+ }
+ /** 058DE0 → 058FF0. Finite stock always refreshes C1020, including at capacity. */
+ changeItemStock(id:number,amount:number,maximum:()=>number,refresh:()=>void){
+  if(!Number.isInteger(id)||id<0||id>=this.stock.length||!Number.isInteger(amount))throw Error('Invalid native item stock adjustment');
+  const previous=this.stock[id];
+  if((this.work[22]&4)||previous===-2)return 0;
+  if(id>=6){this.stock[id]=-2;return -2;}
+  const stock=previous===-1?0:previous;
+  const delta=amount>=0?Math.min(maximum()-stock,amount):Math.max(-stock,amount);
+  this.stock[id]=stock+delta;
+  refresh();
+  return delta;
+ }
+ grantItem(kind:number,amount:number,bindings:{kotodama:NativeKotodamaReset;maximumHealth:()=>number;healthChanged:()=>void;inventoryChanged:()=>void}){
+  if(kind===1){
+   const applied=this.changePlayerHealth(amount,bindings.maximumHealth());
+   if(applied)bindings.healthChanged();
+   return applied;
+  }
+  if(kind===2)throw Error('Native 058DE0 battery adjustment and D0460 presentation unavailable');
+  const id=itemStockSlots[kind-3];
+  if(id===undefined)return 0;
+  return this.changeItemStock(id,amount,()=>bindings.kotodama.maximum(this,id),bindings.inventoryChanged);
  }
  get scriptCoordinates():[number,number,number]{return [this.view.getInt16(0x3cc,true),this.view.getInt16(0x3ce,true),this.view.getInt16(0x3d0,true)];}
  setScriptCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native saved script coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3cc+i*2,id,true));}

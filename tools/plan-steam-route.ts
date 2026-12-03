@@ -192,6 +192,7 @@ try{
    if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x7021)await map(word(p));
+   if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
    if([0x7022,0x7028].includes(opcode))await event(word(p));
    if(opcode===0x702b){await event(word(p));model(259);}
    if(opcode===0x702c)await event(word(p));

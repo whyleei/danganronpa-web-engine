@@ -15,6 +15,7 @@ const partial:Record<number,readonly[string,string]>={
 0x7007:['gameplay-host.ts/game-sound.js','Voice resolve/start/wait subset; speaker/state options and native audio owner incomplete'],
 0x7008:['gameplay-host.ts/game-sound.js','BGM start/stop adapters; fade/rate/global/native lifecycle incomplete'],
 0x7009:['gameplay-host.ts/game-sound.js','09CA90 SOUND effect requests, ACB loop metadata and BD070 effect cancellation; full CRI slot/parameter semantics remain'],
+0x700b:['native-context-commands.ts/native-game-state.ts/native-ui-boot.ts','ITEM64 indexed grants, current heart state and HUD, original finite and special ammunition slots and inventory refresh. Battery and browser presentation verification remain'],
 0x700c:['dialogue-host.ts','Normal advance wait; special timer/input branches incomplete'],
 0x700e:['script-host.ts','Empty-resource replacement only; live contexts/owners and special flags stop'],
 0x7010:['world-script-runner.ts','Owned calls present; global/shared context lifecycle and resource modes incomplete'],
