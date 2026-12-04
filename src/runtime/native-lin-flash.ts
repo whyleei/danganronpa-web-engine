@@ -11,7 +11,9 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  40:[[12,17],[3,18]],67:[[12,15]],77:[[1,8],[0,9]],78:[[0,4]],79:[[0,4]],
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
-type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown};
+type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean};
+type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void};
+const isCutIn=(id:number)=>id===1000||id===1001;
 
 export class NativeLinFlashTable{
  private readonly names:DataView;
@@ -33,6 +35,8 @@ export class NativeLinFlashTable{
   return new TextDecoder('ascii',{fatal:true}).decode(bytes.subarray(0,end));
  }
  file(id:number){
+  if(id===1000)return 'pzl_clr.pak';
+  if(id===1001)return 'kids_cutin.pak';
   if(id===1018)return 'result_mousou.pak';
   if(id===1019)return 'result_bonus_window.pak';
   if(id>=133)throw Error('Native A8D00 special flash entry unavailable: '+id);
@@ -49,13 +53,25 @@ export class NativeLinFlash<T>{
  private readonly ui:NativeUiResources<T>;
  private readonly globals:NativePlayerStartupGlobals;
  private readonly exists:(path:string)=>Promise<boolean>;
- constructor(ui:NativeUiResources<T>,globals:NativePlayerStartupGlobals,params:Uint8Array,exists:(path:string)=>Promise<boolean>){
-  this.ui=ui;this.globals=globals;this.table=new NativeLinFlashTable(params);this.exists=exists;
+ private readonly cutIn?:CutInBindings;
+ constructor(ui:NativeUiResources<T>,globals:NativePlayerStartupGlobals,params:Uint8Array,exists:(path:string)=>Promise<boolean>,cutIn?:CutInBindings){
+  this.ui=ui;this.globals=globals;this.table=new NativeLinFlashTable(params);this.exists=exists;this.cutIn=cutIn;
  }
  private begin(slot:number,id:number){
   const file=this.table.file(id),at=BASE+16*slot,state:FlashSlot<T>={id};
+  if(isCutIn(id)&&!this.cutIn)throw Error('Native A8D00 cut-in callbacks unavailable');
   this.release(slot);
   this.slots[slot]=state;
+  if(isCutIn(id)){
+   const g=this.globals;
+   g.dword(0x7ebba0,g.readDword(0x7ebba0)|0x8000000);
+   if(id===1000)this.cutIn!.interruptWorldCamera();
+   if(g.readDword(0x76075c)&0x20000){
+    state.pausedOneShot=true;
+    this.cutIn!.pauseOneShot(true);
+    g.dword(0x76075c,g.readDword(0x76075c)|0x40000);
+   }
+  }
   this.globals.dword(at,1);
   this.globals.dword(at+8,id);
   void this.exists(nativeFlashResourcePath(file,28,3)).then(localized=>{
@@ -78,6 +94,7 @@ export class NativeLinFlash<T>{
   if(mode===101)return {yield:true};
   if(mode===102)return record?.bytes[4]&&!record.bytes[6]?{yield:true,nextOffset:command.offset}:{yield:true};
   if(mode===103){
+   if(state&&isCutIn(state.id))this.cutIn!.playCue(1026);
    if(record){record.bytes[4]=0;record.visible(false);this.globals.byte(at+12,5);}
    return {yield:false};
   }
@@ -86,18 +103,20 @@ export class NativeLinFlash<T>{
    if(!this.globals.readDword(at+12,true))this.begin(slot,id);
    return {yield:true,nextOffset:command.offset};
   }
+  if(id===1000)record.order(640);
   if(id===1018)record.order(800);
-  record.v.setUint32(288,4103,true);
+  if(id===1001)this.cutIn!.playCue(1032);
+  else record.v.setUint32(288,id===1000?4106:4103,true);
   record.seekLabel(this.table.label(mode));
   return {yield:false};
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
   const held=this.globals.readWord(0x80352c)|this.globals.readWord(0x803536);
-  const acceleration=(held&0x4040)===0x4040?8:1;
+  let acceleration=(held&0x4040)===0x4040?8:1;
   for(const [slot,state] of this.slots.entries()){
    if(!state)continue;
-   if(state.error)throw Error('Native A86D0 flash preparation failed',{cause:state.error});
+   if(state.error){this.release(slot);throw Error('Native A86D0 flash preparation failed',{cause:state.error});}
    const at=BASE+16*slot;
    if(state.prepared){
     const record=state.prepared;
@@ -112,7 +131,10 @@ export class NativeLinFlash<T>{
    if(closing){
     this.globals.byte(at+12,closing-1);
     if(closing===1)this.release(slot);
-   }else state.resource.v.setFloat32(140,(state.id===2?.5:1)*acceleration,true);
+   }else{
+    if(state.id===1000)acceleration=1;
+    state.resource.v.setFloat32(140,(state.id===2?.5:1)*acceleration,true);
+   }
   }
  }
  private release(slot:number){
@@ -123,6 +145,14 @@ export class NativeLinFlash<T>{
    if(resource&&this.ui.records[resource.id]===resource)this.ui.release(resource.id);
   const at=BASE+16*slot;
   this.globals.dword(at,0);this.globals.dword(at+4,0);this.globals.byte(at+12,0);
+  if(isCutIn(state.id)){
+   const g=this.globals;
+   g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x8000000);
+   if(state.pausedOneShot){
+    this.cutIn!.pauseOneShot(false);
+    g.dword(0x76075c,g.readDword(0x76075c)&~0x40000);
+   }
+  }
  }
  owns(slot:number){return !!this.slots[slot];}
  clear(){for(let slot=0;slot<this.slots.length;slot++)this.release(slot);}

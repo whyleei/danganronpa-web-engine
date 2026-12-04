@@ -413,14 +413,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    onOneShotVoice(entry){
     const media=oneShotMedia??=new AbortController(),signal=AbortSignal.any([media.signal,controller.signal]);
-    void sound.voice({...entry.voice,volume:100},{signal,onPlaying:()=>dialogue.completeOneShotVoice(entry.serial,'playing')}).then(
+    void sound.voice({...entry.voice,volume:100},{signal,oneShot:true,onPlaying:()=>dialogue.completeOneShotVoice(entry.serial,'playing')}).then(
      ()=>dialogue.completeOneShotVoice(entry.serial,'ended'),
      error=>{if(!signal.aborted){oneShotFailure=error;dialogue.completeOneShotVoice(entry.serial,'failed');onProgress(error.message);}}
     );
    },
    onOneShotSound(entry){
     const media=oneShotMedia??=new AbortController(),signal=AbortSignal.any([media.signal,controller.signal]);
-    void sound.effect(entry.sound.id,100,{signal}).catch(error=>{if(!signal.aborted){oneShotFailure=error;onProgress(error.message);}});
+    void sound.effect(entry.sound.id,100,{signal,oneShot:true}).catch(error=>{if(!signal.aborted){oneShotFailure=error;onProgress(error.message);}});
    },
    onOneShotRelease(entry){if(entry.started){oneShotMedia?.abort();oneShotMedia=undefined;}},
    onSpeaker(next,previous){
@@ -441,7 +441,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return handle;
    }
   }:undefined;
-  linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists);
+  linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
+   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect
+  });
   cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){

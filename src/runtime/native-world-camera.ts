@@ -49,6 +49,11 @@ export class NativeWorldCamera<T,U>{
   lease.loading=this.load(lease);
  }
  async settled(){await this.active?.loading;}
+ /** 046E50 requests a normal view exit from a cut-in or hit reaction. */
+ requestEnd(){
+  const g=this.b.globals;
+  if(g.readDword(0x7ebba0)&0x10000000)g.byte(0x3178e0,1);
+ }
  private run(lease:Lease<U>,task:()=>number){
   try{return task();}
   catch(error){this.release(lease.actor);throw error;}

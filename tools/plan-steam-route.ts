@@ -232,9 +232,13 @@ try{
    if(opcode===0x702c)await event(word(p));
    if(opcode===0x7006&&p[3]<=100){
     const id=word(p,1);
-    if(id<133||id===1018||id===1019){
+    if(id<133||id===1000||id===1001||id===1018||id===1019){
      const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
      add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'});
+     if(id===1000||id===1001)for(const se of id===1001?[1026,1032]:[1026]){
+      try{await cue(resolveNativeSe(sound,se),true);}
+      catch(error){deferred.add('Cut-in '+id+' sound '+se+': '+(error instanceof Error?error.message:String(error)));}
+     }
     }else if(id<1002||id>1013)deferred.add('LIN 7006 special flash '+id);
    }
    if(opcode===0x7012&&p[3]!==3){

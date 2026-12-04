@@ -1,4 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';
 import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResourcePath,nativeUiChildShapeCount,type NativeUiResourceBackend} from '../../src/runtime/native-ui-resource.ts';
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
@@ -46,6 +49,50 @@ test('7006 publishes async flash once, delays close five ticks and releases a ca
  flash.clear();resume();await settleIo();flash.advance();
  assert.equal(g.readDword(at),0);assert.equal(g.readDword(at+4),0);
  assert.deepEqual(freed,[1,2]);assert.deepEqual(loaded,Array(2).fill('data/_flash/IVC0_000.pak'));
+});
+test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tracks and cleanup',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd');
+  for(const [name,id,pak] of [['e50_011_001',1000,'pzl_clr.pak'],['e50_009_001',1001,'kids_cutin.pak']] as const){
+   const lin=decodeLin(await reader.bytes('data/_scr/ha/'+name+'.lin'));
+   const commands=decodeLinInstructions(lin).filter(c=>c.opcode===0x7006&&(c.operands[1]*256+c.operands[2])===id);
+   const source=await reader.bytes('data/_flash/ha/'+pak);
+   const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),effects:(number|string)[]=[];
+   const {owner,freed}=backend({load:async path=>{assert.equal(path,'data/_flash/ha/'+pak);return source;},
+    texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {width:t.width,height:t.height,resource:t.rgba.length};}});
+   const flash=new NativeLinFlash(owner,g,params,async()=>true,{
+    interruptWorldCamera:()=>effects.push('camera'),
+    pauseOneShot:paused=>effects.push(paused?'pause':'resume'),playCue:cue=>effects.push(cue)
+   });
+   g.dword(0x76075c,0x20000);g.word(0x80352c,0x4040);
+   const [start]=commands;assert.equal(start.operands[3],1);
+   assert.deepEqual(flash.execute(start),{yield:true,nextOffset:start.offset});
+   assert.ok(g.readDword(0x7ebba0)&0x8000000);assert.ok(g.readDword(0x76075c)&0x40000);
+   await settleIo();flash.advance();assert.deepEqual(flash.execute(start),{yield:false});
+   const rec=owner.get(g.readDword(0x76a0bc)),textureCount=owner.textures.size;
+   flash.advance();
+   assert.equal(rec.v.getFloat32(140,true),id===1000?1:8);
+   if(id===1000){assert.equal(rec.v.getInt16(56,true),640);assert.equal(rec.v.getUint32(288,true),4106);}
+   const firstWait=commands[1];
+   assert.deepEqual(flash.execute(firstWait),{yield:true,nextOffset:firstWait.offset});
+   for(let i=0;i<240&&rec.bytes[4]&&!rec.bytes[6];i++)rec.advanceMainTimeline();
+   assert.deepEqual(flash.execute(firstWait),{yield:true});
+   for(const command of commands.slice(2)){
+    if(command.operands[3]===102){
+     for(let i=0;i<240&&rec.bytes[4]&&!rec.bytes[6];i++)rec.advanceMainTimeline();
+     assert.deepEqual(flash.execute(command),{yield:true});
+    }else assert.deepEqual(flash.execute(command),{yield:false});
+   }
+   for(let i=0;i<4;i++)flash.advance();
+   assert.equal(owner.textures.size,textureCount);
+   flash.advance();assert.equal(owner.textures.size,0);assert.equal(freed.length,textureCount);
+   assert.equal(g.readDword(0x7ebba0)&0x8000000,0);assert.equal(g.readDword(0x76075c),0x20000);
+   assert.deepEqual(effects,id===1000?['camera','pause',1026,'resume']:['pause',1032,1026,'resume']);
+   owner.dispose();
+  }
+ }finally{await reader.close();}
 });
 test('7012 publishes on phase 3, crossfades in the shared bank and cancels late preparation',async()=>{
  const params=Buffer.alloc(1200);

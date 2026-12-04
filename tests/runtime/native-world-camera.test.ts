@@ -94,6 +94,16 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
   assert.equal(state.world.flags&0x10000000,0);assert.equal(ui.textures.size,baseTextures);
   assert.equal(ui.records.filter(Boolean).length,baseUi);
 
+  pool.requestWorldCamera(actor);step();await camera.settled();
+  for(let i=0;i<220&&!(actor.stageFlags&2);i++)step();
+  assert.equal(actor.stageFlags&2,2);
+  camera.requestEnd();
+  for(let i=0;i<90&&actor.stageFlags&2;i++)step();
+  assert.equal(actor.stageFlags&2,0);
+  for(let i=0;i<8;i++)step();
+  assert.deepEqual(cues,[4]); // A forced close does not play the user cancel cue.
+  assert.equal(ui.textures.size,baseTextures);
+
   pool.requestWorldCamera(actor);step();
   const loading=camera.settled();
   pool.lifecycle.release(actor);await loading;
