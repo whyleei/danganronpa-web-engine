@@ -29,6 +29,7 @@ import {NativePlayerAiming} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
 import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,nativePickupSupported,prepareNativePickup,rollNativeEnemyDrops} from './runtime/native-world-pickups.js';
 import {NativePointDrops} from './runtime/native-point-drops.js';
+import {NativeWorldCamera} from './runtime/native-world-camera.js';
 import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
@@ -239,6 +240,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength);
   const combatParamBase=Number(combatParams.getBigUint64(24,true));
   const placement=new NativeActorPlacement(()=>publisher.active?.collision??null,()=>readFloat(0x802b4c),()=>readFloat(0x802b44));
+  const worldCamera=new NativeWorldCamera({pool:actorPool,placement,ui:uiResources,globals:playerStartup,game:binding.game,
+   fade:binding.fade,palette:readFadePalette(params),device:deviceMode,promptFinished:()=>gameUi.actionAnimationFinished(),
+   hidePrompt:()=>gameUi.showInteractionPrompt(-1),hud:visible=>gameUi.showWorldCameraHud(visible),playCue:playEffect});
+  actorPool.bindWorldCamera(worldCamera);
   const pointDrops=new NativePointDrops(host.state.globals,globals.random);
   const advancePointDrops=delta=>{if(!commands.hasPendingCommand&&!mapTransition.hasPendingCommand)pointDrops.advance(delta);};
   commands.bindPointDrops({owner:pointDrops,delta:()=>playerStartup.readDword(0x802c9c),

@@ -352,6 +352,24 @@ export class NativeGameUi<T>{
   }
   g.dword(0x301988,id);
  }
+ actionAnimationFinished(){
+  if(!this.globals.readByte(0x2fcf68)||this.handles[2]<1)return true;
+  const action=this.r(this.handles[2]);
+  return !action.bytes[4]||!!action.bytes[6];
+ }
+ /** BE3B0 shares the game HUD handles rather than drawing a second HUD. */
+ showWorldCameraHud(visible:boolean){
+  const g=this.globals;
+  if(!g.readByte(0x2fcf68)||this.handles[0]<1)return;
+  if(visible){
+   this.health.refreshPlayerHealth(!!g.readByte(0x786609));
+   g.byte(0x786617,0);
+  }
+  g.byte(0x78660b,Number(!visible));g.byte(0x786614,Number(visible));
+  if(!(this.game.work[22]&2))for(const handle of [this.handles[0],this.handles[4]])this.r(handle).visible(visible);
+  for(const handle of [this.handles[3],this.handles[5]])this.r(handle).visible(visible);
+  this.health.showForWorldCamera(visible,!!g.readByte(0x786609));
+ }
  /** BED20 uses the resident act_get movie and the same inventory selection. */
  showPickupReward(kind:number,amount:number){
   const g=this.globals;

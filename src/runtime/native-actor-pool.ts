@@ -123,8 +123,13 @@ export class NativeActorPool<T> {
  readonly jointLinks=new Int16Array(5120).fill(-1);readonly joints=new Uint8Array(5120*208);
  readonly lifecycle:NativeActorLifecycle;readonly pool:readonly NativeActorPoolSlot[];readonly resources:NativeCharacterResources<T>;
  private readonly interactionTasks=new NativeTaskStack(8,this);
+ private worldCamera?:Pick<import('./native-world-camera.ts').NativeWorldCamera<T,unknown>,'begin'|'release'>;
+ bindWorldCamera(owner:NonNullable<NativeActorPool<T>['worldCamera']>){
+  if(this.worldCamera)throw Error('Native world camera owner already bound');
+  this.worldCamera=owner;
+ }
  private bindings:NativeActorPoolBindings;private modelCursor=-1;private bodyCursor=-1;private channelCursor=-1;private motionSetCursor=-1;private jointCursor=0;serialCounter=1;
- constructor(resources:NativeCharacterResources<T>,players:NativePlayerOwners,bindings:NativeActorPoolBindings){this.resources=resources;this.bindings=bindings;this.lifecycle=new NativeActorLifecycle(new Uint8Array(256),[],players,{releaseModel:m=>this.releaseModel(m as NativeActorModel<T>),releasePhysics:b=>this.releaseBody(b as NativeActorBody),stateExit:bindings.stateExit,releasePlayerAttachments:bindings.releasePlayerAttachments,onReleased:(actor,candidate)=>{if(actor instanceof NativePoolActor){actor.update=null;actor.eventPlacement=null;actor.hitSource=null;}if(candidate)this.interactionTasks.reset();}});this.lifecycle.initializeFreePool(this.actors.map(actor=>({actor,poolIndex:actor.poolIndex,get stateId(){return actor.stateId;},work:{pooled:true}})));this.pool=this.actors.map(actor=>({actor,get active(){return actor.serial;},get update(){return actor.update;}}));}
+ constructor(resources:NativeCharacterResources<T>,players:NativePlayerOwners,bindings:NativeActorPoolBindings){this.resources=resources;this.bindings=bindings;this.lifecycle=new NativeActorLifecycle(new Uint8Array(256),[],players,{releaseModel:m=>this.releaseModel(m as NativeActorModel<T>),releasePhysics:b=>this.releaseBody(b as NativeActorBody),stateExit:bindings.stateExit,releasePlayerAttachments:bindings.releasePlayerAttachments,onReleased:(actor,candidate)=>{if(actor instanceof NativePoolActor){actor.update=null;actor.eventPlacement=null;actor.hitSource=null;}if(candidate){if(actor instanceof NativePoolActor)this.worldCamera?.release(actor);this.interactionTasks.reset();}}});this.lifecycle.initializeFreePool(this.actors.map(actor=>({actor,poolIndex:actor.poolIndex,get stateId(){return actor.stateId;},work:{pooled:true}})));this.pool=this.actors.map(actor=>({actor,get active(){return actor.serial;},get update(){return actor.update;}}));}
  private slot(which:'model'|'body'|'channel'){const busy=which==='model'?this.modelBusy:which==='body'?this.bodyBusy:this.channelBusy,key=which==='model'?'modelCursor':which==='body'?'bodyCursor':'channelCursor';for(let n=0;n<256;n++){this[key]=(this[key]+1)%256;if(!busy[this[key]])return this[key];}return -1;}
  /** 0482D0 flags8 bit 0 placement branch. Input is the backed work span from
   * the placement owner, including the bytes after the common header. */
@@ -144,17 +149,23 @@ export class NativeActorPool<T> {
   };
   actor.physics.flags|=0x8000;
   if(activeTalk)requestNativeActorMotion(actor,1);
+  const previous=this.lifecycle.interactionCandidate();
+  if(previous.kind==='live'&&previous.actor instanceof NativePoolActor)this.worldCamera?.release(previous.actor);
   this.interactionTasks.reset();
-  this.interactionTasks.push(phase=>{
+  const idle=(phase:0|1|2)=>{
    if(phase===0){
     requestNativeActorMotion(actor,talkMode()?1:0);
     actor.word(36,0);
    }else if(phase===1&&actor.u16(36)===1){
     if(actor.u16(1370)!==6||actor.work[163])actor.word(36,0);
-    else throw Error('Native047FA0 active conversation task owner unavailable');
+    else{
+     if(!this.worldCamera)throw Error('Native047FA0 active conversation task owner unavailable');
+     this.worldCamera.begin(actor,this.interactionTasks,idle,talkMode());
+    }
    }
    return 0;
-  });
+  };
+  this.interactionTasks.push(idle);
   this.lifecycle.publishInteractionCandidate(actor);
  }
  /** 05EFA0 publishes action 6 and 0BC730's current/previous command. */

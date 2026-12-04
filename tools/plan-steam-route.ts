@@ -17,6 +17,7 @@ import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
 import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
+import {NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NATIVE_PICKUP_NOTICE_FILES} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
@@ -156,9 +157,9 @@ try{
     if(id)model(id);
     if(id===391)model(419);
     model(259);
-    try{await cue(resolveNativeSe(sound,2),true);}
+    for(const [file,kind] of NATIVE_WCM_MOVIES)add(nativeFlashResourcePath(file,kind,3),{format:'bin'});
+    try{for(const id of [2,4])await cue(resolveNativeSe(sound,id),true);}
     catch(error){deferred.add('WCM activation sound: '+(error instanceof Error?error.message:String(error)));}
-    deferred.add('EV POST_WCM puzzle setup and camera resources');
    }else{
     const character=tables.characterByName(placement.name);
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);

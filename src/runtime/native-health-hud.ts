@@ -58,6 +58,18 @@ export class NativeHealthHud<T> {
   * without a seek in native code. Other gauge paths need0802C0 or duel owner. */
  refreshBattery(params:Uint8Array,skillValues?:Uint8Array){this.requireRoot();const save=new DataView(this.game.bytes.buffer,this.game.bytes.byteOffset,this.game.bytes.length),partner=save.getUint16(6,true),isHero=hero(this.game.nativeBoot.playerModelId),flag499=!!this.flag(499);if((isHero&&!partner)||!flag499){const max=nativeMaximumBattery(params,this.game,skillValues)<<16>>16;for(let n=1;n<=3;n++)this.record(0).visibleName(`p_hp_bat_line_${n}`,max>=n+3&&max<=6);for(let n=12;n<=29;n++)this.record(0).visibleName(NATIVE_HEALTH_BINDINGS[n][0],max===6||max===5&&n<23||max===4&&n<17);for(let n=58;n<=66;n++)this.record(4).visibleName(NATIVE_HEALTH_BINDINGS[n][0],max===6||max===5&&n<64||max===4&&n<61);this.trace.push('BF590-D00B0-capacity');}this.trace.push('BF590-D0460-query');if(!isHero||partner||flag499)throw Error(flag499?'Native CFF50 duel gauge owner unavailable':'Native0802C0 gauge frame seek owner unavailable');this.trace.push('BF590-CFF50-native-return');}
  setVisible(visible:boolean){this.requireRoot();nativeHealthHudVisibility({initialized:!!this.bytes[72],flag499:!!this.flag(499),visible},show=>{for(let i=5;i<=29;i++)this.record(0).visibleName(NATIVE_HEALTH_BINDINGS[i][0],show);for(const i of [2,3,4])this.record(i).visible(show);});}
+ /** D0700 uses the existing health timelines during the camera takeover. */
+ showForWorldCamera(visible:boolean,smallHud:boolean){
+  this.requireRoot();this.bytes[79]=Number(visible);
+  const style=this.flag(499)?'vs':(visible?smallHud:!hero(this.game.nativeBoot.playerModelId))?'jeno':'komaru';
+  this.v.setInt32(60,visible?(style==='jeno'?4:0):(style==='jeno'?6:1),true);
+  const label=`fl_${style}_${visible?'in':'out'}`;
+  for(const index of [0,1,4])this.record(index).seekLabel(label);
+  if(visible&&style!=='vs')for(const index of [2,3]){
+   const v=this.record(index).v;v.setFloat32(68,index===2?this.scaleX:this.scaleY,true);v.setFloat32(72,1,true);
+  }
+  this.v.setUint16(73,0,true);if(!this.bytes[74])this.bytes[74]=1;
+ }
  /** D0800 root destruction, after the07F540 sweep. The common UI owner
   * remains reusable; protected resource policy still belongs to ui. */
  releaseForModeExit(){this.epoch++;for(const id of this.handles)this.ui.releaseWithProtection(id);this.handles=[];this.ready=false;this.pending=undefined;this.bytes.fill(0);this.trace.push('D0800-root-release');}
