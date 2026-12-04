@@ -433,11 +433,12 @@ export async function prepareSteamGame(canvas,controller,notify){
    const combatEnabled=input.enabled&&binding.modeState.submode===0&&!(binding.game.work[22]&2);
    const aimMask=combatEnabled&&input.aimHeld?g.readWord(0x7b92c4):0;
    const fireMask=combatEnabled?g.readWord(0x7b92c8):0;
+   const cameraShortcut=input.worldCameraShortcut&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
    // 116460 includes VK_END/D-pad down in the shared held-button sample.
    const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
-   g.word(0x80352c,actionMask|aimMask|(input.fireHeld?fireMask:0)|
+   g.word(0x80352c,actionMask|aimMask|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|(input.dpadDown?0x4000:0));
-   g.word(0x80352e,actionMask|(input.firePressed?fireMask:0));
+   g.word(0x80352e,actionMask|cameraShortcut|(input.firePressed?fireMask:0));
   },
   canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),
   beginSimulation(sample){

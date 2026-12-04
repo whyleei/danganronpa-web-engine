@@ -1,4 +1,12 @@
 import {NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {NativeEventFile} from '../../src/runtime/scene-data.ts';
+import {nativeWcmPlacementWork} from '../../src/runtime/native-actor-placement.ts';
+import {NativeGameUi} from '../../src/runtime/native-ui-boot.ts';
+import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
+import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
+import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
 import {NativePlayerStateExit} from '../../src/runtime/native-player-state-exit.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
@@ -228,6 +236,57 @@ test('0482D0 publishes only after setup and B1CA0 copies 24 bytes before releasi
  assert.deepEqual(life.interactionCandidate(),{kind:'stale',serial});
  assert.throws(()=>x.pool.releaseInteractionCandidateWork(),/stale/);
  assert.throws(()=>callback(candidate,tick),/actor released/);
+});
+
+test('05EFA0 displays the Steam WCM prompt and arms the live candidate from the player update',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),x=await setup(),{pool,g,actor}=x;
+ const ui=new NativeUiResources({worldFlags:()=>g.readDword(0x7ebba0),resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+  load:path=>reader.bytes(path),texture:async source=>{const t=decodeNativeUiTexture(source);return {...t,resource:t};},
+  releaseTexture:()=>{},occupied:()=>false});
+ try{
+  const gameUi=new NativeGameUi(ui,x.game,g,new NativeFlashTable(await reader.bytes('data/_dat/FlashTexUV64.bnd')),()=>2);
+  const handle=await ui.load('act_cmnd.pak',28),movie=ui.get(handle);
+  gameUi.handles[2]=handle;g.byte(0x2fcf68,1);g.dword(0x301988,-1);
+  const raw=await reader.bytes('data/_evt/e02_044_001.ev8');
+  const record=new NativeEventFile(raw).placements().find(row=>row.type==='wcm'&&row.name)!;
+  const target=pool.allocate(2)!;target.flags8|=1;
+  pool.enterInteractivePlacement(target,nativeWcmPlacementWork(record.data),()=>true);
+  target.update!(target,tick);
+  x.players.player=actor;g.dword(0x7b983c,0x20000);
+  x.game.work[22]=2;actor.word(36,0);actor.workView.setInt32(248,-1,true);
+  x.placement.place(actor,[5,5,0],0);x.placement.heading(actor,Math.PI);
+  x.placement.place(target,[4,5,0],0);x.placement.heading(target,0);
+  g.word(0x7b92d0,32);g.word(0x7b92e8,4);
+  const cues:number[]=[],shortcuts:boolean[]=[];
+  const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+  const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
+   actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,updateWeaponCounter:()=>{},
+   secondaryInteractionPressed:()=>false,interactionPrompt:id=>gameUi.showInteractionPrompt(id),
+   activateWorldCamera:(a,shortcut)=>{pool.requestWorldCamera(a);shortcuts.push(shortcut);cues.push(2);gameUi.showInteractionPrompt(-1);},
+   activatePickup:()=>{throw Error('WCM consumed the edge first');}
+  });
+  update.update(actor,tick);
+  assert.equal(movie.names.get('p_act_cmnd_tx_000')!.v.getInt16(30,true),32);
+  assert.equal(g.readDword(0x301988),1);
+  assert.equal(target.u16(1370),0);
+  // Primary presses show feedback without bypassing facing or the serial test.
+  x.placement.heading(actor,0);
+  g.word(0x80352e,32);update.update(actor,tick);assert.equal(cues.length,0);
+  x.placement.heading(actor,Math.PI);
+  actor.workView.setUint32(100,0x100000,true);
+  update.update(actor,tick);
+  assert.deepEqual(cues,[2]);assert.deepEqual(shortcuts,[false]);
+  assert.equal(target.u16(1370),6);assert.equal(target.u16(36),1);assert.equal(target.u16(38),0);
+  assert.equal(g.readByte(0x786615),1); // 080290 holds the hide until the intro finishes.
+  target.word(36,0);
+  x.placement.heading(actor,0);g.word(0x80352e,4);
+  update.update(actor,tick);assert.deepEqual(shortcuts,[false,true]);assert.equal(target.u16(36),1);
+  const serial=target.serial;target.serial=serial+1;
+  assert.throws(()=>update.update(actor,tick),/cannot activate stale/);
+  assert.equal(cues.length,2);
+  target.serial=serial;pool.releaseInteractionCandidateWork();
+  assert.equal(pool.lifecycle.interactionCandidate().kind,'released');
+ }finally{ui.dispose();await reader.close();}
 });
 
 test('05F400 uses an available keyboard shortcut, updates the canonical selection and publishes the counter',async()=>{

@@ -335,13 +335,22 @@ export class NativeGameUi<T>{
   }
  }
  /** BE8E0(2) presents the pickup action using the common device atlas. */
- showPickupPrompt(){
+ showPickupPrompt(){this.showInteractionPrompt(2);}
+ /** BE8E0 actions 1, 2 and -1 share the existing action movie. */
+ showInteractionPrompt(id:-1|1|2){
   const g=this.globals;
   if(!g.readByte(0x2fcf68)||this.handles[2]<1||(g.readDword(0x7ebba0)&0x10000000))return;
-  g.dword(0x30198c,2);
-  if(g.readDword(0x301988,true)===2&&!g.readByte(0x786616))return;
+  g.dword(0x30198c,id);
+  if(g.readDword(0x301988,true)===id&&!g.readByte(0x786616))return;
   const action=this.r(this.handles[2]);
-  g.byte(0x786616,0);action.uv('p_act_cmnd_tx_000',0,64);action.seekLabel('fl_in');g.dword(0x301988,2);
+  g.byte(0x786616,0);
+  if(id===-1){
+   if(action.bytes[4]&&!action.bytes[6]){g.byte(0x786615,1);return;}
+   action.seekLabel('fl_out');
+  }else{
+   action.uv('p_act_cmnd_tx_000',0,id*32);action.seekLabel('fl_in');
+  }
+  g.dword(0x301988,id);
  }
  /** BED20 uses the resident act_get movie and the same inventory selection. */
  showPickupReward(kind:number,amount:number){

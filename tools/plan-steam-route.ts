@@ -156,7 +156,9 @@ try{
     if(id)model(id);
     if(id===391)model(419);
     model(259);
-    deferred.add('EV POST_WCM active interaction resources');
+    try{await cue(resolveNativeSe(sound,2),true);}
+    catch(error){deferred.add('WCM activation sound: '+(error instanceof Error?error.message:String(error)));}
+    deferred.add('EV POST_WCM puzzle setup and camera resources');
    }else{
     const character=tables.characterByName(placement.name);
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);

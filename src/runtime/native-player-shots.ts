@@ -47,7 +47,6 @@ export class NativePlayerShots<T>{
   if(!effect)throw Error('Native 033510 missing prepared shot effect '+id);
   return effect;
  }
- /** 0345C0 only removes live weapon-5 actors. Other slots are unaffected. */
  validateEntry(selection:number){
   if(selection!==0)throw Error('Native 033510 weapon branch unavailable: '+selection);
   for(let i=0;i<this.slots.length;i++){
@@ -56,6 +55,14 @@ export class NativePlayerShots<T>{
     throw Error('Native 0345C0 untracked projectile registry entry');
   }
   this.resource(flashId);this.resource(trailId);
+ }
+ /** 0345C0 removes only weapon-5 rounds before a WCM shortcut. */
+ clearWorldCameraShots(){
+  for(const [index,shot] of this.slots.entries())if(shot&&this.owns(shot)&&shot.actor.u16(1370)===5){
+   if(shot.actor.workView.getBigUint64(0,true))throw Error('Native 0345C0 linked weapon-5 actor unavailable');
+   this.effects.start(this.resource(182),[...shot.actor.model!.position]);
+   this.release(index,shot);
+  }
  }
  fire(weapon:NativePoolActor,powered:boolean,poses:Pick<NativeModelPose,'evaluate'|'bonePosition'>,clock:NativeWorldClock){
   const g=this.g,model=weapon.model;

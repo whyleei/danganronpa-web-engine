@@ -157,6 +157,14 @@ export class NativeActorPool<T> {
   });
   this.lifecycle.publishInteractionCandidate(actor);
  }
+ /** 05EFA0 publishes action 6 and 0BC730's current/previous command. */
+ requestWorldCamera(actor:NativePoolActor){
+  const candidate=this.lifecycle.interactionCandidate();
+  if(candidate.kind!=='live'||candidate.actor!==actor)throw Error('Native 05EFA0 world camera candidate is no longer live');
+  actor.word(1370,6);
+  actor.word(38,actor.u16(36));actor.word(36,1);
+ }
+
  /** B1CA0 snapshots work before BA850. A serial mismatch is the native
   * disposal error, even if the pool slot now owns another live actor. */
  releaseInteractionCandidateWork(){

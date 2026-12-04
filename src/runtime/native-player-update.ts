@@ -29,7 +29,8 @@ export type NativePlayerUpdateOwners={
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
  previewWeaponSelection?:(selection:number)=>void;
  playWeaponSelectionCue?:()=>void;
- interactionPrompt?:(id:number)=>void;
+ interactionPrompt?:(id:-1|1)=>void;
+ activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
  activatePickup?:(player:NativePoolActor)=>void;
  secondaryInteractionPressed?:()=>boolean;
 };
@@ -365,7 +366,10 @@ export class NativePlayerUpdate{
     const selected=this.updateIdleWeaponSelection(actor,worldFlags,clock.integerDelta,owners);
     if(selected!==-1){g.word(0x7b9372,selected);w.setUint32(100,w.getUint32(100,true)&~0x20000000,true);}
    }
-   this.checkInteraction(actor,worldFlags,owners);
+   if(this.checkInteraction(actor,worldFlags,owners)){
+    actor.word(38,actor.u16(36));actor.word(36,0);
+    g.dword(0x2e4504,1);return;
+   }
    if(!(worldFlags&0x18800000)){
     if(!(this.game.work[22]&2)){
      if(buttons&g.readWord(0x7b92c4)){this.enterAim(actor,true);return;}
@@ -477,7 +481,7 @@ export class NativePlayerUpdate{
    if(immediate)w.setUint32(100,w.getUint32(100,true)&0x7fffffff,true);
   }
 
-  this.checkInteraction(actor,flags,owners);
+  if(this.checkInteraction(actor,flags,owners)){g.dword(0x2e4504,1);return;}
   if(!hero)throw Error('Native04FAA0 alternate player controls unavailable');
   const actionLock=this.game.work[22]&2;
   if(!actionLock){
@@ -517,10 +521,10 @@ export class NativePlayerUpdate{
  /** 05EFA0 has a guarded facing scan and a second input route. The latter
   * tests a raw pointer in Steam, so a stale lease must never be activated. */
  private checkInteraction(player:NativePoolActor,flags:number,owners:NativePlayerUpdateOwners){
-  if(flags&0x400000){this.trace.push('05EFA0-locked');return;}
+  if(flags&0x400000){this.trace.push('05EFA0-locked');return false;}
   const candidate=owners.actors.interactionCandidate();
   this.trace.push('05EFA0-'+candidate.kind);
-  if(candidate.kind==='empty'||!(this.g.readDword(0x7b983c)&0x20000))return;
+  if(candidate.kind==='empty'||!(this.g.readDword(0x7b983c)&0x20000))return false;
   const g=this.g,controlsEnabled=!(flags&0x18800000),pressed=g.readWord(0x80352e);
   if(candidate.kind==='live'&&!(flags&0x10000000)){
    const target=candidate.actor;
@@ -530,7 +534,11 @@ export class NativePlayerUpdate{
    const facing=nativeWrapAngle(f(target.model.heading-f(Math.atan2(dy,dx))));
    const opposite=nativeWrapAngle(f(player.model.heading+f(Math.PI)));
    if(distance<=2&&Math.abs(facing)<f(.69813174)&&Math.abs(nativeWrapAngle(f(target.model.heading-opposite)))<f(.78539819)){
-    if(controlsEnabled&&(pressed&g.readWord(0x7b92d0)))throw Error('Native05F0EB candidate activation owner unavailable');
+    if(controlsEnabled&&(pressed&g.readWord(0x7b92d0))){
+     if(!owners.activateWorldCamera)throw Error('Native05F0EB candidate activation owner unavailable');
+     owners.activateWorldCamera(target,false);
+     return true;
+    }
     if(!owners.interactionPrompt)throw Error('Native05F12B/BE8E0 interaction prompt owner unavailable');
     owners.interactionPrompt(1);
    }
@@ -538,10 +546,12 @@ export class NativePlayerUpdate{
   const direct=controlsEnabled&&!!(pressed&g.readWord(0x7b92e8));
   if(!direct){
    if(!owners.secondaryInteractionPressed)throw Error('Native05EFA0/1161E0 interaction input owner unavailable');
-   if(!owners.secondaryInteractionPressed())return;
+   if(!owners.secondaryInteractionPressed())return false;
   }
-  if(candidate.kind!=='live')throw Error('Native05EFA0 cannot activate '+candidate.kind+' candidate');
-  throw Error('Native05F174/0345C0 candidate activation owner unavailable');
+  if(candidate.kind!=='live'||!(candidate.actor instanceof NativePoolActor))throw Error('Native05EFA0 cannot activate '+candidate.kind+' candidate');
+  if(!owners.activateWorldCamera)throw Error('Native05F174/0345C0 candidate activation owner unavailable');
+  owners.activateWorldCamera(candidate.actor,true);
+  return true;
  }
  /** 05F400(1), the original world-input lock branch. Retains d-pad
   * release history and gates touch/active selection at their real owners. */
