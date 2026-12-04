@@ -94,6 +94,59 @@ test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tra
   }
  }finally{await reader.close();}
 });
+test('Steam 7006 kotodama acquisition binds all eight original atlas rows and releases the shared flash slot',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const paths=['e00_014_000','e01_084_001','e02_011_000','e03_024_000','e04_061_001','e50_009_001','e43_000_000','e73_000_004'];
+  const pakPath='data/_flash/ha/ktdm_get.pak',source=await reader.bytes(pakPath);
+  const tableNames=['ktdm_kanji_uv','ktdm_fullname_uv','ktdm_pl_uv_000','ktdm_ef_uv_000'];
+  const atlas=new Map(await Promise.all(tableNames.map(async name=>{
+   const path='data/_ui/ha/'+name+'.bct';return [path,await reader.bytes(path)] as const;
+  })));
+  const params=await reader.bytes('data/_dat/params64.bnd'),reads:string[]=[],cues:number[]=[];
+  const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const {owner,freed}=backend({
+   resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+   load:async path=>{reads.push(path);const contents=path===pakPath?source:atlas.get(path);assert.ok(contents);return contents;},
+   texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {width:t.width,height:t.height,resource:t.rgba.length};}
+  });
+  const unexpected=()=>assert.fail('Weapon acquisition must not pause ONESHOT or interrupt WCM');
+  const flash=new NativeLinFlash(owner,g,params,async path=>path===pakPath,{
+   interruptWorldCamera:unexpected,pauseOneShot:unexpected,playCue:id=>cues.push(id)
+  });
+  let submitted=0,textures=0;
+  for(const [row,name] of paths.entries()){
+   const id=1021+row,lin=decodeLin(await reader.bytes('data/_scr/ha/'+name+'.lin'));
+   const [start,wait,close]=decodeLinInstructions(lin).filter(c=>c.opcode===0x7006&&c.operands[1]*256+c.operands[2]===id);
+   assert.deepEqual([start.operands[3],wait.operands[3],close.operands[3]],[1,102,103]);
+   assert.deepEqual(flash.execute(start),{yield:true,nextOffset:start.offset});
+   await settleIo();flash.advance();assert.deepEqual(flash.execute(start),{yield:false});
+   const handle=g.readDword(0x76a0bc),record=owner.get(handle);
+   assert.equal(record.v.getUint32(288,true),4106);
+   const labels=[['p_ktdm_kanji','alpha_add_ktdm_kanji'],['alpha_add_ktdm_fullname'],['alpha_add_ktdm_pl'],['alpha_add_ktdm_ef']];
+   for(const [index,uv] of [...atlas.values()].entries()){
+    const offset=row*16;
+    for(const label of labels[index]){
+     const work=record.names.get(label)!.bytes,view=new DataView(work.buffer,work.byteOffset,work.byteLength);
+     assert.deepEqual([view.getUint16(28,true),view.getUint16(30,true)],[uv.readUint16LE(offset),uv.readUint16LE(offset+2)]);
+    }
+   }
+   assert.deepEqual(flash.execute(wait),{yield:true,nextOffset:wait.offset});
+   for(let i=0;i<400&&record.bytes[4]&&!record.bytes[6];i++)submitted+=owner.advanceDisplayPass(0).length;
+   assert.deepEqual(flash.execute(wait),{yield:true});
+   textures+=owner.textures.size;
+   assert.deepEqual(flash.execute(close),{yield:false});
+   for(let i=0;i<5;i++)flash.advance();
+   assert.equal(owner.textures.size,0);assert.equal(g.readDword(0x76a0bc),0);
+  }
+  assert.ok(submitted>0);
+  assert.equal(freed.length,textures);
+  assert.deepEqual(reads.filter(path=>path!==pakPath),[...atlas.keys()]);
+  assert.deepEqual(cues,paths.flatMap(()=>[72,1026]));
+  owner.dispose();
+ }finally{await reader.close();}
+});
 test('7012 publishes on phase 3, crossfades in the shared bank and cancels late preparation',async()=>{
  const params=Buffer.alloc(1200);
  params.writeBigUInt64LE(16n,24);params.writeInt32LE(-304,16+864);

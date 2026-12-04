@@ -11,7 +11,7 @@ const partial:Record<number,readonly[string,string]>={
 0x7013:['native-portrait.ts/renderer3d.ts','Timed color flash with portrait interlock, single-slot retry, native alpha and UI bucket, and mode teardown; browser visual parity unverified'],
 0x7001:['dialogue-host.ts/dialogue-window.ts','Normal text/window only; reveal controls, UI owner, alternate modes and complete presentation remain'],
 0x7005:['lin-machine.ts/media-control.js','Only movie mode0 completion; native option/skip/return states unresolved'],
-0x7006:['native-lin-flash.ts/native-ui-resource.ts','Ordinary PARAMS64 flash resources with labels, async load waits, stop, order, held-button acceleration and canonical five-slot teardown; special cut-ins and help branches remain partial'],
+0x7006:['native-lin-flash.ts/native-ui-resource.ts','Ordinary PARAMS64 movies, puzzle cut-ins 1000/1001, and localized weapon acquisition cut-ins 1021–1028 use the canonical five slots. Steam LIN/PAK tests cover labels, waits, UI work and release. Other special/help branches and playback of ACB-controlled cues remain partial.'],
 0x7007:['gameplay-host.ts/game-sound.js','Voice resolve/start/wait subset; speaker/state options and native audio owner incomplete'],
 0x7008:['gameplay-host.ts/game-sound.js','BGM start/stop adapters; fade/rate/global/native lifecycle incomplete'],
 0x7009:['gameplay-host.ts/game-sound.js','09CA90 SOUND effect requests, ACB loop metadata and BD070 effect cancellation; full CRI slot/parameter semantics remain'],

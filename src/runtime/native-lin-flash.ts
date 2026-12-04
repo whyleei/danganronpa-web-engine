@@ -11,9 +11,17 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  40:[[12,17],[3,18]],67:[[12,15]],77:[[1,8],[0,9]],78:[[0,4]],79:[[0,4]],
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
-type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean};
+type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean;kotodamaUv?:readonly Uint8Array[]};
 type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void};
 const isCutIn=(id:number)=>id===1000||id===1001;
+export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
+const KOTODAMA_CUT_IN_ATLASES=[
+ ['ktdm_kanji_uv.bct',['p_ktdm_kanji','alpha_add_ktdm_kanji']],
+ ['ktdm_fullname_uv.bct',['alpha_add_ktdm_fullname']],
+ ['ktdm_pl_uv_000.bct',['alpha_add_ktdm_pl']],
+ ['ktdm_ef_uv_000.bct',['alpha_add_ktdm_ef']],
+] as const;
+export const NATIVE_KOTODAMA_CUT_IN_FILES=KOTODAMA_CUT_IN_ATLASES.map(([file])=>file);
 
 export class NativeLinFlashTable{
  private readonly names:DataView;
@@ -39,6 +47,7 @@ export class NativeLinFlashTable{
   if(id===1001)return 'kids_cutin.pak';
   if(id===1018)return 'result_mousou.pak';
   if(id===1019)return 'result_bonus_window.pak';
+  if(nativeKotodamaCutIn(id))return 'ktdm_get.pak';
   if(id>=133)throw Error('Native A8D00 special flash entry unavailable: '+id);
   return this.name(id+1)+'.pak';
  }
@@ -54,12 +63,23 @@ export class NativeLinFlash<T>{
  private readonly globals:NativePlayerStartupGlobals;
  private readonly exists:(path:string)=>Promise<boolean>;
  private readonly cutIn?:CutInBindings;
+ private kotodamaUv?:Promise<readonly Uint8Array[]>;
  constructor(ui:NativeUiResources<T>,globals:NativePlayerStartupGlobals,params:Uint8Array,exists:(path:string)=>Promise<boolean>,cutIn?:CutInBindings){
   this.ui=ui;this.globals=globals;this.table=new NativeLinFlashTable(params);this.exists=exists;this.cutIn=cutIn;
  }
+ /** A3530 loads four localized UV tables. A9A00 reads a 16-byte row
+  * indexed by the acquired weapon, independently of the HUD order. */
+ private loadKotodamaUv(){
+  this.kotodamaUv??=Promise.all(NATIVE_KOTODAMA_CUT_IN_FILES.map(async file=>{
+   const data=await this.ui.read(file,18);
+   if(data.byteLength<8*16)throw Error('Native A9A00 kotodama UV table truncated: '+file);
+   return data;
+  })).catch(error=>{this.kotodamaUv=undefined;throw error;});
+  return this.kotodamaUv;
+ }
  private begin(slot:number,id:number){
   const file=this.table.file(id),at=BASE+16*slot,state:FlashSlot<T>={id};
-  if(isCutIn(id)&&!this.cutIn)throw Error('Native A8D00 cut-in callbacks unavailable');
+  if((isCutIn(id)||nativeKotodamaCutIn(id))&&!this.cutIn)throw Error('Native A8D00 cut-in callbacks unavailable');
   this.release(slot);
   this.slots[slot]=state;
   if(isCutIn(id)){
@@ -74,7 +94,9 @@ export class NativeLinFlash<T>{
   }
   this.globals.dword(at,1);
   this.globals.dword(at+8,id);
-  void this.exists(nativeFlashResourcePath(file,28,3)).then(localized=>{
+  void this.exists(nativeFlashResourcePath(file,28,3)).then(async localized=>{
+   if(this.slots[slot]!==state)return;
+   if(nativeKotodamaCutIn(id))state.kotodamaUv=await this.loadKotodamaUv();
    if(this.slots[slot]!==state)return;
    return this.ui.load(file,localized?28:27).then(handle=>{
     if(this.slots[slot]===state)state.prepared=this.ui.get(handle);
@@ -94,7 +116,7 @@ export class NativeLinFlash<T>{
   if(mode===101)return {yield:true};
   if(mode===102)return record?.bytes[4]&&!record.bytes[6]?{yield:true,nextOffset:command.offset}:{yield:true};
   if(mode===103){
-   if(state&&isCutIn(state.id))this.cutIn!.playCue(1026);
+   if(state&&(isCutIn(state.id)||nativeKotodamaCutIn(state.id)))this.cutIn!.playCue(1026);
    if(record){record.bytes[4]=0;record.visible(false);this.globals.byte(at+12,5);}
    return {yield:false};
   }
@@ -106,7 +128,11 @@ export class NativeLinFlash<T>{
   if(id===1000)record.order(640);
   if(id===1018)record.order(800);
   if(id===1001)this.cutIn!.playCue(1032);
-  else record.v.setUint32(288,id===1000?4106:4103,true);
+  else{
+   const kotodama=nativeKotodamaCutIn(id);
+   if(kotodama)this.cutIn!.playCue(72);
+   record.v.setUint32(288,id===1000||kotodama?4106:4103,true);
+  }
   record.seekLabel(this.table.label(mode));
   return {yield:false};
  }
@@ -122,6 +148,13 @@ export class NativeLinFlash<T>{
     const record=state.prepared;
     state.resource=record;state.prepared=undefined;
     for(const [from,to] of KOREAN_SWAPS[state.id]??[])record.swapTextures(from,to);
+    if(state.kotodamaUv){
+     const offset=(state.id-1021)*16;
+     for(const [i,[,labels]] of KOTODAMA_CUT_IN_ATLASES.entries()){
+      const bytes=state.kotodamaUv[i],uv=new DataView(bytes.buffer,bytes.byteOffset+offset,4);
+      for(const label of labels)record.uv(label,uv.getUint16(0,true),uv.getUint16(2,true));
+     }
+    }
     this.globals.dword(at,0);
     this.globals.dword(at+4,record.id);
     continue;

@@ -10,7 +10,7 @@ import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable} from '../src/runtime/native-lin-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,nativeKotodamaCutIn} from '../src/runtime/native-lin-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
@@ -21,7 +21,7 @@ import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker
 import {NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NATIVE_PICKUP_NOTICE_FILES} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
-import {nativeFlashResourcePath} from '../src/runtime/native-ui-resource.ts';
+import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 
@@ -233,10 +233,14 @@ try{
    if(opcode===0x702c)await event(word(p));
    if(opcode===0x7006&&p[3]<=100){
     const id=word(p,1);
-    if(id<133||id===1000||id===1001||id===1018||id===1019){
+    const kotodama=nativeKotodamaCutIn(id);
+    if(id<133||id===1000||id===1001||id===1018||id===1019||kotodama){
      const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
-     add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'});
-     if(id===1000||id===1001)for(const se of id===1001?[1026,1032]:[1026]){
+     const uv=kotodama?NATIVE_KOTODAMA_CUT_IN_FILES.map(file=>nativeUiResourcePath(file,18,3)):[];
+     add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'},uv);
+     for(const path of uv)add(path,{format:'bin'});
+     const cues=kotodama?[72,1026]:id===1001?[1026,1032]:id===1000?[1026]:[];
+     for(const se of cues){
       try{await cue(resolveNativeSe(sound,se),true);}
       catch(error){deferred.add('Cut-in '+id+' sound '+se+': '+(error instanceof Error?error.message:String(error)));}
      }
