@@ -13,6 +13,7 @@ import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
 const f=Math.fround;
+export const NATIVE_PLAYER_HIT_EFFECT=9;
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
  motion:NativeModelMotion;
@@ -20,6 +21,8 @@ export type NativePlayerUpdateOwners={
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
+ showHitImpact?:(position:[number,number,number])=>void;
+ interruptWorldCamera?:()=>void;
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
  kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'>;
@@ -41,6 +44,7 @@ export class NativePlayerUpdate{
  private owners?:NativePlayerUpdateOwners;
  private pose?:NativeModelPose;
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+ private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
@@ -54,7 +58,7 @@ export class NativePlayerUpdate{
   const handler=this.states.get(state);
   if(handler)handler(actor);
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
-  else if(state===1)this.damageReaction(actor,hero);
+  else if(state===1)this.damageReaction(actor,hero,clock.integerDelta);
   else if(state===2)this.walk(actor,hero,clock);
   else if(state===11)this.readyAim(actor,clock);
   else if(state===12)this.holdAim(actor,clock);
@@ -77,40 +81,106 @@ export class NativePlayerUpdate{
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners);
  }
- /** 050220 ordinary type-7 reaction. The queued hit stays on the player
-  * until its own callback, and phase 5 reads the same save-backed HP. */
- private damageReaction(actor:NativePoolActor,hero:boolean){
-  const owners=this.owners,model=actor.model,pose=this.pose,work=actor.workView;
-  if(!hero||actor.u16(1370)!==7||!owners?.playHitVoice||!model||!pose||!model.channels[0])
+
+ /** 050220 ordinary hit and grounded knockdown. Phase 5 reads the same
+  * save-backed HP throughout the reaction. */
+ private damageReaction(actor:NativePoolActor,hero:boolean,delta:number){
+  const owners=this.owners,model=actor.model,pose=this.pose,work=actor.workView,body=actor.physics,g=this.g;
+  const channel=model?.channels[0],type=actor.u16(1370);
+  if(!hero||![7,8,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
    throw Error('Native050220 player damage reaction owner unavailable');
-  this.g.dword(0x2e4504,1);
+  g.dword(0x2e4504,1);
   actor.stageFlags=(actor.stageFlags&0xfff6)|1;
   const phase=work.getInt16(112,true);
+  const publishCamera=(mode:11|12,elapsed:number,total:number)=>{
+   g.dword(0x2e4504,mode);g.dword(0x2e4510,elapsed);g.dword(0x2e4514,total);
+  };
+  const recover=()=>{
+   actor.word(34,960);actor.word(38,1);actor.word(36,0);actor.hitSource=null;
+  };
   if(phase===1){
-   if(model.channels[0].commands&0x02000000)work.setUint32(100,work.getUint32(100,true)|0x80,true);
-   if(work.getUint32(100,true)&0x80)throw Error('Native050220 falling hit reaction owner unavailable');
-   if(model.channels[0].flags&1){
-    actor.word(34,960);actor.word(38,1);actor.word(36,0);actor.hitSource=null;
+   if(channel.commands&0x02000000)work.setUint32(100,work.getUint32(100,true)|0x80,true);
+   if(work.getUint32(100,true)&0x80){
+    const map=owners.collision(),[x,y,z]=model.position;
+    if(!map)throw Error('Native050220/0FB610 active map collision unavailable');
+    let mask=0;
+    for(const [sideX,sideY] of [[1,1],[-1,-1],[1,-1],[-1,1]])
+     mask|=map.sampleFloor(f(x+sideX*body.halfX),f(y+sideY*body.halfY),f(z+.5),0,true,this.knockdownFloor).mask;
+    if(mask&0x1000000)throw Error('Native050220 falling knockdown state 4 unavailable');
+   }
+   const ended=!!(channel.flags&1);
+   if(ended){
+    work.setUint32(100,work.getUint32(100,true)&~0x80,true);
+    body.ignoreMask|=0x1000000;
+   }
+   if(!this.game.playerHealth&&(ended||((channel.flags&4)&&(channel.commands&0x1000000)))
+     &&!(g.readDword(0x7ebba0)&0xc00000)&&!(g.readDword(0x317950)||g.readDword(0x317954))){
+    work.setUint32(100,work.getUint32(100,true)&~0x80,true);
+    throw Error('Native050220/04B410 game-over task unavailable');
+   }
+   if(channel.clip===82||channel.clip===83){
+    const elapsed=work.getInt32(92,true),total=work.getInt32(96,true);
+    publishCamera(11,elapsed,total);
+    work.setInt32(92,Math.min(elapsed+delta,total),true);
+    if(ended){
+     const down=channel.clip===82?77:76;
+     if(!owners.motion.findClip(model,down))throw Error('Native050220 down motion unavailable');
+     requestNativePlayerMotion(actor,down,0,false,false,owners.motion);
+     actor.word(34,480);
+     work.setInt16(112,2,true);
+    }
+   }else if(ended)recover();
+   return;
+  }
+  if(phase===2){
+   g.dword(0x2e4504,11);
+   if(actor.i16(34)<=0){
+    const up=channel.clip===77?79:channel.clip===76?78:channel.clip;
+    const clip=owners.motion.findClip(model,up);
+    if(!clip)throw Error('Native050220 recovery motion unavailable');
+    requestNativePlayerMotion(actor,up,0,true,false,owners.motion);
+    const total=32*nativeMotionClipDurationFrames(clip);
+    work.setInt32(92,0,true);work.setInt32(96,total,true);work.setInt16(112,3,true);
+    publishCamera(12,0,total);
    }
    return;
   }
-  if(phase!==0||this.g.readWord(0x7b9370,true)>0)throw Error('Native050220 alternate damage phase unavailable');
-  const amount=actor.u16(1368);
-  if(amount>=this.game.playerHealth)throw Error('Native050220 fatal damage camera/pose owner unavailable');
+  if(phase===3){
+   const total=work.getInt32(96,true),elapsed=Math.min(work.getInt32(92,true)+delta,total);
+   work.setInt32(92,elapsed,true);
+   publishCamera(12,Math.max(0,elapsed-1792),elapsed>=1792?total-1792:total);
+   if(channel.flags&1){
+    work.setUint32(100,work.getUint32(100,true)&~0x200,true);
+    recover();
+   }
+   return;
+  }
+  if(phase!==0||g.readWord(0x7b9370,true)>0)throw Error('Native050220 alternate damage phase unavailable');
+  const amount=actor.u16(1368),fatal=amount>=this.game.playerHealth,knockdown=fatal||type!==7;
   const ref=actor.hitSource;
   const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&owners.actors.owns(ref.actor)?ref.actor.model:null;
   const origin:[number,number,number]=attacker?[...attacker.position]:[actor.f32(40),actor.f32(44),actor.f32(48)];
-  const bearing=nativeAngleDifference(model.heading,nativeBearing([...model.position],origin));
-  const clip=bearing<f(-Math.PI/2)||bearing>=f(Math.PI/2)?64:65;
-  if(!owners.motion.findClip(model,clip))throw Error('Native050220 hit reaction clip unavailable');
+  const heading=nativeBearing([...model.position],origin);
+  const bearing=nativeAngleDifference(model.heading,heading);
+  const rear=bearing<f(-Math.PI/2)||bearing>=f(Math.PI/2);
+  const clipId=knockdown?(rear?82:83):(rear?64:65),clip=owners.motion.findClip(model,clipId);
+  if(!clip)throw Error('Native050220 hit reaction clip unavailable');
+  this.game.changePlayerHealth(-amount,nativeMaximumHealth(this.params,this.game));
+  if(knockdown){
+   model.heading=body.heading=rear?nativeWrapAngle(f(heading+f(Math.PI))):heading;
+   work.setInt32(92,0,true);work.setInt32(96,16*nativeMotionClipDurationFrames(clip),true);
+   work.setUint32(100,work.getUint32(100,true)|0x200,true);
+   if(!fatal)body.ignoreMask&=~0x1000000;
+  }
+  owners.playHitVoice(knockdown?786:785);
   pose.clearJointTimer(model,3);
   pose.setMotionChannel(model,4,0);
   requestNativeActorMotion(actor,1,1);
-  requestNativePlayerMotion(actor,clip,0,true,true,owners.motion);
-  this.game.changePlayerHealth(-amount,nativeMaximumHealth(this.params,this.game));
+  requestNativePlayerMotion(actor,clipId,0,true,true,owners.motion);
+  owners.showHitImpact?.([actor.f32(40),actor.f32(44),actor.f32(48)]);
+  owners.interruptWorldCamera?.();
   work.setInt16(128,0,true);work.setInt16(130,0,true);work.setInt16(112,1,true);
-  owners.playHitVoice(785);
-  this.trace.push('050220-type7-health');
+  this.trace.push(knockdown?'050220-knockdown-health':'050220-type7-health');
  }
  /** 04FE33 and 0517EF enter the same BC730 state with different work bits. */
  private enterAim(actor:NativePoolActor,walking:boolean){

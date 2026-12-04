@@ -15,6 +15,7 @@ import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
+import {NATIVE_PLAYER_HIT_EFFECT} from '../src/runtime/native-player-update.ts';
 import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
 import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
@@ -76,8 +77,8 @@ try{
   add('data/_ptcl/'+recipe.file,{format:'bin'});
   for(const name of recipe.names)texture(name);
  }
- for(const id of NATIVE_STANDARD_SHOT_EFFECTS)effect(id);
- for(const id of [0,35,61,84,85,94,101,790,800,...[50003,50017,50018,50019,50022,50024,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,NATIVE_PLAYER_HIT_EFFECT])effect(id);
+ for(const id of [0,35,61,84,85,94,101,785,786,790,800,...[50003,50017,50018,50019,50022,50024,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}

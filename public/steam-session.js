@@ -17,7 +17,7 @@ import {NativePlayerCamera,initializeNativeCameraStaticState} from './runtime/na
 import {NativeCameraInput} from './runtime/native-camera-input.js';
 import {NativePlayerChasers} from './runtime/native-player-chasers.js';
 import {NativePlayerStateExit} from './runtime/native-player-state-exit.js';
-import {NativePlayerUpdate} from './runtime/native-player-update.js';
+import {NativePlayerUpdate,NATIVE_PLAYER_HIT_EFFECT} from './runtime/native-player-update.js';
 import {createGameInput} from './game-input.js';
 import {createGameSound} from './game-sound.js';
 import {NativeEventSoundTable,nativeEventSoundMix} from './runtime/native-event-sound.js';
@@ -288,7 +288,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gameUi.showInteractionPrompt(-1);
    if(shortcut)playEffect(2);
   };
-  const cameraInput=new NativeCameraInput(playerStartup,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},gameInput?clearRelativePointer:null),camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput),playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:()=>playEffect(61),playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAimCue:playEffect,aimInput:cameraInput,shots,kotodama:kotodamaData,showShot:selection=>gameUi.showShot(selection),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});
+  const playerHitEffect=()=>{
+   const resource=characterResources.effects.get(NATIVE_PLAYER_HIT_EFFECT);
+   if(!resource)throw Error('Native06AFE0 player hit effect is not prepared');
+   return resource;
+  };
+  const cameraInput=new NativeCameraInput(playerStartup,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},gameInput?clearRelativePointer:null),camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput),playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:()=>playEffect(61),playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,showHitImpact:input?position=>particleRuntime.start(playerHitEffect(),position):undefined,interruptWorldCamera:()=>worldCamera.requestEnd(),playAimCue:playEffect,aimInput:cameraInput,shots,kotodama:kotodamaData,showShot:selection=>gameUi.showShot(selection),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});
   aiming=new NativePlayerAiming(actorPool,playerStartup,uiResources,()=>shots?.clear());
   stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:missing('060BD0'),spawnEffect64:missing('06AFE0'),healthRoot:()=>healthHud.requireRoot(),discardContinuation:()=>aiming.disposePrefix(),continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player)});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>stateExit.exit(a));playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],special81:missing('023B10'),update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,missing('063230'));commands.bindPlayer(new NativePlayerCommand(contexts,binding.game,playerCreation,placement,{debug:false,chasers:current=>chasers.create(current),camera:angle=>camera.initialize(angle),restorePlayer:missing('09AAB0'),restoreChasers:missing('09AA20'),floor:missing('FB610'),noFloorMode:missing('BBBF0/002630'),scheduleAC1D0:missing('AC1D0')}));
   commands.bindObjectPlacement({create:(object,model,motion)=>placement.createObject(actorPool,object,model,motion),release:actor=>actors.release(actor),
@@ -449,6 +454,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message));
    await shots.prepare();
+   if(!characterResources.effects.has(NATIVE_PLAYER_HIT_EFFECT))await characterResources.effect(NATIVE_PLAYER_HIT_EFFECT);
+   particleRuntime.prepare(playerHitEffect());
    const [layout,portraits]=await Promise.all([loadOneShotLayout(),bytes('data/_scr/cicon_uv.bnu')]);
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);

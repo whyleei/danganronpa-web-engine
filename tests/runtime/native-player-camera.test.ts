@@ -4,12 +4,33 @@ import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 import {identityMatrix} from '../../src/runtime/model-transform.ts';
 import {prepareNativeCameraFacing} from '../../src/runtime/native-model-pose.ts';
+import {nativeDegreesToRadians} from '../../src/runtime/native-camera.ts';
 async function setup(){const x=createNativePlayerFixture(),actor=(await x.factory.createCharacter(1))!,g=new NativePlayerStartupGlobals(new Uint8Array(x.game.bytes.buffer),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),map=new NativeMapCollision(collisionFixture([square(0,-100,-100,100,100)]),1000),mouse:NativeCameraMouse={frame:0,sampledFrame:0,x:0,y:0,width:0,height:0,sensitivity:0,captured:false},input=new NativeCameraInput(g,()=>3,mouse,null);x.players.player=actor;actor.physics!.flags|=0x8000;for(const [a,n]of [[0x7ebbd0,-10],[0x7ebbd4,1.4],[0x7ebbd8,.4],[0x7ebbdc,1.35],[0x7ebbe0,1],[0x7ebbe4,-50],[0x7ebbe8,70],[0x7ebbec,.85]])g.float(a,n);initializeNativePlayerDirections(g,0);initializeNativeCameraStaticState(g);g.byte(0x2e5528,1);const camera=new NativePlayerCamera(g,x.players,()=>g.readDword(0x7ebba0),()=>x.pool.lifecycle.ordered(),()=>map,()=>0,input);return {...x,g,map,actor,input,mouse,camera};}
 test('060F80 borrows all four byte histories, preserves staging-eye values and consumes real collision',async()=>{const x=await setup();[1,2,3,4,5,6].forEach((n,i)=>x.g.float(0x802cc4+4*i,n));[7,8,9].forEach((n,i)=>x.g.float(0x2e44c8+4*i,n));const count=x.pool.lifecycle.size;x.camera.initialize(.75);assert.equal(x.g.cameraActor,x.actor);assert.equal(x.camera.initializations,1);assert.equal(x.camera.updates,1);assert.equal(x.camera.state.resetCount,2);assert.deepEqual([...x.camera.state.current.slice(0,3)],[7,8,9]);assert.equal(x.camera.state.current[6],.75);assert.equal(x.g.readFloat(0x802cb0),Math.fround(.05));assert.ok([...x.camera.state.output].every(Number.isFinite));assert.equal(x.g.readFloat(0x802cc4),x.camera.state.output[0]);x.camera.state.goal[3]=99;assert.equal(x.g.external.getFloat32(0x2e4424-0x2e43d8,true),99);assert.equal(x.pool.lifecycle.size,count);});
 test('05BF00 nonzero right-stick rotation uses shared sensitivity, work modifier and normalized clock',async()=>{const x=await setup();x.camera.initialize(.75);x.g.float(0x803524,0);x.g.float(0x803528,32);x.g.float(0x7b9304,1);x.g.float(0x7b9308,1);x.g.float(0x802ca4,1);x.actor.workView.setFloat32(88,1,true);const before=x.g.readFloat(0x2e44ec);x.camera.update();assert.ok(x.g.readFloat(0x2e44ec)<before);assert.equal(x.camera.updates,2);assert.equal(x.g.readFloat(0x2e4490),Math.fround(.4));});
 test('040190 missing live controller virtual is a failure, while040230 reuses a selected common actor',async()=>{const x=await setup();const other=x.pool.allocate(9)!;[8,7,0].forEach((n,i)=>other.model!.position[i]=n);other.flags|=8;x.players.controllers[0]={actor:other,dispose:()=>{throw Error('not called');},releaseActor:()=>{throw Error('not called');},cameraEnabled:true};assert.throws(()=>x.camera.initialize(.5),/virtual80/);assert.equal(x.camera.initializations,0);x.players.controllers[0]!.cameraEnabled=false;x.players.selectedController=0;x.camera.initialize(.5);assert.equal(x.camera.initializations,1);assert.ok(x.camera.trace.includes('0583C0-selected-controller'));assert.equal(x.g.cameraActor,x.actor);assert.equal(x.camera.state.goal[5],Math.fround(1.35));});
 test('flag500 uses the actual chaser model heading and preserves canonical actor identity',async()=>{const x=await setup(),chaser=x.pool.allocate(9)!;chaser.model!.heading=-1.25;[6,6,0].forEach((n,i)=>chaser.model!.position[i]=n);x.players.chasers[0]=chaser;x.game.flags[500>>>5]|=1<<(500&31);x.camera.initialize(.5);assert.equal(x.g.cameraActor,chaser);assert.equal(x.g.readFloat(0x2e44ec),-1.25);assert.equal(x.g.readFloat(0x2e4490),Math.fround(.1));});
 test('a missing collision owner never produces a completed camera initialization',async()=>{const x=await setup(),camera=new NativePlayerCamera(x.g,x.players,()=>0,()=>x.pool.lifecycle.ordered(),()=>null,()=>0,x.input);assert.throws(()=>camera.initialize(0),/collision unavailable/);assert.equal(camera.initializations,0);assert.equal(camera.updates,0);});
+
+test('knockdown camera reads canonical part 3 for mode 11 and restores tracking linearly in mode 12',async()=>{
+ const {camera,actor,g}=await setup();
+ camera.initialize(.5);
+ const model=actor.model!,z=model.position[2],boneZ=z+.2;
+ g.dword(0x2e4504,11);g.dword(0x2e4510,32);g.dword(0x2e4514,64);
+ assert.throws(()=>camera.update(),/canonical pose unavailable/);
+ camera.update(undefined,{bonePosition(source,part,out,at){
+  assert.equal(source,model);assert.equal(part,3);out[at+2]=boneZ;
+ }});
+ assert.ok(Math.abs(camera.state.goal[5]-(z+1.35+(.5-1.35)*.75))<1e-6);
+ assert.equal(camera.state.goal[7],nativeDegreesToRadians(-25));
+ assert.equal(camera.state.skipFirstCollision,false);
+ assert.equal(camera.state.skipSecondCollision,false);
+ g.dword(0x2e4504,12);
+ camera.update();
+ assert.ok(Math.abs(camera.state.goal[5]-(z+.825))<1e-6);
+ assert.ok(Math.abs(camera.state.goal[7]-nativeDegreesToRadians(-17.5))<1e-6);
+ assert.equal(g.cameraActor,actor);
+});
 test('115C20 unchanged mouse serial and controller modes preserve existing analog values',async()=>{const x=await setup();x.g.float(0x803528,41);const input=new NativeCameraInput(x.g,()=>0,x.mouse,null);input.poll();assert.equal(x.g.readFloat(0x803528),41);x.mouse.frame=1;x.input.poll();assert.equal(x.mouse.sampledFrame,0);assert.equal(x.g.readFloat(0x803528),41);assert.throws(()=>input.poll(),/recenter/);assert.equal(x.mouse.sampledFrame,0);});
 test('115C20 new mouse serial computes native center-relative values and capture zeroes magnitude after recenter',async()=>{const x=await setup(),calls:number[][]=[];Object.assign(x.mouse,{frame:1,sampledFrame:0,x:110,y:50,width:200,height:100,sensitivity:5,captured:false});const input=new NativeCameraInput(x.g,()=>0,x.mouse,(a,b)=>calls.push([a,b]));input.poll();assert.equal(x.g.readFloat(0x803528),128);assert.deepEqual(calls,[[100,50]]);input.poll();assert.equal(calls.length,1);x.mouse.frame=2;x.mouse.captured=true;input.poll();assert.equal(x.g.readFloat(0x803528),0);assert.equal(calls.length,2);});
 

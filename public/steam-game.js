@@ -343,7 +343,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   if(phase===4){
    if(!(binding.world.flags&0x20000000)){
     if(!(binding.world.flags&0x810)&&players.player&&!(players.player.stageFlags&0x10)){
-     camera.update(actor=>session.aiming.updateReadyTarget(actor,poses,currentSolver(),world.collisionBodies,clock));
+     camera.update(actor=>session.aiming.updateReadyTarget(actor,poses,currentSolver(),world.collisionBodies,clock),poses);
     }
     if(g.readByte(0x313d28))unavailable('033100 active aiming UI');
     session.placedEnemies.updateControllers(0,clock,poses,session.motionOwner);
