@@ -248,13 +248,13 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
  }finally{await reader.close();}
 });
 
-test('Steam 7030/14 generates EVENT690/820 enemies and class2 follows EVENT732/765 motion data',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7030/14 generates enemies and class2 runs EVENT732/765 reload, landing and projectile damage',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
-  const [maps,events,characters,models,effects,tuning,source,finiteSource]=await Promise.all([
+  const [maps,events,characters,models,effects,tuning,source,finiteSource,params,aiChoices,aiCharacters,aiActions]=await Promise.all([
    ...['maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),'data/_scr/ha/e52_000_001.lin',
-   'data/_scr/ha/e60_004_002.lin',
+   'data/_scr/ha/e60_004_002.lin','data/_dat/params64.bnd',...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),
   ].map(read));
   const tables=new NativeSceneTables(maps,events,characters,models);
   const eventPath='data/_evt/'+tables.event(690).file,finitePath='data/_evt/'+tables.event(820).file,
@@ -281,7 +281,16 @@ test('Steam 7030/14 generates EVENT690/820 enemies and class2 follows EVENT732/7
     special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
    });
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
-   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals});
+   const attackRandom=NativeRandom.seeded(0),sfx:number[]=[],bursts:WorldPoint[]=[];
+   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals,
+    projectileRandom:attackRandom,
+    grenadeEffects:{sound:id=>sfx.push(id),explode:(position,heading)=>{
+     bursts.push(position);particles.start(resources.effects.get(150)!,position,heading);
+    },hitOther:unexpected},
+    loadAi:async()=>({selection:new NativeAiSelection(aiChoices,aiCharacters,aiActions),random:attackRandom,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
+    playAttackCue:id=>sfx.push(id),
+   });
    const owners=pool.lifecycle.players,random=NativeRandom.seeded(19),oracle=NativeRandom.seeded(19);
    const generators=new NativeEnemyGenerators(g,random,pool.lifecycle,b.game.work,actor=>enemies.discard(actor));
    const eventBytes=new Map([[eventPath,ev],[finitePath,finiteEv],[grenadePath,grenadeEv],[landingPath,landingEv]]);
@@ -392,6 +401,65 @@ test('Steam 7030/14 generates EVENT690/820 enemies and class2 follows EVENT732/7
     enemies.discard(grenadeEnemy);
     assert.equal(pool.lifecycle.placedCount,0);assert.equal(pool.lifecycle.size,0);
 
+    const attackRow=grenadeResource.placements.find(p=>p.type==='character'&&p.group===5&&p.id===1)!;
+    const thrower=await enemies.create(attackRow.data,attackRow.chunk) as NativePoolActor;
+    await preloader.prepare(1);
+    const player=(await factory.createCharacter(1))!;
+    owners.player=player;b.game.nativeBoot.playerModelId=1;
+    bindNativePlayerMotionBanks(pool,player,characters,1);
+    player.workView.setInt32(248,-1,true);
+    const [gx,gy,gz]=thrower.model!.position;
+    placement.place(player,[gx+7,gy,gz],0);placement.heading(player,Math.PI);placement.heading(thrower,0);
+    thrower.workView.setFloat32(68,0,true);
+    enemies.selectScriptSection(thrower,attackRow.data,1);
+    const grenadeSolver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const tickProjectile=()=>{
+     const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+     for(const a of pool.lifecycle.ordered()){
+      if(!(a instanceof NativePoolActor)||!a.model||a===player)continue;
+      if(a.physics&&a.model.parent===null){
+       grenadeSolver.advance(a.physics,[],clock);
+       for(let i=0;i<3;i++)a.model.position[i]=a.physics.position[i];
+      }
+      a.model.flags&=~0x1000;motions.update(a.model,clock);
+     }
+     enemies.updateControllers(0,clock,pose,motions);
+    };
+    const airborne=()=>held().filter(a=>a.model!.parent===null);
+    for(let i=0;i<600&&airborne().length===0;i++)tickProjectile();
+    assert.equal(thrower.workView.getInt16(190,true),13,'the real authored section selects a paired throw');
+    assert.equal(airborne().length,2);
+    assert.ok(sfx.includes(179));
+    const thrown=airborne()[0]!,origin=[...thrown.model!.position];
+    tickProjectile();assert.notDeepEqual([...thrown.model!.position],origin);
+    enemies.discard(thrower);
+    assert.ok(pool.lifecycle.owns(thrown),'flight remains in the world after the controller is removed');
+    let fuseTicks=0,flashed=false;
+    for(;fuseTicks<80&&airborne().length;fuseTicks++){
+     // Put the player at the current flight position to exercise the native hit test.
+     placement.place(player,[...thrown.model!.position],0);
+     const capsules=refreshNativeActorBounds(player,{shapes:()=>[],volumes:()=>({count:0,ends:new Float32Array(player.bytes.buffer,256,6),radii:new Float32Array(player.bytes.buffer,72,1)}),evaluatePose:unexpected,bonePosition:unexpected});
+     player.bytes[68]=capsules!.count;
+     tickProjectile();
+     flashed||=[...pool.lifecycle.ordered()].some(a=>a.id===258&&(a as NativePoolActor).model!.channels[0]!.clip===2);
+    }
+    assert.ok(flashed);
+    assert.equal(fuseTicks,74);
+    assert.equal(bursts.length,2);assert.ok(sfx.includes(180));
+    assert.ok(particles.uses(resources.effects.get(150)!));
+    assert.equal(pool.lifecycle.owns(thrown),false);
+    assert.equal(player.u16(1370),8);
+    assert.ok(player.u16(1368)>0);
+    const maximum=nativeMaximumHealth(params,b.game),playerCues:number[]=[],counterUpdates:number[]=[];
+    b.game.changePlayerHealth(maximum,maximum);
+    const playerUpdate=new NativePlayerUpdate(surfaceGlobals,b.game,params,NativeRandom.seeded(0),undefined,{actors:pool.lifecycle,motion:motions,collision:()=>map,
+     playHitVoice:id=>playerCues.push(id),updateWeaponCounter:(_amount,selection)=>counterUpdates.push(selection)});
+    playerUpdate.bindPose(pose);playerUpdate.update(player,{integerDelta:32,floatingDelta:32,normalizedDelta:1});
+    assert.equal(b.game.playerHealth,Math.max(0,maximum-player.u16(1368)));
+    assert.deepEqual(playerCues,[786]);assert.equal(counterUpdates.length,1);
+    owners.player=null;factory.releaseAttachments(player);pool.lifecycle.release(player);
+    assert.equal(pool.lifecycle.size,0);
+
     map=new NativeMapCollision(landingMapBytes,1000);
     b.world.flags=0x100000;await commands.event(765);b.world.flags=0;
     const landingResource=contexts.events.find(e=>e.id===765)!.resource as NativeEventDataResource;
@@ -413,7 +481,7 @@ test('Steam 7030/14 generates EVENT690/820 enemies and class2 follows EVENT732/7
     assert.equal(droppingModel.position[2],body.groundHeight);
     enemies.discard(dropping);
     assert.equal(pool.lifecycle.size,0);
-   }finally{generators.clear();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
+   }finally{generators.clear();enemies.clearProjectiles();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
   }
  }finally{await reader.close();}
 });

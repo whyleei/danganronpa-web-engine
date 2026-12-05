@@ -19,7 +19,7 @@ import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
-import {NativeEnemyGrenades,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION} from './native-enemy-grenades.ts';
+import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -61,7 +61,7 @@ type StandardHit={priority:number;damage:number;bearing:number;origin:Position;p
 type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];propagateShock:(actor:NativePoolActor,direct:boolean)=>void;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
-type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'updateHeld'|'release'>;
+type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'launch'|'release'|'reserveNext'>;
 export const NATIVE_GRENADE_ENEMY_TYPE=11;
 export const NATIVE_CLASS_ZERO_SHOCK_MODEL=301;
 export const NATIVE_CLASS_ZERO_SHOCK_EFFECTS=[48,134] as const;
@@ -85,6 +85,7 @@ const classZeroFallback=new Int32Array([29,0,0,1,8,0,75]); // 02A300 sequence 1
 const classZeroWaitVariants=new Map([[1,nativeWaitSequence(0)],[2,nativeWaitSequence(0)],
  [3,nativeWaitSequence(1)],[4,nativeWaitSequence(2)],[5,nativeWaitSequence(3)]]);
 const grenadeReload=[100,101,102].map(semantic=>Int32Array.of(29,semantic,0,0,11,0,75));
+const grenadeThrows=[17,23,28].map((semantic,index)=>Int32Array.of(25,4,50002+index,28,semantic,0,0,11,0,75));
 const authoredLanding=Int32Array.of(52,29,77,0,1,8,1,49,29,78,0,0,11,0,75);
 const classZeroTimedIdle=new Int32Array([29,0,0,1,11,0,75]); // 02A450 sequence 9
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
@@ -129,6 +130,10 @@ class PlacedEnemyController {
  private readonly attack?:EnemyAttack;
  private readonly grenades?:GrenadeOwner;
  private readonly kind:0|2;
+ private grenadeAim:0|1|2|null=null;
+ private grenadeWindup=false;
+ private grenadeReserveTicks=-1;
+ private throwingGrenade=false;
  private readonly shockAssets?:ShockAssets;
  private shockVisuals?:{primary?:NativeEmitterHandle;attached?:NativeEmitterHandle;child?:{actor:NativePoolActor;generation:number};};
  private readonly approachRadius:number;
@@ -303,6 +308,7 @@ class PlacedEnemyController {
  private clearPrimaryActions(){
   this.releaseShock();
   this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
+  this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=false;this.grenadeReserveTicks=-1;
   this.queue.readIndex=this.queue.count=0;
   this.hitReaction=false;
   this.launch=null;
@@ -623,6 +629,17 @@ class PlacedEnemyController {
   if(this.target!==player)throw Error('Native03CF60 class0 target changed during action');
   const target=player.model,dx=f(target.position[0]-model.position[0]),dy=f(target.position[1]-model.position[1]);
   const squared=f(f(dx*dx)+f(dy*dy));
+  if(this.grenadeAim!==null){
+   if(!this.grenadeWindup){this.grenadeWindup=true;return;}
+   // 0287D0's preparation sequence selects the target, requests semantic 73,
+   // clears locomotion, then terminates. 025FA0 replaces it with the throw.
+   this.targetMotion(frame,73);
+   if(squared!==0)this.turnToward(nativeBearing([...model.position],[...target.position]),frame.clock.normalizedDelta);
+   work.setFloat32(40,0,true);work.setFloat32(44,0,true);
+   this.startSequence(grenadeThrows[this.grenadeAim]!);
+   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=true;this.grenadeReserveTicks=100;
+   return;
+  }
   if(this.sequence.words){
    const channel=model.channels[0],attack=this.attack;
    if(!channel||this.swinging&&!attack)throw Error('Native02A300 class0 sequence owner unavailable');
@@ -631,8 +648,10 @@ class PlacedEnemyController {
     motionFlags:()=>channel.flags,
     setCue:(slot,cue)=>{if(slot<0||slot>=this.cueSlots.length)throw Error('Native02BEC0 cue slot outside controller');this.cueSlots[slot]=cue;}
    },frame.clock.normalizedDelta);
-   if(this.swinging&&attack&&(channel.flags&4)){for(let i=0;i<this.cueSlots.length;i++)if(this.cueSlots[i]>=0&&(channel.commands&(0x100<<i)))attack.playCue(this.cueSlots[i]);}
-   if(complete){this.swinging=false;this.sequence.words=null;}
+   if((this.swinging||this.throwingGrenade)&&attack&&(channel.flags&4)){for(let i=0;i<this.cueSlots.length;i++)if(this.cueSlots[i]>=0&&(channel.commands&(0x100<<i)))attack.playCue(this.cueSlots[i]);}
+   // 030F10 calls the slot search without registering a projectile.
+   if(this.throwingGrenade&&this.grenadeReserveTicks>=0&&this.grenadeReserveTicks--===0)this.grenades!.reserveNext();
+   if(complete){this.swinging=false;this.throwingGrenade=false;this.sequence.words=null;}
    return;
   }
   if(this.facingTarget){
@@ -707,7 +726,13 @@ class PlacedEnemyController {
     if(!this.attack)throw Error('Native065820 grenade enemy audio owner unavailable');
     this.attack.playCue(50027);
     if((command.command!==12&&!this.grenades.has(0))||(command.command!==11&&!this.grenades.has(1))){this.startGrenadeReload();return;}
-    throw Error('Native065820/029250 grenade throw task unavailable');
+    if(!frame.player?.model)throw Error('Native029250 grenade throw target unavailable');
+    this.actor.physics!.flags&=0xdfef;
+    this.actor.workView.setInt16(190,command.command,true);
+    this.cueSlots.fill(-1);
+    this.grenadeAim=(command.command-11) as 0|1|2;
+    if(command.command===13)this.attack.playCue(50027);
+    return;
    }
   }
   const wait=classZeroWaitVariants.get(command.command);
@@ -754,6 +779,14 @@ class PlacedEnemyController {
   this.actor.workView.setInt16(190,55,true);
   this.startSequence(grenadeReload[variant]!);
  }
+ private releaseGrenade(hand:0|1,frame:ClassZeroFrame){
+  const {model,workView:work}=this.actor,target=this.target??frame.player,ai=this.aiOwner;
+  if(!model||!target?.model||!ai||!this.grenades)throw Error('Native064A50 grenade release target unavailable');
+  frame.pose.evaluate(model,frame.clock);
+  frame.pose.bonePosition(model,hand===0?29:45,this.bone,0);
+  this.grenades.launch(hand,[this.bone[0],this.bone[1],this.bone[2]],[...target.model.position],model.heading,
+   work.getInt16(190,true)===13,work.getInt16(200+2*hand,true),ai.random);
+ }
  private targetMotion(frame:ClassZeroFrame,semantic:number,loop=true,reuse=true){
   // 042EE0 reads controller +4772. This controller handles class 0;
   // CHARACTER64 row IDs select AI data, whose IDs can overlap other classes.
@@ -798,12 +831,12 @@ class PlacedEnemyController {
    const channel=model.channels[0];
    if(channel&&(channel.flags&4)){
     const markers=channel.commands;
-    if(((markers&0x1000000)&&this.grenades.has(0))||((markers&0x2000000)&&this.grenades.has(1)))throw Error('Native064A50/031120 grenade launch unavailable');
+    if((markers&0x1000000)&&this.grenades.has(0))this.releaseGrenade(0,frame);
+    if((markers&0x2000000)&&this.grenades.has(1))this.releaseGrenade(1,frame);
     if(markers&0x4000000)this.grenades.attach(0);
     if(markers&0x8000000)this.grenades.attach(1);
     if(markers&0x10000000)throw Error('Native064A50 grenade enemy self-explosion unavailable');
    }
-   this.grenades.updateHeld(frame.collision,frame.clock.integerDelta);
   }
   let command=work.getInt16(190,true);
   if(command===29)return;
@@ -819,7 +852,8 @@ class PlacedEnemyController {
    this.hitReaction=true;this.startSequence(classZeroShockRecovery);
   }else if(command===67&&work.getInt16(80,true)<=0){this.startFall();return;}
   else if(command===67&&!this.sequence.words){command=0;work.setInt16(190,0,true);}
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==49&&!(command===55&&this.grenades)&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
+  const grenadeAction=this.grenades&&(command===55||command===11||command===13);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==49&&!grenadeAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));
@@ -963,8 +997,10 @@ type PlacedEnemyBindings={
  placement:NativeActorPlacement; tables:NativeSceneTables; characters:Uint8Array;
  loadTuning:()=>Promise<Uint8Array>; collision:()=>NativeMapCollision|null; current:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
+ grenadeEffects?:NativeGrenadeEffects;
+ projectileRandom?:NativeRandom;
  loadAi?:()=>Promise<ClassZeroAi>;
- playAttackCue?:(id:number,kind:0|2)=>void;
+ playAttackCue?:(id:number,kind:0|2,position:WorldPoint)=>void;
  shock?:EnemyShock;
  impact?:ClassZeroFrame['impact'];
  weakShot?:ClassZeroFrame['weakShot'];
@@ -979,11 +1015,13 @@ export class NativePlacedEnemies<T> {
  private tuning?:Promise<Uint8Array>;
  private ai?:Promise<ClassZeroAi>;
  private grenadePreparation?:Promise<void>;
+ private readonly projectiles?:NativeEnemyProjectilePool<T>;
  private readonly floorShocks:Array<FloorShock|null>=Array(10).fill(null);
  private readonly shockFloor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  constructor(factory:NativePlayerCreation<T>,bindings:PlacedEnemyBindings){
   this.factory=factory;
   this.bindings=bindings;
+  if(bindings.surfaceGlobals)this.projectiles=new NativeEnemyProjectilePool(factory.pool,bindings.placement,bindings.surfaceGlobals,bindings.grenadeEffects,bindings.projectileRandom);
   const {characters}=bindings;
   this.chars=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  }
@@ -1060,7 +1098,7 @@ export class NativePlacedEnemies<T> {
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
   const kind=this.chars.getInt16(row+2,true)===NATIVE_GRENADE_ENEMY_TYPE?2:0;
-  const grenades=kind===2?new NativeEnemyGrenades(actor,pool,placement,this.bindings.surfaceGlobals!):undefined;
+  const grenades=kind===2?new NativeEnemyGrenades(actor,this.projectiles!):undefined;
   const slot=owners.controllers.indexOf(null);
   if(slot===-1)throw Error('Native03E160 null controller after 03F350 capacity limit');
 
@@ -1082,7 +1120,7 @@ export class NativePlacedEnemies<T> {
   // secondary channel from the same pool (BA2D0 releases both channels).
   const playCue=this.bindings.playAttackCue;
   const attack:EnemyAttack|undefined=playCue?{boneA:this.chars.getInt16(row+28,true),boneB:this.chars.getInt16(row+30,true),
-   radii:[32,34,36].map(at=>f(this.chars.getInt16(row+at,true)/100)) as [number,number,number],playCue:id=>playCue(id,kind)}:undefined;
+   radii:[32,34,36].map(at=>f(this.chars.getInt16(row+at,true)/100)) as [number,number,number],playCue:id=>playCue(id,kind,[...model.position])}:undefined;
   const shock=kind===0?this.bindings.shock:undefined;
   const shockAssets=shock&&{...shock,
    allocate:()=>{
@@ -1130,8 +1168,10 @@ export class NativePlacedEnemies<T> {
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);
   }
+  if(phase===0)this.projectiles?.advance(collision,clock);
   if(phase===1)this.advanceFloorShocks(collision,clock.integerDelta);
  }
+ clearProjectiles(){this.projectiles?.clear();}
  clearFloorShocks(){this.floorShocks.fill(null);}
  private shockSurface(collision:NativeMapCollision,position:WorldPoint){
   const floor=collision.sampleFloor(...position,0,false,this.shockFloor);
@@ -1267,6 +1307,7 @@ export class NativePlacedEnemies<T> {
   const preparation=this.grenadePreparation??=Promise.all([
    ...NATIVE_ENEMY_GRENADE_MODELS.map(id=>resources.ensureEventModel(id)),
    resources.motions.has(NATIVE_ENEMY_GRENADE_MOTION)?undefined:resources.motion(NATIVE_ENEMY_GRENADE_MOTION),
+   this.bindings.grenadeEffects&&!resources.effects.has(NATIVE_ENEMY_GRENADE_EXPLOSION)?resources.effect(NATIVE_ENEMY_GRENADE_EXPLOSION):undefined,
   ]).then(()=>{});
   try{await preparation;}finally{if(this.grenadePreparation===preparation)this.grenadePreparation=undefined;}
  }

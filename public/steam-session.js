@@ -42,6 +42,7 @@ import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeAct
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
+import {NATIVE_ENEMY_GRENADE_EXPLOSION} from './runtime/native-enemy-grenades.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
 import {createPreparedLinLoader} from './formats/lin.js';
@@ -232,7 +233,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeQueue.request(mode,submode,flags);queuedGroupMap=id;
   }}),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
   commands.bindParticleWorld({runtime:particleRuntime,collision:()=>publisher.active?.collision??null});
-  disposeActors=()=>{placedEnemies?.clearFloorShocks();releaseNativePlayActors(actors,particles);characterResources.dispose();};
+  disposeActors=()=>{placedEnemies?.clearProjectiles();placedEnemies?.clearFloorShocks();releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
   const recordTrophy=id=>playerStartup.recordTrophy(id);
@@ -429,6 +430,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }));
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),surfaceGlobals:playerStartup,
+   projectileRandom:globals.random,
+   grenadeEffects:{
+    sound:playPositionedEffect,
+    explode:(position,heading)=>{
+     const effect=characterResources.effects.get(NATIVE_ENEMY_GRENADE_EXPLOSION);
+     if(!effect)throw Error('Native02FB2A grenade explosion resource unavailable');
+     particleRuntime.start(effect,position,heading);
+    },
+    hitOther:()=>{throw Error('Native02FA2F grenade hit on non-player controller unavailable');},
+   },
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
    shock:shots?{...nativeEnemyShockTiming(combatParams,combatParamBase),cue:playPositionedEffect,
@@ -459,9 +470,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      for(const id of binding.game.recordEnemyDefeat(0,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))recordTrophy(id);
     },
    }:undefined,
-   playAttackCue(id,kind){
+   playAttackCue(id,kind,position){
     const resolved=nativePlacedEnemyCue(combatParams,combatParamBase,id,kind);
-    if(resolved>=0)playEffect(resolved);
+    if(resolved>=0){if(kind===2)playPositionedEffect(resolved,position);else playEffect(resolved);}
    },
    loadAi:async()=>{
     const tables=await Promise.all(['Choice','Char','Action'].map(kind=>bytes('data/_dat/AIData'+kind+'Tbl64.bnd')));
@@ -736,7 +747,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oldModePhase6.push(phase);
    gameOver.dispose();
    dialogue.clearOneShots();
-   placedEnemies.clearFloorShocks();
+   placedEnemies.clearFloorShocks();placedEnemies.clearProjectiles();
    releaseNativePlayActors(actors,particles);
    gameUi.releaseForModeExit();
    modeStages.push({stage:'old-phase6-after',depth:host.depth});
