@@ -382,6 +382,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    }
    if(g.readDword(0x313cd0))unavailable('031B90 active transition effect');
    if(g.readDword(0x317950)||g.readDword(0x317954))unavailable('04B250 active phase5 task owner');
+   session.gameOver.advance();
    mapCache.update();
    if(binding.world.flags&0x20000000)unavailable('086180 event LIN fallback');
    if(session.dialogue.active)unavailable('A3A80 normal mode dialogue glyph owner');

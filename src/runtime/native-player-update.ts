@@ -23,6 +23,8 @@ export type NativePlayerUpdateOwners={
  playHitVoice?:(id:number)=>void;
  showHitImpact?:(position:[number,number,number])=>void;
  interruptWorldCamera?:()=>void;
+ playFallCue?:(id:number,position:[number,number,number])=>void;
+ requestGameOver?:(actor:NativePoolActor,withoutAttacker:boolean)=>void;
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
  kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'>;
@@ -106,7 +108,22 @@ export class NativePlayerUpdate{
     let mask=0;
     for(const [sideX,sideY] of [[1,1],[-1,-1],[1,-1],[-1,1]])
      mask|=map.sampleFloor(f(x+sideX*body.halfX),f(y+sideY*body.halfY),f(z+.5),0,true,this.knockdownFloor).mask;
-    if(mask&0x1000000)throw Error('Native050220 falling knockdown state 4 unavailable');
+    if(mask&0x1000000){
+     if(!owners.playFallCue||!owners.motion.findClip(model,38))
+      throw Error('Native050220 falling knockdown motion or sound unavailable');
+     const hitClip=channel.clip;
+     requestNativePlayerMotion(actor,38,0,false,false,owners.motion);
+     body.flags|=0x80;
+     body.groundHeight=f(body.groundHeight-20);
+     work.setInt16(112,4,true);
+     owners.playFallCue(74,[...model.position]);owners.playFallCue(809,[...model.position]);
+     if(hitClip===82||hitClip===83){
+      const elapsed=work.getInt32(92,true),total=work.getInt32(96,true);
+      publishCamera(11,elapsed,total);
+      work.setInt32(92,Math.min(elapsed+delta,total),true);
+     }
+     return;
+    }
    }
    const ended=!!(channel.flags&1);
    if(ended){
@@ -116,7 +133,8 @@ export class NativePlayerUpdate{
    if(!this.game.playerHealth&&(ended||((channel.flags&4)&&(channel.commands&0x1000000)))
      &&!(g.readDword(0x7ebba0)&0xc00000)&&!(g.readDword(0x317950)||g.readDword(0x317954))){
     work.setUint32(100,work.getUint32(100,true)&~0x80,true);
-    throw Error('Native050220/04B410 game-over task unavailable');
+    if(!owners.requestGameOver)throw Error('Native050220/04B410 game-over task unavailable');
+    owners.requestGameOver(actor,false);
    }
    if(channel.clip===82||channel.clip===83){
     const elapsed=work.getInt32(92,true),total=work.getInt32(96,true);
@@ -152,6 +170,16 @@ export class NativePlayerUpdate{
    if(channel.flags&1){
     work.setUint32(100,work.getUint32(100,true)&~0x200,true);
     recover();
+   }
+   return;
+  }
+  if(phase===4){
+   body.ignoreMask&=~0x1000000;
+   body.flags&=~0x80;
+   g.dword(0x2e4504,13);
+   if(body.contactFlags&2){
+    if(!owners.requestGameOver)throw Error('Native050220/04B410 fall game-over task unavailable');
+    owners.requestGameOver(actor,true);
    }
    return;
   }

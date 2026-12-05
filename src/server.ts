@@ -35,6 +35,7 @@ for(const name of ['native-actor-pool','native-actor-placement','native-player-c
 for(const name of ['native-event-runtime-mode','native-mode-cleanup','native-mode-queue','native-event-mode','native-player-camera','native-camera-input','native-player-chasers','native-model-motion','native-player-state-exit','native-player-update','native-player-post-motion','native-ui-boot','native-ui-boot-tables','native-player-aiming','native-player-shots','native-player-state-continuation','native-player-motion-request','native-flash-table','native-ui-resource','native-hud-bindings','native-health-hud','native-player-state','native-task-stack'])runtimeFiles.set(`/runtime/${name}.js`,`runtime/${name}.js`);
 staticFiles.set('/native-dialogue-view.js',['native-dialogue-view.js','text/javascript; charset=utf-8']);
 runtimeFiles.set('/runtime/dialogue-panel.js','runtime/dialogue-panel.js');
+runtimeFiles.set('/runtime/native-game-over.js','runtime/native-game-over.js');
 runtimeFiles.set('/runtime/prepared-event.js','runtime/prepared-event.js');
 staticFiles.set('/dialogue-panel.css',['dialogue-panel.css','text/css; charset=utf-8']);
 for(const name of ['game-input','game-sound','game-movie'])staticFiles.set(`/${name}.js`,[`${name}.js`,'text/javascript; charset=utf-8']);

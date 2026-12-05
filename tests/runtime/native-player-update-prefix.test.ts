@@ -13,6 +13,8 @@ import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
+import {NativeGameOver,nativeGameOverPresentation} from '../../src/runtime/native-game-over.ts';
+import {advanceFade,readFadePalette,type FadeState} from '../../src/runtime/fade.ts';
 import {applyNativeActorMotion} from '../../src/runtime/native-player-post-motion.ts';
 import {requestNativeActorMotion} from '../../src/runtime/native-player-motion-request.ts';
 import {collisionFixture,square} from '../fixtures/native-collision.ts';
@@ -27,6 +29,40 @@ test('024340 empty slots follow the real native return without constructing or p
 test('failed exit on an explicit prefix fixture is latched and cannot replay earlier releases',async()=>{const x=await setup(),missing=()=>{throw Error('unreached prefix dependency');},entry=new NativePlayerStateEntry(x.pool,x.placement,x.game,x.chars,x.params,x.g,{alternate500:missing,spawnEffect64:missing,healthRoot:()=>null,continueAfterD0BE0:missing});assert.throws(()=>entry.enter(x.actor));x.actor.stateId=1;x.actor.workView.setInt32(144,-1,true);x.actor.workView.setInt32(248,7,true);x.actor.workView.setInt32(252,-1,true);const aim=new NativePlayerAiming(x.pool,x.g),exit=new NativePlayerStateExit(x.pool,x.game,x.g,entry,aim);let first:unknown;try{exit.exit(x.actor);}catch(e){first=e;}assert.match((first as Error).message,/active sound owner/);const trace=aim.trace.slice();assert.throws(()=>exit.exit(x.actor),e=>e===first);assert.deepEqual(aim.trace,trace);assert.equal(entry.ownsPrefix(x.actor),true);entry.discardPrefix(x.actor);x.factory.releaseAttachments(x.actor);x.pool.lifecycle.release(x.actor);});
 
 const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+
+test('04B410 queues one native game-over fade and releases only its pause bit', {skip:!existsSync('dataset.local.json')},async()=>{
+ const x=await setup(),reader=await localCpkReader();
+ try{
+  const characters=await reader.bytes('data/_dat/character64.bnd');
+  const palette=readFadePalette(await reader.bytes('data/_dat/params64.bnd'));
+  const fade:FadeState={worldFlags:0,color:0,rate:0,progress:0,direction:0};
+  const attacker=x.pool.allocate(1)!;attacker.characterId=23;
+  x.players.player=x.actor;x.actor.hitSource={actor:attacker,generation:attacker.allocationGeneration};
+  let clears=0;
+  const gameOver=new NativeGameOver(x.g,x.pool.lifecycle,characters,fade,palette,()=>{clears++;});
+  x.g.dword(0x76075c,0x20004);x.g.dword(0x7b975c,1);x.g.dword(0x767298,1);
+  x.g.word(0x802be8,0x20);
+  gameOver.request(x.actor);gameOver.request(x.actor,true);
+  assert.deepEqual(gameOver.presentation,{variant:0,characterType:6,cues:[1134,1135]});
+  assert.deepEqual(nativeGameOverPresentation(characters,23,11).cues,[1136,1137]);
+  assert.equal(clears,1);assert.equal(x.g.readDword(0x76075c),4);
+  assert.equal(x.g.readDword(0x7b975c)|x.g.readDword(0x767298),0);
+  gameOver.advance();
+  assert.equal(x.g.readWord(0x802be8),0x22);assert.equal(fade.rate,30);
+  for(let frame=0;frame<30;frame++){advanceFade(fade,32);gameOver.advance();}
+  assert.equal(fade.worldFlags&0x400000,0x400000);
+  advanceFade(fade,32);
+  assert.equal(fade.color>>>24,128);
+  assert.throws(()=>gameOver.advance(),/death scene actor setup unavailable/);
+  assert.throws(()=>gameOver.advance(),/death scene actor setup unavailable/);
+  gameOver.dispose();assert.equal(x.g.readWord(0x802be8),0x20);
+  fade.worldFlags=0;
+  x.actor.hitSource={actor:attacker,generation:attacker.allocationGeneration-1};
+  gameOver.request(x.actor);
+  assert.deepEqual(gameOver.presentation,{variant:-1,characterType:-1,cues:[-1,-1]});
+  gameOver.dispose();
+ }finally{await reader.close();}
+});
 
 test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes aim release over fire',async()=>{
  const x=await setup(),{actor,g,pool}=x,model=actor.model!,weapon=actor.attachments[2]!;
