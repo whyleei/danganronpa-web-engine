@@ -200,6 +200,9 @@ export class NativeLinFlash<T>{
    });
   }).catch(error=>{if(this.slots[slot]===state)state.error=error;});
  }
+ /** A5580 starts the shared A8D00 load. The actor waits for A86D0 to publish it. */
+ prepareDoorCutIn(){this.begin(0,1000);}
+ get doorCutInPending(){return this.globals.readDword(BASE,true)>0;}
  execute(command:LinInstruction){
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x47)return this.executeResultGroup(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x39){

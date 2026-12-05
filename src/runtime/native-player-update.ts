@@ -14,6 +14,7 @@ import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
 import {nativeRectFacing,type NativeActorPlacement} from './native-actor-placement.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
+import type {NativeUiSolidWork} from './native-ui-resource.ts';
 const f=Math.fround;
 const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
 const weaponShortcutMasks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000] as const;
@@ -61,6 +62,7 @@ export type NativePlayerUpdateOwners={
   placement:Pick<NativeActorPlacement,'place'|'heading'>;
   moveChasers:(active:boolean,door?:boolean)=>void;
   restoreCamera:(actor:NativePoolActor,heading:number)=>void;
+  doorCutIn?:{prepare:()=>void;pending:()=>boolean};
  };
  activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
  activatePickup?:(player:NativePoolActor)=>void;
@@ -76,6 +78,7 @@ export class NativePlayerUpdate{
  private weaponMenu?:{actor:NativePoolActor;generation:number;paused:boolean;resumeOneShot?:()=>void};
  private shockSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
  private traversalTarget?:{player:NativePoolActor;playerGeneration:number;object:NativePoolActor;objectGeneration:number};
+ private doorBackdropFrame:number|undefined;
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
@@ -106,6 +109,7 @@ export class NativePlayerUpdate{
  }
  releaseRectTraversal(player:NativePoolActor){
   if(this.traversalTarget?.player===player)this.traversalTarget=undefined;
+  this.doorBackdropFrame=undefined;
  }
  releaseShockSound(actor:NativePoolActor){
   const sound=this.shockSound;
@@ -315,10 +319,10 @@ export class NativePlayerUpdate{
  /** 051DF0 owns the action until the motion marker authorizes the LIN block. */
  private rectDoor(actor:NativePoolActor,hero:boolean){
   const {owners,g}=this,work=actor.workView,cameraBody=g.cameraBody,model=actor.model!,channel=model.channels[0];
-  const traversal=owners?.traversal,phase=work.getInt16(112,true),variant=work.getUint16(114,true);
+  const traversal=owners?.traversal,variant=work.getUint16(114,true);
   if(!hero||!owners?.playWeaponSelectionCue||!traversal||!cameraBody||!channel)throw Error('Native 051DF0 door owner unavailable');
-  if(this.game.flags[475>>>5]&(1<<(475&31)))throw Error('Native 051DF0 flag475 door transition owner unavailable');
-  if(phase!==0&&phase!==2)throw Error('Native 051DF0 door phase unavailable: '+phase);
+  const phase=work.getInt16(112,true),cutIn=this.doorFlag(475);
+  if(phase<0||phase>2)throw Error('Native 051DF0 door phase unavailable: '+phase);
   const door=this.requireTraversalObject(actor),doorModel=door.model!;
   const heading=work.getInt16(116,true),angle=nativeDegreesToRadians(heading);
   const difference=nativeAngleDifference(doorModel.heading,angle),quarter=nativeDegreesToRadians(90);
@@ -326,6 +330,14 @@ export class NativePlayerUpdate{
   const clip=variant===0?46:variant===3?56:47,doorClip=variant===3?5:variant===0&&flip?3:1;
   actor.stageFlags|=1;actor.physics!.ignoreMask&=~0x8000000;cameraBody.ignoreMask&=~0x8000000;
   if(phase===0){
+   if(cutIn){
+    if(!traversal.doorCutIn)throw Error('Native A5580 door cut-in owner unavailable');
+    traversal.doorCutIn.prepare();
+   }
+   work.setInt16(112,1,true);
+  }
+  if(phase<2){
+   if(cutIn&&traversal.doorCutIn?.pending())return;
    if(variant===3&&owners.actors.players.chasers[0])throw Error('Native 064800 chaser door action unavailable');
    traversal.moveChasers(true,true);
    const [x,y,z]=doorModel.position,cos=f(Math.cos(doorModel.heading)),sin=f(Math.sin(doorModel.heading));
@@ -354,7 +366,17 @@ export class NativePlayerUpdate{
    if(channel.clip===56&&channel.commands&0x2000)owners.playWeaponSelectionCue(1093);
   }
   this.applyTraversalWeaponMarker(actor);
+  this.doorBackdropFrame=cutIn&&this.doorFlag(476)?g.readDword(0x802c90):undefined;
   g.dword(0x2e4504,5);
+ }
+
+ private doorFlag(flag:number){return !!(this.game.flags[flag>>>5]&(1<<(flag&31)));}
+ /** 052442 → 11FA90 submits a black full-screen quad after the I/O wait. */
+ doorTransitionWork():NativeUiSolidWork[]{
+  if(this.doorBackdropFrame!==this.g.readDword(0x802c90))return [];
+  // This command is queued by the actor before the later display pass.
+  return [{texture:null,bucket:4105,order:0xffff,positions:[0,0,960,0,0,544,960,544],
+   uvs:[0,0,0,0,0,0,0,0],color:[0,0,0,1]}];
  }
 
  private requireTraversalObject(player:NativePoolActor){

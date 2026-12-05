@@ -396,6 +396,10 @@ try{
     if(!observedScripts.has(target))externalScripts.add(target);
    }
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
+   if(opcode===0x7030&&word(p)===0){
+    const file=flash.file(1000),localized=nativeFlashResourcePath(file,28,3);
+    add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'});
+   }
    if(opcode===0x7030&&word(p)<=2)for(const id of word(p)===0?NATIVE_RECT_DOOR_CUES:NATIVE_TRAVERSAL_CUES){
     try{await cue(resolveNativeSe(sound,id),true);}
     catch(error){deferred.add('Traversal cue '+id+': '+(error instanceof Error?error.message:String(error)));}

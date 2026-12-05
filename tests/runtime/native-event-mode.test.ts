@@ -50,6 +50,8 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
+import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
+import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {GameplayHost,NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
@@ -1555,9 +1557,20 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const camera=new NativePlayerCamera(globals,playerOwner,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
    camera.bindTraversalTuning(params);
    const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,stop);
+   let releaseCutIn:(source:Uint8Array)=>void;
+   const loadCutIn=new Promise<Uint8Array>(resolve=>{releaseCutIn=resolve;});
+   let interrupts=0,uploads=0,releases=0;
+   const ui=new NativeUiResources<number>({worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),
+    load:path=>{assert.equal(path,'data/_flash/ha/pzl_clr.pak');return loadCutIn;},
+    texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++uploads};},
+    releaseTexture:()=>{releases++;},occupied:()=>false});
+   const flash=new NativeLinFlash(ui,globals,params,async path=>paths.has(path),{
+    interruptWorldCamera:()=>{interrupts++;},pauseOneShot:stop,playCue:id=>sounds.push(id)
+   });
    const update=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(0),undefined,{actors,motion,collision:()=>map,
     updateWeaponCounter:()=>{},playWeaponSelectionCue:id=>sounds.push(id),playFootstep:id=>sounds.push(id),playFallCue:id=>sounds.push(id),
-    interactionPrompt:id=>prompts.push(id),traversal:{placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading)}});
+    interactionPrompt:id=>prompts.push(id),traversal:{placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),
+     restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),doorCutIn:{prepare:()=>flash.prepareDoorCutIn(),pending:()=>flash.doorCutInPending}}});
    update.bindPose(pose);
    commands.bindRectTraversal((selector,heading,variant,target)=>update.offerRectTraversal(selector,heading,variant,target));
    try{
@@ -1605,7 +1618,32 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     if(entry.state===3){
      assert.equal(params.getUint16(6),entry.door);
      const body=player.physics!;body.ignoreMask|=0x8000000;globals.cameraBody.ignoreMask|=0x8000000;
+     const cutIn=entry.door===0&&prepared;
+     if(cutIn){
+      b.game.flags[475>>>5]|=1<<(475&31);
+      const position=[...player.model!.position];
+      for(let i=0;i<3;i++){
+       update.update(player,clock());
+       assert.equal(player.workView.getInt16(112,true),1);
+       assert.equal(ask(),block.label.nextOffset);
+       assert.deepEqual(update.doorTransitionWork(),[]);
+       assert.deepEqual([...player.model!.position],position);
+      }
+      assert.equal(interrupts,1);assert.equal(flash.doorCutInPending,true);
+      releaseCutIn!(await read('data/_flash/ha/pzl_clr.pak'));
+      for(let i=0;i<10&&flash.doorCutInPending;i++){await new Promise<void>(resolve=>setImmediate(resolve));flash.advance();}
+      assert.equal(flash.doorCutInPending,false);assert.ok(uploads>0);
+     }
      update.update(player,clock());
+     assert.deepEqual(update.doorTransitionWork(),[]);
+     if(cutIn){
+      b.game.flags[476>>>5]|=1<<(476&31);
+      update.update(player,clock());
+      b.game.flags[476>>>5]&=~(1<<(476&31));
+      assert.deepEqual(update.doorTransitionWork().map(work=>[work.bucket,work.color]),[[4105,[0,0,0,1]]]);
+      globals.dword(0x802c90,1);
+      assert.deepEqual(update.doorTransitionWork(),[]);
+     }
      assert.equal(body.ignoreMask&0x8000000,0);assert.equal(globals.cameraBody.ignoreMask&0x8000000,0);
      assert.equal(player.model!.channels[0]!.clip,entry.clip);
      assert.equal(ask(),block.label.nextOffset);
@@ -1627,6 +1665,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
      }
      assert.ok(observed,entry.name);
      assert.equal(player.u16(36),3);
+     if(cutIn){flash.clear();assert.equal(ui.textures.size,0);assert.equal(releases,uploads);}
      continue;
     }
     update.update(player,clock());
@@ -1647,6 +1686,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     if(entry.state<7){assert.equal(player.u16(36),0);assert.equal(player.physics!.flags&0x2080,0);assert.equal(globals.readDword(0x2e4504),1);}
     else{assert.equal(player.u16(36),entry.state);assert.equal(ask(),block.jump.nextOffset);}
    }finally{
+    flash.clear();ui.dispose();
     while(h.depth<8)await contexts.pop();
     if(playerOwner.player){update.releaseRectTraversal(playerOwner.player);factory.releaseAttachments(playerOwner.player);playerOwner.player=null;}
     if(globals.cameraBody)pool.releaseBody(globals.cameraBody);
