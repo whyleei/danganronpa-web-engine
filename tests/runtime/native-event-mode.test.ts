@@ -1086,22 +1086,27 @@ test('canonical EventScriptSession resumes the original EV sample after LIN IO a
 test('cancelled event LIN load cannot resurrect an empty canonical root context',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop();const session=new EventScriptSession(new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200]}])),{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;session.stop();release(syntheticLin(op(0x7025)));await session.settled();assert.equal(session.phase,'stopped');assert.equal(f.h.depth,8);assert.equal(f.contexts.execution,undefined);assert.throws(()=>f.contexts.file,/owner missing|depth outside/);});
 test('native BGM stop obeys world/prepass gates and updates shared script state without playback-only fallback',()=>{const f=fixture();let queries=0,stops=0;const host=new GameplayHost({nativeBgm:{memory:f.b.memory,playing:()=>{queries++;return false;},stop:()=>{stops++;}}}),code=decodeLinInstructions(decodeLin(syntheticLin(op(0x7008,255,60,0))))[0];f.b.world.flags|=0x100;host.execute(code,f.vm);assert.equal(queries,0);f.b.world.flags&=~0x100;f.v.setUint8(f.at(0x760752),3);f.v.setInt32(f.at(0x7ebcd0),-1,true);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);f.g.scriptFlags|=0x10000;f.v.setUint8(f.at(0x760752),3);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);});
 
-test('Steam 7008 stores a deferred cue and AC1D0 restores the saved ordinary BGM',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7008 restores deferred BGM and 7030/24 changes only the live cue gain',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [script,sound]=await Promise.all([reader.bytes('data/_scr/ha/e65_005_003.lin'),reader.bytes('data/_dat/sound64.bnd')]);
   for(const file of [decodeLin(script),readPreparedLin(prepareLinArtifact(script))]){
    const start=decodeLinInstructionAt(file,1841),quieter=decodeLinInstructionAt(file,1852);
+   const fade=decodeLinInstructionAt(file,1784),gain=new NativeBgmVolume(50),volumes:number[][]=[];
+   assert.deepEqual([...fade.operands],[0,0x24,0,25,0,45,0,0]);
    const {b,v,at,g,vm}=fixture();
    const starts:number[][]=[],stops:number[]=[];
    let playing=false,allows=false,current=true,finishStart:(()=>void)|undefined;
    const host=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>playing,playerAllows:()=>allows,
     start:(id,volume,rate)=>{starts.push([id,volume,rate]);return new Promise<void>(resolve=>{finishStart=()=>{playing=true;resolve();};});},
-    volume:()=>assert.fail('Gated cue has no live volume'),stop:rate=>{stops.push(rate);playing=false;},
+    volume:(volume,rate)=>{volumes.push([volume,rate]);gain.request(volume,rate);},stop:rate=>{stops.push(rate);playing=false;},
    }});
    g.scriptFlags=0;v.setUint8(at(0x760752),255);v.setInt32(at(0x7ebcd0),-1,true);
    assert.deepEqual(host.execute(start,vm),{yield:false});
    assert.equal(starts.length,0);
+   assert.deepEqual(host.execute(fade,vm),{yield:false});
+   assert.deepEqual(volumes,[]);
+   assert.equal(gain.advance(32),undefined);
    assert.equal(v.getInt32(at(0x7ebcd0),true),52);
    assert.equal(v.getInt32(at(0x7b97bc),true),52);
    assert.equal(v.getUint8(at(0x7eaac7)),52);
@@ -1123,6 +1128,13 @@ test('Steam 7008 stores a deferred cue and AC1D0 restores the saved ordinary BGM
    finishStart!();await resumed;
    assert.equal(v.getUint8(at(0x760752)),52);
    assert.equal(v.getInt32(at(0x7ebcd0),true),52);
+   assert.deepEqual(host.execute(fade,vm),{yield:false});
+   assert.deepEqual(volumes,[[25,45]]);
+   for(let i=1;i<45;i++)assert.equal(gain.advance(32),50-Math.trunc(25*i/45));
+   assert.equal(gain.advance(32),25);
+   assert.equal(gain.advance(32),undefined);
+   assert.deepEqual(starts,[[52,50,0],[52,50,0]]);
+   assert.equal(v.getUint16(at(0x76075a),true),50);
    v.setUint8(at(0x7eaac7),255);
    await host.restorePlayBgm(()=>current);
    assert.deepEqual(stops,[30]);

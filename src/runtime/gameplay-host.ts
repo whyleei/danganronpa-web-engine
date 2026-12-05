@@ -45,6 +45,16 @@ export class GameplayHost implements LinHost {
     this.playerFrozen=!!mode;this.actorsFrozen=!!mode;return {yield:false};
    }
    if(selector===0x21)return this.timer(c,m,mode<<16>>16,value<<16>>16);
+   if(selector===0x24){
+    const bgm=this.adapters.nativeBgm;
+    if(!bgm)throw Error('Native BD020 BGM owner unavailable');
+    // 12C200 ignores volume requests until a BGM handle is active.
+    if(bgm.playing()){
+     if(!bgm.volume)throw Error('Native 12C200 live BGM volume owner unavailable');
+     bgm.volume(mode<<16>>16,value);
+    }
+    return {yield:false};
+   }
   }
   if(c.opcode===0x7007)return this.executeVoice(c);
   if(c.opcode===0x7008){if(this.adapters.nativeBgm)return this.nativeBgm(c,m);if(p[0]===255){if(!this.adapters.stopBgm)throw new Error('BGM adapter unavailable');this.adapters.stopBgm(p[1]);return {yield:false};}
