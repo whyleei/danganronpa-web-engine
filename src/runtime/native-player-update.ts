@@ -17,6 +17,7 @@ const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
 const weaponShortcutMasks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000] as const;
 const weaponDirectionPriority=[7,1,5,3,0,4,6,2] as const;
 export const NATIVE_PLAYER_HIT_EFFECT=9;
+export const NATIVE_PLAYER_SHOCK_CUES=[787,73] as const;
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
  motion:NativeModelMotion;
@@ -24,6 +25,7 @@ export type NativePlayerUpdateOwners={
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
+ playShockLoop?:(id:number,position:[number,number,number])=>{stop:()=>void};
  showHitImpact?:(position:[number,number,number])=>void;
  interruptWorldCamera?:()=>void;
  playFallCue?:(id:number,position:[number,number,number])=>void;
@@ -55,11 +57,18 @@ export class NativePlayerUpdate{
  private pose?:NativeModelPose;
  private refreshRapidAim?:(player:NativePoolActor,clock:NativeWorldClock)=>void;
  private weaponMenu?:{actor:NativePoolActor;generation:number;paused:boolean;resumeOneShot?:()=>void};
+ private shockSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
+ releaseShockSound(actor:NativePoolActor){
+  const sound=this.shockSound;
+  if(sound?.actor!==actor||sound.generation!==actor.allocationGeneration)return;
+  this.shockSound=undefined;
+  sound.stop();
+ }
  bindRapidAim(refresh:(player:NativePoolActor,clock:NativeWorldClock)=>void){
   if(this.refreshRapidAim)throw Error('Native rapid aim already bound');
   this.refreshRapidAim=refresh;
@@ -210,11 +219,12 @@ export class NativePlayerUpdate{
  private damageReaction(actor:NativePoolActor,hero:boolean,delta:number){
   const owners=this.owners,model=actor.model,pose=this.pose,work=actor.workView,body=actor.physics,g=this.g;
   const channel=model?.channels[0],type=actor.u16(1370);
-  if(!hero||![7,8,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
+  if(!hero||![7,8,9,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
    throw Error('Native050220 player damage reaction owner unavailable');
   g.dword(0x2e4504,1);
   actor.stageFlags=(actor.stageFlags&0xfff6)|1;
   const phase=work.getInt16(112,true);
+  if(type===9){this.shockReaction(actor,phase,delta,owners,pose);return;}
   const publishCamera=(mode:11|12,elapsed:number,total:number)=>{
    g.dword(0x2e4504,mode);g.dword(0x2e4510,elapsed);g.dword(0x2e4514,total);
   };
@@ -330,6 +340,47 @@ export class NativePlayerUpdate{
   owners.interruptWorldCamera?.();
   work.setInt16(128,0,true);work.setInt16(130,0,true);work.setInt16(112,1,true);
   this.trace.push(knockdown?'050220-knockdown-health':'050220-type7-health');
+ }
+ /** 050992 enters clip 180 and phase 5. 051180 consumes the second
+  * timer decrement after 0590C0 and stops the positioned cue on exit. */
+ private shockReaction(actor:NativePoolActor,phase:number,delta:number,owners:NativePlayerUpdateOwners,pose:NativeModelPose){
+  const model=actor.model!,work=actor.workView,g=this.g;
+  const params=new DataView(this.params.buffer,this.params.byteOffset,this.params.byteLength),base=Number(params.getBigUint64(24,true));
+  if(phase===0){
+   if(g.readWord(0x7b9370,true)>0||!owners.playShockLoop||!owners.motion.findClip(model,180))
+    throw Error('Native050992 player shock reaction owner unavailable');
+   const duration=params.getInt16(base+468,true)*1920;
+   if(duration<=0||duration>32767)throw Error('Native0509C0 invalid player shock duration');
+   this.releaseShockSound(actor);
+   this.game.changePlayerHealth(-actor.u16(1368),nativeMaximumHealth(this.params,this.game));
+   actor.hitSource=null;
+   actor.word(34,duration);
+   work.setInt16(112,5,true);
+   owners.playHitVoice!(NATIVE_PLAYER_SHOCK_CUES[0]);
+   const sound=owners.playShockLoop(NATIVE_PLAYER_SHOCK_CUES[1],[...model.position]);
+   this.shockSound={actor,generation:actor.allocationGeneration,stop:()=>sound.stop()};
+   pose.clearJointTimer(model,3);
+   pose.setMotionChannel(model,4,0);
+   requestNativeActorMotion(actor,1,1);
+   requestNativePlayerMotion(actor,180,0,false,true,owners.motion);
+   owners.interruptWorldCamera?.();
+   work.setInt16(128,0,true);work.setInt16(130,0,true);
+   this.trace.push('050220-type9-health');
+   return;
+  }
+  if(phase!==5)throw Error('Native051180 unexpected player shock phase');
+  actor.word(34,actor.i16(34)-delta);
+  if(actor.i16(34)>0)return;
+  this.releaseShockSound(actor);
+  if(!this.game.playerHealth){
+   if(!owners.requestGameOver)throw Error('Native0511DE shock game-over owner unavailable');
+   if(!(g.readDword(0x317950)||g.readDword(0x317954)))owners.requestGameOver(actor,(g.readDword(0x7ebbc4)&4)===0);
+   return;
+  }
+  actor.word(34,960);
+  work.setInt16(150,params.getInt16(base+476,true)*1920,true);
+  actor.stageFlags|=0x20;
+  actor.word(38,1);actor.word(36,0);
  }
  /** 04FE33 and 0517EF enter the same BC730 state with different work bits. */
  private enterAim(actor:NativePoolActor,walking:boolean){

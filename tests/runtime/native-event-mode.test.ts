@@ -4,13 +4,15 @@ import {prepareEventArtifact,readPreparedEvent} from '../../src/runtime/prepared
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
 import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
-import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
+import {nativeMaximumBattery,nativeMaximumHealth} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
+import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
+import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
@@ -195,20 +197,20 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
  }finally{await reader.close();}
 });
 
-test('Steam EVENT634 class0 shock owns the effects and model through delayed damage and recovery',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam EVENT634 shock owns the visuals and conducts to the nearby enemy and player',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
   const [maps,events,characters,models,effects,tuning,params,kotodama]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,characters,models),game=fixture(1,0).b.game;
+  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},available=new Set(reader.index.assets.map(a=>a.path));
   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
-   {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player release')});
+   {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,state);
   const unexpected=()=>assert.fail('Unexpected player callback'),factory=new NativePlayerCreation(characters,pool,placement,{
    ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
@@ -256,13 +258,60 @@ test('Steam EVENT634 class0 shock owns the effects and model through delayed dam
    for(let i=0;i<120&&action()===67;i++)frame();
    assert.notEqual(action(),67);assert.equal(pool.lifecycle.owns(enemy),true);
    assert.equal(hp(),initial);
+
+   const near=await enemies.create(row.data,row.chunk) as NativePoolActor,far=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   const x=enemy.model.position[0],y=enemy.model.position[1],z=enemy.model.position[2];
+   await preloader.prepare(1);
+   const player=(await factory.createCharacter(1))!;
+   pool.lifecycle.players.player=player;game.nativeBoot.playerModelId=1;
+   bindNativePlayerMotionBanks(pool,player,characters,1);
+   player.workView.setInt32(248,-1,true);
+   for(const [actor,offset] of [[near,2],[far,4],[player,-2]] as const){
+    placement.place(actor,[x+offset,y,z],0);
+    const capsules=refreshNativeActorBounds(actor,{shapes:()=>[],
+     volumes:()=>({count:0,ends:new Float32Array(actor.bytes.buffer,256,6),radii:new Float32Array(actor.bytes.buffer,72,1)}),
+     evaluatePose:unexpected,bonePosition:unexpected});
+    assert.ok(capsules);
+    actor.bytes[68]=capsules.count;
+   }
+   const playerCues:number[]=[],stoppedLoops:number[]=[],gameOvers:boolean[]=[];
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const playerUpdate=new NativePlayerUpdate(globals,game,params,NativeRandom.seeded(0),undefined,{
+    actors:pool.lifecycle,motion,collision:()=>map,playHitVoice:id=>playerCues.push(id),
+    playShockLoop:id=>{playerCues.push(id);return {stop:()=>stoppedLoops.push(id)};},
+    requestGameOver:(_actor,withoutAttacker)=>gameOvers.push(withoutAttacker),updateWeaponCounter:()=>{},
+   });
+   playerUpdate.bindPose(poses);
+   const maximum=nativeMaximumHealth(params,game);
+   game.changePlayerHealth(maximum,maximum);
+   const nearHp=near.workView.getInt16(80,true),farHp=far.workView.getInt16(80,true);
    assert.equal(hit(),true);enemies.updateControllers(2,clock,poses,motion);
    assert.equal(action(),92);assert.ok(pool.actors.some(actor=>pool.lifecycle.owns(actor)&&actor.id===301));
+   assert.equal(near.workView.getInt16(190,true),49);assert.equal(near.model!.channels[0]!.clip,51);
+   assert.equal(far.workView.getInt16(190,true),0);
+   assert.equal(player.u16(36),1);assert.equal(player.u16(1368),timing.playerDamage);
+   assert.equal(player.u16(1370),9);assert.equal(player.hitSource,null);assert.equal(player.bytes[1372],1);
+   playerUpdate.update(player,clock);
+   assert.equal(game.playerHealth,maximum-timing.playerDamage);assert.equal(player.workView.getInt16(112,true),5);
+   assert.equal(player.model!.channels[0]!.clip,180);assert.deepEqual(playerCues,[787,73]);
+   const duration=player.i16(34);
+   assert.equal(duration,1920);
+   for(let i=1;i<duration/64;i++){playerUpdate.update(player,clock);assert.equal(player.u16(36),1);}
+   assert.deepEqual(stoppedLoops,[]);
+   playerUpdate.update(player,clock);
+   assert.deepEqual(stoppedLoops,[73]);assert.equal(player.u16(36),0);assert.equal(player.i16(34),960);
+   assert.equal(player.workView.getInt16(150,true),3840);assert.equal(player.stageFlags&0x20,0x20);
+   assert.deepEqual(gameOvers,[]);
    frame();assert.equal(hp(),0);assert.equal(action(),92);
+   assert.equal(near.workView.getInt16(80,true),Math.max(0,nearHp-Math.trunc(timing.enemyDamage*near.workView.getInt16(228,true)/100)));
+   assert.equal(far.workView.getInt16(80,true),farHp);
+   // The source and the propagated reaction use separate durations.
    for(let i=1;i<2*timing.duration+4&&action()!==25;i++)frame();
    assert.equal(action(),25);
+   assert.equal(near.workView.getInt16(190,true),49);
    assert.ok(!pool.actors.some(actor=>pool.lifecycle.owns(actor)&&actor.id===301));
-   enemies.discard(enemy);
+   for(const actor of [enemy,near,far])enemies.discard(actor);
+   pool.lifecycle.clearPlayers();
    assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
   }finally{pool.lifecycle.clearPlayers();for(const effect of resources.effects.values())particles.retire(effect);resources.dispose();}
   assert.equal(particles.pools.emitterCount,0);
