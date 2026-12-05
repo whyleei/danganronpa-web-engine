@@ -5,6 +5,34 @@ import {NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
 
 const createBgmVolume=(volume:number)=>new NativeBgmVolume(volume);
 
+test('shared voice slots include pending loads and the native stop releases all eight',async t=>{
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:class {state='running';close(){return Promise.resolve();}},configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ const pending:AbortSignal[]=[];
+ t.mock.method(globalThis,'fetch',(_url:string,init:RequestInit)=>new Promise<Response>((_resolve,reject)=>{
+  const signal=init.signal!;pending.push(signal);signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ }));
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:()=>assert.fail('Stopped voice entered asset loading')},new AbortController(),()=>{},createBgmVolume);
+ try{
+  const requests=Array.from({length:9},(_,line)=>audio.voice({speaker:9,bank:5,line,volume:100}));
+  await settle();
+  assert.equal(pending.length,8);
+  assert.equal(audio.voiceBusy(),true);
+  audio.stopVoices();
+  assert.equal(audio.voiceBusy(),false);
+  assert.ok(pending.every(signal=>signal.aborted));
+  await Promise.all(requests);
+  const restarted=audio.voice({speaker:9,bank:5,line:35,volume:100});
+  await settle();
+  assert.equal(pending.length,9);
+  audio.dispose();
+  await restarted;
+  assert.equal(audio.voiceBusy(),false);
+ }finally{audio.dispose();}
+});
+
 test('a cut-in resumes ONESHOT waves at their offsets without restarting ordinary audio',async t=>{
  const starts:{when:number;offset:number;track:Track}[]=[];
  type Track={stopped:boolean;onended:(()=>void)|null};

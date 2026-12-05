@@ -26,6 +26,7 @@ export class GameplayHost implements LinHost {
  private localTimer={enabled:false};
  voicePending=false;voiceError?:string;private voiceGeneration=0;
  private adapters:{freeze?(frozen:boolean):void;scriptControl?(frozen:boolean,changeHud:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
+  nativeVoice?:{memory:Uint8Array;busy:()=>boolean};
   effects?:{play:(id:number,volume:number)=>void;stop:()=>void};
   nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
@@ -45,10 +46,7 @@ export class GameplayHost implements LinHost {
    }
    if(selector===0x21)return this.timer(c,m,mode<<16>>16,value<<16>>16);
   }
-  if(c.opcode===0x7007){if(p[0]===99){if(this.voiceError)throw new Error(this.voiceError);return {yield:this.voicePending,nextOffset:this.voicePending?c.offset:undefined};}
-   if(!this.adapters.voice)throw new Error('Voice playback adapter unavailable');const generation=++this.voiceGeneration;this.voicePending=true;this.voiceError=undefined;
-   void this.adapters.voice({speaker:p[0],bank:p[1],line:word(p,2),volume:p[4]}).then(()=>{if(this.voiceGeneration===generation)this.voicePending=false;},e=>{if(this.voiceGeneration===generation)this.voiceError=(e as Error).message;});return {yield:false};
-  }
+  if(c.opcode===0x7007)return this.executeVoice(c);
   if(c.opcode===0x7008){if(this.adapters.nativeBgm)return this.nativeBgm(c,m);if(p[0]===255){if(!this.adapters.stopBgm)throw new Error('BGM adapter unavailable');this.adapters.stopBgm(p[1]);return {yield:false};}
    if(!this.adapters.bgm)throw new Error('BGM adapter unavailable');const pending={offset:c.offset,ready:false,error:undefined as string|undefined};this.pending=pending;
    void this.adapters.bgm(p[0],p[1],p[2]).then(()=>{pending.ready=true;},e=>{pending.error=(e as Error).message;});return {yield:true,nextOffset:c.offset};
@@ -62,6 +60,34 @@ export class GameplayHost implements LinHost {
   }
   return undefined;
  }
+ /** 09C780 publishes voice coordinates even when the mode or fast-forward
+  * input suppresses playback. 12CD00 waits for every shared voice slot. */
+ private executeVoice(c:LinInstruction){
+  const p=c.operands,native=this.adapters.nativeVoice;
+  if(p[0]===99){
+   if(this.voiceError)throw new Error(this.voiceError);
+   const busy=native?native.busy():this.voicePending;
+   return {yield:busy,nextOffset:busy?c.offset:undefined};
+  }
+  const voice={speaker:p[0],bank:p[1],line:word(p,2),volume:p[4]};
+  const v=native&&new DataView(native.memory.buffer,native.memory.byteOffset,native.memory.byteLength),at=(address:number)=>address-0x760750;
+  const skipped=v&&(v.getUint32(at(0x7ebbb4),true)!==0||((v.getUint16(at(0x80352c),true)|v.getUint16(at(0x803536),true))&0x4040)===0x4040);
+  if(!skipped){
+   if(!this.adapters.voice)throw Error('Native 09C780 voice playback adapter unavailable');
+   const playback=this.adapters.voice(voice),generation=++this.voiceGeneration;
+   this.voicePending=true;this.voiceError=undefined;
+   void playback.then(()=>{if(this.voiceGeneration===generation)this.voicePending=false;},error=>{
+    if(this.voiceGeneration===generation)this.voiceError=error instanceof Error?error.message:String(error);
+   });
+  }
+  if(v){
+   v.setInt32(at(0x769af8),voice.speaker,true);
+   v.setInt32(at(0x769afc),voice.bank,true);
+   v.setInt32(at(0x769b00),voice.line,true);
+  }
+  return {yield:false};
+ }
+ clearVoiceWait(){this.voiceGeneration++;this.voicePending=false;this.voiceError=undefined;}
  /** B37B0 selector 0x21. Work24 drives script conditions. The separate
   * selector 0x18 uses work13, its HUD and its own sounds. */
  private timer(c:LinInstruction,m:LinMachine,mode:number,value:number){

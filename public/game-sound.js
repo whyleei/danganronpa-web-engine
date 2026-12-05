@@ -37,6 +37,7 @@ function detunedOffset(curve,from,to){
  * decoding, long BGM/video remain ranged HTML media streams. */
 export function createGameSound(client,controller,onStatus,createBgmVolume){
  let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Set(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
+ const voiceRequests=new Set();
  const categories=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
  function categoryBus(id){
@@ -225,7 +226,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
    if(!oneShot||!oneShotsPaused)resumePlayback();
   });
  }
- const voice=(v,options)=>short('voice',{speaker:v.speaker,bank:v.bank,line:v.line},v.volume,options);
+ async function voice(v,options={}){
+  // 12CE00 reserves one of eight voice slots before starting a cue.
+  if(voiceRequests.size===8)return;
+  const request=new AbortController(),signal=AbortSignal.any([controller.signal,options.signal??controller.signal,request.signal]);
+  voiceRequests.add(request);
+  try{await short('voice',{speaker:v.speaker,bank:v.bank,line:v.line},v.volume,{...options,signal});}
+  catch(error){if(!request.signal.aborted)throw error;}
+  finally{voiceRequests.delete(request);}
+ }
  function startEffect(id,volume=100,options={}){
   const handle=new AbortController();
   const signal=AbortSignal.any([controller.signal,options.signal??controller.signal,handle.signal]);
@@ -237,7 +246,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
  }
  const effect=(id,volume,options)=>startEffect(id,volume,options).done;
  function stopEffects(){for(const handle of effects)handle.abort();effects.clear();for(const record of voices)if(record.kind==='se')record.stop();}
- function stopVoices(){for(const record of voices)if(record.kind==='voice')record.stop();}
+ function stopVoices(){for(const request of voiceRequests)request.abort();voiceRequests.clear();for(const record of voices)if(record.kind==='voice')record.stop();}
  async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
  function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
@@ -263,9 +272,9 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   try{await element.play();if(bgm===element&&generation===bgmGeneration)bgmId=id;}
   catch(error){if(bgm===element){await releaseBgm(0);throw error;}}
  }
- return {unlock,voice,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,
+ return {unlock,voice,voiceBusy:()=>voiceRequests.size!==0,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,
   advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
   pauseExistingEffects(){for(const record of voices)if(record.kind==='se')record.pausePlayback();},
   pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
-  playing:()=>bgmId!==-1&&bgm&&!bgm.ended,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();for(const bus of categories.values()){bus.gain.disconnect();bus.filter?.disconnect();}categories.clear();void context?.close();}};
+  playing:()=>bgmId!==-1&&bgm&&!bgm.ended,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();stopVoices();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();for(const bus of categories.values()){bus.gain.disconnect();bus.filter?.disconnect();}categories.clear();void context?.close();}};
 }
