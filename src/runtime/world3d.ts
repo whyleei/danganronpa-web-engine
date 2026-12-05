@@ -44,7 +44,7 @@ export class World3D {
   render(viewProjection:Float32Array,clear?:readonly number[],background?:{
     transform:Float32Array;
     packets:readonly {geometry:number;texture:number}[];
-  },fog?:MapFog,lighting?:NativeSceneLight){
+  },fog?:MapFog,lighting?:NativeSceneLight,mapUvOffsets?:Float32Array){
     let mapDraws=0,skinnedDraws=0;
     this.renderer.begin(viewProjection,clear,fog,lighting);
     if(background)for(const packet of background.packets){
@@ -63,7 +63,7 @@ export class World3D {
           continue;
         }
         if(texture===undefined)throw Error('Native map draw lost its texture');
-        this.renderer.drawMap(mapDraw,geometry,world,tint,texture);
+        this.renderer.drawMap(mapDraw,geometry,world,tint,texture,mapUvOffsets);
         mapDraws++;
       }
       for(const {geometry,world,presentationTransform,tint,texture,skin,style} of this.blended){

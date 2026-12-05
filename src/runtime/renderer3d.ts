@@ -3,7 +3,10 @@ import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
 export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;normals?:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
-export type MapDrawState={pass:0|2;twoSided:boolean;fogged:boolean};
+export type MapDrawState={
+  pass:0|2|3;blend:'replace'|'alpha'|'additive';depthWrite:boolean;track:number;
+  twoSided:boolean;fogged:boolean;
+};
 export type MapFog={color:readonly [number,number,number,number];offset:number;slope:number};
 export type LightRgb=readonly [number,number,number];
 type LightBank={diffuse:LightRgb;ambient:LightRgb};
@@ -30,7 +33,7 @@ export class Renderer3D {
   private uvOffset:WebGLUniformLocation;
   private uvX=0;private uvY=0;
   private skinned:WebGLUniformLocation;private bones:WebGLUniformLocation;private offsets:WebGLUniformLocation;
-  private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;private background:WebGLUniformLocation;
+  private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;private preserveZeroAlpha:WebGLUniformLocation;
   private mapFogColor:WebGLUniformLocation;private mapFogDepth:WebGLUniformLocation;private mapFogEnabled:WebGLUniformLocation;
   private frameHasFog=false;private drawingFog=false;
   private readonly lighting:{bank:WebGLUniformLocation;direction:WebGLUniformLocation;mainDiffuse:WebGLUniformLocation;mainAmbient:WebGLUniformLocation;alternateDiffuse:WebGLUniformLocation;alternateAmbient:WebGLUniformLocation;extra:WebGLUniformLocation};
@@ -70,10 +73,10 @@ export class Renderer3D {
     let fs:WebGLShader|undefined;const p=gl.createProgram();
     if(!p){gl.deleteShader(vs);throw new Error('Program allocation failed');}
     try{fs=compile(gl.FRAGMENT_SHADER,`#version 300 es
-      precision highp float;uniform vec4 tint;uniform bool textured;uniform bool background;uniform bool mapFogEnabled;uniform vec4 mapFogColor;uniform sampler2D baseTexture;in vec2 texcoord;in vec4 vcolor;in float fogDepth;in vec3 lightNormal;out vec4 color;
+      precision highp float;uniform vec4 tint;uniform bool textured;uniform bool preserveZeroAlpha;uniform bool mapFogEnabled;uniform vec4 mapFogColor;uniform sampler2D baseTexture;in vec2 texcoord;in vec4 vcolor;in float fogDepth;in vec3 lightNormal;out vec4 color;
       uniform highp int modelLightBank;
       uniform vec3 lightDirection,mainDiffuse,mainAmbient,alternateDiffuse,alternateAmbient,extraAmbient;
-      void main(){color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(!background&&color.a<0.0039)discard;
+      void main(){color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(!preserveZeroAlpha&&color.a<0.0039)discard;
         if(modelLightBank!=0){
           float incidence=max(dot(lightNormal,lightDirection),0.0);
           color.rgb*=extraAmbient+(modelLightBank==1?mainAmbient+incidence*mainDiffuse:alternateAmbient+incidence*alternateDiffuse);
@@ -83,7 +86,7 @@ export class Renderer3D {
     this.program=p;
     const uniform=(name:string)=>{const u=gl.getUniformLocation(p,name);if(u===null)throw new Error(`Missing uniform ${name}`);return u;};
     this.model=uniform('model');this.vp=uniform('viewProjection');this.color=uniform('tint');
-    this.background=uniform('background');
+    this.preserveZeroAlpha=uniform('preserveZeroAlpha');
     this.mapFogColor=uniform('mapFogColor');this.mapFogDepth=uniform('mapFogDepth');this.mapFogEnabled=uniform('mapFogEnabled');
     this.lighting={bank:uniform('modelLightBank'),direction:uniform('lightDirection'),mainDiffuse:uniform('mainDiffuse'),mainAmbient:uniform('mainAmbient'),alternateDiffuse:uniform('alternateDiffuse'),alternateAmbient:uniform('alternateAmbient'),extra:uniform('extraAmbient')};
     this.textured=uniform('textured');this.sampler=uniform('baseTexture');
@@ -290,7 +293,7 @@ export class Renderer3D {
     try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,addressing.clampU?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,addressing.clampV?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.generateMipmap(gl.TEXTURE_2D);}catch(e){gl.deleteTexture(texture);throw e;}
     const id=this.nextId++;this.textures.set(id,texture);return id;
   }
-  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose,style?:NativeModelDrawStyle,fogged=false,light?:NativeModelLight):void{
+  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose,style?:NativeModelDrawStyle,fogged=false,light?:NativeModelLight,mapU=0,mapV=0):void{
     requireMatrix(model);if(tint.length!==4||tint.some(n=>!Number.isFinite(n)))throw new Error('Invalid material tint');
     const mesh=this.meshes.get(id);if(!mesh)throw new Error('Unknown GPU mesh');
     const gl=this.gl;gl.useProgram(this.program);gl.bindVertexArray(mesh.vao);gl.uniformMatrix4fv(this.model,false,model);gl.uniform4f(this.color,tint[0],tint[1],tint[2],tint[3]);
@@ -299,7 +302,7 @@ export class Renderer3D {
     if(activeLight)gl.uniform3f(this.lighting.extra,...activeLight.extra);
     const fog=this.frameHasFog&&(fogged||!!activeLight?.fogged);
     if(fog!==this.drawingFog){gl.uniform1i(this.mapFogEnabled,Number(fog));this.drawingFog=fog;}
-    const u=style?.uvOffset[0]??0,v=style?.uvOffset[1]??0;
+    const u=style?.uvOffset[0]??mapU,v=style?.uvOffset[1]??mapV;
     if(u!==this.uvX||v!==this.uvY){gl.uniform2f(this.uvOffset,u,v);this.uvX=u;this.uvY=v;}
     gl.uniform1i(this.skinned,skin?1:0);if(skin){if(skin.matrices.length!==256||skin.offsets.length!==48)throw new Error('Invalid skin palette');gl.uniformMatrix4fv(this.bones,false,skin.matrices);gl.uniform3fv(this.offsets,skin.offsets);}
     if(texture!==undefined&&!this.textures.has(texture))throw new Error('Unknown texture');gl.uniform1i(this.textured,texture===undefined?0:1);gl.uniform1i(this.sampler,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture===undefined?null:this.textures.get(texture)!);
@@ -313,28 +316,32 @@ export class Renderer3D {
   }
   /** 11BE90/126BF0 bind backface culling and the descriptor's depth/blend
    * state. Match D3D's render-target winding in WebGL's y-up window space. */
-  drawMap(state:MapDrawState,id:number,model:Float32Array,tint:readonly number[],texture:number):void{
+  drawMap(state:MapDrawState,id:number,model:Float32Array,tint:readonly number[],texture:number,offsets?:Float32Array):void{
     const gl=this.gl;
+    gl.useProgram(this.program);gl.uniform1i(this.preserveZeroAlpha,1);
     if(!state.twoSided){gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.frontFace(gl.CW);}
-    gl.enable(gl.BLEND);
-    if(state.pass===2){gl.disable(gl.DEPTH_TEST);gl.depthMask(false);}
-    gl.blendEquation(gl.FUNC_ADD);
-    if(state.pass===2)gl.blendFuncSeparate(gl.ONE,gl.ONE,gl.ONE,gl.ZERO);
-    else gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ZERO,gl.ONE,gl.ZERO);
-    try{this.draw(id,model,tint,texture,undefined,undefined,state.fogged);}
+    if(!state.depthWrite)gl.depthMask(false);
+    if(state.blend!=='replace'){
+      gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.SRC_ALPHA,state.blend==='alpha'?gl.ONE_MINUS_SRC_ALPHA:gl.ONE,gl.ONE,gl.ZERO);
+    }
+    const uv=2*state.track;
+    try{this.draw(id,model,tint,texture,undefined,undefined,state.fogged,undefined,offsets?.[uv],offsets?.[uv+1]);}
     finally{
-      gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.frontFace(gl.CCW);
-      if(state.pass===2){gl.enable(gl.DEPTH_TEST);gl.depthMask(true);}
+      gl.uniform1i(this.preserveZeroAlpha,0);
+      if(state.blend!=='replace')gl.disable(gl.BLEND);
+      if(!state.twoSided){gl.disable(gl.CULL_FACE);gl.frontFace(gl.CCW);}
+      if(!state.depthWrite)gl.depthMask(true);
     }
   }
   /** 117090's shader 26, blend state 0 and disabled depth writes. */
   drawMapBackground(id:number,transform:Float32Array,texture:number):void{
     const gl=this.gl;
-    gl.useProgram(this.program);gl.uniform1i(this.background,1);
+    gl.useProgram(this.program);gl.uniform1i(this.preserveZeroAlpha,1);
     gl.disable(gl.DEPTH_TEST);gl.depthMask(false);
     try{this.draw(id,transform,[1,1,1,1],texture);}
     finally{
-      gl.uniform1i(this.background,0);
+      gl.uniform1i(this.preserveZeroAlpha,0);
       gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
     }
   }

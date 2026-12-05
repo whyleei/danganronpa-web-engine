@@ -15,7 +15,7 @@ import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts
 import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {World3D} from '../../src/runtime/world3d.ts';
 import {identityMatrix} from '../../src/runtime/model-transform.ts';
-import type {Geometry3D,MapDrawState,MapFog,NativeModelLight,NativeSceneLight,Renderer3D,SkinPose} from '../../src/runtime/renderer3d.ts';
+import {Renderer3D,type Geometry3D,type MapDrawState,type MapFog,type NativeModelLight,type NativeSceneLight,type SkinPose} from '../../src/runtime/renderer3d.ts';
 import {NativeMapPublisher,decodeNativeMapMetadata,nativeModelLight} from '../../src/runtime/native-map-publish.ts';import type {PreparedNativeMap} from '../../src/runtime/native-map-resources.ts';import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 function fixture(){const source=Buffer.alloc(1100);source.writeUInt32LE(0x394d5350);source.writeBigUInt64LE(160n,104);source.writeUInt32LE(20,160);for(let i=16;i<20;i++){const at=164+i*28;source.writeInt16LE(i<18?1:2,at+12);source.writeInt16LE(i===16?1:i===17?2:i-11,at+14);source.writeFloatLE(i,at);}
  source.writeBigUInt64LE(800n,120);source.writeUInt32LE(3,800);for(let i=0;i<3;i++)source.fill(255,804+i*24+12,804+i*24+24);[2,3,8,5,7,8].forEach((n,j)=>source.writeFloatLE(n,828+Math.trunc(j/3)*24+j%3*4));source.writeInt8(2,840);source.writeInt8(1,864);
@@ -119,13 +119,79 @@ test('Steam MAPS64 and all five 7044 commands publish fog for the shared PSM9 dr
   const world=new World3D(renderer),matrix=identityMatrix();
   for(const [i,packet] of geometry.packets.entries()){
    const entry=world.add(i,world.upload(packet.geometry),matrix);
-   entry.mapDraw={pass:packet.pass,twoSided:packet.twoSided,fogged:packet.fogged};entry.texture=packet.slot;
+   entry.mapDraw=packet;entry.texture=packet.slot;
   }
   world.prepare();
   const fog=publisher.sampleFog();
   assert.equal(world.render(matrix,undefined,undefined,fog).mapDraws,22);
   assert.equal(calls.filter(c=>!c.fogged).length,3);
   assert.equal(frames[0],fog);
+ }finally{await reader.close();}
+});
+
+test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=new NativeMapTable(await reader.bytes('data/_dat/maps64.bnd'));
+  const load=async(id:number)=>decodeBnmMap(await reader.bytes('data/_map/'+table.record(id).geometry),true);
+  const [nine,seventeen,fiftyEight,seventyThree,oneOhOne]=await Promise.all([9,17,58,73,101].map(load));
+  for(const map of [nine,seventeen,fiftyEight,seventyThree,oneOhOne])assert.equal(map.unsupported,undefined);
+  const opaque=fiftyEight.packets.find(packet=>packet.blend==='replace')!;
+  const translucent=nine.packets.find(packet=>packet.blend==='alpha')!;
+  const additive=oneOhOne.packets.find(packet=>packet.blend==='additive')!;
+  assert.deepEqual([opaque.pass,opaque.depthWrite,translucent.pass,translucent.depthWrite,additive.pass,additive.depthWrite],[0,true,2,true,2,false]);
+  assert.ok(additive.geometry.colors!.some((value,i)=>i%4===3&&value===Math.fround(204/255)));
+  const animated=seventyThree.uvAnimation!;
+  const scroll=seventyThree.packets.find(packet=>packet.track===1)!;
+  assert.equal(scroll.blend,'alpha');
+  assert.ok(seventyThree.packets.some(packet=>packet.track===2));
+  assert.deepEqual([...animated.offsets],[0,0,0,0,0,0]);
+  animated.advance(1,32);animated.advance(1,64);animated.advance(2,32);
+  assert.deepEqual([...animated.offsets],[0,0,128/16384,0,0,0]);
+  animated.advance(3,32);
+  assert.equal(animated.offsets[2],256/16384);
+  for(let frame=4;frame<=129;frame++)animated.advance(frame,32);
+  assert.deepEqual([...animated.offsets.slice(4)],[0,0]);
+  animated.advance(130,32);
+  assert.deepEqual([...animated.offsets.slice(4)],[1/4,0]);
+  seventeen.uvAnimation!.advance(1,32);
+  assert.deepEqual([...seventeen.uvAnimation!.offsets],[0,0,16352/16384,16352/16384]);
+  // The next key's dwell absorbs a previous negative timer.
+  seventeen.uvAnimation!.advance(2,33);
+  seventeen.uvAnimation!.advance(3,32);
+  seventeen.uvAnimation!.advance(4,31);
+  seventeen.uvAnimation!.advance(5,32);
+  assert.deepEqual([...seventeen.uvAnimation!.offsets],[0,0,16288/16384,16288/16384]);
+
+  // Pass the actual decoded packets through World3D into the WebGL state
+  // adapter. Node records API arguments, without a framebuffer or GPU.
+  const log:unknown[][]=[];
+  const gl={
+   CULL_FACE:'cull',BACK:'back',CW:'cw',CCW:'ccw',BLEND:'blend',
+   FUNC_ADD:'add',SRC_ALPHA:'src',ONE_MINUS_SRC_ALPHA:'invsrc',ONE:1,ZERO:0,
+   useProgram:()=>{},uniform1i:(_uniform:unknown,value:number)=>log.push(['zeroAlpha',value]),
+   cullFace:()=>{},frontFace:()=>{},enable:(flag:string)=>log.push(['enable',flag]),
+   disable:(flag:string)=>log.push(['disable',flag]),depthMask:(write:boolean)=>log.push(['depthMask',write]),
+   blendEquation:()=>{},blendFuncSeparate:(...factors:unknown[])=>log.push(['blend',...factors]),
+  };
+  let handle=0;
+  const renderer={gl,upload:()=>++handle,begin:()=>{},drawMap:Renderer3D.prototype.drawMap,
+   draw:(...args:unknown[])=>log.push(['draw',args[0],...args.slice(8)])} as unknown as Renderer3D;
+  const world=new World3D(renderer),matrix=identityMatrix();
+  for(const [i,packet] of [opaque,translucent,additive,scroll].entries()){
+   const instance=world.add(i,world.upload(packet.geometry),matrix);
+   instance.mapDraw=packet;instance.texture=packet.slot;
+  }
+  world.prepare();
+  assert.equal(world.render(matrix,undefined,undefined,undefined,undefined,animated.offsets).mapDraws,4);
+  assert.deepEqual(log.filter(op=>['blend','depthMask','draw'].includes(op[0] as string)),[
+   ['draw',1,0,0],['blend','src','invsrc',1,0],['draw',2,0,0],
+   ['depthMask',false],['blend','src',1,1,0],['draw',3,0,0],['depthMask',true],
+   ...(scroll.depthWrite?[]:[['depthMask',false]]),
+   ['blend','src','invsrc',1,0],['draw',4,animated.offsets[2],0],
+   ...(scroll.depthWrite?[]:[['depthMask',true]]),
+  ]);
+  assert.deepEqual(log.filter(op=>op[0]==='zeroAlpha').map(op=>op[1]),[1,0,1,0,1,0,1,0]);
  }finally{await reader.close();}
 });
 
