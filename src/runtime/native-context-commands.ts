@@ -9,6 +9,7 @@ import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEventPoint} from './scene-data.ts';
+import {nativeBreakableImpact} from './native-actor-placement.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
@@ -272,6 +273,13 @@ export class NativeContextCommands {
    }
   }
  }
+ private prepareObjectImpact(modelId:number){
+  const effect=nativeBreakableImpact(modelId)?.effect;
+  if(effect==null)return;
+  const owner=this.particleResources;
+  if(!owner)throw Error('Native 043480 breakable effect owner unavailable');
+  if(!owner.effects.has(effect))return owner.effect(effect);
+ }
  /** A5590 → 09E120 → 06C720/06EA50. In world 0x100000, BA520
   * loads PCHR data without allocating an actor or publishing a task handle. */
  async preloadObjects(id:number,group:number){
@@ -285,6 +293,8 @@ export class NativeContextCommands {
     }
     if(!task.active)throw Error('Native object task disposed during preparation');
     if(motion&&!owner.motions.has(motion.id))await owner.motion(motion.id);
+    const impact=this.prepareObjectImpact(model.id);
+    if(impact)await impact;
     if(!task.active)throw Error('Native object task disposed during preparation');
   }
  }
@@ -295,6 +305,9 @@ export class NativeContextCommands {
   const created:{actor:NativeWorldActor;handles:(NativeWorldActor|null)[];serials:Uint16Array;index:number;previous:NativeWorldActor|null;previousSerial:number}[]=[];
   try{
    for(const {task,index,placement,model,motion} of this.objectRecords(id,group)){
+    const impact=this.prepareObjectImpact(model.id);
+    if(impact)await impact;
+    if(!task.active)throw Error('Native object task disposed during preparation');
     const handles=task.actors,serials=task.objectSerials;
     if(!handles||!serials)throw Error('Native06C7F0 object task handles unavailable');
     const actor=owner.create(placement,model.id,motion?.id??null);
@@ -430,6 +443,12 @@ export class NativeContextCommands {
    if(!owner)throw Error('Native09E1F0 object motion owner unavailable');
    const p=c.operands,actor=this.objectActor(word(p),word(p,2),word(p,4));
    if(actor)owner.motion(actor,word(p,6));
+   return {yield:false};
+  }
+  if(c.opcode===0x703b){
+   const p=c.operands,actor=this.objectActor(word(p),word(p,2),word(p,4));
+   if(!(actor instanceof NativePoolActor))throw Error('Native A0610 POST_OBJ actor missing or stale');
+   actor.dword(60,word(p,6));
    return {yield:false};
   }
   if(c.opcode===0x7031){

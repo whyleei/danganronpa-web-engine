@@ -25,6 +25,7 @@ import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/nativ
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
+import {nativeBreakableImpact} from '../src/runtime/native-actor-placement.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
@@ -160,7 +161,14 @@ try{
   for(const placement of ev.placements()){
    if(placement.type==='tbx'?!placement.data[2592]:!placement.name)continue;
    if(placement.type==='object'){
-    model(tables.modelByName(placement.name).id);
+    const modelId=tables.modelByName(placement.name).id;
+    model(modelId);
+    const impact=nativeBreakableImpact(modelId);
+    if(impact){
+     if(impact.effect!==null)effect(impact.effect);
+     try{await cue(resolveNativeSe(sound,impact.cue),true);}
+     catch(error){deferred.add(path+' breakable sound '+impact.cue+': '+(error instanceof Error?error.message:String(error)));}
+    }
     const motion=tables.objectMotion(placement);
     if(motion)characterFile(motion.file);
    }else if(placement.type==='particle'){

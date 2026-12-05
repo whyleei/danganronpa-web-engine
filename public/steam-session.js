@@ -236,9 +236,20 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(!sound)throw Error('Native BD420 sound owner unavailable');
    void sound.effect(id,volume).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
   }
+  function playPositionedEffect(id,position){
+   if(!eventSound)throw Error('Native BD420 positional sound owner unavailable');
+   eventSound.play({id,position,...mix(position)});
+  }
   const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength);
   const combatParamBase=Number(combatParams.getBigUint64(24,true));
-  const placement=new NativeActorPlacement(()=>publisher.active?.collision??null,()=>readFloat(0x802b4c),()=>readFloat(0x802b44));
+  const placement=new NativeActorPlacement(()=>publisher.active?.collision??null,()=>readFloat(0x802b4c),()=>readFloat(0x802b44),{
+   effect:(id,position)=>{
+    const effect=characterResources.effects.get(id);
+    if(!effect)throw Error('Native 043290 breakable effect is not prepared');
+    particleRuntime.start(effect,position);
+   },
+   cue:playPositionedEffect,setFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),
+  });
   const worldCamera=new NativeWorldCamera({pool:actorPool,placement,ui:uiResources,globals:playerStartup,game:binding.game,
    fade:binding.fade,palette:readFadePalette(params),device:deviceMode,promptFinished:()=>gameUi.actionAnimationFinished(),
    hidePrompt:()=>gameUi.showInteractionPrompt(-1),hud:visible=>gameUi.showWorldCameraHud(visible),playCue:playEffect});

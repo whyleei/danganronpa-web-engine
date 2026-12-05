@@ -516,7 +516,8 @@ export async function prepareSteamGame(canvas,controller,notify){
     displayCamera.revision===pendingCamera.revision&&!sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);
-   const sprites=drawWorld?particleRuntime.sprites(displayCamera):[];
+   const tint=g.readWord(0x7ecbc6)?[g.readWord(0x7ecbc4,true),g.readWord(0x7ecbc2,true),g.readWord(0x7ecbc0,true)]:undefined;
+   const sprites=drawWorld?particleRuntime.sprites(displayCamera,tint):[];
    bindParticleTextures(sprites);
    displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],

@@ -7,6 +7,7 @@ import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-ga
 import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
+import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
@@ -92,6 +93,82 @@ test('Steam EVTSE long authored names use native byte matching in both EV repres
     table,position:()=>[0,0,0],mix:()=>({volume:100,pan:0}),play:request=>{requests.push(request);return {stop:()=>{}};},
    });
    assert.deepEqual(requests.map(request=>request.id),[720]);
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam POST_OBJ 703B commits the flag only after the shared breakable clip ends',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [mapTable,eventTable,models,effects,script]=await Promise.all([
+   'data/_dat/maps64.bnd','data/_dat/event64.bnd','data/_dat/pchr64.bnd','data/_dat/ptcl64.bnd','data/_scr/ha/e52_000_001.lin',
+  ].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(mapTable,eventTable,eventTable,models);
+  const map=new NativeMapCollision(await reader.bytes('data/_map/'+tables.map(17).file),1000);
+  const path='data/_evt/'+tables.event(690).file,raw=await reader.bytes(path);
+  const {b,g,contexts}=fixture(1,0x100000),file=decodeLin(script);
+  const create=decodeLinInstructionAt(file,1567),tag=decodeLinInstructionAt(file,1573);
+  assert.equal(create.opcode,0x701d);assert.equal(tag.opcode,0x703b);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},
+   name=>reader.bytes(name),async name=>decodeBtx(await reader.bytes(name),name),async name=>reader.index.assets.some(a=>a.path===name),()=>{});
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player release');}});
+  const motion=new NativeModelMotion(),cues:number[]=[],flags:number[]=[];
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0,{
+   effect:(id,position)=>{assert.equal(id,57);particles.start(resources.effects.get(id)!,position);},
+   cue:id=>{cues.push(id);},setFlag:flag=>{flags.push(flag);writeNativeScriptFlag(b.game.flags,flag,1,g);},
+  });
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   name=>name===path?Promise.resolve(prepareEventArtifact(raw)):reader.bytes(name),{create:()=>{throw Error('Unexpected character');},tag:()=>{}},null);
+  commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+  commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),
+   release:actor=>pool.lifecycle.release(actor),motion:()=>{throw Error('Unexpected external object motion');}});
+  try{
+   await commands.event(690);
+   await commands.prepassHandlers.get(0x701d)!(create);
+   assert.equal(pool.lifecycle.size,0);assert.ok(resources.effects.has(57));
+   b.world.flags=0;
+   assert.equal(commands.execute(create)?.yield,true);await commands.settled();
+   assert.deepEqual(commands.execute(create),{yield:false});
+   assert.deepEqual(commands.execute(tag),{yield:false});
+   const actor=pool.actors.find(a=>a.serial)!;
+   assert.equal(actor.id,395);assert.equal(actor.u32(60),528);
+   const body=actor.physics!,model=actor.model!,channel=model.channels[0]!;
+   assert.ok(body);assert.ok(motion.findClip(model,1));
+   assert.deepEqual(flags,[]);assert.equal(channel.clip,0);
+   // Supply BC730's known damage state. Projectile collision is a separate path.
+   actor.word(36,1);actor.word(1370,6);actor.update!(actor,{integerDelta:32,floatingDelta:32,normalizedDelta:1});
+   assert.equal(pool.bodyBusy[body.poolIndex],0);assert.equal(actor.physics,null);
+   assert.equal(channel.clip,1);assert.deepEqual(cues,[615]);
+   assert.equal(particles.pools.emitterCount,1);assert.deepEqual(flags,[]);
+   let sprites=particles.sprites();
+   for(let i=0;i<60&&!sprites.length;i++){
+    particles.advanceEmitters(32);particles.advanceParticles(32,1);sprites=particles.sprites();
+   }
+   assert.ok(sprites.length);assert.ok(sprites.some(sprite=>sprite.color.slice(0,3).some(component=>component>0)));
+   const tinted=particles.sprites(undefined,[0,0,0]);
+   let changed=0;
+   for(const [index,{color}] of tinted.entries()){
+    const original=sprites[index].color;
+    assert.equal(color[3],original[3]);
+    if(color.slice(0,3).some((value,i)=>value!==original[i])){
+     assert.deepEqual(color.slice(0,3),[0,0,0]);changed++;
+    }
+   }
+   assert.ok(changed>0&&changed<sprites.length);
+   for(let i=0;i<180&&actor.serial;i++){
+    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    motion.update(model,clock);actor.update!(actor,clock);
+   }
+   assert.equal(actor.serial,0);assert.deepEqual(flags,[528]);
+   assert.equal((b.game.flags[528>>>5]>>>(528&31))&1,1);
+   assert.equal(pool.modelBusy[model.poolIndex],0);assert.equal(pool.channelBusy[channel.poolIndex],0);
+   assert.throws(()=>commands.execute(tag),/missing or stale/);
+  }finally{
+   for(const resource of resources.effects.values())particles.retire(resource);
+   for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+   await contexts.pop(0);resources.dispose();
   }
  }finally{await reader.close();}
 });

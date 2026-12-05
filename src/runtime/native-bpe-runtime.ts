@@ -11,7 +11,7 @@ type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;secondaryLife:Range;count:Range;offset:Range[];delay:Range;
- duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;keys:Key[]};
+ duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
@@ -61,7 +61,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
     swing:mode===3||mode===4?[spread(at+16,.001),spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range,Range]:undefined};
   });
   const flags=v.getUint32(176,true);
-  if(flags&~0x1c61)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
+  if(flags&~0x1d61)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
   const animation=resource.effect.animations[v.getUint16(2,true)];
   const channels=Array.from({length:bytes[175]+1},(_,i)=>{
    const channel=bytes[161]+i;
@@ -94,7 +94,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
    burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),
    followPosition:!!(flags&0x20),followHeading:!!(flags&0x40),randomRoll:!!(flags&0x800),
-   alignTravel:!!(flags&0x1000),groundPlane:!!(flags&0x400),keys};
+   alignTravel:!!(flags&0x1000),groundPlane:!!(flags&0x400),tintRgb:!!(flags&0x100),keys};
  });
 }
 
@@ -282,7 +282,7 @@ export class NativeBpeRuntime<T>{
   }
   this.pools.particleCount=count;
  }
- sprites(camera?:NativeParticleCamera):NativeParticleSprite<T>[]{
+ sprites(camera?:NativeParticleCamera,tint?:Point):NativeParticleSprite<T>[]{
   const result:NativeParticleSprite<T>[]=[];
   for(let i=0;i<this.pools.particleCount;i++){
    const particle=this.particles[this.pools.particleWords[i]]!;
@@ -299,9 +299,12 @@ export class NativeBpeRuntime<T>{
     if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))>f(.1)&&Number.isFinite(dx)&&Number.isFinite(dy))
      travel.roll=normalizeNativeCameraAngle(f(f(Math.atan2(dy,dx))+f(Math.PI/2)));
    }
+   const [alpha,red,green,blue]=a.color.map((n,i)=>blend(n,b.color[i]));
+   // FF0C1 applies the optional 7ECBC0/7ECBC4 fixed-point RGB multipliers.
+   const rgb=[red,green,blue].map((n,i)=>track.tintRgb&&tint?Math.imul(Math.trunc(n),tint[i])>>7:n);
    result.push({texture:particle.emitter.resource.textures[frame.textureSlot],position:drawPosition,angle:f(blend(a.angle,b.angle)+(travel?.roll??particle.angle)),
     scale:[blend(a.scale[0],b.scale[0])*particle.scale,blend(a.scale[1],b.scale[1])*particle.scale],
-    color:a.color.map((n,i)=>Math.max(0,Math.min(1,blend(n,b.color[i])/128))),atlas:frame.rect,blend:frame.blend,groundPlane:track.groundPlane});
+    color:[...rgb,alpha].map(n=>Math.max(0,Math.min(1,n/128))),atlas:frame.rect,blend:frame.blend,groundPlane:track.groundPlane});
   }
   return result;
  }

@@ -3,6 +3,45 @@ import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
+
+/** 043480 prepares the effect that 043290 uses alongside a positional cue. */
+export function nativeBreakableImpact(modelId:number){
+ if([395,551,553,555].includes(modelId))return {effect:57,cue:615};
+ if([414,483,488].includes(modelId))return {effect:56,cue:617};
+ if([473,475,538].includes(modelId))return {effect:null,cue:616};
+}
+
+type BreakableBindings={
+ effect:(id:number,position:[number,number,number])=>void;
+ cue:(id:number,position:[number,number,number])=>void;
+ setFlag:(flag:number)=>void;
+};
+
+function bindBreakable<T>(pool:NativeActorPool<T>,actor:NativePoolActor,bindings:BreakableBindings){
+ const model=actor.model,channel=model?.channels[0];
+ if(!model||!channel)throw Error('Native 043290 breakable motion channel unavailable');
+ actor.update=()=>{
+  if(actor.u16(36)!==1)return;
+  if(channel.clip!==1){
+   if((actor.id===414||actor.id===488)&&actor.u16(1370)===8){actor.word(36,0);return;}
+   const impact=nativeBreakableImpact(actor.id);
+   if(impact){
+    const position:[number,number,number]=[...model.position];
+    if(impact.effect!==null)bindings.effect(impact.effect,position);
+    bindings.cue(impact.cue,position);
+   }
+   requestNativeActorMotion(actor,1);
+   channel.flags|=0x20;model.flags|=0x10;
+   const body=actor.physics;
+   if(body){pool.releaseBody(body);body.actor=null;actor.physics=null;}
+  }
+  if(!(channel.flags&1))return;
+  const flag=actor.view.getInt32(60,true);
+  if(flag>0)bindings.setFlag(flag);
+  actor.word(36,0);
+  pool.lifecycle.release(actor);
+ };
+}
 /** 06F1B0 passes three optional camera sections in a 152-byte work block. */
 export function nativeWcmPlacementWork(record:Uint8Array){
  if(record.length!==2636)throw Error('Native POST_WCM2636 required');
@@ -46,7 +85,8 @@ export function sequenceNativeObjectMotion(actor:NativePoolActor,clips:Int32Arra
  * collision queries are reused; no render mesh or invented capsule fallback. */
 export class NativeActorPlacement {
  private collision:()=>NativeMapCollision|null;private padding:()=>number;private edgeSpacing:()=>number;
- constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;}
+ private breakables?:BreakableBindings;
+ constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;}
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
  /** 06CA83..06CAD5, called only AFTER024A10 returns in normal dispatch. */
  playerRecord(actor:NativePoolActor,record:Uint8Array){if(record.length!==2604)throw Error('Native POST_PLY2604 required');const v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;this.place(actor,[v.getFloat32(80,true),v.getFloat32(84,true),v.getFloat32(88,true)],record[2602]&1?0:2);if(actor.model)this.heading(actor,f(f(v.getInt16(2592,true)*f(6.2831855))/360));}
@@ -58,7 +98,7 @@ export class NativeActorPlacement {
   const actor=pool.allocate(modelId);
   if(!actor)return null;
   try{
-   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x215f)
+   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x2157)
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -83,6 +123,10 @@ export class NativeActorPlacement {
     }
    }
    this.place(actor,placement.position,record[2644]&1?0:2);
+   if(actor.flags8&8){
+    if(!this.breakables)throw Error('Native 043480 breakable object owner unavailable');
+    bindBreakable(pool,actor,this.breakables);
+   }
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
  }
