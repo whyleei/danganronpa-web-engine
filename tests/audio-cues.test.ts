@@ -71,7 +71,7 @@ test('ACB mixes simultaneous notes and preserves weighted no-repeat selection pe
  assert.deepEqual(resolver.resolvePlayback(30,{},()=>.80).selection,{'3_0':1});
  assert.deepEqual(resolver.candidateWaves(30).map(w=>w.waveId),[97,98,97]);
 });
-test('Steam gate SE 661 resolves its wave and the scoped 7101 cue stop',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam gate effects resolve their wave, timed 7101 stop, and AISAC curves',{skip:!existsSync('dataset.local.json')},async()=>{
  const cpk=await localCpkReader();
  try{
   const sound=await cpk.bytes('data/_dat/sound64.bnd'),stop=resolveNativeSe(sound,661),target=resolveNativeSe(sound,660);
@@ -82,6 +82,15 @@ test('Steam gate SE 661 resolves its wave and the scoped 7101 cue stop',{skip:!e
   assert.deepEqual(actions,[{kind:'stop-cue',cueId:target.cueId,startMs:50}]);
   assert.equal(resolver.candidateWaves(stop.cueId)[0].waveId,385);
   assert.throws(()=>resolver.resolve(stop.cueId),/action playback owner/);
-  assert.throws(()=>resolver.resolvePlayback(target.cueId),/AISAC graph/);
+  for(const [id,kind,points] of [
+   [660,'detune',[[0,-2400],[334,-1036]]],
+   [1241,'detune',[[0,-935],[334,-2400]]],
+   [1242,'gain',[[206,1],[894,0]]],
+  ] as const){
+   const result=resolver.resolvePlayback(resolveNativeSe(sound,id).cueId);
+   assert.equal(result.waves[0].waveId,id===1242?385:384);
+   assert.deepEqual(result.waves[0].automation,[{kind,startMs:0,points}]);
+   if(id===1242)assert.deepEqual(result.actions,[{kind:'stop-cue',cueId:360,startMs:50}]);
+  }
  }finally{await cpk.close();}
 });

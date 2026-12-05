@@ -1,3 +1,38 @@
+function automationValue(curve,seconds){
+ const time=seconds*1000-curve.startMs;
+ const {points}=curve;
+ if(time<=points[0][0])return points[0][1];
+ for(let i=1;i<points.length;i++){
+  const [end,value]=points[i];
+  if(time<=end){const [start,initial]=points[i-1];return initial+(value-initial)*(time-start)/(end-start);}
+ }
+ return points.at(-1)[1];
+}
+
+function scheduleAutomation(parameter,curve,elapsed,when){
+ parameter.setValueAtTime(automationValue(curve,elapsed),when);
+ for(const [ms,value] of curve.points){
+  const offset=(curve.startMs+ms)/1000-elapsed;
+  if(offset>0)parameter.linearRampToValueAtTime(value,when+offset);
+ }
+}
+
+/** A detune ramp advances source samples at 2^(cents/1200), including while
+ * the sequence clock continues linearly. Recover the source offset on resume. */
+function detunedOffset(curve,from,to){
+ if(!curve||from===to)return to-from;
+ const ends=curve.points.map(([ms])=>(curve.startMs+ms)/1000).filter(time=>time>from&&time<to);
+ ends.push(to);
+ let offset=0;
+ for(const end of ends){
+  const startPitch=automationValue(curve,from),endPitch=automationValue(curve,end);
+  const change=(endPitch-startPitch)*Math.LN2/1200;
+  offset+=(end-from)*2**(startPitch/1200)*(change?Math.expm1(change)/change:1);
+  from=end;
+ }
+ return offset;
+}
+
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
 export function createGameSound(client,controller,onStatus,createBgmVolume){
@@ -44,12 +79,10 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
    const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set();
    const record={cancel,stop:()=>finish(),started:false,acbPath:cue.acbPath,cueId:cue.cueId,oneShot,kind,pausePlayback,resumePlayback};
    let elapsed=0,playbackStart=null;
+   function cancelSource(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
    function clearSources(){
-    for(const source of [...sources.values(),...timers.values()]){
-     source.onended=null;
-     try{source.stop();}catch{}
-     source.disconnect();
-    }
+    for(const {source,level} of sources.values()){cancelSource(source);level?.disconnect();}
+    for(const timer of timers.values())cancelSource(timer);
     sources.clear();timers.clear();
    }
    function finish(error){
@@ -81,9 +114,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
      for(const [i,buffer] of buffers.entries()){
       const wave=waves[i],delay=(wave.startMs??0)/1000;
       if(ended.has(i))continue;
-      let offset=Math.max(0,elapsed-delay);
+      const pitch=wave.automation?.find(c=>c.kind==='detune'),amplitude=wave.automation?.find(c=>c.kind==='gain');
+      const waveTime=Math.max(delay,elapsed),when=now+(waveTime-elapsed);
+      let offset=detunedOffset(pitch,delay,waveTime);
       if(!wave.loop&&offset>=buffer.duration){ended.add(i);continue;}
       const source=context.createBufferSource();source.buffer=buffer;
+      const level=amplitude?context.createGain():null;
+      sources.set(i,{source,level});
+      if(pitch)scheduleAutomation(source.detune,pitch,waveTime,when);
+      if(amplitude){scheduleAutomation(level.gain,amplitude,waveTime,when);level.connect(gain);}
       if(wave.loop){
        source.loop=true;
        const low=wave.loopStartSample===undefined?0:wave.loopStartSample/wave.sampleRate;
@@ -91,13 +130,13 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
        source.loopStart=low;source.loopEnd=high;
        if(offset>=high&&high>low)offset=low+(offset-low)%(high-low);
       }
-      source.connect(gain);sources.set(i,source);
+      source.connect(level??gain);
       source.onended=()=>{
-       if(sources.get(i)!==source)return;
-       sources.delete(i);source.disconnect();ended.add(i);
+       if(sources.get(i)?.source!==source)return;
+       sources.delete(i);source.disconnect();level?.disconnect();ended.add(i);
        completeIfReady();
       };
-      source.start(now+Math.max(0,delay-elapsed),offset);
+      source.start(when,offset);
      }
      for(const [i,action] of actions.entries()){
       if(acted.has(i))continue;

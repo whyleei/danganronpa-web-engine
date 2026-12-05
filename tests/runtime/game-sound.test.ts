@@ -92,6 +92,43 @@ test('a scheduled ACB stop survives a paused cue and stops only matching bank in
  }finally{audio.dispose();await Promise.allSettled(started);}
 });
 
+test('AISAC ramps apply to source pitch and volume and resume at the detuned sample offset',async t=>{
+ const clock={now:4},schedules:{kind:string;value:number;when:number}[]=[];
+ const param=(kind:string)=>({value:0,setValueAtTime(value:number,when:number){schedules.push({kind,value,when});},
+  linearRampToValueAtTime(value:number,when:number){schedules.push({kind,value,when});}});
+ const starts:{when:number;offset:number}[]=[];
+ class TestAudioContext {
+  get currentTime(){return clock.now;}
+  state='running';destination={};
+  async decodeAudioData(){return {duration:3};}
+  createGain(){return {gain:param('gain'),connect(){},disconnect(){}};}
+  createBufferSource(){return {detune:param('detune'),onended:null,connect(){},disconnect(){},stop(){},start(when:number,offset:number){starts.push({when,offset});}};}
+  close(){return Promise.resolve();}
+ }
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:TestAudioContext,configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ t.mock.method(globalThis,'fetch',async(url:string)=>url.startsWith('/api/sound')?Response.json({awbPath:'bank',waves:[{waveId:384,automation:[
+  {kind:'detune',startMs:0,points:[[0,-2400],[334,-1036]]},{kind:'gain',startMs:0,points:[[206,1],[894,0]]},
+ ]}]}):new Response(Uint8Array.of(1),{headers:{'content-length':'1'}}));
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:async()=>'/asset'},new AbortController(),()=>{},createBgmVolume);
+ const effect=audio.startEffect(660,100,{oneShot:true});
+ try{
+  await settle();
+  assert.deepEqual(starts,[{when:4,offset:0}]);
+  assert.deepEqual(schedules.map(({kind,value})=>[kind,value]),[['detune',-2400],['detune',-1036],['gain',1],['gain',1],['gain',0]]);
+  clock.now=4.25;audio.pauseOneShots(true);
+  clock.now=5;audio.pauseOneShots(false);
+  assert.equal(starts[1].when,5);
+  const initialRate=.25,finalRate=2**((-2400+1364*.25/.334)/1200);
+  const averageRate=(finalRate-initialRate)/Math.log(finalRate/initialRate);
+  assert.ok(Math.abs(starts[1].offset-.25*averageRate)<1e-9);
+  assert.ok(Math.abs(schedules[5].value-(-2400+1364*.25/.334))<1e-9);
+  assert.ok(Math.abs(schedules[7].value-(1-(250-206)/(894-206)))<1e-9);
+ }finally{effect.stop();await effect.done;audio.dispose();}
+});
+
 test('BGM cancels a pending Continue cue and changes gain on the next live stream',async t=>{
  let releaseUrl!:(url:string)=>void,seenUrl!:()=>void;
  const assetRequested=new Promise<void>(resolve=>{seenUrl=resolve;});

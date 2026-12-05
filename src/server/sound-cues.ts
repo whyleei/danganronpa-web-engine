@@ -2,7 +2,8 @@ import {parseUtf,type UtfRow} from '../assets/utf.ts';
 
 export type NativeVoice={speaker:number;bank:number;line:number};
 export type NativeSoundCue={cueId:number;sheetId:number;acbPath:string;awbPath:string};
-export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;startMs:number;parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
+export type AcbAutomation={kind:'gain'|'detune';startMs:number;points:[timeMs:number,value:number][]};
+export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;startMs:number;automation?:readonly AcbAutomation[];parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
 function integer(n:number,label:string,max=0x7fffffff){if(!Number.isInteger(n)||n<0||n>max)throw new Error('Invalid '+label);return n;}
 class SoundData {
  readonly b:Buffer;constructor(b:Buffer){this.b=b;if(b.length>32*1024*1024)throw new Error('Sound table byte limit');}
@@ -51,6 +52,41 @@ export class AcbWaveResolver {
  candidateWaves(cueId:number):AcbWave[]{
   return this.walk(cueId,{},Math.random,true).waves;
  }
+ /** 1930F0 publishes elapsed sequence time as control 2000+row. A47DC
+  * decodes GraphTable types 1/2 as linear amplitude and signed pitch cents. */
+ private sequenceAutomation(sequence:UtfRow,startMs:number,inherited:readonly AcbAutomation[]):readonly AcbAutomation[]{
+  const ids=sequence.LocalAisacs;
+  if(!Buffer.isBuffer(ids)||!ids.length)return inherited;
+  if(ids.length%2||ids.length>16)throw new Error('ACB local AISAC references outside supported layout');
+  const automation=[...inherited];
+  for(let at=0;at<ids.length;at+=2){
+   const index=ids.readUInt16BE(at),aisac=this.row('AisacTable',index);
+   if(number(aisac,'Type')!==1||number(aisac,'ControlId')!==2000+index||aisac.RandomRange!==0||
+    number(aisac,'AutoModulationIndex')!==65535||number(aisac,'DefaultControlFlag')!==0)
+    throw new Error('ACB AISAC control mode not supported');
+   const graphs=binary(aisac,'GraphIndexes');
+   if(!graphs.length||graphs.length%2||graphs.length>4)throw new Error('ACB AISAC graph list outside supported layout');
+   for(let n=0;n<graphs.length;n+=2){
+    const graph=this.row('GraphTable',graphs.readUInt16BE(n)),type=number(graph,'Type');
+    if(type!==1&&type!==2)throw new Error('ACB AISAC graph type not supported: '+type);
+    const kind=type===1?'gain':'detune';
+    if(automation.some(c=>c.kind===kind))throw new Error('ACB overlapping AISAC graphs not supported');
+    const controls=binary(graph,'Controls'),destinations=binary(graph,'Destinations'),curve=binary(graph,'Curve');
+    const count=controls.length/4;
+    if(!Number.isInteger(count)||!count||count>64||destinations.length!==2*count||curve.length!==2*count)
+     throw new Error('ACB AISAC point layout not supported');
+    const points:AcbAutomation['points']=[];
+    for(let i=0;i<count;i++){
+     const time=controls.readFloatBE(4*i),value=destinations.readInt16BE(2*i)/(type===1?10000:1);
+     if(!Number.isFinite(time)||time<0||time<=(points.at(-1)?.[0]??-1)||curve.readUInt16BE(2*i)!==100||(type===1&&value<0))
+      throw new Error('ACB AISAC point or curve not supported');
+     points.push([time,value]);
+    }
+    automation.push({kind,startMs,points});
+   }
+  }
+  return automation;
+ }
  private walk(cueId:number,previous:AcbSelection,random:()=>number,allTracks:boolean):AcbPlayback{
   integer(cueId,'ACB cue ID',0xffffffff);
   const cue=this.cues.get(cueId);
@@ -62,14 +98,16 @@ export class AcbWaveResolver {
    if(number(row,'GlobalAisacNumRefs',0)||(Buffer.isBuffer(row.LocalAisacs)&&row.LocalAisacs.length))
     throw new Error('ACB AISAC graph not supported');
   };
-  const parameters=(row:UtfRow,table:string,commands:AcbWave['parameterCommands'],allowActions=false)=>{
+  const parameters=(row:UtfRow,table:string,commands:AcbWave['parameterCommands'])=>{
    const i=number(row,'CommandIndex',65535);
    if(i!==65535&&Buffer.isBuffer(this.header[table])){
     const data=binary(this.row(table,i),'Command');
     if(data.length)commands.push({table,index:i,hex:data.toString('hex')});
    }
-   checkAisac(row);
-   if(!allowActions&&number(row,'NumActionTracks',0))throw new Error('ACB action owner not supported');
+   if(table!=='SeqCommandTable'){
+    checkAisac(row);
+    if(number(row,'NumActionTracks',0))throw new Error('ACB action owner not supported');
+   }else if(number(row,'GlobalAisacNumRefs',0))throw new Error('ACB global AISAC graph not supported');
   };
   function* eventCommands(data:Buffer){
    for(let at=0;at<data.length;){
@@ -134,7 +172,7 @@ export class AcbWaveResolver {
    }
    return [selected];
   };
-  const reference=(type:number,index:number,commands:AcbWave['parameterCommands'],startMs:number)=>{
+  const reference=(type:number,index:number,commands:AcbWave['parameterCommands'],startMs:number,automation:readonly AcbAutomation[]=[])=>{
    if(--remaining<0||path.size>=16)throw new Error('ACB reference limit');
    const key=type+'_'+index;
    if(path.has(key))throw new Error('Cyclic ACB reference');
@@ -142,16 +180,19 @@ export class AcbWaveResolver {
    try{
     if(type===1){
      if(!allTracks&&waves.length>=32)throw new Error('ACB simultaneous wave limit');
-     waves.push(this.wave(index,cue,commands,startMs));
+     const wave=this.wave(index,cue,commands,startMs);
+     if(automation.length)wave.automation=automation;
+     waves.push(wave);
     }else if(type===2){
      const synth=this.row('SynthTable',index),items=binary(synth,'ReferenceItems'),next=[...commands];
      if(items.length%4)throw new Error('Invalid ACB synth references');
      parameters(synth,'SynthCommandTable',next);
-     for(const i of choices(synth,key,items.length/4))reference(items.readUInt16BE(i*4),items.readUInt16BE(i*4+2),next,startMs);
+     for(const i of choices(synth,key,items.length/4))reference(items.readUInt16BE(i*4),items.readUInt16BE(i*4+2),next,startMs,automation);
     }else if(type===3){
      const sequence=this.row('SequenceTable',index),ids=binary(sequence,'TrackIndex'),count=number(sequence,'NumTracks'),next=[...commands];
      if(ids.length!==2*count||number(sequence,'PlaybackRatio',100)!==100)throw new Error('ACB track layout or playback ratio not supported');
-     parameters(sequence,'SeqCommandTable',next,true);
+     parameters(sequence,'SeqCommandTable',next);
+     const curves=this.sequenceAutomation(sequence,startMs,automation);
      stopActions(sequence,startMs);
      if(!count&&!number(sequence,'NumActionTracks',0))throw new Error('ACB sequence has no tracks');
      for(const i of count?choices(sequence,key,count):[]){
@@ -170,7 +211,7 @@ export class AcbWaveResolver {
         trackMs=integer(trackMs+delay,'ACB track time');
         waiting||=delay>0;
        }else if(code===2000){
-        reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands,trackMs);
+        reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands,trackMs,curves);
         notes++;
         waiting=false;
        }else throw new Error('ACB timed/unknown event command not supported');
