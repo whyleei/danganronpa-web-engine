@@ -1,8 +1,54 @@
-import {NativePoolActor,type NativeActorPool} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorPool,type NativeActorBody} from './native-actor-pool.ts';
 import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
+import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
+import type {NativeWorldActor} from './native-world-state.ts';
+
+export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
+
+/** 0445E0/044250. The paired gate borrows the plate's callback lifetime. */
+export function bindNativePressureGate(plate:NativeWorldActor,gate:NativeWorldActor,flag:number,actors:NativeActorLifecycle,
+ writeFlag:(flag:number,set:boolean)=>void,play:(cue:number)=>void){
+ if(!(plate instanceof NativePoolActor)||!(gate instanceof NativePoolActor)||plate===gate||!actors.owns(plate)||!actors.owns(gate)||
+  !plate.physics||!gate.physics||!plate.model?.channels[0]||!gate.model?.channels[0])throw Error('Native 0445E0 pressure plate/gate owner unavailable');
+ const generation=gate.allocationGeneration,cues=NATIVE_PRESSURE_GATE_CUES,f=Math.fround;
+ const contains=(body:NativeActorBody,actor:NativeWorldActor)=>{
+  const position=actor.model?.position;
+  if(!position)throw Error('Native 044250 occupant model unavailable');
+  const [x,y]=body.position;
+  return position[0]>=f(x-body.halfX)&&position[0]<=f(x+body.halfX)&&position[1]>=f(y-body.halfY)&&position[1]<=f(y+body.halfY);
+ };
+ let pressed=false,opened=false,transition:'opening'|'closing'|undefined;
+ plate.physics.flags|=0x8000;
+ plate.update=()=>{
+  if(!actors.owns(gate)||gate.allocationGeneration!==generation){plate.update=null;return;}
+  const pad=plate.physics,door=gate.physics,motion=gate.model?.channels[0];
+  if(!pad||!door||!motion)throw Error('Native 044250 pressure gate lost its body/channel');
+  const {player,chasers}=actors.players;
+  let down=!!player&&contains(pad,player);
+  let occupied=!!player&&(contains(door,player)||chasers.some(actor=>actor&&actor.id>0&&contains(door,actor)));
+  for(const actor of actors.placed())if(actor.id>0){
+   down||=contains(pad,actor);occupied||=contains(door,actor);
+  }
+  if(pressed!==down){
+   requestNativeActorMotion(plate,Number(down));pressed=down;play(cues.plate);
+  }
+  if(opened!==down&&(down||!occupied)){
+   if(down)writeFlag(flag,true);
+   requestNativeActorMotion(gate,down?1:2);motion.flags&=~8;
+   if(down)door.flags|=0x10;
+   else{door.flags&=~0x10;writeFlag(flag,false);}
+   opened=down;transition=down?'opening':'closing';play(down?cues.open:cues.close);
+  }
+  if(transition==='opening'&&(motion.flags&9)){
+   transition=undefined;play(cues.opened);
+  }else if(transition==='closing'&&!(motion.flags&9)){
+   transition=undefined;play(cues.closed);
+  }
+ };
+}
 
 /** 043480 prepares the effect that 043290 uses alongside a positional cue. */
 export function nativeBreakableImpact(modelId:number){

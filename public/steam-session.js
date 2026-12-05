@@ -36,7 +36,7 @@ import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativeClassZeroCue,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
@@ -367,6 +367,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindObjectPlacement({create:(object,model,motion)=>placement.createObject(actorPool,object,model,motion),release:actor=>actors.release(actor),
    createWcm:(record,model)=>placement.createWcm(actorPool,record,model,()=>!!(binding.game.flags[17]&0x20000)),
    motion:(actor,clip)=>{if(actors.owns(actor))requestNativeActorMotion(actor,clip);},
+   pressureGate:(plate,gate,flag)=>bindNativePressureGate(plate,gate,flag,actors,(id,set)=>writeNativeScriptFlag(binding.game.flags,id,Number(set),globals),playEffect),
    sequence:(actor,clips)=>{
     if(!actors.owns(actor))throw Error('Native A6C90 stale object actor');
     sequenceNativeObjectMotion(actor,clips);

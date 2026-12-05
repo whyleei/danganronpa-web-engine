@@ -14,6 +14,7 @@ export class NativeActorLifecycle {
  /** 7EBC20 is the capped placement index over the same pooled actors. */
  private placedActors:NativeWorldActor[]=[];
  get placedCount(){return this.placedActors.length;}
+ placed():Iterable<NativeWorldActor>{return this.placedActors;}
  registerPlacedActor(actor:NativeWorldActor){
   if(!this.owns(actor)||this.placedActors.includes(actor)||this.placedCount>=17)throw Error('Native0247F0 invalid placed actor registration');
   this.placedActors.push(actor);

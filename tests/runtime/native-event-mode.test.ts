@@ -6,7 +6,7 @@ import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../s
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
-import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
+import {NativeActorPlacement,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
@@ -206,6 +206,72 @@ test('Steam 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!
   }finally{
    for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
    for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+   await contexts.pop();resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam 7041 plate opens its linked POST_OBJ gate and holds it for hallway occupants',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,events,models,effects,script]=await Promise.all([
+   ...['maps','event','pchr','ptcl'].map(name=>`data/_dat/${name}64.bnd`),'data/_scr/ha/e77_005_004.lin',
+  ].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(maps,events,events,models),file=readPreparedLin(prepareLinArtifact(script));
+  const placementCommand=decodeLinInstructionAt(file,311),link=decodeLinInstructionAt(file,317);
+  assert.deepEqual([placementCommand.opcode,link.opcode],[0x701d,0x7041]);
+  const {b,g,contexts}=fixture(1,0x100000);
+  const read=(path:string)=>reader.bytes(path),available=new Set(reader.index.assets.map(a=>a.path));
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},read,
+   async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player state exit')});
+  const collision=new NativeMapCollision(await read('data/_map/'+tables.map(119).file),1000);
+  const placement=new NativeActorPlacement(()=>collision,()=>0,()=>0),actors=pool.lifecycle,cues:number[]=[];
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>/\.ev8$/i.test(path)?prepareEventArtifact(await read(path)):read(path),{create:()=>null,tag:()=>{}},null);
+  commands.bindObjectResources(resources);
+  commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:actor=>actors.release(actor),motion:()=>assert.fail('Unrelated motion command'),
+   pressureGate:(plate,gate,flag)=>bindNativePressureGate(plate,gate,flag,actors,(id,down)=>writeNativeScriptFlag(b.game.flags,id,Number(down),g),cue=>cues.push(cue))});
+  try{
+   await commands.event(1007);
+   assert.throws(()=>commands.execute(link),/pressure plate\/gate owner unavailable/);
+   await commands.prepassHandlers.get(0x701d)!(placementCommand);
+   await resources.model(1);
+   b.world.flags=0;
+   assert.equal(commands.execute(placementCommand)?.yield,true);await commands.settled();
+   assert.deepEqual(commands.execute(placementCommand),{yield:false});
+   assert.deepEqual(commands.execute(link),{yield:false});
+   const plate=pool.actors.find(a=>a.id===472)!,gate=pool.actors.find(a=>a.id===471)!;
+   const player=pool.allocate(1,1)!,chaser=pool.allocate(1,1)!;
+   const move=(actor:NativePoolActor,point:readonly number[])=>point.forEach((value,axis)=>{actor.model!.position[axis]=value;});
+   actors.players.player=player;actors.players.chasers[0]=chaser;
+   const [x,y]=plate.physics!.position;move(player,[x,y,30]);
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},motion=new NativeModelMotion();
+   const tick=()=>{plate.update!(plate,clock);motion.update(plate.model!,clock);motion.update(gate.model!,clock);};
+   const isOpen=()=>!!(gate.physics!.flags&0x10),flagSet=()=>!!(b.game.flags[592>>>5]&(1<<(592&31)));
+   assert.equal(plate.physics!.flags&0x8000,0x8000);
+   tick();
+   assert.equal(plate.model!.channels[0]!.clip,1);assert.equal(gate.model!.channels[0]!.clip,1);
+   assert.ok(isOpen());assert.ok(flagSet());assert.deepEqual(cues,[659,660]);
+   assert.ok(gate.model!.channels[0]!.resolvedClip,'the authored opening clip resolves');
+   for(let n=0;n<180&&!cues.includes(661);n++)tick();
+   assert.deepEqual(cues,[659,660,661]);
+   move(player,gate.physics!.position);
+   tick();assert.ok(isOpen());assert.ok(flagSet());assert.equal(plate.model!.channels[0]!.clip,0);
+   move(chaser,gate.physics!.position);
+   move(player,[100,100,0]);
+   tick();assert.ok(isOpen());assert.deepEqual(cues,[659,660,661,659]);
+   move(chaser,[100,100,0]);
+   tick();assert.equal(isOpen(),false);assert.equal(flagSet(),false);assert.equal(gate.model!.channels[0]!.clip,2);
+   assert.deepEqual(cues,[659,660,661,659,1241,1242]);
+   const enemy=pool.allocate(1,1)!;actors.registerPlacedActor(enemy);move(enemy,plate.physics!.position);
+   tick();assert.ok(isOpen());assert.ok(flagSet());assert.deepEqual(cues.slice(-2),[659,660]);
+   actors.release(gate);
+   plate.update!(plate,clock);assert.equal(plate.update,null);
+  }finally{
+   actors.players.player=null;actors.players.chasers[0]=null;
+   for(const actor of actors.ordered())actors.release(actor);
    await contexts.pop();resources.dispose();
   }
  }finally{await reader.close();}

@@ -25,7 +25,7 @@ import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/nativ
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
-import {nativeBreakableImpact} from '../src/runtime/native-actor-placement.ts';
+import {nativeBreakableImpact,NATIVE_PRESSURE_GATE_CUES} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
@@ -255,12 +255,12 @@ try{
   const file=decodeLin(await reader.bytes(path));
   for(const command of decodeLinInstructions(file)){
    const {opcode,offset,operands:p}=command;
-   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030,0x703f].includes(opcode)||opcode===0x701a&&p[0]===22)
+   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030,0x703f,0x7041].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));
    if(opcode===0x7021)await map(word(p));
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
-   if([0x7022,0x7028].includes(opcode))await event(word(p));
+   if([0x7022,0x7028,0x7041].includes(opcode))await event(word(p));
    if(opcode===0x702b){await event(word(p));model(259);}
    if(opcode===0x702c)await event(word(p));
    if(opcode===0x7006&&p[3]<=100){
@@ -316,6 +316,10 @@ try{
     if(opcode===0x7007&&p[0]!==99)await cue(resolveNativeVoice(sound,{speaker:p[0],bank:p[1],line:word(p,2)}));
     if(opcode===0x7009&&word(p)!==255)await cue(resolveNativeSe(sound,word(p)),true);
    }catch(error){deferred.add(name+'@'+offset+' audio: '+(error instanceof Error?error.message:String(error)));}
+   if(opcode===0x7041)for(const id of Object.values(NATIVE_PRESSURE_GATE_CUES)){
+    try{await cue(resolveNativeSe(sound,id),true);}
+    catch(error){deferred.add(name+'@'+offset+' pressure gate SE '+id+': '+(error instanceof Error?error.message:String(error)));}
+   }
    if(opcode===0x7005)deferred.add(name+'@'+offset+' movie variant from compact trace');
   }
  }

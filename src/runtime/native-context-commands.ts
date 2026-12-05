@@ -10,7 +10,7 @@ import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEventPoint} from './scene-data.ts';
 import {nativeBreakableImpact} from './native-actor-placement.ts';
-type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void};
+type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
 type TbxPlacementOwner={prepare:(item:NativeItemRecipe)=>Promise<void>;ready?:(item:NativeItemRecipe)=>boolean;create:(row:Placement,item:NativeItemRecipe,flag:number)=>{actor:NativeWorldActor;discard:()=>void}|null};
@@ -460,6 +460,13 @@ export class NativeContextCommands {
    actor.stageFlags=(actor.stageFlags&~2)|(hidden?2:0);
    model.flags=(model.flags&~1)|Number(hidden);
    if(model.shadow)model.shadow.flags=(model.shadow.flags&~1)|Number(hidden);
+   return {yield:false};
+  }
+  if(c.opcode===0x7041){
+   const p=c.operands,event=word(p),flag=word(p,6);
+   const plate=this.objectActor(event,p[2],p[3]),gate=this.objectActor(event,p[4],p[5]),owner=this.objectPlacement;
+   if(!plate||!gate||!owner?.pressureGate||flag>=this.scan.flags.length*32)throw Error('Native 0445E0 pressure plate/gate owner unavailable');
+   owner.pressureGate(plate,gate,flag);
    return {yield:false};
   }
   if(c.opcode===0x704b){
