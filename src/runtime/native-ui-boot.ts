@@ -3,12 +3,17 @@ import {NativeHealthHud} from './native-health-hud.ts';
 import {NativeFlashTable,bindNativeMainHudTextures,NATIVE_KOTODAMA_UI_ORDER as ORDER,NATIVE_MAIN_HUD_FILES} from './native-flash-table.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';
 import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';
-import {readLinChoice,type LinInstruction} from '../formats/lin.ts';
+import {readLinChoice,readLinConfirmation,type LinInstruction} from '../formats/lin.ts';
 import type {LinMachine} from './lin-machine.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
-import {nativeSpeakerRect} from './dialogue-window.ts';
+import {nativeSpeakerRect,type NativeFontRules} from './dialogue-window.ts';
 import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS} from './native-ui-boot-tables.ts';
 const view=(b:Uint8Array)=>new DataView(b.buffer,b.byteOffset,b.length);
+type ChoiceBindings={
+ lock:()=>(cancelled:boolean)=>void;hud:(visible:boolean)=>void;interruptCamera:()=>void;
+ captureReady:()=>void;sound:(id:number)=>void;
+};
+type ChoicePhase='lock'|'hide-hud'|'delay'|'capture'|'opening'|'waiting'|'closing'|'finish'|'show-hud'|'unlock';
 const uv=(b:Uint8Array,n:number):readonly[number,number]=>{if(n<0||16*n+4>b.length)throw Error('Native HUD BCT outside source');const v=view(b);return [v.getUint16(n*16,true),v.getUint16(n*16+2,true)];};
 const HELP_TEXTURES={
  1:[
@@ -40,7 +45,13 @@ export class NativeGameUi<T>{
  private async load(file:string,kind:number){this.live();const id=await this.ui.load(file,kind);if(this.closed){this.ui.release(id);throw Error('Native UI boot cancelled');}this.owned.push(id);return id;}
  private r(id:number){return this.ui.get(id);}
  private choiceHandle=-1;
- private choice?:{choice:ReturnType<typeof readLinChoice>;machine:LinMachine;wait:number;selected:0|1;phase:'delay'|'opening'|'waiting'|'closing';locked:boolean};
+ private choiceLoad?:{job:Promise<void>;error?:{cause:unknown}};
+ private choiceBindings?:ChoiceBindings;
+ private choice?:{
+  choice:ReturnType<typeof readLinChoice>|ReturnType<typeof readLinConfirmation>;machine:LinMachine;
+  phase:ChoicePhase;wait:number;captureTicks:number;capture?:{opacity:number};selected:0|1;
+  unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;
+ };
  private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
  private nextHelp:number|null=null;
  get helpStatus(){const help=this.help;return help?{id:help.id,phase:help.phase,handle:help.handle}:null;}
@@ -131,25 +142,48 @@ export class NativeGameUi<T>{
  }
  lastChoice:{selected:0|1;flag:number|null;value:number|null}|null=null;
  get choiceStatus(){const c=this.choice;return c?{phase:c.phase,selected:c.selected,flag:c.choice.flag}:null;}
- async prepareChoice(){
-  if(this.choiceHandle>=0)throw Error('Native F2990 choice resource already owned');
-  const id=await this.ui.load('sys_pl.pak',28);
-  try{
-   this.live();
-   const r=this.r(id);
-   for(const [name,index] of [['i_beta',0],['p_sys_pl',3],['p_syso_cursor_yes',1],['p_sys_cursor_no',1],['p_sys_cursor_ok',1]] as const)
-    r.texture(name,r.textureSlot(index));
-   r.v.setInt32(288,4105,true);r.visible(false);
-   this.choiceHandle=id;
-  }catch(error){this.ui.release(id);throw error;}
+ get choiceCapture(){return this.choice?.capture;}
+ bindChoice(bindings:ChoiceBindings){
+  if(this.choiceBindings)throw Error('Native F2DC0 choice owner already bound');
+  this.choiceBindings=bindings;
+ }
+ prepareChoice(){
+  if(this.choiceHandle>=0)return Promise.resolve();
+  if(this.choiceLoad)return this.choiceLoad.job;
+  const job=this.ui.load('sys_pl.pak',28).then(id=>{
+   try{
+    if(this.choiceLoad?.job!==job)throw Error('Native F2990 choice preparation cancelled');
+    this.live();
+    const r=this.r(id);
+    for(const [name,index] of [['i_beta',0],['p_sys_pl',3],['p_syso_cursor_yes',1],['p_sys_cursor_no',1],['p_sys_cursor_ok',1]] as const)
+     r.texture(name,r.textureSlot(index));
+    r.v.setInt32(288,4105,true);r.visible(false);
+    this.choiceHandle=id;
+   }catch(error){if(this.ui.records[id])this.ui.release(id);throw error;}
+  }).catch(cause=>{
+   if(this.choiceLoad?.job===job)this.choiceLoad.error={cause};
+   throw cause;
+  });
+  this.choiceLoad={job};
+  return job;
+ }
+ resetChoice(){
+  const c=this.choice;
+  if(!c)return;
+  if(c.started)this.setChoiceFlag(c.activeBit);
+  if(c.hudHidden)this.choiceBindings!.hud(true);
+  c.unlock?.(true);
+  this.choice=undefined;
+  const r=this.ui.records[this.choiceHandle];
+  if(r){r.visible(false);r.seekLabel('fl_stop');}
  }
  releaseChoice(){
-  if(this.choice?.locked){
-   this.globals.dword(0x7ebba0,this.globals.readDword(0x7ebba0)&~0x8010);
-   if(this.choice.phase!=='delay')this.globals.dword(0x76075c,this.globals.readDword(0x76075c)&~0x8000000);
+  this.resetChoice();
+  this.choiceLoad=undefined;
+  if(this.choiceHandle>=0){
+   if(this.ui.records[this.choiceHandle])this.ui.release(this.choiceHandle);
+   this.choiceHandle=-1;
   }
-  this.choice=undefined;
-  if(this.choiceHandle>=0){this.ui.release(this.choiceHandle);this.choiceHandle=-1;}
  }
  /** F24A0 resets the display on event exit. The existing lease owns release. */
  resetChoiceForEventExit(){
@@ -160,60 +194,100 @@ export class NativeGameUi<T>{
   r.seekLabel('fl_stop');
  }
  executeChoice(command:LinInstruction,machine:LinMachine){
-  if(command.opcode!==0x7030||command.operands[0]||command.operands[1]!==0x2d)return undefined;
-  if(this.choiceHandle<0||this.choice)throw Error('Native B34B0 choice owner is unavailable');
-  const choice=readLinChoice(machine.file,command);
+  const selector=command.operands[1];
+  if(command.opcode!==0x7030||command.operands[0]||(selector!==0x2d&&selector!==0x40))return undefined;
+  if(!this.choiceBindings||this.choice)throw Error('Native F2DC0 choice owner is unavailable');
+  if(this.choiceLoad?.error)throw Error('Native F2990 choice preparation failed',this.choiceLoad.error);
+  if(this.choiceHandle<0){
+   void this.prepareChoice().catch(()=>{});
+   return {yield:true,nextOffset:command.offset};
+  }
+  if(selector===0x40&&(this.globals.readDword(0x7ebba0)&0x10000000))this.choiceBindings.interruptCamera();
+  const choice=selector===0x2d?readLinChoice(machine.file,command):readLinConfirmation(machine.file,command);
   if(choice.flag!==null&&choice.flag>=machine.flags.length*32)throw Error('Native choice flag outside canonical storage');
   const r=this.r(this.choiceHandle);
   r.visible(false);
   r.seekLabel('fl_stop');
-  this.choice={choice,machine,wait:1920,selected:1,phase:'delay',locked:false};
+  this.choice={choice,machine,wait:1920,captureTicks:4,selected:selector===0x2d?1:0,phase:'lock',
+   hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
   this.lastChoice=null;
   return {yield:true,nextOffset:choice.resumeOffset};
  }
- /** B34B0/AF230/AF170 and F31A0/F2F10/F3220 normal two-option route. */
+ private setChoiceFlag(active:boolean){
+  const g=this.globals;
+  g.dword(0x76075c,(g.readDword(0x76075c)&~0x8000000)|(active?0x8000000:0));
+ }
+ /** AC120/AF230/AF170 and F30C0/F31A0/F2F10/F3220 share the same modal lifetime. */
  updateChoice(delta:number,input:{advance?:boolean;choiceDirection?:number}){
   const c=this.choice;
   if(!c)return false;
-  const r=this.r(this.choiceHandle),g=this.globals;
-  if(c.phase==='delay'){
-   if(!c.locked){g.dword(0x7ebba0,g.readDword(0x7ebba0)|0x8010);c.locked=true;}
-   if(c.wait>0){c.wait-=delta;return true;}
-   g.dword(0x76075c,g.readDword(0x76075c)|0x8000000);
-   r.visible(true);r.seekLabel('fl_in');
-   c.phase='opening';
-  }else if(c.phase==='opening'&&r.bytes[6]){
-   if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,0,c.machine.nativeGlobals);
-   c.phase='waiting';
-  }else if(c.phase==='waiting'){
-   if(input.advance){
-    if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,Number(c.selected===0),c.machine.nativeGlobals);
-    this.lastChoice={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
-    r.seekLabel('fl_out');
-    c.phase='closing';
-   }else if(input.choiceDirection)c.selected=input.choiceDirection<0?0:1;
-  }else if(c.phase==='closing'&&r.bytes[6]){
-   r.visible(false);r.seekLabel('fl_stop');
-   g.dword(0x76075c,g.readDword(0x76075c)&~0x8000000);
-   g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x8010);
-   this.choice=undefined;
-   return true;
+  const r=this.r(this.choiceHandle),b=this.choiceBindings!,enabled=!!this.globals.readByte(0x2fcf68),one=c.choice.options.length===1;
+  const stopped=()=>!r.bytes[4]||!!r.bytes[6];
+  switch(c.phase){
+   case 'lock':c.unlock=b.lock();c.phase='hide-hud';break;
+   case 'hide-hud':b.hud(false);c.hudHidden=true;c.phase='delay';break;
+   case 'delay':
+    if(c.wait>0)c.wait-=delta;else c.phase='capture';
+    break;
+   case 'capture':
+    if(!c.started){this.setChoiceFlag(true);c.started=true;}
+    if(c.captureTicks>0)c.captureTicks--;
+    else{c.capture={opacity:0};b.captureReady();c.phase='opening';}
+    break;
+   case 'opening':
+    if(!c.capture!.opacity){
+     c.capture!.opacity=1;
+     if(enabled){r.visible(true);r.seekLabel('fl_in');}
+    }
+    if(stopped()){
+     if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,0,c.machine.nativeGlobals);
+     c.phase='waiting';
+    }
+    break;
+   case 'waiting':
+    if(input.advance){
+     if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,Number(c.selected===0),c.machine.nativeGlobals);
+     this.lastChoice={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
+     b.sound(2);c.phase='closing';
+    }else if(!one&&input.choiceDirection){
+     const selected=input.choiceDirection<0?0:1;
+     if(selected!==c.selected)b.sound(5);
+     c.selected=selected;
+    }
+    break;
+   case 'closing':
+    if(c.alpha===4096&&enabled)r.seekLabel('fl_out');
+    c.alpha=Math.max(0,c.alpha-8*delta);
+    if(!enabled||stopped()){r.visible(false);r.seekLabel('fl_stop');c.phase='finish';}
+    break;
+   case 'finish':this.setChoiceFlag(false);c.started=false;c.capture=undefined;c.phase='show-hud';break;
+   case 'show-hud':b.hud(true);c.hudHidden=false;c.phase='unlock';break;
+   case 'unlock':c.unlock?.(false);this.choice=undefined;return true;
   }
-  r.visibleName('p_syso_cursor_yes',c.selected===0);
-  r.visibleName('p_sys_cursor_no',c.selected===1);
-  r.visibleName('p_sys_cursor_ok',false);
+  r.visibleName('p_syso_cursor_yes',!one&&c.selected===0);
+  r.visibleName('p_sys_cursor_no',!one&&c.selected===1);
+  r.visibleName('p_sys_cursor_ok',one);
   return true;
  }
- choiceText(){
+ choiceText(rules:NativeFontRules){
   const c=this.choice;
-  if(!c||c.phase==='delay')return [];
+  if(!c?.capture?.opacity||!c.alpha||!this.globals.readByte(0x2fcf68))return [];
   const r=this.r(this.choiceHandle);
   const prompt=c.choice.prompt.split('\n'),index=prompt.length===2?137:136;
-  return [{index,source:prompt.join('\n')},{index:138,source:c.choice.options[0]},{index:139,source:c.choice.options[1]}].flatMap(({index:textIndex,source})=>{
-   const {name,width}=this.flash.textAnchor(textIndex),pos=r.clipPosition(name);
-   const isPrompt=textIndex===index;
-   return pos?[{sourceText:source,x:isPrompt?0:Math.trunc(pos[0]),y:Math.trunc(pos[1]),width:isPrompt?960:width,bucket:4106}]:[];
-  });
+  const buttonIndices=c.choice.options.length===1?[140]:[138,139];
+  const opacity=Math.trunc(c.alpha/32)/128;
+  const body=this.flash.textAnchor(index),position=r.clipPosition(body.name),work=[];
+  if(position){
+   const rule=rules.rule(body.rule),spacing=rule.lineGap+Math.trunc(40*Math.trunc(1000*rule.size/30)/1000);
+   for(const [i,sourceText] of prompt.entries())work.push({sourceText,x:0,y:Math.trunc(position[1])+i*spacing,
+    width:960,height:body.height,bucket:4106,baseRule:body.rule,opacity});
+  }
+  for(const [i,textIndex] of buttonIndices.entries()){
+   const {name,rule,alignment,width,height}=this.flash.textAnchor(textIndex),pos=r.clipPosition(name);
+   if(pos)work.push({sourceText:c.choice.options[i]!,x:Math.trunc(pos[0]),y:Math.trunc(pos[1]),width,height,
+    alignment,bucket:4106,baseRule:rule,opacity});
+  }
+  return work;
  }
  /** 0863E0 restores the ordinary HUD and message roots after an EV return. */
  resetForPlayEntry(){
@@ -259,7 +333,7 @@ export class NativeGameUi<T>{
     if(enabled){
      this.ui.advanceDialogueWindow(flags());
      if(this.ui.protectedHandles[1]>0)this.ui.advanceOwnedResource(this.ui.protectedHandles[1]);
-     if(this.choice&&this.choice.phase!=='delay')this.ui.advanceOwnedResource(this.choiceHandle);
+     if(this.choice?.capture?.opacity)this.ui.advanceOwnedResource(this.choiceHandle);
     }
    },
    stageUiGeometry:(consume:(work:readonly NativeUiGeometry<T>[])=>void)=>{
@@ -267,7 +341,7 @@ export class NativeGameUi<T>{
     if(g.readByte(0x2fcf68))this.ui.submitDialogueWindow(flags(),work=>{
      const staged=[...work];
      if(this.ui.protectedHandles[1]>0)this.r(this.ui.protectedHandles[1]).appendQuadWork(staged,this.ui.textures);
-     if(this.choice&&this.choice.phase!=='delay')this.r(this.choiceHandle).appendQuadWork(staged,this.ui.textures);
+     if(this.choice?.capture?.opacity)this.r(this.choiceHandle).appendQuadWork(staged,this.ui.textures);
      consume(staged);
     });
     else consume([]);
@@ -280,7 +354,7 @@ export class NativeGameUi<T>{
  /** 07F540 ->CE0E0/D0800/D1CC0/F5EE0. Uses existing root views and bank.
   * File IO handles at+4 are zero in the restored synchronous load path;
   * live unmodelled IO or sound IDs remain required dependencies. */
- releaseForModeExit(){this.resetLevelForModeExit();this.releaseHelp();this.ui.synchronizeTextureDestruction();this.ui.sweepForModeExit();const release=(bytes:Uint8Array,io:number,handle:number)=>{const v=view(bytes);if(v.getInt32(io,true)>0)throw Error('Native10D800 UI root IO owner unavailable');if(v.getInt32(handle,true)>0)this.ui.releaseWithProtection(v.getInt32(handle,true));};for(let i=0;i<3;i++)release(this.jeno,4+4*i,16+4*i);this.jeno.fill(0);this.jenoUv=null;this.trace.push('CE0E0-root-release');this.health.releaseForModeExit();this.trace.push('D0800-root-release');release(this.level,4,8);this.level.fill(0);this.trace.push('D1CC0-root-release');for(let i=0;i<4;i++)release(this.monokuma,4+4*i,20+4*i);const auxiliary=view(this.monokuma).getInt32(80,true);if(auxiliary>=0)this.ui.releaseNativeTexture(auxiliary);this.monokuma.fill(0);this.monokumaUv=null;this.trace.push('F5EE0-root-release');this.ready=false;this.pending=undefined;this.owned=[];this.handles.fill(-1);this.buttonUv=null;}
+ releaseForModeExit(){this.resetLevelForModeExit();this.releaseHelp();this.releaseChoice();this.ui.synchronizeTextureDestruction();this.ui.sweepForModeExit();const release=(bytes:Uint8Array,io:number,handle:number)=>{const v=view(bytes);if(v.getInt32(io,true)>0)throw Error('Native10D800 UI root IO owner unavailable');if(v.getInt32(handle,true)>0)this.ui.releaseWithProtection(v.getInt32(handle,true));};for(let i=0;i<3;i++)release(this.jeno,4+4*i,16+4*i);this.jeno.fill(0);this.jenoUv=null;this.trace.push('CE0E0-root-release');this.health.releaseForModeExit();this.trace.push('D0800-root-release');release(this.level,4,8);this.level.fill(0);this.trace.push('D1CC0-root-release');for(let i=0;i<4;i++)release(this.monokuma,4+4*i,20+4*i);const auxiliary=view(this.monokuma).getInt32(80,true);if(auxiliary>=0)this.ui.releaseNativeTexture(auxiliary);this.monokuma.fill(0);this.monokumaUv=null;this.trace.push('F5EE0-root-release');this.ready=false;this.pending=undefined;this.owned=[];this.handles.fill(-1);this.buttonUv=null;}
  prepare(){if(this.closed)return Promise.reject(Error('Native UI boot disposed'));if(this.ready)return Promise.resolve();return this.pending??=this.boot();}
  private async boot(){try{
   await this.health.prepareHealthPrefix();this.live();this.trace.push('079AC2-CFA80-CFED0');
@@ -545,5 +619,5 @@ export class NativeGameUi<T>{
  /** BE560 normal hero startup. Later Jeno animation branches remain gated
   * at their actual call sites rather than receiving fabricated completion. */
  setSmallHud(small:boolean){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const previous=g.readByte(0x786609);g.byte(0x786609,Number(small));if(g.readByte(0x786608))return;if(small)throw Error('Native CDF70 alternate HUD owner unavailable');if(g.readByte(0x78660b)){this.setHealthMode(1);return;}if(g.readByte(0x78661e))throw Error('Native BE560 Jeno exit owner unavailable');this.r(this.handles[3]).visible(true);if(this.jeno[53])throw Error('Native CDA10 Jeno reentry animation owner unavailable');if(previous!==1){this.setHealthMode(0);const r=this.r(this.handles[0]),label=new TextDecoder().decode(r.bytes.subarray(144,208)).split('\0')[0];if(label!=='fl_out'){this.trace.push('BE560');return;}}else this.setHealthMode(7);this.r(this.handles[0]).seekLabel('fl_in');this.r(this.handles[4]).seekLabel('fl_in');this.trace.push('BE560');}
- dispose(){if(this.closed)return;this.releaseHelp();this.closed=true;this.ready=false;this.health.dispose();for(const id of this.owned)this.ui.release(id);this.owned=[];this.handles.fill(-1);this.jenoUv=null;this.monokumaUv=null;this.buttonUv=null;}
+ dispose(){if(this.closed)return;this.releaseHelp();this.releaseChoice();this.closed=true;this.ready=false;this.health.dispose();for(const id of this.owned)this.ui.release(id);this.owned=[];this.handles.fill(-1);this.jenoUv=null;this.monokumaUv=null;this.buttonUv=null;}
 }

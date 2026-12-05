@@ -481,6 +481,15 @@ try{
     const path=nativeFlashResourcePath(NATIVE_LIN_FINISHER_PAK,28,3);
     add(path,{format:'bin'});await flashAudio(path);
    }
+   if(opcode===0x7030&&(word(p)===0x2d||word(p)===0x40)){
+    add(nativeFlashResourcePath('sys_pl.pak',28,3),{format:'bin'});
+    add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+    add('data/_dat/FlashTexUV64.bnd',{format:'bin'});
+    add('data/_font/ha/FontNormal.table',{format:'bin'});
+    add('data/_font/ha/FontNormal.btx',{format:'png'});
+    await cue(resolveNativeSe(sound,2),true);
+    if(word(p)===0x2d)await cue(resolveNativeSe(sound,5),true);
+   }
    if(opcode===0x7030&&word(p)===0x12){
     add(nativeFlashResourcePath(NATIVE_LIN_CUTIN_PAK,27,3),{format:'bin'});
     add(nativeLinCutInTexture(word(p,4),3),{format:'png'});

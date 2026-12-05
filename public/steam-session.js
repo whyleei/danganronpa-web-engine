@@ -612,12 +612,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     resume();
    };
   }
-  linFlash.bindPuzzle({
-   focus:actor=>camera.focusPuzzleObject(actor),
-   resetView:()=>{if(players.player)camera.initialize(players.player.model.heading);},
-   owns:actor=>actors.owns(actor),release:actor=>actors.release(actor),
-   hud:visible=>gameUi.showWorldCameraHud(visible),pauseDialogue:pauseScriptDialogue,
-   lock(){
+  function lockScriptPresentation(){
     const mask=0x8008010,original=binding.world.flags&mask;
     const controllerState=[0x3173d0,0x2e27f0].map(at=>playerStartup.readByte(at));
     if(players.player)playerUpdate.setScriptControl(true,false);
@@ -629,7 +624,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      playerStartup.byte(0x3173d0,cancelled?controllerState[0]:1);
      playerStartup.byte(0x2e27f0,cancelled?controllerState[1]:1);
     };
-   }
+  }
+  linFlash.bindPuzzle({
+   focus:actor=>camera.focusPuzzleObject(actor),
+   resetView:()=>{if(players.player)camera.initialize(players.player.model.heading);},
+   owns:actor=>actors.owns(actor),release:actor=>actors.release(actor),
+   hud:visible=>gameUi.showWorldCameraHud(visible),pauseDialogue:pauseScriptDialogue,lock:lockScriptPresentation
+  });
+  gameUi.bindChoice({
+   lock:lockScriptPresentation,hud:visible=>gameUi.showWorldCameraHud(visible),interruptCamera:()=>worldCamera.requestEnd(),
+   captureReady:()=>screenEffects.transition(1,false),sound:playEffect,
   });
   commands.bindPuzzleClear((actor,mode)=>linFlash.beginPuzzleClear(actor,mode));
   let previousSkillControl=0;
@@ -659,12 +663,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     };
    }
   });
+  let playChoicePumped=false;
   const advanceScriptUi=delta=>{
+   playChoicePumped=binding.modeState.submode===0&&!!gameUi.choiceStatus&&gameUi.updateChoice(delta,takeDialogueInput?.()??{});
    advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);
    linCutIn.advance();countdown.advanceTasks();skillReward.advance();
    archiveReader.advance(takeArchiveInput??(()=>({confirm:false,cancel:false,direction:0})));
   };
-  const scriptUiPending=()=>portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
+  const scriptUiPending=()=>playChoicePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
   const advanceEventUi=()=>{
    dialoguePlayback.advanceUiPlayback();
    if(playerStartup.readByte(0x2fcf68)){linCutIn.advanceEventUi();linFlash.advanceModalEventUi();}
@@ -706,7 +712,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
       playerStartup.readByte(0x2fcf68)?linCutIn.eventWork().concat(linFlash.modalEventWork()):[],showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
-    additionalText:()=>gameUi.choiceText().concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
+    additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
      const realWork=[...geometry,...glyphs].filter(({texture})=>texture!==null);
@@ -766,7 +772,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   cleanup.releaseSongGauge=()=>linFlash.releaseSongGauge();
-  cleanup.clearScriptUi=()=>{linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();dialogue.reset();pickupNotice?.clear();};
+  cleanup.clearScriptUi=()=>{linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();gameUi.resetChoice();playChoicePumped=false;dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume));
@@ -780,7 +786,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,55]});
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
-    additionalText:sample=>sample.continueScreen?continueMenu.text:oneShotText().concat(archiveReader.text(),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
+    additionalText:sample=>sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{
     const visible=!playerStartup.readWord(0x767098)&&!playerStartup.readByte(0x76a193)&&
@@ -854,7 +860,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      throw Error('Native ADF80 help slot already owned by 7006');
     if(c.opcode===0x7006&&c.operands[0]===4&&gameUi.helpStatus)
      throw Error('Native 09C410 flash slot already owned by help');
-    return gameUi.executeHelp(c)??executeGameplay(c,m);
+    return gameUi.executeChoice(c,m)??gameUi.executeHelp(c)??executeGameplay(c,m);
    };
    return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended()||scriptUiPending(),execute,teardown:teardownLin}},host,loadLin);
   }

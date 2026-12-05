@@ -312,10 +312,10 @@ export function linGachaItems(file:LinFile,command:LinInstruction){
  }
  return items;
 }
-/** B34B0 reads 7039 selectors inside the following bounded jump block. */
-export function readLinChoice(file:LinFile,command:LinInstruction){
+/** B34B0 and B26D0 read their texts inside the following bounded jump block. */
+function readLinModalText(file:LinFile,command:LinInstruction,selector:0x2d|0x40){
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
- if(command.opcode!==0x7030||word(command.operands)!==0x2d)throw new LinFormatError('Expected LIN choice command',command.offset);
+ if(command.opcode!==0x7030||word(command.operands)!==selector)throw new LinFormatError('Expected LIN modal command',command.offset);
  const {jump,label}=readLinArgumentBlock(file,command);
  const text:string[]=[];
  let flag:number|null=null;
@@ -324,15 +324,25 @@ export function readLinChoice(file:LinFile,command:LinInstruction){
   pc=row.nextOffset;
   if(row.opcode!==0x7039)continue;
   const kind=word(row.operands);
-  if(kind===3){flag=word(row.operands,2);continue;}
-  if(kind>2)continue;
+  if(selector===0x2d&&kind===3){flag=word(row.operands,2);continue;}
+  if(kind>(selector===0x2d?2:1))continue;
   const value=decodeLinInstructionAt(file,pc);
   const source=file.texts[word(value.operands)];
   if(value.opcode!==0x7001||value.nextOffset>label.offset||typeof source!=='string')throw new LinFormatError('Invalid choice text reference',pc);
-  const lines=source.split(/\r?\n|\u0d0a/);
+  const normalized=selector===0x40?source.replace(/(?:\r?\n|\u0d0a)$/,''):source;
+  const lines=normalized.split(/\r?\n|\u0d0a/);
   text[kind]=lines.slice(0,kind===0?2:1).join('\n');
   pc=value.nextOffset;
  }
+ return {text,flag,endLabel:label.offset,resumeOffset:label.nextOffset};
+}
+export function readLinChoice(file:LinFile,command:LinInstruction){
+ const {text,...rest}=readLinModalText(file,command,0x2d);
  if(!text[0]||!text[1]||!text[2])throw new LinFormatError('Choice prompt and two options required',command.offset);
- return {prompt:text[0],options:[text[1],text[2]] as const,flag,endLabel:label.offset,resumeOffset:label.nextOffset};
+ return {prompt:text[0],options:[text[1],text[2]] as const,...rest};
+}
+export function readLinConfirmation(file:LinFile,command:LinInstruction){
+ const {text,...rest}=readLinModalText(file,command,0x40);
+ if(text[0]===undefined||text[1]===undefined)throw new LinFormatError('Confirmation prompt and button text required',command.offset);
+ return {prompt:text[0],options:[text[1]] as const,...rest};
 }

@@ -15,7 +15,8 @@ export class NativeFlashTable {
   const at=this.auxiliaryOffset+24*index,p=this.pointer(at),end=this.source.indexOf(0,p);
   this.need(at,24);
   if(!p||end<0)throw Error('Native flash text anchor name unavailable');
-  return {name:new TextDecoder().decode(this.source.subarray(p,end)),width:this.view.getInt32(at+16,true),height:this.view.getInt32(at+20,true)};
+  return {name:new TextDecoder().decode(this.source.subarray(p,end)),rule:this.view.getInt32(at+8,true),
+   alignment:this.view.getInt16(at+14,true),width:this.view.getInt32(at+16,true),height:this.view.getInt32(at+20,true)};
  }
 }
 /** 079B46..079C1E: exactly153 rows, even though the data has484.

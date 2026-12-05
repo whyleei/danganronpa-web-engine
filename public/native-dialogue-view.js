@@ -83,13 +83,15 @@ export class NativeDialoguePresentation {
    const stageText=(sourceText,options,bucket)=>{
     if(!fontRules||!fonts||!fontTexture)throw Error('Native B8370 font resources unavailable');
     const layout=layoutNativeDialogue(sourceText,fontRules,fonts,options);
-    const shift=options.width?(options.width-(layout.endX-options.x))/2:0;
+    const shift=options.width?(options.width-(layout.endX-options.x))*(options.alignment===0?0:options.alignment===1?1:.5):0;
+    const bottom=options.height?Math.max(options.y,...layout.glyphs.map(g=>g.y+g.height)):options.y;
+    const rise=options.height?Math.trunc((options.height-(bottom-options.y))/2):0;
     for(const item of layout.glyphs){
      if(item.rule.outline)throw Error('Native B9430 glyph outline submission unavailable');
      const texture=fontTexture(item.font);
      if(!texture||texture.width!==fonts.get(item.font)?.atlasWidth||texture.height!==fonts.get(item.font)?.atlasHeight)
       throw Error('Native glyph atlas owner mismatch');
-     const {glyph,y,width:w,height:h}=item,x=item.x+shift;
+     const {glyph,width:w,height:h}=item,x=item.x+shift,y=item.y+rise;
      const u=glyph.x/texture.width,v=glyph.y/texture.height,u1=(glyph.x+glyph.width)/texture.width,v1=(glyph.y+glyph.height)/texture.height;
      const color=item.rule.color;
      const nativeShadow=options.nativeShadow;
@@ -107,14 +109,14 @@ export class NativeDialoguePresentation {
     const layout=stageText(host.sourceText,{visibleGlyphs,x:origin?.x,y:origin?.y},4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
-   for(const {sourceText,x,y,width,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow} of additionalText?.(sample)??[]){
+   for(const {sourceText,x,y,width,height,alignment,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow} of additionalText?.(sample)??[]){
     if(lineSpacing!==undefined||lineGap!==undefined){
      stageText('\n'.repeat(leadingLines??0)+sourceText,{x,y,baseRule,opacity,lineSpacing,lineGap,centerLines},bucket);
      continue;
     }
     let lineY=y;
     for(const line of sourceText.split('\n')){
-     const layout=stageText(line,{x,y:lineY,width,baseRule,opacity,nativeShadow},bucket);
+     const layout=stageText(line,{x,y:lineY,width,height,alignment,baseRule,opacity,nativeShadow},bucket);
      lineY+=Math.max(0,...layout.glyphs.map(g=>g.height))+2;
     }
    }

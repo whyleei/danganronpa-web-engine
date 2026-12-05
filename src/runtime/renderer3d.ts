@@ -14,7 +14,7 @@ export type NativeSceneLight={direction:LightRgb;main:LightBank;alternate:LightB
 export type NativeModelLight={bank:1|2;extra:LightRgb;fogged:boolean};
 export type NativeModelDrawStyle={uvOffset:readonly [number,number];blend:'one-one'};
 type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
-type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'|'blend'>&{texture?:number};
+type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'|'blend'>&{texture?:number;bucket?:number};
 /** Browser backend. Native D3D calls are replaced here; original material shaders
  * are partially reconstructed with base texture/color, fog and weighted skin lighting.
  */
@@ -152,14 +152,14 @@ export class Renderer3D {
   /** Resolve the existing texture lease before entering the overlay draw pass. */
   prepareUiQuads<T>(work:readonly (NativeUiQuadWork<T>|NativeUiSolidWork)[],resolve:(value:T)=>number):RendererUiQuad[]{
     if(this.gl.isContextLost())throw new Error('UI renderer context lost');
-    return work.map(({texture,positions,uvs,color,blend})=>{
+    return work.map(({texture,positions,uvs,color,blend,bucket})=>{
       if((texture!==null&&texture.references<1)||positions.length!==8||uvs.length!==8||color.length!==4||
          positions.some(v=>!Number.isFinite(v))||uvs.some(v=>!Number.isFinite(v))||
          color.some(v=>!Number.isFinite(v)||v<0||v>1))throw new Error('Invalid UI quad work');
-      if(texture===null)return {positions,uvs,color};
+      if(texture===null)return {positions,uvs,color,bucket};
       const handle=resolve(texture.resource);
       if(!this.textures.has(handle))throw new Error('Unknown UI GPU texture');
-      return blend?{texture:handle,positions,uvs,color,blend}:{texture:handle,positions,uvs,color};
+      return blend?{texture:handle,positions,uvs,color,blend,bucket}:{texture:handle,positions,uvs,color,bucket};
     });
   }
   /** 078560 sorts texture work by descending draw order before 11FA90 pushes it.

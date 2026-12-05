@@ -473,10 +473,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    return handle;
   });
   const bandDraws=renderer.drawScreenBands(bands,960,544);
-  const drawCapture=()=>capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
-  let captureDraws=capture?.beforeUi?drawCapture():0;
-  const uiDraws=renderer.drawUiQuads(displayUi,960,544);
-  if(!capture?.beforeUi)captureDraws=drawCapture();
+  const uiDrawsBeforeCapture=capture?.layers?renderer.drawUiQuads(capture.layers[0],960,544):0;
+  const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
+  const uiDraws=uiDrawsBeforeCapture+renderer.drawUiQuads(capture?.layers?.[1]??(capture?[]:displayUi),960,544);
   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
   return {mapDraws,characterDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
    total:mapDraws+characterDraws+particleDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
@@ -584,7 +583,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    pendingBeam=undefined;
   },
   preparePresentation(sample){
-   const puzzleCapture=session.puzzleCapture,capture=puzzleCapture??session.worldCamera.capture;
+   const puzzleCapture=session.puzzleCapture,choiceCapture=session.gameUi.choiceCapture;
+   const capture=choiceCapture??puzzleCapture??session.worldCamera.capture;
    if(capture!==captureOwner){
     if(capture){
      if(!displayState||movie.state)unavailable('128BA0 previous game framebuffer');
@@ -629,9 +629,12 @@ export async function prepareSteamGame(canvas,controller,notify){
    const tint=g.readWord(0x7ecbc6)?[g.readWord(0x7ecbc4,true),g.readWord(0x7ecbc2,true),g.readWord(0x7ecbc0,true)]:undefined;
    const sprites=drawWorld?particleRuntime.sprites(displayCamera,tint):[];
    bindParticleTextures(sprites);
+   const captureBucket=choiceCapture?4104:puzzleCapture?33:Infinity;
+   const captureLayers=capture?[[],[]]:undefined;
+   if(captureLayers)for(const quad of pendingUi)captureLayers[Number((quad.bucket??0)>captureBucket)].push(quad);
    displayState={map,mode,submode,drawWorld,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
     lighting:drawWorld&&map?session.publisher.sampleLighting():undefined,
-    capture:capture?{texture:captureTexture,opacity:capture.opacity,beforeUi:!!puzzleCapture}:undefined,
+    capture:capture?{texture:captureTexture,opacity:capture.opacity,layers:captureLayers}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
