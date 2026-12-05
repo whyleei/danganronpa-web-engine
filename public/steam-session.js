@@ -2,7 +2,7 @@ import {NativeModeCleanup,executeNativeLinTeardown} from './runtime/native-mode-
 import {NativeLinFlash} from './runtime/native-lin-flash.js';
 import {NativeLinCutIn} from './runtime/native-lin-cutin.js';
 import {NativeSkillReward} from './runtime/native-skill-reward.js';
-import {NativeArchiveReader,isNativeReadableArchive} from './runtime/native-archive-reader.js';
+import {NativeArchiveReader} from './runtime/native-archive-reader.js';
 import {NativePortraits} from './runtime/native-portrait.js';
 import {NativeLinPictures} from './runtime/native-lin-picture.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
@@ -439,7 +439,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let archivePickupPending=false;
   commands.bindArchivePlacement({collected:(opcode,id)=>binding.game.hasArchiveEntry(opcode,id),bind:(actor,opcode,id,effect)=>
    bindNativeArchiveObject(actor,opcode,id,{actors,globals:playerStartup,marker:position=>particleRuntime.start(effect,position,0),prompt:()=>gameUi.showPickupPrompt()},
-    isNativeReadableArchive(opcode)?{
+    {
      begin:()=>{
       if(archivePickupPending||archiveReader.pending||skillReward.blocksDispatch)return false;
       playEffect(23);playerUpdate.setScriptActorCallbacks(3,true);gameUi.showInteractionPrompt(-1);
@@ -449,7 +449,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      ready:()=>gameUi.actionAnimationFinished()&&!commands.hasPendingCommand&&!skillReward.blocksDispatch,
      endPreparation:()=>{archivePickupPending=false;playerUpdate.setScriptActorCallbacks(3,false);},
      read:()=>archiveReader.start(opcode,id),
-    }:undefined)});
+    })});
   commands.bindStoryPlacement((actor,entry,effect)=>bindNativeStoryObject(actor,entry,{
    actors,globals:playerStartup,marker:position=>particleRuntime.start(effect,position,0),prompt:()=>gameUi.showInteractionPrompt(1),
    currentCoordinates:()=>contexts.host.depth<8?contexts.coordinates:undefined,
@@ -583,11 +583,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   });
   archiveReader=new NativeArchiveReader(uiResources,binding.game,3,{
-   read:path=>bytes(path),texture:loadUiAtlas,cue:playEffect,
+   read:path=>bytes(path),texture:loadUiAtlas,packedTexture:source=>uploadUiTexture(source,{clampU:true,clampV:true}),cue:playEffect,
+   fade:binding.fade,palette:readFadePalette(params),device:deviceMode,
    acquire:(opcode,id)=>binding.game.acquireReadableArchive(opcode,id,globals),
    closeEntry:opcode=>{
     if(opcode===0x7048)recordTrophy(0x19);
-    else if(Array.from({length:69},(_,id)=>binding.game.hasArchiveEntry(0x7046,id)).every(Boolean))recordTrophy(0x20);
+    if(opcode===0x7047)for(const id of binding.game.killListRewards())recordTrophy(id);
+    if(opcode===0x7046&&Array.from({length:69},(_,id)=>binding.game.hasArchiveEntry(opcode,id)).every(Boolean))recordTrophy(0x20);
+    if(opcode===0x7049&&Array.from({length:10},(_,id)=>binding.game.hasArchiveEntry(opcode,id)).every(Boolean))recordTrophy(0x1c);
    },
    enter:()=>{
     setScriptModalControl(true);

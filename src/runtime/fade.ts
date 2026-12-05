@@ -4,11 +4,11 @@
  */
 export type FadeState = { worldFlags: number; color: number; rate: number; progress: number; direction: 0|1 };
 function uint(n: number, max: number) { if (!Number.isInteger(n) || n < 0 || n > max) throw new Error('Invalid fade state/input'); }
-export function startFadeToColor(state: FadeState, rate: number, paletteIndex: number, palette: Uint32Array): void {
+export function startFadeToColor(state: FadeState, rate: number, paletteIndex: number, palette: Uint32Array, force = false): void {
   uint(state.worldFlags, 0xffffffff); uint(rate, 255); uint(paletteIndex, 255);
   if (!(palette instanceof Uint32Array) || paletteIndex >= palette.length) throw new Error('Required fade palette is not available');
   //7016 modes1/3 skip the helper when config bit23 is set.
-  if (state.worldFlags & 0x800000) return;
+  if (!force && state.worldFlags & 0x800000) return;
   state.color = palette[paletteIndex]; state.rate = rate; state.progress = 0; state.direction = 1;
   if (!rate) { state.color = ((state.color & 0xffffff) | 0x80000000) >>> 0; state.worldFlags = ((state.worldFlags & ~0x400000) | 0x800000) >>> 0; }
   else state.worldFlags = ((state.worldFlags & ~0x800000) | 0x400000) >>> 0;

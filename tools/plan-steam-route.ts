@@ -16,7 +16,7 @@ import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
-import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,isNativeReadableArchive,nativeArchiveReaderFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
+import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,isNativeImageArchive,nativeArchiveReaderFiles,nativeArchiveNavigationFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
@@ -363,18 +363,26 @@ try{
    }
    if([0x7022,0x7028,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
    if(opcode===0x7045||isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
-   if(isNativeReadableArchive(opcode)){
-    const files=nativeArchiveReaderFiles(opcode,3),catalog=archiveCatalogs.get(files.catalog)??await reader.bytes(files.catalog);
-    archiveCatalogs.set(files.catalog,catalog);
-    const entry=readNativeArchiveEntry(catalog,opcode,word(p,4),3);
-    for(const path of [files.catalog,files.background,...NATIVE_ARCHIVE_READER_DATA])add(path,{format:'bin'});
-    add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
-    for(const font of NATIVE_DIALOGUE_FILES.fontNames.slice(0,2)){
-     add('data/_font/ha/'+font+'.table',{format:'bin'});
-     add('data/_font/ha/'+font+'.btx',{format:'png'});
+   if(isNativeArchivePlacement(opcode)){
+    const files=nativeArchiveReaderFiles(opcode,3),movie=nativeFlashResourcePath(files.movie,27,3);
+    for(const path of [files.catalog,files.background])add(path,{format:'bin'});
+    if(isNativeImageArchive(opcode)){
+     const navigation=Object.values(nativeArchiveNavigationFiles(3));
+     for(const path of navigation)add(path,{format:'bin'});
+     add(movie,{format:'bin'},[files.catalog,...navigation]);
+    }else{
+     const catalog=archiveCatalogs.get(files.catalog)??await reader.bytes(files.catalog);
+     archiveCatalogs.set(files.catalog,catalog);
+     const entry=readNativeArchiveEntry(catalog,opcode,word(p,4),3);
+     for(const path of NATIVE_ARCHIVE_READER_DATA)add(path,{format:'bin'});
+     add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+     for(const font of NATIVE_DIALOGUE_FILES.fontNames.slice(0,2)){
+      add('data/_font/ha/'+font+'.table',{format:'bin'});
+      add('data/_font/ha/'+font+'.btx',{format:'png'});
+     }
+     add(movie,{format:'bin'},[entry.image]);
+     add(entry.image,{format:'png'});
     }
-    add(nativeFlashResourcePath(files.movie,27,3),{format:'bin'},[entry.image]);
-    add(entry.image,{format:'png'});
     for(const id of NATIVE_ARCHIVE_READER_CUES)await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x703d||opcode===0x704a){

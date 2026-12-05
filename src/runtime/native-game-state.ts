@@ -56,13 +56,25 @@ export class NativeGameState {
   const address=opcode===0x7046?0x7b98f8:opcode===0x7048?0x7b990c:0x7b9914;
   return !!(this.bytes[address-BASE+(id>>>3)]&(1<<(id&7)));
  }
- /** A66F0/A6310 update acquisition, unread and LIN flag storage together. */
- acquireReadableArchive(opcode:0x7046|0x7048,id:number,globals?:NativeScriptGlobals){
+ /** A66F0/A6460/A6310/A65A0 commit the category's acquisition and unread state. */
+ acquireReadableArchive(opcode:NativeArchivePlacementOpcode,id:number,globals?:NativeScriptGlobals){
   if(this.hasArchiveEntry(opcode,id))return;
   if(opcode===0x7046){this.setScriptFile(id,true,globals);return;}
+  if(opcode===0x7047){
+   this.assignSaveGate(1080+id,true,globals);
+   this.assignSaveGate(1065+id,true,globals);
+   return;
+  }
   const offset=id>>>3,bit=1<<(id&7);
-  for(const address of [0x7b990c,0x7b9910])this.bytes[address-BASE+offset]|=bit;
-  this.assignSaveGate(1140+id,true,globals);
+  const book=opcode===0x7048;
+  for(const address of book?[0x7b990c,0x7b9910]:[0x7b9914,0x7b9917])this.bytes[address-BASE+offset]|=bit;
+  this.assignSaveGate((book?1140:1120)+id,true,globals);
+ }
+ /** AC950 evaluates the separate 1050–1063 defeat bitmap on reader exit. */
+ killListRewards():readonly number[]{
+  let total=0;
+  for(let flag=1050;flag<1064;flag++)total+=this.flags[flag>>>5]>>>(flag&31)&1;
+  return total===14?[0x15,0x16]:total?[0x15]:[];
  }
  /** 09FD78 sets both file bitmaps and their associated LIN gate. */
  private setScriptFile(id:number,value:boolean,globals?:NativeScriptGlobals){

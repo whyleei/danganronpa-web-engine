@@ -17,6 +17,7 @@ const publicRoot = fileURLToPath(new URL('../public/', import.meta.url));
 const staticFiles = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/model.js', ['model.js', 'text/javascript; charset=utf-8']], ['/script.js', ['script.js', 'text/javascript; charset=utf-8']], ['/performance.js', ['performance.js', 'text/javascript; charset=utf-8']]]);
 const runtimeFiles = new Map([['/runtime/lin-machine.js', 'runtime/lin-machine.js'], ['/runtime/boot-state.js', 'runtime/boot-state.js'], ['/runtime/native-clock.js', 'runtime/native-clock.js'], ['/formats/lin.js', 'formats/lin.js']]);
 runtimeFiles.set('/runtime/script-host.js', 'runtime/script-host.js');
+runtimeFiles.set('/formats/dr.js', 'formats/dr.js');
 runtimeFiles.set('/runtime/camera-scene.js', 'runtime/camera-scene.js');
   for (const name of ['model-transform', 'model-pipeline', 'renderer3d', 'world3d', 'bnc-model', 'bnc-animation', 'character-object', 'bnm-map','scene-data','lin-world-host','event-timeline','event-script-session','player-controller','world-interaction','dialogue-host','gameplay-host','world-script-runner','fade']) runtimeFiles.set(`/runtime/${name}.js`, `runtime/${name}.js`);
 runtimeFiles.set('/runtime/actor-use.js','runtime/actor-use.js');

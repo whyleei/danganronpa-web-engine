@@ -36,7 +36,7 @@ import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
 import {releaseNativePlayActors} from '../../src/runtime/native-scene-lifecycle.ts';
-import {decodeBtx} from '../../src/formats/btx.ts';
+import {decodeBtx,unwrapTexture} from '../../src/formats/btx.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
@@ -53,7 +53,7 @@ import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
 import {NativeSkillReward,nativeSkillRewardAssets} from '../../src/runtime/native-skill-reward.ts';
-import {NativeArchiveReader,isNativeReadableArchive,nativeArchiveReaderFiles,readNativeArchiveEntry} from '../../src/runtime/native-archive-reader.ts';
+import {NativeArchiveReader,nativeArchiveReaderFiles,readNativeArchiveEntry,readNativeArchiveIllustration} from '../../src/runtime/native-archive-reader.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
@@ -2384,12 +2384,18 @@ test('Steam archive commands prepare the common marker and honor their independe
   commands.bindObjectResources(resources);commands.bindParticleResources(resources);
   commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),motion:()=>assert.fail('Unexpected motion request')});
   let readerControl=false,ready=false,pending=false,failImage=false;
+  let pictureUpload:((source:Uint8Array)=>Promise<void>)|undefined;
   const cues:number[]=[],closed:number[]=[],atlasReads:string[]=[];
   const ui=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
    load:read,texture:async body=>{const image=decodeNativeUiTexture(body);return {width:image.width,height:image.height,resource:'llfs'};},
    releaseTexture:()=>{},occupied:()=>false,textureLifetime:'managed'});
   const archiveReader=new NativeArchiveReader(ui,b.game,3,{
    read,cue:id=>cues.push(id),closeEntry:opcode=>closed.push(opcode),
+   fade:b.fade,palette:readFadePalette(await read('data/_dat/params64.bnd')),device:()=>2,
+   packedTexture:async source=>{
+    await pictureUpload?.(source);
+    const image=decodeNativeUiTexture(source);return {width:image.width,height:image.height,resource:'archive-illustration'};
+   },
    enter:()=>{readerControl=true;return ()=>{readerControl=false;};},
    acquire:(opcode,id)=>b.game.acquireReadableArchive(opcode,id,g),
    texture:async path=>{
@@ -2399,10 +2405,10 @@ test('Steam archive commands prepare the common marker and honor their independe
   });
   commands.bindArchivePlacement({collected:(opcode,id)=>b.game.hasArchiveEntry(opcode,id),bind:(actor,opcode,id,resource)=>
    bindNativeArchiveObject(actor,opcode,id,{actors,globals:memory,marker:position=>particles.start(resource,[...position],0),prompt:()=>prompts.push('pickup')},
-    isNativeReadableArchive(opcode)?{
+    {
      begin:()=>{pending=true;cues.push(23);return true;},
      ready:()=>ready,endPreparation:()=>{pending=false;},read:()=>archiveReader.start(opcode,id),
-    }:undefined)});
+    })});
   try{
    await commands.event(4);
    for(const site of sites)await commands.prepassHandlers.get(site.opcode)!(site);
@@ -2472,8 +2478,65 @@ test('Steam archive commands prepare the common marker and honor their independe
     for(let tick=0;tick<24;tick++)frame();
     assert.equal(archiveReader.blocksDispatch,false);assert.equal(readerControl,false);assert.equal(ui.textures.size,0);
    }
-   assert.deepEqual(closed,[0x7046,0x7048]);
-   assert.equal(cues.filter(id=>id===23).length,2);assert.equal(cues.filter(id=>id===4).length,2);
+   for(const [item,opcode,id,count] of [[archive[1],0x7047,5,14],[archive[3],0x7049,2,10]] as const){
+    const [x,y,z]=item.model!.position;
+    [target.position[0],target.position[1],target.position[2]]=[x-1,y,z];
+    ready=false;memory.word(0x80352e,32);
+    item.update!(item,clock);
+    assert.equal(item.workView.getUint8(32),opcode===0x7047?6:10);assert.equal(pending,true);
+    ready=true;item.update!(item,clock);
+    assert.equal(actors.owns(item),false);assert.equal(readerControl,true);assert.equal(pending,false);
+    assert.equal(b.game.hasArchiveEntry(opcode,id),true);
+    const gate=(opcode===0x7047?1080:1120)+id;
+    assert.ok(b.game.flags[gate>>>5]&(1<<(gate&31)));
+    if(opcode===0x7047){
+     assert.ok(b.game.flags[1070>>>5]&(1<<(1070&31)));
+     assert.deepEqual(b.game.killListRewards(),[]);
+     b.game.flags[1050>>>5]|=1<<(1050&31);
+     assert.deepEqual(b.game.killListRewards(),[0x15]);
+    }else assert.equal(b.game.bytes[0x5b7]&4,4);
+    const packed=await read(nativeArchiveReaderFiles(opcode,3).catalog),bank=unwrapTexture(packed);
+    assert.deepEqual(readNativeArchiveIllustration(packed,opcode,id),new Uint8Array(readNativeArchiveIllustration(bank,opcode,id)));
+    for(let member=0;member<count;member++){
+     const image=decodeNativeUiTexture(readNativeArchiveIllustration(bank,opcode,member));
+     assert.equal(image.width,1024);assert.equal(image.height,512);
+    }
+    assert.throws(()=>readNativeArchiveIllustration(bank,opcode,count),/member unavailable/);
+    await archiveReader.settled();
+    const neutral={confirm:false,cancel:false,direction:0};
+    const pictureFrame=(edge=neutral)=>{
+     archiveReader.advance(()=>edge);advanceFade(b.fade,32);
+     return ui.advanceDisplayPass(0);
+    };
+    const draws=pictureFrame({...neutral,direction:1,confirm:true});
+    assert.ok(draws.some(work=>work.texture?.resource==='archive-illustration'));
+    assert.ok(draws.some(work=>work.order>=400));
+    assert.deepEqual(archiveReader.text(),[]);
+    assert.equal(archiveReader.page,0);assert.equal(b.fade.rate,0);
+    pictureFrame({...neutral,cancel:true});assert.equal(b.fade.direction,1);
+    for(let tick=1;tick<31;tick++){
+     const frame=pictureFrame();
+     assert.ok(frame.some(work=>work.texture?.resource==='archive-illustration'));
+    }
+    assert.equal(b.fade.worldFlags&0xc00000,0x800000);
+    assert.ok(!pictureFrame().some(work=>work.texture?.resource==='archive-illustration'));
+    for(let tick=0;tick<4;tick++){pictureFrame();assert.equal(archiveReader.pending,true);}
+    pictureFrame();
+    assert.equal(archiveReader.pending,false);assert.equal(archiveReader.blocksDispatch,true);
+    assert.equal(readerControl,false);assert.equal(ui.textures.size,0);assert.equal(b.fade.direction,0);
+    for(let tick=0;tick<31;tick++)pictureFrame();
+    assert.equal(archiveReader.blocksDispatch,false);assert.equal(b.fade.worldFlags&0xc00000,0);
+   }
+   assert.deepEqual(closed,[0x7046,0x7048,0x7047,0x7049]);
+   assert.equal(cues.filter(id=>id===23).length,4);assert.equal(cues.filter(id=>id===4).length,4);
+   let markUploading!:()=>void,finishUpload!:()=>void;
+   const uploading=new Promise<void>(resolve=>{markUploading=resolve;});
+   const blocked=new Promise<void>(resolve=>{finishUpload=resolve;});
+   pictureUpload=()=>{markUploading();return blocked;};
+   archiveReader.start(0x7049,3);
+   await Promise.race([uploading,archiveReader.settled().then(()=>assert.fail('Picture upload did not start'))]);
+   archiveReader.clear();finishUpload();await archiveReader.settled();
+   assert.equal(readerControl,false);assert.equal(ui.textures.size,0);
    archiveReader.start(0x7046,1);assert.equal(archiveReader.pending,false);
    archiveReader.start(0x7046,2);archiveReader.clear();await archiveReader.settled();
    assert.equal(readerControl,false);assert.equal(ui.textures.size,0);
@@ -2483,9 +2546,8 @@ test('Steam archive commands prepare the common marker and honor their independe
    for(const a of archive)if(actors.owns(a))actors.release(a);
    for(let i=0;i<1000&&particles.pools.emitterCount;i++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}
    assert.equal(particles.pools.emitterCount,0);
-   b.game.flags[1085>>>5]|=1<<(1085&31);b.game.bytes[0x5b4]|=4;
    for(const site of sites)assert.deepEqual(commands.execute(site),{yield:false});
-   assert.equal([...actors.ordered()].length,1);assert.equal(particles.pools.emitterCount,0);
+   assert.deepEqual([...actors.ordered()],[player]);assert.equal(particles.pools.emitterCount,0);
   }finally{
    archiveReader.clear();await archiveReader.settled();ui.dispose();
    actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();

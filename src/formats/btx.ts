@@ -1,49 +1,17 @@
 import { deflateSync } from 'node:zlib';
+import { unwrapDr } from './dr.ts';
 
 // Original implementation from the documented SHTX/DR compression layouts.
 // Layout references and provenance are in docs/formats/P1_FORMATS.ko.md.
-const CMP = Buffer.from('fcaa55a7', 'hex');
 const MAX_BYTES = 128 * 1024 * 1024;
 
 function need(data: Buffer, offset: number, size: number): void {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 || offset + size > data.length) throw new Error('Truncated texture data');
 }
 
-/** Remove at most four GX3/DR compression layers, with explicit expansion bounds. */
 export function unwrapTexture(data: Buffer, maxBytes = MAX_BYTES): Buffer {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BYTES) throw new Error('Invalid texture expansion limit');
-  for (let depth = 0; ; depth++) {
-    if (data.subarray(0, 4).equals(Buffer.from('GX3\0'))) data = data.subarray(4);
-    if (!data.subarray(0, 4).equals(CMP)) return data;
-    if (depth === 4) throw new Error('Too many texture compression layers');
-    need(data, 0, 12);
-    const expected = data.readUInt32LE(4), end = data.readUInt32LE(8);
-    if (expected > maxBytes || end < 12 || end > data.length) throw new Error('Invalid DR compression size');
-    const out = Buffer.alloc(expected);
-    let p = 12, q = 0, previous = 1;
-    const byte = () => { if (p >= end) throw new Error('Truncated DR compression command'); return data[p++]; };
-    const room = (n: number) => { if (q + n > expected) throw new Error('DR output exceeds declared size'); };
-    const copy = (offset: number, n: number) => {
-      if (offset < 1 || offset > q) throw new Error('Invalid DR back-reference');
-      room(n); for (let i = 0; i < n; i++) { out[q] = out[q - offset]; q++; }
-    };
-    while (p < end) {
-      const command = byte();
-      if (command & 0x80) {
-        previous = ((command & 31) << 8) | byte(); copy(previous, ((command >> 5) & 3) + 4);
-      } else if ((command & 0x60) === 0x60) copy(previous, command & 31);
-      else if (command & 0x40) {
-        let n = command & 15; if (command & 16) n = n * 256 + byte(); n += 4;
-        const value = byte(); room(n); out.fill(value, q, q + n); q += n;
-      } else {
-        let n = command & 31; if (command & 32) n = n * 256 + byte();
-        if (p + n > end) throw new Error('Truncated DR literal');
-        room(n); data.copy(out, q, p, p + n); p += n; q += n;
-      }
-    }
-    if (q !== expected) throw new Error('DR output size mismatch');
-    data = out;
-  }
+  const output = unwrapDr(data, maxBytes);
+  return Buffer.isBuffer(output) ? output : Buffer.from(output.buffer, output.byteOffset, output.byteLength);
 }
 
 export type RgbaImage = { width: number; height: number; rgba: Buffer; format: string };
