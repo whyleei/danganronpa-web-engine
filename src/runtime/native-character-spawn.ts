@@ -138,6 +138,7 @@ const classZeroShock=new Int32Array([29,49,0,1,9,0,75]);
 const classZeroShockRecovery=new Int32Array([29,51,0,0,11,0,75]);
 const rescueIdle=Int32Array.of(27,0,0,0,11,0,75); // 02A300(3)
 const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,75); // 02A300(60)
+const scoutAlert=Int32Array.of(29,92,0,1,11,0,75); // 06AA40(31) → 0294A0(0) → sequence 18.
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 const classThreeRecoilActions=[2,4,7,8,9,10,18,19,23,53]; // 0698DB mask 0x200000008C0794.
@@ -216,6 +217,7 @@ class PlacedEnemyController {
  private readonly alertSightRange:number;
  private readonly startScoutAlarm?:ScoutAlarm;
  private scoutAlarm?:{stop():void};
+ private scoutAlertQueued=false;
  private decoy:{actor:NativePoolActor;generation:number;position:Position;remaining:number;started:boolean}|null=null;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
@@ -324,7 +326,7 @@ class PlacedEnemyController {
  /** 03FF60 resolves the target controller and selects its fixed-priority
   * melee slot. Kinds 15 and 16 bypass the gun's susceptibility table. */
  offerScissorHit(source:Position,origin:Position,damage:number,selection:15|16){
-  if(this.kind===1||this.rampage||this.rescue)throw Error('Native0371A0 scissor response unavailable for controller '+this.kind);
+  if(this.rampage||this.rescue)throw Error('Native0371A0 scissor response unavailable for controller '+this.kind);
   if((this.pendingHit?.priority??-1)>=10)return false;
   const from=this.actor.model!.position;
   const bearing=from[0]===source[0]&&from[1]===source[1]?0:nativeBearing([...from],[...source]);
@@ -471,7 +473,10 @@ class PlacedEnemyController {
    if(this.effectBone>0)frame.weakShot!.spark(hit.origin);
   }
   else if(hit.selection!==7&&!this.hitEffectCooldown){frame.impact!(hit.origin,hit.selection);this.hitEffectCooldown=4;}
-  if(!hit.powered)this.restoreDefaultTarget(frame.player);
+  if(!hit.powered){
+   if(this.kind===1){frame.notifyHit(actor,hit.bearing,this.noticeRadius);this.queueScoutAlert();}
+   this.restoreDefaultTarget(frame.player);
+  }
  }
  /** 0371A0 dispatches 15 via virtual 392 → 272, and 16 via 384. */
  private applyScissorHit(frame:ClassZeroFrame,hit:StandardHit){
@@ -501,6 +506,7 @@ class PlacedEnemyController {
    if(layered)this.startLayeredFlinch(frame);
    else this.startFlinch();
    frame.notifyHit(actor,hit.bearing,this.noticeRadius);
+   this.queueScoutAlert();
    if(kind!==3&&!guarded)this.restoreDefaultTarget(frame.player);
   }
   this.pendingHit=null;
@@ -630,6 +636,7 @@ class PlacedEnemyController {
   this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=false;this.grenadeReserveTicks=-1;
   this.queue.readIndex=this.queue.count=0;
+  this.scoutAlertQueued=false;
   this.hitReaction=false;
   this.launch=null;
  }
@@ -952,13 +959,15 @@ class PlacedEnemyController {
   const state=this.sequence;
   if(this.decoy){this.updateDecoy(frame);return;}
   if(this.state===3){this.updateTargetAction(frame);return;}
-  if(this.damageNotice){this.updateDamageNotice(frame);return;}
-  if(this.state!==1)throw Error('Native03CF60 class0 state unavailable: '+this.state);
+  if(this.damageNotice&&state.words!==scoutAlert){this.updateDamageNotice(frame);return;}
+  if(this.scoutAlertQueued&&!state.words&&!this.scriptPoint&&this.waitTicks===null){this.startScoutAlertAction();return;}
+  if(this.state!==1&&state.words!==scoutAlert)throw Error('Native03CF60 class0 state unavailable: '+this.state);
   if(this.waitTicks!==null){
    if(this.waitTicks>0)this.waitTicks--;
    else if(this.waitTicks!==-1){this.waitTicks=null;state.words=null;}
   }
   if(state.words){
+   if(state.words===scoutAlert)this.broadcastScoutAlert(frame);
    const model=this.actor.model!;
    const cueWait=state.words===authoredCueWait;
    const bind=(m:NativeActorModel):NativeAiMotionActor=>({
@@ -1080,6 +1089,10 @@ class PlacedEnemyController {
    return;
   }
   const flags=model.channels[0]!.flags;
+  if(this.scoutAlertQueued){
+   if(flags&0x801||(!(flags&0x20)&&(flags&2)))this.startScoutAlertAction();
+   return;
+  }
   if(frame.player&&(flags&0x801||(!(flags&0x20)&&(flags&2)))){
    if(!this.aiOwner)throw Error('Native0045E0 enemy notice RNG unavailable');
    notice.heading=nativeWrapAngle(f(model.heading+this.aiOwner.random.inclusive(-30,30)));
@@ -1559,6 +1572,27 @@ class PlacedEnemyController {
   requestNativeActorMotion(attachment,clip);
   if(!active){this.scoutAlarm?.stop();this.scoutAlarm=undefined;}
  }
+ /** 06A760 appends action 31 after the hit and optional 036230 turn.
+  * Player targeting, alert idle and decoy pursuit are phases 3, 2 and 4. */
+ queueScoutAlert(){
+  if(this.kind===1&&this.state===1&&!this.decoy)this.scoutAlertQueued=true;
+ }
+ private startScoutAlertAction(){
+  this.setScoutAlarm(true);
+  this.scoutAlertQueued=false;
+  this.waitTicks=null;this.scriptPoint=null;
+  this.startSequence(scoutAlert);
+  this.actor.workView.setInt16(190,31,true);
+ }
+ /** 026130 limits the action 31 broadcast to 2 < distance < 30. */
+ private broadcastScoutAlert(frame:ClassZeroFrame){
+  const actor=this.actor,[x,y]=actor.model!.position;
+  for(const target of frame.controllers){
+   if(!(target instanceof PlacedEnemyController)||target===this||!target.actor.id||(target.actor.flags&0x804)!==4)continue;
+   const [tx,ty]=target.actor.model!.position,dx=f(tx-x),dy=f(ty-y);
+   if(f(f(dx*dx)+f(dy*dy))<900)target.observeDecoy(actor,2,frame.collision,frame.actors,false);
+  }
+ }
  update(frame:ClassZeroFrame){
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
@@ -1623,7 +1657,7 @@ class PlacedEnemyController {
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -2037,7 +2071,7 @@ export class NativePlacedEnemies<T> {
     if(!(target instanceof PlacedEnemyController))continue;
     if(target.actor===source){target.noticeDamage(bearing,collision!);continue;}
     const position=target.actor.model!.position,dx=f(x-position[0]),dy=f(y-position[1]);
-    if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))<radius)target.noticeDamage(f(Math.atan2(dy,dx)),collision!);
+    if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))<radius){target.noticeDamage(f(Math.atan2(dy,dx)),collision!);target.queueScoutAlert();}
    }
   };
   for(const [slot,controller] of controllers.entries()){

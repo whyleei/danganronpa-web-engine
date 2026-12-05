@@ -1783,10 +1783,12 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    let scanDisabled=false;
-   let alarms=0,stops=0;
+   let alarms=0,stops=0,charges=0;
+   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    let soundPosition:(()=>WorldPoint)|undefined;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     startScoutAlarm:position=>{alarms++;soundPosition=position;return {stop:()=>{stops++;soundPosition=undefined;}};},
+    scissorCharge:()=>{charges++;},enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
     playAttackCue:id=>attackCues.push(id),loadAi:async()=>({selection:new NativeAiSelection(choice,aiChar,action),random:NativeRandom.seeded(19),
      difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
@@ -1876,6 +1878,8 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     guardChannel.flags&=~4;guardChannel.commands=0;
     await commands.characters(690,15,1);
     const scout=actors.players.controllers[1]!.actor as NativePoolActor;
+    const event=contexts.events.find(e=>e.id===690)!.resource as NativeEventDataResource;
+    const scoutPlacement=event.placements.find(p=>p.type==='character'&&p.group===15&&p.id===1)!;
     const player=(await factory.createCharacter(1))!;actors.players.player=player;
     const siren=scout.attachments[1]!,sirenChannel=siren.model!.channels[0]!;
     assert.equal(scout.characterId,44);assert.equal(siren.id,39);assert.equal(sirenChannel.clip,0);
@@ -1898,14 +1902,72 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     assert.equal(scout.workView.getInt16(190,true),10);
     assert.equal(guard.workView.getInt16(190,true),73);
     assert.equal(alarms,1);
+    await resources.effect(122);
+    const effect=resources.effects.get(122)!,hp=()=>scout.workView.getInt16(80,true),initialHp=hp();
+    const from:WorldPoint=[sx+2,sy,sz],contact:WorldPoint=[sx+.25,sy,sz];
+    assert.ok(enemies.offerScissorHit(scout,from,contact,17,15));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(scout.workView.getInt16(190,true),23);
+    assert.equal(hp(),initialHp);
+    assert.equal(attackCues.at(-1),50024);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(hp(),initialHp-17);
+    assert.ok(enemies.offerScissorHit(scout,from,contact,19,16));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(scout.workView.getInt16(190,true),47);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(hp(),initialHp-36);
+    assert.equal(scout.physics!.verticalVelocity,Math.fround(.05));
+    assert.equal(charges,2);
+    assert.ok(effect&&particles.uses(effect));
+    assert.equal(sirenChannel.clip,1);
+    assert.equal(alarms,1);assert.equal(stops,0);
     enemies.discard(scout);
     assert.equal(branch(3897),3976);
     assert.equal(actors.owns(siren),false);assert.equal(stops,1);
     assert.equal(soundPosition,undefined);
+    const alerted=await enemies.create(scoutPlacement.data,scoutPlacement.chunk) as NativePoolActor;
+    const alertedSiren=alerted.attachments[1]!,alertedModel=alerted.model!,alertedChannel=alertedSiren.model!.channels[0]!;
+    const alertAction=()=>alerted.workView.getInt16(190,true);
+    placement.place(alerted,[sx,sy,sz+3],0);
+    alerted.physics!.contactFlags&=~1;
+    assert.ok(enemies.offerScissorHit(alerted,from,contact,17,15));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(alertAction(),23);assert.equal(alertedChannel.clip,0);
+    for(let i=0;i<160&&alertAction()!==31;i++){
+     const sample={...clock};
+     enemies.updateControllers(0,sample,pose,motion);
+     alertedModel.flags&=~0x1000;motion.update(alertedModel,sample);
+     enemies.updateControllers(2,sample,pose,motion);
+    }
+    assert.equal(alertAction(),31);assert.equal(alertedChannel.clip,1);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(alertedModel.channels[0]!.clip,150);
+    assert.equal(alarms,2);assert.equal(stops,1);
+    enemies.discard(alerted);
+    assert.equal(stops,2);assert.equal(actors.owns(alertedSiren),false);
+    const grounded=await enemies.create(scoutPlacement.data,scoutPlacement.chunk) as NativePoolActor;
+    const groundedModel=grounded.model!;
+    placement.place(grounded,[sx-2.75,sy,floor],0);
+    grounded.physics!.contactFlags|=1;
+    const groundedAction=()=>grounded.workView.getInt16(190,true),visited=new Set<number>();
+    assert.ok(enemies.offerScissorHit(grounded,[sx-2.75,sy+2,floor],contact,17,15));
+    for(let i=0;i<1000&&groundedAction()!==31;i++){
+     const sample={...clock};
+     enemies.updateControllers(0,sample,pose,motion);
+     groundedModel.flags&=~0x1000;motion.update(groundedModel,sample);
+     enemies.updateControllers(2,sample,pose,motion);
+     visited.add(groundedAction());
+    }
+    assert.deepEqual([...visited],[23,45,32,31]);
+    assert.equal(alarms,3);assert.equal(stops,2);
+    enemies.discard(grounded);
+    assert.equal(stops,3);
     actors.players.player=null;factory.releaseAttachments(player);actors.release(player);
    }finally{
     for(const [slot,controller] of actors.players.controllers.entries())if(controller)actors.releaseController(slot);
     for(const actor of actors.ordered())actors.release(actor);
+    for(const effect of resources.effects.values())particles.retire(effect);
     await contexts.pop();resources.dispose();
    }
   }
