@@ -34,7 +34,31 @@ test('knockdown camera reads canonical part 3 for mode 11 and restores tracking 
 test('115C20 unchanged mouse serial and controller modes preserve existing analog values',async()=>{const x=await setup();x.g.float(0x803528,41);const input=new NativeCameraInput(x.g,()=>0,x.mouse,null);input.poll();assert.equal(x.g.readFloat(0x803528),41);x.mouse.frame=1;x.input.poll();assert.equal(x.mouse.sampledFrame,0);assert.equal(x.g.readFloat(0x803528),41);assert.throws(()=>input.poll(),/recenter/);assert.equal(x.mouse.sampledFrame,0);});
 test('115C20 new mouse serial computes native center-relative values and capture zeroes magnitude after recenter',async()=>{const x=await setup(),calls:number[][]=[];Object.assign(x.mouse,{frame:1,sampledFrame:0,x:110,y:50,width:200,height:100,sensitivity:5,captured:false});const input=new NativeCameraInput(x.g,()=>0,x.mouse,(a,b)=>calls.push([a,b]));input.poll();assert.equal(x.g.readFloat(0x803528),128);assert.deepEqual(calls,[[100,50]]);input.poll();assert.equal(calls.length,1);x.mouse.frame=2;x.mouse.captured=true;input.poll();assert.equal(x.g.readFloat(0x803528),0);assert.equal(calls.length,2);});
 
-test('05A870 controller mouse override owns the native60-tick timer and blocks at057620 when it expires',async()=>{const x=await setup();x.actor.flags|=8;x.players.controllers[0]={actor:x.actor,dispose:()=>{throw Error('not called');},releaseActor:()=>{throw Error('not called');},cameraEnabled:true,cameraActor:()=>x.actor};x.g.byte(0x7b931a,1);x.g.float(0x803528,1);const camera=new NativePlayerCamera(x.g,x.players,()=>0,()=>x.pool.lifecycle.ordered(),()=>x.map,()=>2,x.input);camera.initialize(.5);assert.equal(x.g.readWord(0x317e10),60);x.g.float(0x803528,0);camera.update();assert.equal(x.g.readWord(0x317e10),59);x.g.word(0x317e10,1);assert.throws(()=>camera.update(),/057620/);assert.equal(x.g.readWord(0x317e10),0);assert.equal(camera.updates,2);});
+test('05A870 resumes the directed view when the native mouse override expires',async()=>{
+ const x=await setup(),f=Math.fround;
+ x.actor.flags|=8;
+ x.players.controllers[0]={actor:x.actor,dispose:()=>{throw Error('not called');},releaseActor:()=>{throw Error('not called');},
+  cameraEnabled:true,cameraActor:()=>x.actor};
+ x.g.byte(0x7b931a,1);x.g.float(0x803528,1);
+ const camera=new NativePlayerCamera(x.g,x.players,()=>0,()=>x.pool.lifecycle.ordered(),()=>x.map,()=>2,x.input);
+ camera.initialize(.5);
+ assert.equal(x.g.readWord(0x317e10),60);
+ x.g.float(0x803528,0);camera.update();
+ assert.equal(x.g.readWord(0x317e10),59);
+ const p=x.actor.model!.position;
+ x.g.controllerFocus={point:[p[0]+2,p[1]-2,p[2]+3],offset:[-2,4,0]};
+ x.g.word(0x317e10,1);camera.update();
+ assert.equal(x.g.readWord(0x317e10),0);
+ assert.equal(camera.updates,3);
+ assert.equal(camera.trace.at(-1),'0583C0-057620');
+ assert.equal(camera.state.goal[6],f(Math.PI/2));
+ assert.equal(camera.state.goal[7],f(.35));
+ assert.equal(camera.state.goal[9],f(1.4+.5));
+ assert.equal(x.g.readByte(0x78661f),0);
+ assert.equal(x.g.controllerFocus,null);
+ camera.update();
+ assert.equal(camera.state.goal[6],0,'the authored target offset is consumed once');
+});
 
 test('0583C0 publishes shared aim camera history with signed pitch-dependent distance',async()=>{
  const {camera,actor,g}=await setup(),f=Math.fround;

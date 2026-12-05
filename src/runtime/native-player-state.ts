@@ -4,7 +4,7 @@ import type {NativeGameState} from './native-game-state.ts';
 import {NATIVE_RUNTIME_STORAGE_BASE,NATIVE_RUNTIME_STORAGE_BYTES} from './native-runtime-storage.ts';
 import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './native-camera.ts';
 import {NativeTaskStack} from './native-task-stack.ts';
-import type {NativeWorldActor,NativeCameraCandidates} from './native-world-state.ts';
+import type {NativeWorldActor,NativeCameraCandidates,WorldPoint} from './native-world-state.ts';
 const f=Math.fround;
 export const NATIVE_PLAYER_STARTUP_BASE=0x2e43d8;
 const scriptControlByte=0x317e1a-NATIVE_PLAYER_STARTUP_BASE;
@@ -15,6 +15,8 @@ export class NativePlayerStartupGlobals {
  readonly runtime:DataView;readonly external:DataView;readonly directions:Float32Array;
  cameraBody:NativeActorBody|null=null;interactionActor:NativePoolActor|null;
  cameraActor:NativeWorldActor|null=null;cameraOverride:((actor:NativeWorldActor)=>number)|null=null;readonly cameraCandidates:NativeCameraCandidates={slots:Array(257).fill(null),count:0};
+ /** 317D78/317D80 are borrowed coordinates consumed by the directed camera. */
+ controllerFocus:{point?:Readonly<WorldPoint>;offset?:Readonly<WorldPoint>}|null=null;
  actionTasks:{task:NativeTaskStack<unknown>}|null=null;inventory:{memory:Uint8Array;task:NativeTaskStack<unknown>}|null=null;
  /** 313D08/10/18 borrow the SAME actor pool;834330/350 UV registers are
   * shared with future material consumers, not a second render model. */

@@ -1049,6 +1049,30 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    assert.equal(hero.u16(36),0);assert.equal(heldTool.serial,0);
    assert.equal(actors.players.selectedController,-1);
    assert.deepEqual(controlStages.slice(-2),['HUD restored',34]);
+   // Supply the camera flag and virtual target of an authored controller. Use
+   // the existing CPK actor and player body for the directed view and spacing.
+   const focus=actors.players.controllers.find(c=>c?.actor===near)!;
+   near.flags|=8;focus.cameraActor=()=>near;
+   const weaponMode=game.work[22];game.work[22]|=2;
+   globals.word(0x80352e,0);globals.float(0x803520,0);globals.float(0x803528,0);
+   placement.place(hero,origin,2);
+   placement.place(near,[origin[0]+1,origin[1],origin[2]],0);
+   hero.physics!.pendingMovement.fill(0);
+   controlledPlayer.update(hero,{...clock});
+   assert.ok(Math.abs(hero.physics!.pendingMovement[0]+2.2)<.00001);
+   assert.equal(hero.physics!.pendingMovement[1],0);
+   const focusInput=new NativeCameraInput(globals,()=>3,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
+   const focusCamera=new NativePlayerCamera(globals,actors.players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>1,focusInput);
+   focusCamera.initialize(0);
+   assert.ok(focusCamera.trace.includes('0583C0-057620'));
+   assert.equal(focusCamera.state.goal[6],0);
+   placement.place(near,[origin[0],origin[1]+4,origin[2]],0);
+   hero.physics!.pendingMovement.fill(0);
+   controlledPlayer.update(hero,{...clock});
+   assert.deepEqual([...hero.physics!.pendingMovement].slice(0,2),[0,0]);
+   focusCamera.update();
+   assert.equal(focusCamera.state.goal[6],Math.fround(Math.PI/2));
+   game.work[22]=weaponMode;near.flags&=~8;delete focus.cameraActor;
    actors.release(controlWeapon);factory.releaseAttachments(hero);actors.release(hero);
    actors.players.player=player;
    game.nativeBoot.playerModelId=4;

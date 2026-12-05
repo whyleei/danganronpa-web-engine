@@ -75,7 +75,61 @@ export class NativePlayerCamera{
    this.resolveCamera();this.updates++;this.trace.push('0583C0-fall');return;
   }
   if(mode===14&&!(g.readDword(0x7ebbc4)&4)){this.lockedScissorCamera();return;}
-  if(mode!==1&&mode!==14&&mode!==15)throw Error('Native0583C0 camera mode owner unavailable: '+mode);const actor=g.cameraActor;if(!actor)throw Error('Native05A870 camera actor unavailable');g.byte(0x317d93,0);const active=this.controllerCamera();if(active){let directed=false;if(this.device()===2){if(g.readByte(0x7b931a)){let mouseMoved=false;if(!(this.world()&0x18800000)){this.input.poll();mouseMoved=g.readFloat(0x803528)!==0;}if(mouseMoved){g.word(0x317e10,60);g.byte(0x317d93,1);}else{const old=g.readWord(0x317e10,true),timer=old>0?old-1:old;if(old>0)g.word(0x317e10,timer);if(timer!==0)g.byte(0x317d93,1);else directed=true;}}}else if(this.world()&0x18800000)directed=true;else{this.input.poll();directed=g.readFloat(0x803528)===0;}if(directed)throw Error('Native057620 controller-directed camera owner unavailable');}const selected=this.selectedActor();if(selected){g.byte(0x78661f,1);this.freeCamera(selected);this.updates++;this.trace.push('0583C0-selected-controller');return;}const override=g.cameraOverride;g.cameraOverride=null;if(override&&override(actor))return;g.byte(0x78661f,1);g.byte(0x2e4498,1);g.byte(0x2e449c,0);this.freeCamera(actor);this.updates++;this.trace.push('0583C0-05A870-05BF00');}
+  if(mode!==1&&mode!==14&&mode!==15)throw Error('Native0583C0 camera mode owner unavailable: '+mode);
+  const actor=g.cameraActor;
+  if(!actor)throw Error('Native05A870 camera actor unavailable');
+  g.byte(0x317d93,0);
+  const active=this.controllerCamera();
+  if(active&&this.wantsControllerView()){this.directedCamera(actor,active);return;}
+  const selected=this.selectedActor();
+  if(selected){
+   g.byte(0x78661f,1);this.freeCamera(selected);this.updates++;this.trace.push('0583C0-selected-controller');
+   return;
+  }
+  const override=g.cameraOverride;g.cameraOverride=null;
+  if(override&&override(actor))return;
+  g.byte(0x78661f,1);g.byte(0x2e4498,1);g.byte(0x2e449c,0);
+  this.freeCamera(actor);this.updates++;this.trace.push('0583C0-05A870-05BF00');
+ }
+ private wantsControllerView(){
+  const g=this.globals,blocked=!!(this.world()&0x18800000);
+  if(this.device()!==2){
+   if(blocked)return true;
+   this.input.poll();
+   return g.readFloat(0x803528)===0;
+  }
+  if(!g.readByte(0x7b931a))return false;
+  if(!blocked){
+   this.input.poll();
+   if(g.readFloat(0x803528)!==0){
+    g.word(0x317e10,60);g.byte(0x317d93,1);
+    return false;
+   }
+  }
+  const timer=g.readWord(0x317e10,true);
+  if(timer>0)g.word(0x317e10,timer-1);
+  if(timer===0||timer===1)return true;
+  g.byte(0x317d93,1);
+  return false;
+ }
+ /** 057620 computes the lock angles, then publishes through 0227A0/0224B0. */
+ private directedCamera(actor:NativeWorldActor,target:NativeWorldActor){
+  if(!(actor instanceof NativePoolActor)||!actor.model||!(target instanceof NativePoolActor)||!target.model)
+   throw Error('Native057620 directed camera model unavailable');
+  const g=this.globals,p=this.parameters(),position=actor.model.position;
+  g.byte(0x78661f,0);
+  const override=g.controllerFocus;
+  g.controllerFocus=null;
+  const point=override?.point??target.model.position,offset=override?.offset;
+  const dx=f(f(point[0]+(offset?.[0]??0))-position[0]),dy=f(f(point[1]+(offset?.[1]??0))-position[1]);
+  const dz=f(f(f(point[2]+(offset?.[2]??0))-position[2])+.5);
+  const yaw=normalizeNativeCameraAngle(f(Math.atan2(dy,dx))),horizontal=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+  const pitch=Math.min(f(.35),normalizeNativeCameraAngle(f(Math.atan2(dz,horizontal))));
+  nativeFreeCameraTarget(position,this.state.goal[6],p).forEach((n,i)=>g.float(0x2e44e0+4*i,n));
+  g.float(0x2e44ec,yaw);g.float(0x2e44f0,pitch);g.float(0x2e44f4,p.distance+.5);g.float(0x2e44f8,p.zoom);
+  g.float(0x2e4490,.1);this.state.skipFirstCollision=true;this.state.skipSecondCollision=false;
+  this.resolveCamera();this.updates++;this.trace.push('0583C0-057620');
+ }
  /** 05B9C0 projects the live target from the previous published look point.
   * The usual collision and smoothing pass still builds the new frame. */
  private lockedScissorCamera(){
