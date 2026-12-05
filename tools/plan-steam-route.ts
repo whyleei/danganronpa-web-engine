@@ -15,6 +15,7 @@ import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} fr
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
+import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
@@ -34,7 +35,7 @@ import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_PRESSURE_GATE_CUES} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
-import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT} from '../src/runtime/native-game-state.ts';
+import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
@@ -76,6 +77,7 @@ try{
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
  const params=await readTable('params'),flash=new NativeLinFlashTable(params);
+ let skillRewardTable:NativeSkillValues|undefined;
  const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength),combatParamBase=Number(combatParams.getBigUint64(24,true));
  let portraitAnimations:NativePortraitAnimationTable|undefined,itemTable:NativeItemTable|undefined;
  const preloadState={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
@@ -347,6 +349,16 @@ try{
    if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));
    if(opcode===0x7021)await map(word(p));
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
+   if(opcode===0x7043){
+    add('data/_dat/skill64.bnd',{format:'bin'});
+    if(p[2]){
+     skillRewardTable??=new NativeSkillValues(await readTable('skill'));
+     const {book,name}=nativeSkillRewardAssets(skillRewardTable,word(p),3);
+     add(nativeFlashResourcePath(NATIVE_SKILL_REWARD_PAK,28,3),{format:'bin'},[book,name]);
+     add(book,{format:'png'});add(name,{format:'png'});
+     for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
+    }
+   }
    if([0x7022,0x7028,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
    if(opcode===0x7045||isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
    if(opcode===0x703d||opcode===0x704a){

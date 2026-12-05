@@ -36,6 +36,18 @@ export class NativeGameState {
  hasSkill(id:number){return !!(this.view.getUint32(0x94+4*(id>>>5),true)&(1<<(id&31)));}
  /** 09A840 reads the acquired skill bits, separately from equipped bits. */
  hasAcquiredSkill(id:number){return id>=0&&id<64&&!!(this.view.getUint32(0x8c+4*(id>>>5),true)&(1<<(id&31)));}
+ /** 09A8C0 updates the acquisition bitmap and checks the SKILL64 count.
+  * 09A870 marks fresh acquisitions in a separate bitmap. */
+ updateAcquiredSkill(id:number,acquired:boolean,skillCount:number){
+  if(!Number.isInteger(id)||id<0||id>=64||!Number.isInteger(skillCount)||skillCount<1||skillCount>64)
+   throw Error('Native 09A8C0 skill bitmap index unavailable');
+  const bit=1<<(id&31),word=4*(id>>>5),previous=this.view.getUint32(0x8c+word,true);
+  this.view.setUint32(0x8c+word,acquired?previous|bit:previous&~bit,true);
+  if(acquired)this.view.setUint32(0x9c+word,this.view.getUint32(0x9c+word,true)|bit,true);
+  let total=0;
+  for(let i=0;i<skillCount;i++)if(this.hasAcquiredSkill(i))total++;
+  return total===skillCount?[0x18,0x21]:total?[0x18]:[];
+ }
  /** A1760/A18F0/A1A70/A1C00 have distinct save gates for the four archive categories. */
  hasArchiveEntry(opcode:NativeArchivePlacementOpcode,id:number){
   const limit=[69,14,23,10][opcode-0x7046];
@@ -262,9 +274,15 @@ class PrimaryTable {
 export class NativeSkillValues {
  private table:PrimaryTable;
  constructor(source:Uint8Array){this.table=new PrimaryTable(source);}
+ get count(){return this.table.view.getUint32(32,true);}
+ rewardBook(id:number){
+  if(!Number.isInteger(id)||id<0||id>=this.count)throw Error('Native F1B30 skill reward row unavailable');
+  this.table.need(id*80+72,1);
+  return this.table.data[this.table.base+id*80+72];
+ }
  get(game:NativeGameState,id:number){
   if(!Number.isInteger(id)||id<0||id>=64||!game.hasSkill(id))return 0;
-  if(id>=this.table.view.getUint32(32,true))throw Error('Native equipped skill row unavailable');
+  if(id>=this.count)throw Error('Native equipped skill row unavailable');
   return this.table.i32(id*80+4);
  }
  percentageBonus(game:NativeGameState,first:number){

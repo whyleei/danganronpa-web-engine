@@ -75,7 +75,7 @@
 |7040|0x1400a0c10|0x81077cd2|39|78|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
 |7041|0x1400a0d30|0x81077d9a|6|12|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
 |7042|0x1400a0e80|0x81077e7a|12|24|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
-|7043|0x1400a12e0|0x81077f1e|5|10|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|5|
+|7043|0x1400a12e0|0x81077f1e|5|10|native-fixed|partial|native-skill-reward.ts, native-game-state.ts, native-ui-resource.ts: A12E0 updates the acquired and new skill bitmaps and uses the shared LIN task schedule, SKILL64 and localized LLFS atlas bindings. All five Steam command sites have focused Node coverage. Browser presentation remains unverified|5|
 |7044|0x1400a13d0|0x81077fce|5|10|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|0|
 |7045|0x1400a1530|0x810780b8|95|190|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|6|
 |7046|0x1400a1760|0x8107824c|70|140|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|

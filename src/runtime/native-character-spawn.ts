@@ -1730,6 +1730,7 @@ class PlacedEnemyController {
 type PlacedEnemyBindings={
  placement:NativeActorPlacement; tables:NativeSceneTables; characters:Uint8Array;
  loadTuning:()=>Promise<Uint8Array>; collision:()=>NativeMapCollision|null; current:()=>boolean;
+ callbacksEnabled?:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
  grenadeEffects?:NativeGrenadeEffects;
  enemyEffect?:ClassZeroFrame['enemyEffect'];
@@ -1953,6 +1954,7 @@ export class NativePlacedEnemies<T> {
    if(controller instanceof PlacedEnemyController)controller.observeDecoy(decoy,radius,collision,ordered);
  }
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
+  if(this.bindings.callbacksEnabled?.()===false)return;
   if(phase===0&&this.rescueVoiceCooldown)this.rescueVoiceCooldown--;
   const actors=this.factory.pool.lifecycle,{controllers,player,chasers}=actors.players;
   const collision=this.bindings.collision();

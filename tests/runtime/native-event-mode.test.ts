@@ -52,6 +52,7 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
+import {NativeSkillReward,nativeSkillRewardAssets} from '../../src/runtime/native-skill-reward.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
@@ -140,6 +141,99 @@ test('Steam 7030/3A executes the actual rule blocks and clears activation on an 
    assert.equal(v.getUint16(at(0x769df4),true),mask);
    await contexts.pop();await contexts.pop();
    assert.equal(h.depth,8);
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam 7043 awards actual SKILL64 rows and runs the shared skill movie through release',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const path='data/_scr/ha/e00_000_102.lin',pak='data/_flash/ha/skill_get.pak';
+  const [bytes,data]=await Promise.all([reader.bytes(path),reader.bytes('data/_dat/skill64.bnd')]);
+  for(const prepared of [false,true]){
+   const {b,g}=fixture(1,0);
+   const file=prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes);
+   const commands=decodeLinInstructions(file).filter(c=>c.opcode===0x7043);
+   assert.deepEqual(commands.map(c=>c.operands[1]),[15,1,10,7,27]);
+   let skills:NativeSkillValues|undefined,pause=false,failedTexture='';
+   const cues:number[]=[],trophies:number[]=[],control:{active:boolean;cancelled:boolean}[]=[],paths:string[]=[];
+   let packed=0,released=0;
+   const ui=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+    load:async name=>{assert.equal(name,pak);return reader.bytes(name);},
+    texture:async body=>{const image=decodeNativeUiTexture(body);return {width:image.width,height:image.height,resource:`pak-${++packed}`};},
+    releaseTexture:()=>{released++;},occupied:()=>false,textureLifetime:'managed'});
+   const reward=new NativeSkillReward(ui,b.game,3,{
+    skills:()=>skills,prepareSkills:async()=>{skills=new NativeSkillValues(data);},
+    texture:async path=>{
+     paths.push(path);
+     if(path===failedTexture)throw Error('asset read cancelled');
+     const image=decodeBtx(await reader.bytes(path),path);return {width:image.width,height:image.height,resource:path};
+    },
+    cue:id=>cues.push(id),trophy:id=>trophies.push(id),
+    control:(active,cancelled)=>{pause=active;control.push({active,cancelled:!!cancelled});},
+   });
+   try{
+    for(const cmd of commands){
+     const id=cmd.operands[1];
+     const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:reward});
+     vm.enterBorrowed(cmd.offset);
+     if(!skills){
+      assert.equal(vm.step().kind,'yield');
+      assert.equal(vm.pc,cmd.offset);
+      assert.equal(b.game.hasAcquiredSkill(id),false);
+      await reward.settled();
+     }
+     assert.equal(vm.step().kind,'continue');
+     assert.equal(vm.pc,cmd.nextOffset);
+     assert.equal(b.game.hasAcquiredSkill(id),true);assert.equal(b.game.hasSkill(id),false);
+     assert.ok(new DataView(b.game.bytes.buffer,b.game.bytes.byteOffset).getUint32(0x9c,true)&(1<<id));
+     assert.equal(reward.blocksDispatch,true);assert.equal(pause,false);assert.equal(cues.length%2,0);
+     assert.deepEqual(reward.execute(cmd),{yield:false}); // A840 does not restart an acquired skill.
+     reward.advance();assert.equal(pause,true);
+     reward.advance();await reward.settled();
+     reward.advance(); // AE320 phase 1 observes all three leases.
+     assert.equal(ui.textures.size,9);
+     assert.deepEqual(reward.eventWork(),[]);
+     const atlas=nativeSkillRewardAssets(skills!,id,3);
+     assert.deepEqual(paths.slice(-2),[atlas.book,atlas.name]);
+     const movie=ui.records.find(r=>r?.textures.length===7)!;
+     const binding=movie.names.get('p_skill_name_tx')!.v;
+     assert.equal(binding.getInt16(30,true),atlas.y);
+     assert.equal(ui.textures.get(binding.getInt16(16,true))?.name,atlas.name);
+     let drewBook=false,drewName=false,ticks=0;
+     while(reward.blocksDispatch&&ticks++<200){
+      reward.advance();
+      if(prepared)reward.advanceEventUi();
+      const work=prepared?reward.eventWork():ui.advanceDisplayPass(0);
+      for(const draw of work){
+       drewBook||=draw.texture?.resource===atlas.book;drewName||=draw.texture?.resource===atlas.name;
+      }
+     }
+     assert.ok(ticks>110&&ticks<200);assert.equal(reward.blocksDispatch,false);
+     assert.ok(drewBook&&drewName);
+     assert.equal(pause,false);assert.equal(ui.textures.size,0);
+     assert.deepEqual(cues.slice(-2),[22,1026]);
+    }
+    assert.equal(released,45);assert.deepEqual(trophies,Array(5).fill(0x18));
+    assert.deepEqual(control.flatMap(({active,cancelled})=>[active,cancelled]),Array.from({length:5},()=>[true,false,false,false]).flat());
+    const cmd=commands[0],id=cmd.operands[1],disable={...cmd,operands:Uint8Array.of(0,id,0)};
+    assert.deepEqual(reward.execute(disable),{yield:false});
+    assert.equal(b.game.hasAcquiredSkill(id),false);
+    assert.equal(reward.blocksDispatch,false);
+    reward.execute(cmd);reward.advance();reward.advance();reward.clear();await reward.settled();
+    assert.equal(pause,false);assert.deepEqual(control.at(-1),{active:false,cancelled:true});
+    assert.equal(ui.records.filter(Boolean).length,0);assert.equal(ui.textures.size,0);
+    for(let i=0;i<skills!.count;i++)if(i!==id)b.game.updateAcquiredSkill(i,true,skills!.count);
+    reward.execute(disable);
+    failedTexture=nativeSkillRewardAssets(skills!,id,3).name;
+    reward.execute(cmd);
+    assert.deepEqual(trophies.slice(-2),[0x18,0x21]);
+    reward.advance();reward.advance();await reward.settled();
+    assert.throws(()=>reward.advance(),/F1B30 skill reward preparation failed/);
+    assert.equal(pause,false);assert.equal(reward.blocksDispatch,false);
+    assert.equal(b.game.hasAcquiredSkill(id),true);
+    assert.equal(ui.records.filter(Boolean).length,0);assert.equal(ui.textures.size,0);
+   }finally{reward.clear();await reward.settled();ui.dispose();}
   }
  }finally{await reader.close();}
 });
@@ -771,6 +865,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
+  let callbacksEnabled=true;
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const companionCues:number[]=[],companionStops:number[]=[];
   const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{
@@ -778,6 +873,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    hitLoop:id=>{companionCues.push(id);return {stop:()=>companionStops.push(id)};},
   });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   callbacksEnabled:()=>callbacksEnabled,
    impact:(_position,selection)=>impacts.push(selection),shock:{...timing,cue:id=>cues.push(id),
     floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,{inclusive:min=>min},emit),
     effect:(id,position,heading)=>{
@@ -970,6 +1066,10 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
       assert.equal(vm.step().kind,'continue');
      }
      for(const actor of group){assert.equal(reaction(actor),49);assert.equal(actor.workView.getInt16(80,true),1);}
+     callbacksEnabled=false;
+     for(const phase of [0,1,2] as const)enemies.updateControllers(phase,clock,poses,motion);
+     assert.equal(particles.uses(resources.effects.get(49)!),false);
+     callbacksEnabled=true;
      let peakParticles=0;
      for(let tick=0;tick<240;tick++){
       frame();particles.advanceEmitters(clock.integerDelta);particles.advanceParticles(clock.integerDelta,clock.normalizedDelta);
