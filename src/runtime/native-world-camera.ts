@@ -6,6 +6,7 @@ import {nativeAngleDifference} from './player-controller.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeUiResource,NativeUiResources} from './native-ui-resource.ts';
 import {requestNativeMotion} from './native-motion.ts';
+import {publishNativeCameraLook} from './native-camera.ts';
 
 export const NATIVE_WCM_MOVIES=[['pzl_fr.pak',27],['pzl_start.pak',28],['pzl_rule.pak',28]] as const;
 export const NATIVE_WCM_CONSOLE_CUE=619;
@@ -21,7 +22,6 @@ const stockOrder=[0,6,4,7,3,2,1,5] as const;
 const ruleTiles=[[840,0],[368,840],[0,840],[552,840],[840,552],[840,368],[840,184],[184,840]] as const;
 const numbered=(index:number)=>String(index).padStart(3,'0');
 const f=Math.fround;
-const length=(x:number,y:number,z=0)=>f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));
 type Bindings<T,U>={pool:NativeActorPool<T>;placement:NativeActorPlacement;ui:NativeUiResources<U>;globals:NativePlayerStartupGlobals;
  game:NativeGameState;fade:FadeState;palette:Uint32Array;device:()=>number;promptFinished:()=>boolean;hidePrompt:()=>void;
  hud:(visible:boolean)=>void;playCue:(id:number)=>void};
@@ -328,11 +328,7 @@ export class NativeWorldCamera<T,U>{
   [0x802cc4,0x802cc8,0x802cd0,0x802cd4].forEach((at,i)=>g.float(at,next[i]));this.look();
  }
  private look(){
-  const g=this.b.globals,[x,y,z]=[0,1,2].map(i=>f(g.readFloat(0x802cd0+4*i)-g.readFloat(0x802cc4+4*i)));
-  const horizontal=length(x,y),distance=length(x,y,z),scale=distance<f(.000001)?0:f(1/distance);
-  [f(x*scale),f(y*scale),scale?f(z*scale):1].forEach((value,i)=>g.float(0x802cf4+4*i,value));
-  g.float(0x802ce4,distance);g.float(0x802ce8,horizontal);g.float(0x802cec,z);
-  g.float(0x802cdc,f(Math.atan2(y,x)));g.float(0x802ce0,f(Math.atan2(z,horizontal)));
+  publishNativeCameraLook(this.b.globals);
  }
  private restore(lease:Lease<U>){
   if(lease.restored)return;

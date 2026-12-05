@@ -37,6 +37,7 @@ export class NativeContextCommands {
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
+ private puzzleClear?:(actor:NativePoolActor,mode:0|1)=>void;
  private detectPlacement?:(actor:NativeWorldActor,radius:number,flag:number)=>void;
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
  private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
@@ -62,6 +63,10 @@ export class NativeContextCommands {
  bindEnemyGenerators(binding:NonNullable<NativeContextCommands['enemyGenerators']>){if(this.enemyGenerators)throw Error('Native B14F0 generator owner already bound');this.enemyGenerators=binding;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
+ bindPuzzleClear(start:NonNullable<NativeContextCommands['puzzleClear']>){
+  if(this.puzzleClear)throw Error('Native A2080 puzzle owner already bound');
+  this.puzzleClear=start;
+ }
  bindDetectPlacement(bind:NonNullable<NativeContextCommands['detectPlacement']>){if(this.detectPlacement)throw Error('Native detect placement already bound');this.detectPlacement=bind;}
  bindFlaggedPlacement(bind:NonNullable<NativeContextCommands['flaggedPlacement']>){if(this.flaggedPlacement)throw Error('Native flagged placement already bound');this.flaggedPlacement=bind;}
  bindRectConfirm(confirm:NonNullable<NativeContextCommands['rectConfirm']>){if(this.rectConfirm)throw Error('Native RECT00 confirm owner already bound');this.rectConfirm=confirm;}
@@ -703,6 +708,14 @@ export class NativeContextCommands {
    if(!placed?.actor)throw Error('Native 0A1EE0 POST_ENM actor unavailable');
    this.scan.work[index]=this.enemyCondition(placed.actor,placed.record,p[5]!==0);
    return {yield:false};
+  }
+  if(c.opcode===0x704d){
+   const p=c.operands,mode=p[4],actor=this.objectActor(word(p),p[2],p[3]);
+   if(this.contexts.globals.world.flags&0x10000000)return {yield:true,nextOffset:c.offset};
+   if(!(actor instanceof NativePoolActor)||!this.puzzleClear||(mode!==0&&mode!==1))
+    throw Error('Native A2080 puzzle object, mode or task owner unavailable');
+   this.puzzleClear(actor,mode);
+   return {yield:true};
   }
   if(c.opcode===0x7031){
    const owner=this.objectPlacement,p=c.operands;

@@ -1,11 +1,23 @@
 /** Steam camera kernels, recovered from 0224B0/021690/124B80. Addresses are
  * image-relative to 0x140000000. This module does not supply missing world
  * collision, camera mode dispatch, player bones, or initial history values. */
+import type {NativePlayerStartupGlobals} from './native-player-state.ts';
+
 const f=Math.fround;
 const PI=f(Math.PI),TAU=f(2*Math.PI);
 const add=(a:number,b:number)=>f(a+b),sub=(a:number,b:number)=>f(a-b),mul=(a:number,b:number)=>f(a*b),div=(a:number,b:number)=>f(a/b);
 const sin=(a:number)=>f(Math.sin(a)),cos=(a:number)=>f(Math.cos(a));
 export type NativeVector=readonly [number,number,number];
+/** 103D50 publishes the derived axes and angles of a directly positioned view. */
+export function publishNativeCameraLook(g:NativePlayerStartupGlobals){
+ const [x,y,z]=[0,1,2].map(i=>sub(g.readFloat(0x802cd0+4*i),g.readFloat(0x802cc4+4*i)));
+ const horizontalSquared=add(mul(x,x),mul(y,y));
+ const horizontal=f(Math.sqrt(horizontalSquared)),distance=f(Math.sqrt(add(horizontalSquared,mul(z,z))));
+ const scale=distance<f(.000001)?0:div(1,distance);
+ [mul(x,scale),mul(y,scale),scale?mul(z,scale):1].forEach((value,i)=>g.float(0x802cf4+4*i,value));
+ g.float(0x802ce4,distance);g.float(0x802ce8,horizontal);g.float(0x802cec,z);
+ g.float(0x802cdc,f(Math.atan2(y,x)));g.float(0x802ce0,f(Math.atan2(z,horizontal)));
+}
 export type NativeScreenProjection={nativeViewProjection:Float32Array;logicalWidth:number;logicalHeight:number};
 /** 10EAC0 projects to the top-left-origin logical viewport. */
 export function projectNativeScreenPoint([x,y,z]:NativeVector,{nativeViewProjection:m,logicalWidth,logicalHeight}:NativeScreenProjection):[number,number]{

@@ -3,6 +3,8 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {nativeFlashResourcePath,type NativeUiGeometry,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
 import {initializeNativeResultFlash,initializeNativeResultRoseCutIn,nativeResultFlashRecipe,nativeResultRoseCutInFile,type NativeResultFlashLayer} from './native-result-flash.ts';
 import {NativeTaskStack,type NativeTaskCallback} from './native-task-stack.ts';
+import type {NativePoolActor} from './native-actor-pool.ts';
+import {requestNativeActorMotion} from './native-player-motion-request.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -13,7 +15,7 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  40:[[12,17],[3,18]],67:[[12,15]],77:[[1,8],[0,9]],78:[[0,4]],79:[[0,4]],
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
-type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean;kotodamaUv?:readonly Uint8Array[];controllerUv?:readonly Uint8Array[]};
+type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:'owned'|'nested';kotodamaUv?:readonly Uint8Array[];controllerUv?:readonly Uint8Array[]};
 type ControllerChoiceInput={up:boolean;down:boolean;left:boolean;right:boolean;confirm:boolean};
 type ControllerChoiceBindings={
  input:()=>ControllerChoiceInput;setFlag:(id:number,enabled:boolean)=>void;
@@ -22,6 +24,15 @@ type ControllerChoiceBindings={
 type CutInBindings={
  interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;
  deviceMode?:()=>number;controllerChoice?:ControllerChoiceBindings;takeFinisherInput?:()=>boolean;
+};
+type PuzzleBindings={
+ focus:(actor:NativePoolActor)=>()=>void;resetView:()=>void;
+ lock:()=>(cancelled:boolean)=>void;pauseDialogue:()=>()=>void;hud:(visible:boolean)=>void;
+ owns:(actor:NativePoolActor)=>boolean;release:(actor:NativePoolActor)=>void;
+};
+type PuzzleTask={
+ slot?:number;capture?:{opacity:number};restoreView?:()=>void;resumeDialogue?:()=>void;
+ unlock:(cancelled:boolean)=>void;hidden:boolean;
 };
 type Finisher<T>={record?:NativeUiResource<T>;error?:{cause:unknown};visible:boolean};
 type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUiResource<T>;resource?:NativeUiResource<T>;closing:number};
@@ -32,6 +43,7 @@ const isCutIn=(id:number)=>id===1000||id===1001;
 export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
 export const NATIVE_CONTROLLER_CHOICE_CUES=[5,1204] as const;
 export const NATIVE_LIN_FINISHER_PAK='act_bb_todome.pak';
+export const NATIVE_PUZZLE_CLEAR_CUE=1031,NATIVE_PUZZLE_CLEAR_FLASH_CUE=30;
 const CONTROLLER_CHOICE_SLOT=4;
 const controllerFiles=['controller_break_1_2_7','controller_break_3_4','controller_break_5_6','controller_break_8'] as const;
 const sharedControllerClips=['i_beta_pink_000','i_text_tx_000','i_naname_000','i_beta_black','i_beta_pnk','i_not_break_0_4_nomal',
@@ -146,7 +158,11 @@ export class NativeLinFlash<T>{
  private readonly globals:NativePlayerStartupGlobals;
  private readonly exists:(path:string)=>Promise<boolean>;
  private readonly cutIn?:CutInBindings;
- private readonly modalTask=new NativeTaskStack(7,null);
+ private readonly modalTask=new NativeTaskStack(14,null);
+ private puzzleBindings?:PuzzleBindings;
+ private puzzle?:PuzzleTask;
+ private puzzlePumped=false;
+ private puzzleRevision=0;
  private finisher?:Finisher<T>;
  private controllerLocked=false;
  private controllerHudHidden=false;
@@ -156,6 +172,12 @@ export class NativeLinFlash<T>{
  constructor(ui:NativeUiResources<T>,globals:NativePlayerStartupGlobals,params:Uint8Array,exists:(path:string)=>Promise<boolean>,cutIn?:CutInBindings){
   this.ui=ui;this.globals=globals;this.table=new NativeLinFlashTable(params);this.exists=exists;this.cutIn=cutIn;
  }
+ bindPuzzle(bindings:PuzzleBindings){
+  if(this.puzzleBindings)throw Error('Native A2080 puzzle owner already bound');
+  this.puzzleBindings=bindings;
+ }
+ get puzzleCapture(){return this.puzzle?.capture;}
+ get puzzleCameraRevision(){return this.puzzleRevision;}
  /** A5590 -> F1E50/F1E90. The gauge shares the regular LLFS display pass. */
  prepareSongGauge(){
   if(this.songGauge)return this.songGauge.pending;
@@ -222,8 +244,8 @@ export class NativeLinFlash<T>{
    g.dword(0x7ebba0,g.readDword(0x7ebba0)|0x8000000);
    if(id===1000)this.cutIn!.interruptWorldCamera();
    if(g.readDword(0x76075c)&0x20000){
-    state.pausedOneShot=true;
-    this.cutIn!.pauseOneShot(true);
+    state.pausedOneShot=this.puzzle?.resumeDialogue?'nested':'owned';
+    if(state.pausedOneShot==='owned')this.cutIn!.pauseOneShot(true);
     g.dword(0x76075c,g.readDword(0x76075c)|0x40000);
    }
   }
@@ -292,12 +314,114 @@ export class NativeLinFlash<T>{
   record.seekLabel(this.table.label(mode));
   return {yield:false};
  }
- get blocksDispatch(){return this.modalTask.count>0;}
+ get blocksDispatch(){return this.modalTask.count>0||this.puzzlePumped;}
  get finisherVisible(){return !!this.finisher?.visible;}
  private modalOnce(action:()=>void):NativeTaskCallback<null>{return phase=>{
   if(phase===1){action();this.modalTask.pop();}
   return 0;
  };}
+ /** A2080 installs the puzzle sequence on the common LIN modal stack.
+  * Its POST_OBJ handle is borrowed and checked again when motion ends. */
+ beginPuzzleClear(actor:NativePoolActor,mode:0|1){
+  const b=this.puzzleBindings,g=this.globals;
+  if(!b||!this.cutIn||this.blocksDispatch||!b.owns(actor)||!actor.model?.channels[0])
+   throw Error('Native A2080 puzzle task or live POST_OBJ motion unavailable');
+  const serial=actor.serial,generation=actor.allocationGeneration;
+  const live=()=>b.owns(actor)&&actor.serial===serial&&actor.allocationGeneration===generation;
+  const state:PuzzleTask={unlock:b.lock(),hidden:false};
+  this.puzzle=state;
+  const push=this.modalTask.push.bind(this.modalTask);
+  const pop=()=>this.modalTask.pop();
+  const once=(action:()=>void)=>push(this.modalOnce(action));
+  const resetCamera=()=>push(phase=>{
+   if(phase===0){
+    b.resetView();state.restoreView=undefined;this.puzzleRevision++;
+   }else if(phase===1)pop();
+   return 0;
+  });
+  const objectMotion=()=>push(phase=>{
+   if(phase===0){
+    if(!live()||!actor.model?.channels[0])throw Error('Native AE7A0 puzzle object expired before motion');
+    requestNativeActorMotion(actor,1);actor.model.flags|=0x10;
+    g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x8000);
+    this.cutIn!.playCue(NATIVE_PUZZLE_CLEAR_CUE);
+   }else if(phase===1){
+    if(!live())pop();
+    else if(actor.model!.channels[0]!.flags&1){b.release(actor);pop();}
+   }
+   return 0;
+  });
+  const cameraTransition=()=>{
+   // AC340 waits before requesting the previous framebuffer. ACC00 then
+   // publishes the new view and fades capture 581 over 4,096 clock units.
+   push(phase=>{
+    if(phase===0){
+     if(!live())throw Error('Native ACC00 puzzle object expired before camera transition');
+     state.restoreView=b.focus(actor);this.puzzleRevision++;
+     g.dword(0x769ddc,4096);
+    }
+    if(phase===1){
+     const ticks=g.readDword(0x769ddc,true);
+     if(ticks>0){
+      state.capture!.opacity=Math.trunc(ticks/32)/128;
+      g.dword(0x769ddc,ticks-2*g.readDword(0x802c9c,true));
+     }else{state.capture=undefined;pop();}
+    }
+    return 0;
+   });
+   push(phase=>{
+    if(phase===0)g.dword(0x769ddc,1920);
+    if(phase===1){
+     const ticks=g.readDword(0x769ddc,true);
+     if(ticks>0)g.dword(0x769ddc,ticks-2*g.readDword(0x802c9c,true));
+     else{state.capture={opacity:0};pop();}
+    }
+    return 0;
+   });
+  };
+  once(()=>{b.hud(true);state.hidden=false;this.puzzle=undefined;});
+  once(()=>state.unlock(false));
+  once(()=>{state.resumeDialogue?.();state.resumeDialogue=undefined;});
+  if(mode===0){resetCamera();objectMotion();cameraTransition();}
+  else {
+   const first=(g.readDword(0x7b9360)&0x20)===0;
+   const record=()=>this.slots[state.slot!]?.resource;
+   const label=(id:number,cue?:number)=>push(phase=>{
+    const active=record();
+    if(!active)throw Error('Native AD980 puzzle Flash record unavailable');
+    if(phase===0){
+     if(cue!==undefined)this.cutIn!.playCue(cue);
+     active.seekLabel(this.table.label(id));
+    }else if(phase===1&&(!active.bytes[4]||active.bytes[6]))pop();
+    return 0;
+   });
+   push(phase=>{
+    if(phase===0){
+     const active=record();
+     if(!active)throw Error('Native AD6D0 puzzle Flash record unavailable');
+     active.bytes[4]=0;active.visible(false);g.byte(BASE+16*state.slot!+12,5);
+    }else if(phase===1)pop();
+    return 0;
+   });
+   label(11);
+   if(first)resetCamera();else objectMotion();
+   label(6);label(1,NATIVE_PUZZLE_CLEAR_FLASH_CUE);
+   push(phase=>{
+    if(phase===0){
+     const slot=this.slots.findIndex((entry,i)=>{
+      const at=BASE+16*i;
+      return !entry&&!g.readDword(at)&&!g.readDword(at+4)&&!g.readByte(at+12);
+     });
+     if(slot<0)throw Error('Native AD840 no empty Flash slot');
+     state.slot=slot;g.dword(0x769dd8,slot);this.begin(slot,1000);
+    }else if(phase===1&&record())pop();
+    return 0;
+   });
+   if(first){objectMotion();cameraTransition();g.dword(0x7b9360,g.readDword(0x7b9360)|0x20);}
+  }
+  once(()=>{b.hud(false);state.hidden=true;});
+  once(()=>{state.resumeDialogue=b.pauseDialogue();});
+ }
  /** 09F570/3C uses slot four and the same A86D0 loader as ordinary Flash. */
  private executeControllerChoice(command:LinInstruction){
   const p=command.operands,kind=p[2]*256+p[3],flag=p[4]*256+p[5],id=1028+kind;
@@ -419,6 +543,7 @@ export class NativeLinFlash<T>{
  private modalEventResource(){
   if(this.finisher?.visible)return this.finisher.record;
   if(this.controllerOwnsSlot)return this.slots[CONTROLLER_CHOICE_SLOT]?.resource;
+  if(this.puzzle?.slot!==undefined)return this.slots[this.puzzle.slot]?.resource;
  }
  advanceModalEventUi(){
   const record=this.modalEventResource();
@@ -431,6 +556,15 @@ export class NativeLinFlash<T>{
  }
  private clearModal(){
   this.modalTask.reset();
+  this.puzzlePumped=false;
+  const puzzle=this.puzzle;this.puzzle=undefined;
+  if(puzzle){
+   if(puzzle.slot!==undefined)this.release(puzzle.slot);
+   puzzle.resumeDialogue?.();
+   if(puzzle.restoreView){puzzle.restoreView();this.puzzleRevision++;}
+   puzzle.unlock(true);if(puzzle.hidden)this.puzzleBindings!.hud(true);
+   this.globals.dword(0x769ddc,0);
+  }
   this.releaseFinisher();
   if(this.controllerOwnsSlot)this.release(CONTROLLER_CHOICE_SLOT);
   this.controllerOwnsSlot=false;
@@ -503,6 +637,7 @@ export class NativeLinFlash<T>{
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
+  this.puzzlePumped=!!this.puzzle;
   try{this.advanceFlash();this.modalTask.pump();}
   catch(error){this.clearModal();throw error;}
  }
@@ -562,7 +697,7 @@ export class NativeLinFlash<T>{
    const g=this.globals;
    g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x8000000);
    if(state.pausedOneShot){
-    this.cutIn!.pauseOneShot(false);
+    if(state.pausedOneShot==='owned')this.cutIn!.pauseOneShot(false);
     g.dword(0x76075c,g.readDword(0x76075c)&~0x40000);
    }
   }

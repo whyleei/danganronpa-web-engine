@@ -195,7 +195,7 @@ export class NativePlayerUpdate{
    actor.stageFlags=paused?actor.stageFlags|0x10:actor.stageFlags&~0x10;
  }
  /** 09F570/13 uses 058C70 to enter state 12 and 0589D0 to release the lock. */
- setScriptControl(paused:boolean){
+ setScriptControl(paused:boolean,updateActorStages=true){
   const {g,owners,pose}=this;
   if(!owners)throw Error('Native 7030/13 player owner unavailable');
   const {player,chasers}=owners.actors.players;
@@ -211,7 +211,7 @@ export class NativePlayerUpdate{
     pose.setMotionChannel(player.model,4,0);
    }
   }
-  this.setScriptActorCallbacks(0x8015,paused);
+  if(updateActorStages)this.setScriptActorCallbacks(0x8015,paused);
   if(paused){
    if(!(player instanceof NativePoolActor))return;
    for(const channel of [0,1])if(player.model!.channels[channel]!.clip!==25)

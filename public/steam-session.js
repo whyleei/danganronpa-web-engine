@@ -602,6 +602,34 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    scriptPlayerControl(paused||!!(restore&0x8000000),false);
    binding.world.flags=((binding.world.flags&~0x8010)|(paused?0x8010:restore&0x8010))>>>0;
   }
+  function pauseScriptDialogue(){
+   playerStartup.byte(0x76709a,playerStartup.readByte(0x76709a)+1);
+   const resume=weaponMenu.pauseOneShot();
+   return ()=>{
+    playerStartup.byte(0x76709a,Math.max(0,playerStartup.readByte(0x76709a)-1));
+    resume();
+   };
+  }
+  linFlash.bindPuzzle({
+   focus:actor=>camera.focusPuzzleObject(actor),
+   resetView:()=>{if(players.player)camera.initialize(players.player.model.heading);},
+   owns:actor=>actors.owns(actor),release:actor=>actors.release(actor),
+   hud:visible=>gameUi.showWorldCameraHud(visible),pauseDialogue:pauseScriptDialogue,
+   lock(){
+    const mask=0x8008010,original=binding.world.flags&mask;
+    const controllerState=[0x3173d0,0x2e27f0].map(at=>playerStartup.readByte(at));
+    if(players.player)playerUpdate.setScriptControl(true,false);
+    binding.world.flags=(binding.world.flags|0x8010)>>>0;
+    playerStartup.byte(0x3173d0,0);playerStartup.byte(0x2e27f0,0);
+    return cancelled=>{
+     if(players.player&&!(cancelled&&original&0x8000000))playerUpdate.setScriptControl(false,false);
+     binding.world.flags=((binding.world.flags&~mask)|(cancelled?original:0))>>>0;
+     playerStartup.byte(0x3173d0,cancelled?controllerState[0]:1);
+     playerStartup.byte(0x2e27f0,cancelled?controllerState[1]:1);
+    };
+   }
+  });
+  commands.bindPuzzleClear((actor,mode)=>linFlash.beginPuzzleClear(actor,mode));
   let previousSkillControl=0;
   skillReward=new NativeSkillReward(uiResources,binding.game,3,{
    skills:()=>skills,prepareSkills,texture:loadUiAtlas,cue:playEffect,trophy:recordTrophy,
@@ -623,10 +651,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    enter:()=>{
     setScriptModalControl(true);
     gameUi.showWorldCameraHud(false);
-    playerStartup.byte(0x76709a,playerStartup.readByte(0x76709a)+1);
-    const resume=weaponMenu.pauseOneShot();
+    const resume=pauseScriptDialogue();
     return ()=>{
-     playerStartup.byte(0x76709a,Math.max(0,playerStartup.readByte(0x76709a)-1));
      resume();gameUi.showWorldCameraHud(true);setScriptModalControl(false);
     };
    }
@@ -903,7 +929,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
-   advanceScriptUi,advanceScriptWorld,get finisherVisible(){return linFlash.finisherVisible;},advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),
+   advanceScriptUi,advanceScriptWorld,get finisherVisible(){return linFlash.finisherVisible;},
+   get puzzleCapture(){return linFlash.puzzleCapture;},get puzzleCameraRevision(){return linFlash.puzzleCameraRevision;},
+   advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),
    stageLoadingUi(delta){
     const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);
     if(ticks>=4096){

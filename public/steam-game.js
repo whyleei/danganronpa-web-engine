@@ -473,8 +473,10 @@ export async function prepareSteamGame(canvas,controller,notify){
    return handle;
   });
   const bandDraws=renderer.drawScreenBands(bands,960,544);
+  const drawCapture=()=>capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
+  let captureDraws=capture?.beforeUi?drawCapture():0;
   const uiDraws=renderer.drawUiQuads(displayUi,960,544);
-  const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
+  if(!capture?.beforeUi)captureDraws=drawCapture();
   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
   return {mapDraws,characterDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
    total:mapDraws+characterDraws+particleDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
@@ -577,12 +579,12 @@ export async function prepareSteamGame(canvas,controller,notify){
    pendingCamera={input:{...input,target:matrices.adjustedTarget},matrix:matrices.webglViewProjection,
     nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
     actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision,
-    worldCameraRevision:session.worldCamera.cameraRevision};
+    worldCameraRevision:session.worldCamera.cameraRevision,puzzleCameraRevision:session.puzzleCameraRevision};
    pendingUi=[];
    pendingBeam=undefined;
   },
   preparePresentation(sample){
-   const capture=session.worldCamera.capture;
+   const puzzleCapture=session.puzzleCapture,capture=puzzleCapture??session.worldCamera.capture;
    if(capture!==captureOwner){
     if(capture){
      if(!displayState||movie.state)unavailable('128BA0 previous game framebuffer');
@@ -620,6 +622,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(drawWorld)modelWorld.prepareReusable();
    previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
     displayCamera.revision===pendingCamera.revision&&displayCamera.worldCameraRevision===pendingCamera.worldCameraRevision&&
+    displayCamera.puzzleCameraRevision===pendingCamera.puzzleCameraRevision&&
     !sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);
@@ -628,7 +631,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    bindParticleTextures(sprites);
    displayState={map,mode,submode,drawWorld,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
     lighting:drawWorld&&map?session.publisher.sampleLighting():undefined,
-    capture:capture?{texture:captureTexture,opacity:capture.opacity}:undefined,
+    capture:capture?{texture:captureTexture,opacity:capture.opacity,beforeUi:!!puzzleCapture}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));

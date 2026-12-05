@@ -10,7 +10,7 @@ import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
@@ -361,7 +361,16 @@ try{
      for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
     }
    }
-   if([0x7022,0x7028,0x702e,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if([0x7022,0x7028,0x702e,0x7041,0x7045,0x704d].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if(opcode===0x704d){
+    await cue(resolveNativeSe(sound,NATIVE_PUZZLE_CLEAR_CUE),true);
+    if(p[4]===1){
+     const file=flash.file(1000),localized=nativeFlashResourcePath(file,28,3);
+     const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
+     add(path,{format:'bin'});await flashAudio(path);
+     await cue(resolveNativeSe(sound,NATIVE_PUZZLE_CLEAR_FLASH_CUE),true);
+    }
+   }
    if(opcode===0x702e){
     for(const id of NATIVE_POWER_SWITCH_MODELS)model(id);
     for(const id of NATIVE_POWER_SWITCH_EFFECTS)effect(id);

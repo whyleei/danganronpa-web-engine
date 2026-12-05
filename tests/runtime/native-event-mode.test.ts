@@ -2555,6 +2555,134 @@ test('Steam archive commands prepare the common marker and honor their independe
  }finally{await reader.close();}
 });
 
+test('Steam 704D puzzle clears run real object motion and Flash through the common modal owner',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(a=>a.path));
+  const [maps,events,characters,models,effects,params]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','params'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  for(const [name,group,mapId,offset,persisted,prepared,cancel] of [
+   ['e52_005_001',6,59,1397,false,false,false],['e51_003_001',4,34,773,false,true,false],
+   ['e51_003_001',4,34,773,true,false,false],['e52_005_001',6,59,1397,false,true,true],
+  ] as const){
+   const source=await read('data/_scr/ha/'+name+'.lin');
+   const file=prepared?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   const instructions=decodeLinInstructions(file),command=instructions.find(c=>c.offset===offset)!;
+   const event=command.operands[0]*256+command.operands[1],mode=command.operands[4];
+   assert.equal(command.opcode,0x704d);
+   const spawn=instructions.find(c=>c.opcode===0x701d&&c.operands[3]===group)!;
+   const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   const {b,g,contexts}=fixture(1,0x100000),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},
+    read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const players={player:null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+   const pool=new NativeActorPool(resources,players,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),
+    releasePlayerAttachments:()=>assert.fail('Unexpected player exit')});
+   const actors=pool.lifecycle,motion=new NativeModelMotion(),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>{const source=await read(path);return prepared?prepareEventArtifact(source):source;},{create:()=>null,tag:()=>{}},null);
+   commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+   commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),
+    motion:()=>assert.fail('Unexpected object motion dispatch')});
+   const input=new NativeCameraInput(globals,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
+   const camera=new NativePlayerCamera(globals,players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
+   let textures=0,released=0,resets=0,interruptions=0;
+   const cues:number[]=[],hud:boolean[]=[],modal:string[]=[];
+   const ui=new NativeUiResources<number>({worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),
+    load:read,texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++textures};},
+    releaseTexture:()=>{released++;},occupied:()=>false});
+   const flash=new NativeLinFlash(ui,globals,params,async path=>paths.has(path),{
+    interruptWorldCamera:()=>{interruptions++;},pauseOneShot:()=>assert.fail('Flash duplicated the dialogue lease'),
+    playCue:id=>cues.push(id)
+   });
+   flash.bindPuzzle({
+    owns:a=>actors.owns(a),release:a=>actors.release(a),focus:a=>camera.focusPuzzleObject(a),resetView:()=>{resets++;},
+    lock:()=>{
+     b.world.flags|=0x8008010;modal.push('lock');
+     return cancelled=>{b.world.flags&=~0x8008010;modal.push(cancelled?'cancel':'unlock');};
+    },
+    pauseDialogue:()=>{
+     globals.byte(0x76709a,1);globals.dword(0x76075c,0x60000);modal.push('pause');
+     return ()=>{globals.byte(0x76709a,0);globals.dword(0x76075c,0x20000);modal.push('resume');};
+    },
+    hud:visible=>hud.push(visible),
+   });
+   commands.bindPuzzleClear((actor,mode)=>flash.beginPuzzleClear(actor,mode));
+   try{
+    globals.dword(0x802c9c,32);
+    await commands.event(event);await commands.prepassHandlers.get(0x701d)!(spawn);
+    b.world.flags=0;commands.execute(spawn);await commands.settled();commands.execute(spawn);
+    const resource=contexts.events.find(entry=>entry.id===event)!.resource as NativeEventDataResource;
+    const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===group)!;
+    const actor=task.actors![task.records.findIndex(r=>(r[10]|r[11]<<8)===command.operands[3])] as NativePoolActor;
+    assert.ok(actor.model?.channels[0]);
+    const [x,y,z]=actor.model.position;
+    if(persisted)globals.dword(0x7b9360,0x20);
+    globals.float(0x802cc4,123);
+    b.world.flags|=0x10000000;
+    assert.deepEqual(commands.execute(command),{yield:true,nextOffset:command.offset});
+    assert.equal(flash.blocksDispatch,false);assert.deepEqual(modal,[]);
+    b.world.flags&=~0x10000000;
+    assert.deepEqual(commands.execute(command),{yield:true});
+    assert.equal(!!(globals.readDword(0x7b9360)&0x20),mode===1);
+    const opacities:number[]=[];
+    let stopTick=-1,geometry=0,hitMotion=false;
+    for(let tick=0;tick<1500&&flash.blocksDispatch;tick++){
+     flash.advance();
+     if(flash.puzzleCapture){
+      const opacity=flash.puzzleCapture.opacity;
+      opacities.push(opacity);
+      if(opacity===1){
+       assert.deepEqual([0x802cd0,0x802cd4,0x802cd8].map(at=>globals.readFloat(at)),[x,y,Math.fround(z+.25)]);
+       assert.equal(globals.readFloat(0x802cbc),1);
+       if(cancel){flash.clear();break;}
+      }
+     }
+     if(actors.owns(actor)){
+      const model=actor.model!;
+      if(model.channels[0]!.clip===1&&model.flags&0x10)hitMotion=true;
+      motion.update(model,clock);
+      if(hitMotion&&model.channels[0]!.flags&1)stopTick=tick;
+     }
+     ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);
+     geometry+=flash.modalEventWork().length;
+     if(mode&&tick%8===0)await new Promise<void>(resolve=>setImmediate(resolve));
+    }
+    assert.equal(flash.blocksDispatch,false);
+    if(cancel){
+     assert.equal(globals.readFloat(0x802cc4),123);
+     assert.equal(flash.puzzleCapture,undefined);
+     assert.equal(actors.owns(actor),true);
+     assert.equal(globals.readDword(0x769ddc),0);
+     assert.deepEqual(modal,['lock','pause','resume','cancel']);
+     assert.deepEqual(hud,[false,true]);
+     assert.deepEqual(cues,[]);
+     continue;
+    }
+    assert.ok(hitMotion&&stopTick>=0);
+    assert.equal(actors.owns(actor),false);
+    assert.deepEqual(opacities,persisted?[]:[0,...Array.from({length:64},(_,i)=>(64-i)/64)]);
+    assert.equal(flash.puzzleCapture,undefined);
+    assert.deepEqual(cues,mode===0?[1031]:persisted?[30,1031]:[1031,30]);
+    assert.deepEqual(hud,[false,true]);
+    assert.deepEqual(modal,['lock','pause','resume','unlock']);
+    assert.equal(b.world.flags&0x8008010,0);
+    assert.equal(resets,persisted?0:1);assert.equal(interruptions,mode);
+    assert.equal(globals.readByte(0x76709a),0);
+    assert.equal(geometry>0,mode===1);
+    for(let i=0;i<6;i++)flash.advance();
+    assert.equal(ui.textures.size,0);assert.equal(released,textures);
+    assert.throws(()=>commands.execute(command),/A2080 puzzle object/);
+   }finally{
+    flash.clear();ui.dispose();for(const actor of actors.ordered())actors.release(actor);resources.dispose();
+   }
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 702E runs every authored power switch through the common actors, lighting and particles',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
