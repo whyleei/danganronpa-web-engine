@@ -1,7 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeCharacterPreloader,NativeCharacterResources,type NativePreloadState} from '../../src/runtime/native-character-preload.ts';import {decodeNativeEffect} from '../../src/runtime/native-effect-resource.ts';
 import {createNativeCharacterWithPreloadAsync} from '../../src/runtime/native-character-spawn.ts';
-import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
+import {NativeBpeRuntime,nativeBpeSpriteTracks} from '../../src/runtime/native-bpe-runtime.ts';
+import {identityMatrix} from '../../src/runtime/model-transform.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
@@ -155,5 +156,46 @@ test('shared BPE emitter preserves timed SPA keys, orbital movement and handle l
  assert.ok(Math.abs(x-5)<.000001);
  assert.ok(Math.abs(y-6.006)<.000001);
  assert.equal(z,7);
+});
+
+test('Steam charge effects integrate mode 7 toward their origin and retire spent particles',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const ptcl=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(ptcl,ptcl,{...state,settingsByte:3},path=>reader.bytes(path),
+   async path=>decodeBtx(await reader.bytes(path),path),async path=>reader.index.assets.some(a=>a.path===path),()=>{});
+  const camera={nativeViewProjection:identityMatrix(),logicalWidth:960,logicalHeight:544};
+  const origin:[number,number,number]=[2,3,4];
+  const distance=(point:readonly number[])=>Math.hypot(...point.map((n,i)=>n-origin[i]));
+  try{
+   for(const id of [88,153,154,155,156,161]){
+    await resources.effect(id);
+    const effect=resources.effects.get(id)!;
+    assert.deepEqual(nativeBpeSpriteTracks(effect)[0].axes.map(axis=>axis.mode),[7,7,7]);
+    const runtime=new NativeBpeRuntime(NativeRandom.seeded(5)),emitter=runtime.start(effect,origin)!;
+    const tick=()=>{runtime.advanceEmitters(32);runtime.advanceParticles(32,1);return runtime.sprites(camera);};
+    const first=tick(),second=tick();
+    // Effect 88 starts both moving particles at once and the static sprite
+    // remains when the next update exceeds the first burst's travel budget.
+    if(id===88){
+     assert.equal(first.length,3);
+     for(let i=0;i<2;i++)assert.ok(distance(first[i].position)>distance(second[i].position));
+     runtime.advanceParticles(32,25);
+     assert.deepEqual(runtime.sprites(camera).map(sprite=>sprite.position),[origin]);
+    }
+    let maximumDistance=0;
+    for(let i=0;i<80;i++)for(const sprite of tick()){
+     assert.ok([...sprite.position,...sprite.color,...sprite.scale,sprite.angle].every(Number.isFinite));
+     maximumDistance=Math.max(maximumDistance,distance(sprite.position));
+    }
+    assert.ok(maximumDistance>.1);
+    emitter.stop();
+    for(let i=0;i<100&&emitter.alive();i++)tick();
+    assert.equal(emitter.alive(),false);
+    assert.equal(runtime.pools.emitterCount,0);
+    assert.equal(runtime.pools.particleCount,0);
+   }
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
 });
 

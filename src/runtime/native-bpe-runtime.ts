@@ -6,7 +6,7 @@ import {normalizeNativeCameraAngle,projectNativeScreenPoint,type NativeScreenPro
 
 type Point=[number,number,number];
 type Range=[number,number];
-type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range];swing?:[Range,Range,Range,Range]};
+type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range];swing?:[Range,Range,Range,Range];returnAcceleration?:Range};
 type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
@@ -54,11 +54,12 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   };
   const axes=Array.from({length:3},(_,axis)=>{
    const at=4+axis*48,mode=v.getUint32(at,true);
-   if(![0,2,3,4,6].includes(mode)&&!(axis===2&&mode===5))throw Error('Native BPE unsupported axial mode '+mode);
+   if(![0,2,3,4,6,7].includes(mode)&&!(axis===2&&mode===5))throw Error('Native BPE unsupported axial mode '+mode);
    return {mode,initial:spread(at+8,.001),acceleration:spread(at+16,.001),
     bounce:f(float(at+24)*.01),fallGravity:f(float(at+32)*.001),
     orbit:mode===6?[spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range]:undefined,
-    swing:mode===3||mode===4?[spread(at+16,.001),spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range,Range]:undefined};
+    swing:mode===3||mode===4?[spread(at+16,.001),spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range,Range]:undefined,
+    returnAcceleration:mode===7?spread(at+24,.001):undefined};
   });
   const flags=v.getUint32(176,true);
   if(flags&~0x1d61)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
@@ -166,6 +167,7 @@ export class NativeBpeRuntime<T>{
    const offset=track.offset.map(range=>this.value(range)) as Point;
    if(emitter.heading!==defaultHeading)[offset[0],offset[1]]=rotateParticleOffset(offset[0],offset[1],emitter.heading);
    const point=emitter.position.map((n,i)=>f(n+offset[i])) as Point;
+   const position=[...point] as Point;
    const windScale=f(this.value(track.windScale)*f(.01));
    const channel=track.channels[this.rng.inclusive(0,track.channels.length-1)];
    const angle=track.randomRoll?this.value([-f(Math.PI),f(Math.PI)]):0;
@@ -175,6 +177,17 @@ export class NativeBpeRuntime<T>{
     const axis=track.axes[i];
     if(axis.mode===2)direction[i]=f(Math.cos(this.value([-f(Math.PI),f(Math.PI)])));
     velocity[i]=axis.initial[0]===axis.initial[1]?f(axis.initial[0]*scale):this.value(axis.initial);
+    if(axis.returnAcceleration){
+     // FF9B0@100839: sample the signed displacement even for a fixed extent.
+     const start=direction[i]=this.value([-velocity[i],velocity[i]]);
+     const towardOrigin=f(-start*scale);
+     const [speedMin,speedMax]=axis.acceleration,[accelMin,accelMax]=axis.returnAcceleration;
+     velocity[i]=f(towardOrigin*(speedMin===speedMax?speedMin:this.value(axis.acceleration)));
+     acceleration[i]=f(towardOrigin*(accelMin===accelMax?accelMin:this.value(axis.returnAcceleration)));
+     distance[i]=Math.abs(towardOrigin);
+     position[i]=f(point[i]+start);
+     continue;
+    }
     if(axis.swing){
      swing??=[];
      swing[i]=axis.swing.map(r=>r[0]===r[1]?f(r[0]*scale):this.value(r)) as [number,number,number,number];
@@ -187,9 +200,9 @@ export class NativeBpeRuntime<T>{
      distance[i]=acceleration[i];
     }
    }
-   this.particles[slot]={emitter,track,position:[...point],origin:point,heading:emitter.heading,distance,direction,velocity,acceleration,orbit,swing,
+   this.particles[slot]={emitter,track,position,origin:point,heading:emitter.heading,distance,direction,velocity,acceleration,orbit,swing,
     floor:emitter.position[2],lifetime,remaining:lifetime,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
-    followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:[...point],roll:angle}:undefined};
+    followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:presentationPoint(position,point,emitter.heading),roll:angle}:undefined};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
   }
@@ -274,6 +287,18 @@ export class NativeBpeRuntime<T>{
      spin[1]=f(spin[1]+f(spin[2]*scale));
      const trig=axis===0?Math.cos(p.direction[axis]):Math.sin(p.direction[axis]);
      p.position[axis]=f(p.origin[axis]+f(f(trig)*f(v+p.distance[axis])));
+    }
+    if(motion.mode===7){
+     // FD920@FE2FB integrates the local offset, then consumes travel budget.
+     p.velocity[axis]=f(v+f(a*scale));
+     const step=f(p.velocity[axis]*scale);
+     p.distance[axis]=f(p.distance[axis]-Math.abs(step));
+     if(p.distance[axis]<=0)p.remaining=0;
+     else{
+      p.direction[axis]=f(p.direction[axis]+step);
+      p.position[axis]=f(p.origin[axis]+p.direction[axis]);
+     }
+     continue;
     }
     p.position[axis]=f(p.position[axis]+f(wind[axis]*p.windScale));
    }
