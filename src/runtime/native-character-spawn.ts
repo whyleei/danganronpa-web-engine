@@ -59,7 +59,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'launch'|'drop'|'release'|'reserveNext'|'selfBlast'>;
@@ -1635,7 +1635,8 @@ class PlacedEnemyController {
     controller?.offerEnemyMelee([...model.position],impact,damage);
     break;
    }
-   if(target!==frame.player)throw Error('Native035A00 alternate player attack reaction unavailable');
+   if(target!==frame.player&&!frame.chasers.includes(target))throw Error('Native035A00 player-side reaction owner unavailable');
+   if(this.attackKind===11&&(target.flags&2))continue;
    if(target.stageFlags&8)continue;
    target.stageFlags|=8;
    target.word(1368,damage);
@@ -1916,7 +1917,7 @@ export class NativePlacedEnemies<T> {
  }
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
   if(phase===0&&this.rescueVoiceCooldown)this.rescueVoiceCooldown--;
-  const actors=this.factory.pool.lifecycle,{controllers,player}=actors.players;
+  const actors=this.factory.pool.lifecycle,{controllers,player,chasers}=actors.players;
   const collision=this.bindings.collision();
   const globals=this.bindings.surfaceGlobals;
   const shotOrigin:Position|undefined=phase===2&&globals?[globals.readFloat(0x3173dc),globals.readFloat(0x3173e0),0]:undefined;
@@ -1934,7 +1935,7 @@ export class NativePlacedEnemies<T> {
    if(!controller)continue;
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
-   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
+   const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,chasers,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
     controllers,shotOrigin,propagateShock,notifyHit,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,defeat:this.bindings.defeat};
    if(phase===0)controller.update(frame);
    else if(phase===1)controller.advanceTimers(frame);
@@ -2003,7 +2004,7 @@ export class NativePlacedEnemies<T> {
   }
  }
  private spreadShock(source:NativePoolActor,position:WorldPoint,eligible:(actor:NativePoolActor)=>boolean){
-  const {pool}=this.factory,{controllers,player}=pool.lifecycle.players,shock=this.bindings.shock!;
+  const {pool}=this.factory,{controllers,player,chasers}=pool.lifecycle.players,shock=this.bindings.shock!;
   const seen=new Set<NativePoolActor>();
   for(const {actor:target} of nativeCapsuleContacts(pool.actors,source,position,position,100,133,0,0)){
    if(seen.has(target)||!target.model)continue;
@@ -2013,7 +2014,7 @@ export class NativePlacedEnemies<T> {
     const enemy=controllers.find(c=>c instanceof PlacedEnemyController&&c.actor===target);
     if(enemy instanceof PlacedEnemyController)enemy.offerChainShock(position,shock.enemyDamage);
    }else if(target.flags&1){
-    if(target!==player)throw Error('Native 0407C0 noncanonical player shock target');
+    if(target!==player&&!chasers.includes(target))throw Error('Native 0407C0 player-side shock owner unavailable');
     target.stageFlags|=8;
     target.hitSource=null;
     target.word(1368,shock.playerDamage);target.word(1370,9);target.bytes[1372]=1;

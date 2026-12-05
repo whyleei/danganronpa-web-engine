@@ -612,10 +612,14 @@ test('Steam Komaru chaser scans live enemies and fires a bodyless shot through t
    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),random=NativeRandom.seeded(0);
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
-  const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{globals,motion,random,collision:()=>map,cue:unexpected});
+  const reactions:number[]=[],stopped:number[]=[],loopPositions:WorldPoint[]=[];
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cues:number[]=[];
+  const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{globals,motion,random,collision:()=>map,cue:unexpected,
+   hitVoice:id=>reactions.push(id),hitLoop:(id,position)=>{reactions.push(id);loopPositions.push(position);return {stop:()=>{stopped.push(id);}};},
+   prepareHitEffect:async()=>{await resources.effect(20);particles.prepare(resources.effects.get(20)!);},
+   hitEffect:position=>particles.start(resources.effects.get(20)!,position)});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
   const data=new NativeKotodamaReset(kotodama);data.reset(game);
-  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cues:number[]=[];
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id));
   const aiming=new NativePlayerAiming(pool,globals),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
   try{
@@ -673,6 +677,66 @@ test('Steam Komaru chaser scans live enemies and fires a bodyless shot through t
    const clips=new Set<number>();
    for(let i=0;i<180&&chaser.u16(36)!==0;i++){frame();clips.add(channel.clip);}
    assert.ok(clips.has(127));assert.equal(chaser.u16(36),0);
+   const health=game.playerHealth,body=chaser.physics!;
+   const hit=(type:number,front:boolean)=>{
+    model.position.forEach((value,i)=>chaser.float(40+i*4,value));
+    chaser.float(40,model.position[0]+(front?1:-1)*Math.cos(model.heading));
+    chaser.float(44,model.position[1]+(front?1:-1)*Math.sin(model.heading));
+    chaser.word(1370,type);chaser.word(36,1);chaser.stageFlags|=8;
+    frame();
+    assert.equal(chaser.stageFlags&9,1);
+   };
+   const waitForPhase=(phase:number)=>{
+    for(let i=0;i<180&&chaser.workView.getInt16(140,true)!==phase;i++)frame();
+    assert.equal(chaser.workView.getInt16(140,true),phase);
+   };
+   hit(7,true);
+   assert.equal(channel.clip,30);
+   for(let i=0;i<180&&chaser.u16(36)!==0;i++)frame();
+   assert.equal(chaser.u16(36),0);
+   frame();
+   hit(20,false);
+   assert.equal(channel.clip,49);assert.equal(body.flags&0x4000,0x4000);
+   waitForPhase(2);
+   assert.equal(channel.clip,43);assert.equal(chaser.i16(34),480);
+   for(let i=0;i<14;i++)frame();
+   assert.equal(chaser.i16(34),32);assert.equal(chaser.workView.getInt16(140,true),2);
+   frame();assert.equal(channel.clip,45);assert.equal(chaser.workView.getInt16(140,true),3);
+   for(let i=0;i<180&&chaser.u16(36)!==0;i++)frame();
+   assert.equal(chaser.u16(36),0);assert.equal(body.flags&0x4000,0);
+   frame();
+   hit(9,true);
+   assert.equal(channel.clip,180);assert.ok(chaser.i16(34)>0);
+   for(let i=0;i<1000&&chaser.u16(36)!==0;i++)frame();
+   assert.equal(chaser.u16(36),0);
+   assert.equal(chaser.stageFlags&0x20,0x20);
+   assert.ok(chaser.workView.getInt16(144,true)>0);
+   assert.equal(chaser.workView.getInt32(164,true),-1);
+   assert.deepEqual(reactions,[785,785,73,787]);assert.deepEqual(stopped,[73]);
+   assert.equal(game.playerHealth,health);assert.equal(chaser.physics,body);assert.equal(chaser.model,model);
+   frame();hit(9,true);
+   actors.clearPlayers();
+   assert.deepEqual(stopped,[73,73]);assert.equal(chaser.followHistory,null);
+
+   game.chaserSlots.set([93,0]);
+   await preloader.prepare(93);
+   const target=actors.players.player=factory.createResidentCharacter(4)!;
+   await chasers.create();
+   const gas=actors.players.chasers.find(actor=>actor instanceof NativePoolActor&&actor.characterId===93) as NativePoolActor;
+   const gasModel=gas.model!,gasChannel=gasModel.channels[0]!;
+   const emitterCount=particles.pools.emitterCount;
+   gas.word(1370,4);gas.word(36,1);
+   gas.update!(gas,clock);motion.update(gasModel,clock);
+   assert.equal(gasChannel.clip,170);assert.equal(gas.workView.getInt32(160,true),1);
+   assert.equal(particles.pools.emitterCount,emitterCount+1);assert.equal(reactions.at(-1),153);
+   placement.place(gas,[origin[0]+.5,origin[1],origin[2]],2);
+   gas.update!(gas,clock);
+   assert.deepEqual(loopPositions.at(-1),[...gasModel.position]);
+   placement.place(target,[origin[0]+2,origin[1],origin[2]],2);
+   gas.workView.setUint32(112,0x20,true);
+   gas.update!(gas,clock);
+   assert.equal(gas.u16(36),0);assert.equal(stopped.at(-1),153);
+   assert.equal(gas.workView.getInt32(160,true),-1);
   }finally{
    shots.clear();
    for(const controller of actors.players.controllers)if(controller)enemies.discard(controller.actor);
@@ -696,7 +760,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
-   {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+   {worldFlags:()=>0,scale:()=>1,stateExit:new Map([[2,actor=>chasers.exit(actor as NativePoolActor)]]),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,state);
   const unexpected=()=>assert.fail('Unexpected player callback'),factory=new NativePlayerCreation(characters,pool,placement,{
    ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
@@ -707,6 +771,12 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const companionCues:number[]=[],companionStops:number[]=[];
+  const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{
+   globals,motion,random:NativeRandom.seeded(0),collision:()=>map,cue:unexpected,hitVoice:id=>companionCues.push(id),
+   hitLoop:id=>{companionCues.push(id);return {stop:()=>companionStops.push(id)};},
+  });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    impact:(_position,selection)=>impacts.push(selection),shock:{...timing,cue:id=>cues.push(id),
     floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,{inclusive:min=>min},emit),
@@ -757,7 +827,10 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    pool.lifecycle.players.player=player;game.nativeBoot.playerModelId=1;
    bindNativePlayerMotionBanks(pool,player,characters,1);
    player.workView.setInt32(248,-1,true);
-   for(const [actor,offset] of [[near,2],[far,4],[player,-2]] as const){
+   game.chaserSlots.set([1,0]);
+   await chasers.create();
+   const chaser=pool.lifecycle.players.chasers[0] as NativePoolActor;
+   for(const [actor,offset] of [[near,2],[far,4],[player,-2],[chaser,-1]] as const){
     placement.place(actor,[x+offset,y,z],0);
     const capsules=refreshNativeActorBounds(actor,{shapes:()=>[],
      volumes:()=>({count:0,ends:new Float32Array(actor.bytes.buffer,256,6),radii:new Float32Array(actor.bytes.buffer,72,1)}),
@@ -766,7 +839,6 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
     actor.bytes[68]=capsules.count;
    }
    const playerCues:number[]=[],stoppedLoops:number[]=[],gameOvers:boolean[]=[];
-   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const playerUpdate=new NativePlayerUpdate(globals,game,params,NativeRandom.seeded(0),undefined,{
     actors:pool.lifecycle,motion,collision:()=>map,playHitVoice:id=>playerCues.push(id),
     playShockLoop:id=>{playerCues.push(id);return {stop:()=>stoppedLoops.push(id)};},
@@ -782,6 +854,11 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    assert.equal(far.workView.getInt16(190,true),0);
    assert.equal(player.u16(36),1);assert.equal(player.u16(1368),timing.playerDamage);
    assert.equal(player.u16(1370),9);assert.equal(player.hitSource,null);assert.equal(player.bytes[1372],1);
+   assert.equal(chaser.u16(36),1);assert.equal(chaser.u16(1370),9);
+   assert.equal(chaser.u16(1368),timing.playerDamage);assert.equal(chaser.hitSource,null);
+   chaser.update!(chaser,clock);motion.update(chaser.model!,clock);
+   assert.equal(chaser.model!.channels[0]!.clip,180);assert.deepEqual(companionCues,[73,787]);
+   assert.equal(game.playerHealth,maximum);
    playerUpdate.update(player,clock);
    assert.equal(game.playerHealth,maximum-timing.playerDamage);assert.equal(player.workView.getInt16(112,true),5);
    assert.equal(player.model!.channels[0]!.clip,180);assert.deepEqual(playerCues,[787,73]);
@@ -803,6 +880,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    assert.ok(!pool.actors.some(actor=>pool.lifecycle.owns(actor)&&actor.id===301));
    for(const actor of [enemy,near,far])enemies.discard(actor);
    pool.lifecycle.clearPlayers();
+   assert.deepEqual(companionStops,[73]);
    assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
 
    const record=new NativeMapTable(maps).record(93);
@@ -1269,7 +1347,7 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
    const unexpected=()=>assert.fail('Unexpected player callback');
    const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),
     attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
-    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map([[2,a=>chasers.exit(a as NativePoolActor)]]),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
@@ -1280,6 +1358,11 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     return null;
    };
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const companionCues:number[]=[],motion=new NativeModelMotion();
+   const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,{
+    globals:surfaceGlobals,motion,random:NativeRandom.seeded(0),collision:()=>map,cue:unexpected,
+    hitVoice:id=>companionCues.push(id),
+   });
    const cues:number[]=[],impacts:[number,boolean|undefined][]=[],dropRows:(readonly [number,number]|null)[]=[];
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals,impact:(_position,kind,damaging)=>impacts.push([kind,damaging]),playAttackCue:(cue,kind)=>{assert.equal(kind,4);cues.push(cue);},
@@ -1302,8 +1385,14 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     assert.equal(actor.characterId,17);assert.equal(shield.id,49);
     const [x,y,z]=model.position;
     placement.place(player,[x+1,y,z],0);
-    const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const pose=new NativeModelPose(pool),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
     const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    let receiver=player;
+    if(prepared){
+     b.game.chaserSlots.set([1,0]);
+     await chasers.create();
+     receiver=owners.chasers[0] as NativePoolActor;
+    }
     const bone=new Float32Array(3),hp=()=>actor.workView.getInt16(80,true),command=()=>actor.workView.getInt16(190,true);
     const actions=new Set<number>(),clips=new Set<number>(),markers=new Set<number>();
     const tick=(hitPlayer=false)=>{
@@ -1315,9 +1404,9 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
      }
      if(hitPlayer&&model.channels[0]!.clip===183&&(model.channels[0]!.commands&0xe00000)){
       pose.bonePosition(model,55,bone,0);
-      placement.place(player,[bone[0],bone[1],bone[2]],0);
-      player.bytes[68]=1;player.float(72,.2);
-      bone.forEach((n,i)=>{player.float(256+4*i,n);player.float(268+4*i,n);});
+      placement.place(receiver,[bone[0],bone[1],bone[2]],0);
+      receiver.bytes[68]=1;receiver.float(72,.2);
+      bone.forEach((n,i)=>{receiver.float(256+4*i,n);receiver.float(268+4*i,n);});
      }
      enemies.updateControllers(1,sample,pose,motion);
      enemies.updateControllers(2,sample,pose,motion);
@@ -1327,19 +1416,27 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     assert.equal(shield.model!.u16(136),2047);
     assert.equal(shield.model!.parent,model);assert.equal(shield.model!.i16(224),45);
     assert.equal(dropRows.length,1);
-    for(let i=0;i<180&&!player.u16(1368);i++)tick(true);
+    for(let i=0;i<180&&!receiver.u16(1368);i++)tick(true);
     assert.equal(command(),12,JSON.stringify({actions:[...actions],clips:[...clips],markers:[...markers],cues,bone:[...bone],targetBits:player.flags,cap:player.bytes[68]}));
     assert.equal(model.channels[0]!.clip,183);
-    assert.equal(player.u16(1370),8);assert.equal(player.u16(1368),actor.workView.getInt16(202,true));
-    assert.equal(player.hitSource?.actor,actor);
+    assert.equal(receiver.u16(1370),8);assert.equal(receiver.u16(1368),actor.workView.getInt16(202,true));
+    assert.equal(receiver.hitSource?.actor,actor);
     assert.ok(cues.includes(81));
-    const maximum=nativeMaximumHealth(params,b.game),playerDamage=player.u16(1368);
+    const maximum=nativeMaximumHealth(params,b.game),playerDamage=receiver.u16(1368);
     b.game.changePlayerHealth(maximum,maximum);
-    const playerUpdate=new NativePlayerUpdate(surfaceGlobals,b.game,params,NativeRandom.seeded(0),undefined,{actors:pool.lifecycle,motion,collision:()=>map,
-     playHitVoice:()=>{},updateWeaponCounter:()=>{}});
-    playerUpdate.bindPose(pose);
-    playerUpdate.update(player,clock);
-    assert.equal(b.game.playerHealth,Math.max(0,maximum-playerDamage));
+    if(receiver===player){
+     const playerUpdate=new NativePlayerUpdate(surfaceGlobals,b.game,params,NativeRandom.seeded(0),undefined,{actors:pool.lifecycle,motion,collision:()=>map,
+      playHitVoice:()=>{},updateWeaponCounter:()=>{}});
+     playerUpdate.bindPose(pose);
+     playerUpdate.update(player,clock);
+     assert.equal(b.game.playerHealth,Math.max(0,maximum-playerDamage));
+    }else{
+     receiver.update!(receiver,clock);motion.update(receiver.model!,clock);
+     assert.ok([49,50].includes(receiver.model!.channels[0]!.clip));
+     assert.deepEqual(companionCues,[785]);
+     assert.equal(b.game.playerHealth,maximum);
+     assert.equal(player.u16(1368),0);
+    }
     const origin:WorldPoint=[...model.position],source:WorldPoint=[origin[0]+2,origin[1],origin[2]],health=hp();
     assert.ok(enemies.offerStandardHit(actor,source,origin,3,25,false,0));
     enemies.updateControllers(2,clock,pose,motion);

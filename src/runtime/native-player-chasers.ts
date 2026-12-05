@@ -15,6 +15,7 @@ import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-p
 import {nativeActorContactMovement,nativeBodyMovementView,readNativeActorMovement,writeNativeActorMovement} from './native-body-movement.ts';
 import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,nativeLength3,nativePushLinkedActor,nativeTurn,nativeWrapAngle,type Point3} from './player-controller.ts';
 import {nativeAiAngleWithin,nativeEnemyTargetReachable} from './native-enemy-ai.ts';
+import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 const f=Math.fround;
 const nextWaypoint=(index:number)=>(index+1)&255;
 const aimSideAngles=[45,-45,75,-75] as const;
@@ -25,10 +26,18 @@ function distanceXY(a:ArrayLike<number>,b:ArrayLike<number>){
 }
 export const NATIVE_CHASER_DOOR_CUES=[824,816] as const;
 export const NATIVE_CHASER_AIM_CUE=825;
+export const NATIVE_CHASER_HIT_CUES=[785,816,787,817,73,153] as const;
+export const NATIVE_CHASER_GAS_EFFECT=20;
+type ChaserSound={stop:()=>void};
 type ChaserRuntime={
  globals:NativePlayerStartupGlobals;motion:NativeModelMotion;random:NativeRandom;
  collision:()=>NativeMapCollision|null;cue:(id:number)=>void;
+ hitVoice?:(id:number,position:Point3)=>void;
+ hitLoop?:(id:number,position:Point3)=>ChaserSound;
+ prepareHitEffect?:()=>Promise<void>;
+ hitEffect?:(position:Point3)=>NativeEmitterHandle|undefined;
 };
+type ChaserHitResources={shock?:ChaserSound;gas?:ChaserSound;gasPosition?:Point3;emitter?:NativeEmitterHandle};
 type ChaserDefense={
  sample:(weapon:NativePoolActor,clock:NativeWorldClock)=>void;
  fire:(weapon:NativePoolActor,clock:NativeWorldClock)=>void;
@@ -42,6 +51,7 @@ export class NativePlayerChasers<T>{
  private placement:NativeActorPlacement;private runtime:ChaserRuntime;
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  private readonly targetGenerations=new WeakMap<NativePoolActor,number>();
+ private readonly hits=new WeakMap<NativePoolActor,ChaserHitResources>();
  private readonly floor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private aimWorld?:{pose:NativeModelPose;bodies:()=>readonly NativeWorldPhysics[];defense?:ChaserDefense};
  private readonly aimJoint=new Float32Array(3);
@@ -67,6 +77,8 @@ export class NativePlayerChasers<T>{
    const id=this.game.chaserSlots[slot];
    if(!id)continue;
    if(owners.chasers[slot])throw Error('Native024340 chaser slot still owned');
+   if(id===93&&this.runtime.prepareHitEffect)await this.runtime.prepareHitEffect();
+   if(!current())throw Error('Native024340 chaser context cancelled');
    const actor=await this.factory.createCharacter(id,current,true);
    if(!actor)continue;
    const generation=actor.allocationGeneration;
@@ -167,6 +179,7 @@ export class NativePlayerChasers<T>{
   }
   work.setInt16(142,state,true);
   if(state===0)this.idle(actor,history,clock,!!(control&2));
+  else if(state===1)this.reactToHit(actor,history);
   else if(state===2)this.follow(actor,history,clock);
   else if(state===3)this.reactToAim(actor,clock);
   else if(state===5)this.openDoor(actor);
@@ -190,6 +203,109 @@ export class NativePlayerChasers<T>{
  }
  private request(actor:NativePoolActor,clip:number,stop=false,noMerge=false){
   requestNativePlayerMotion(actor,clip,0,stop,noMerge,this.runtime.motion);
+ }
+ /** 061610 consumes the hit already published through the actor words. */
+ private reactToHit(actor:NativePoolActor,history:Float32Array){
+  const work=actor.workView,model=actor.model!,body=actor.physics!,channel=model.channels[0]!;
+  const position:Point3=[...model.position],phase=work.getInt16(140,true);
+  actor.stageFlags=(actor.stageFlags&0xfff6)|1;
+  const finish=()=>{body.flags&=~0x4000;this.setMotionState(actor,0);};
+  if(phase===0){
+   const type=actor.i16(1370),hero=actor.characterId>=1&&actor.characterId<=3,ally=actor.characterId===4;
+   const voice=(id:number)=>{
+    if(!this.runtime.hitVoice)throw Error('Native061610 positional voice owner unavailable');
+    this.runtime.hitVoice(id,[position[0],position[1],f(position[2]+f(1.2))]);
+   };
+   if(type===9){
+    const start=this.runtime.hitLoop;
+    if(!start)throw Error('Native061610 shock audio owner unavailable');
+    this.request(actor,180,false,true);
+    const resources=this.hitResources(actor);
+    this.stopHitResources(actor,'shock');
+    resources.shock=start(73,position);
+    work.setInt32(164,1,true);
+    actor.word(34,1920*this.params.getUint16(this.paramBase+472,true));
+    work.setInt16(140,5,true);
+    if(hero||ally)voice(hero?787:817);
+    return;
+   }
+   const angle=nativeAngleDifference(model.heading,nativeBearing(position,[actor.f32(40),actor.f32(44),actor.f32(48)]));
+   const front=angle>=-f(Math.PI/2)&&angle<f(Math.PI/2);
+   if(actor.characterId===93){
+    if(type===4){
+     const {hitEffect,hitLoop}=this.runtime;
+     if(!hitEffect||!hitLoop)throw Error('Native061610 gas effect/audio owner unavailable');
+     const resources=this.hitResources(actor);
+     this.stopHitResources(actor,'gas');
+     const emitter=hitEffect(position);
+     try{resources.gas=hitLoop(153,position);}
+     catch(error){emitter?.cancelBeforeUpdate();throw error;}
+     resources.gasPosition=position;resources.emitter=emitter;
+     work.setInt32(156,1,true);work.setInt32(160,emitter?1:-1,true);
+     work.setInt32(116,work.getInt16(110,true),true);
+     this.request(actor,170,false,true);
+    }else this.request(actor,type===5||type===6?0:channel.clip===18?29:front?32:31,true,true);
+   }else{
+    const strong=type===8||type===18||type===20;
+    if(type===20)body.flags|=0x4000;
+    this.request(actor,strong?(front?50:49):(front?30:29),true,true);
+    if(hero||ally)voice(hero?785:816);
+   }
+   work.setInt16(140,1,true);
+  }else if(phase===1){
+   if(actor.characterId===93){
+    if(channel.clip===170){
+     const last=work.getInt16(110,true),flags=work.getUint32(112,true);
+     if(last!==work.getInt32(116,true)&&!(flags&3)&&
+      (flags&0x20||distanceXY(position,this.waypoint(history,last))>=this.distanceTuning(28))){
+      this.stopHitResources(actor,'gas');
+      this.setMotionState(actor,0);
+     }else{
+      const resources=this.hits.get(actor);
+      resources?.emitter?.move(position);
+      const soundPosition=resources?.gasPosition;
+      if(soundPosition)soundPosition.splice(0,3,...position);
+     }
+    }else if(channel.flags&1){
+     if(channel.clip===29){this.request(actor,18);this.setMotionState(actor,3);}
+     else this.setMotionState(actor,0);
+    }
+   }else if(channel.flags&1){
+    if(channel.clip===49||channel.clip===50){
+     this.request(actor,channel.clip===50?44:43);
+     actor.word(34,480);work.setInt16(140,2,true);
+    }else finish();
+   }
+  }else if(phase===2){
+   if(actor.i16(34)<=0){this.request(actor,channel.clip===44?46:45,true);work.setInt16(140,3,true);}
+  }else if(phase===3){
+   if(channel.flags&1)finish();
+  }else if(phase===5){
+   if(actor.i16(34)<=0){
+    this.stopHitResources(actor,'shock');
+    work.setInt16(144,1920*this.params.getUint16(this.paramBase+476,true),true);
+    actor.stageFlags|=0x20;
+    finish();
+   }
+  }else throw Error('Native061610 chaser hit phase unavailable: '+phase);
+ }
+ private hitResources(actor:NativePoolActor){
+  const existing=this.hits.get(actor);
+  if(existing)return existing;
+  const resources:ChaserHitResources={};
+  this.hits.set(actor,resources);
+  return resources;
+ }
+ private stopHitResources(actor:NativePoolActor,kind:'shock'|'gas'){
+  const resources=this.hits.get(actor),work=actor.workView;
+  resources?.[kind]?.stop();
+  if(resources)delete resources[kind];
+  work.setInt32(kind==='shock'?164:156,-1,true);
+  if(kind==='gas'){
+   resources?.emitter?.stop();
+   if(resources){delete resources.emitter;delete resources.gasPosition;}
+   work.setInt32(160,-1,true);
+  }
  }
  private activePlayer(){
   const player=this.factory.pool.lifecycle.players.player;
@@ -481,7 +597,8 @@ export class NativePlayerChasers<T>{
 
  /** 063AD0 returns the history and any door lease with the canonical chaser. */
  exit(actor:NativePoolActor){
-  for(const at of [156,164])if(actor.workView.getInt32(at,true)!==-1)throw Error('Native063AD0/BD5A0 active audio owner unavailable');
+  this.stopHitResources(actor,'gas');this.stopHitResources(actor,'shock');
+  this.hits.delete(actor);
   if(this.door?.actor===actor)this.door=undefined;
   this.targetGenerations.delete(actor);
   actor.followHistory=null;
