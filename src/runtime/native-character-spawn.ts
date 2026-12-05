@@ -140,6 +140,7 @@ const rescueIdle=Int32Array.of(27,0,0,0,11,0,75); // 02A300(3)
 const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,75); // 02A300(60)
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
+const classThreeRecoilActions=[2,4,7,8,9,10,18,19,23,53]; // 0698DB mask 0x200000008C0794.
 /** 041380 resolves logical voice/cue IDs through the controller's PARAMS block. */
 export function nativePlacedEnemyCue(params:DataView,base:number,id:number,kind:PlacedEnemyKind){return id>=50000?params.getInt32(base+1344+124*kind+4*(id-50000),true):id;}
 export function nativeClassZeroCue(params:DataView,base:number,id:number){return nativePlacedEnemyCue(params,base,id,0);}
@@ -323,7 +324,7 @@ class PlacedEnemyController {
  /** 03FF60 resolves the target controller and selects its fixed-priority
   * melee slot. Kinds 15 and 16 bypass the gun's susceptibility table. */
  offerScissorHit(source:Position,origin:Position,damage:number,selection:15|16){
-  if(this.kind!==0||this.rescue||this.grenades)throw Error('Native0371A0 scissor response unavailable for controller '+this.kind);
+  if(this.kind===1||this.rampage||this.rescue)throw Error('Native0371A0 scissor response unavailable for controller '+this.kind);
   if((this.pendingHit?.priority??-1)>=10)return false;
   const from=this.actor.model!.position;
   const bearing=from[0]===source[0]&&from[1]===source[1]?0:nativeBearing([...from],[...source]);
@@ -332,10 +333,10 @@ class PlacedEnemyController {
   return first;
  }
  /** 038A60 subtracts queued damage before judging a held lock. The shared
-  * virtual 608 rejects the two retired actions. Class 4 also rejects 47. */
+  * virtual 608 rejects the two retired actions. */
  scissorLockLive(){
   const work=this.actor.workView,action=work.getInt16(190,true);
-  return work.getInt16(80,true)>this.pendingDamage&&action!==28&&action!==29&&!(this.kind===4&&action===47);
+  return work.getInt16(80,true)>this.pendingDamage&&action!==28&&action!==29;
  }
  private restoreDefaultTarget(player:NativePoolActor|null){
   if(this.assignedTarget===undefined)return;
@@ -361,22 +362,7 @@ class PlacedEnemyController {
    return;
   }
   if(hit.selection===15||hit.selection===16){
-   if(!this.attack||!this.aiOwner||!frame.enemyEffect||!frame.scissorCharge)throw Error('Native 0379A0 scissor reaction owners unavailable');
-   const command=work.getInt16(190,true);
-   this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
-   this.hitSelection=hit.selection;this.weakDefeat=false;
-   this.attack.playCue(50024);
-   if(hit.selection===16)this.startLaunch(hit.bearing,.12,.035,frame);
-   else{
-    const roll=this.aiOwner.random.inclusive(0,100);
-    if(roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
-    else this.startFlinch();
-    this.restoreDefaultTarget(frame.player);
-   }
-   this.pendingHit=null;
-   this.pendingDamage=Math.min(999999,this.pendingDamage+hit.damage);
-   frame.enemyEffect(122,[...hit.origin],0);
-   frame.scissorCharge();
+   this.applyScissorHit(frame,hit);
    return;
   }
   if(this.kind===4&&!hit.powered&&hit.priority===3&&
@@ -487,6 +473,41 @@ class PlacedEnemyController {
   else if(hit.selection!==7&&!this.hitEffectCooldown){frame.impact!(hit.origin,hit.selection);this.hitEffectCooldown=4;}
   if(!hit.powered)this.restoreDefaultTarget(frame.player);
  }
+ /** 0371A0 dispatches 15 via virtual 392 → 272, and 16 via 384. */
+ private applyScissorHit(frame:ClassZeroFrame,hit:StandardHit){
+  const {actor,attack,aiOwner,kind}=this,action=actor.workView.getInt16(190,true);
+  if(!attack||!aiOwner||!frame.enemyEffect||!frame.scissorCharge)throw Error('Native 0379A0 scissor reaction owners unavailable');
+  this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
+  this.hitSelection=hit.selection;this.weakDefeat=false;
+  if(hit.selection===16){
+   attack.playCue(50024);
+   this.startLaunch(hit.bearing,.1,.05,frame); // 037570 case 16 queues action 47 with arguments 100 and 50.
+  }else{
+   const guarded=kind===4&&this.shieldAttached&&action!==23;
+   let layered=false;
+   if(kind===3){
+    const roll=aiOwner.random.inclusive(0,100);
+    layered=classThreeRecoilActions.includes(action)?roll>=10:action===12&&roll>=30;
+   }else if(guarded){
+    aiOwner.random.inclusive(0,100);
+    layered=[2,7,12].includes(action);
+   }else{
+    attack.playCue(50024);
+    if(kind!==2){
+     const roll=aiOwner.random.inclusive(0,100);
+     layered=roll<70&&((action>=7&&action<=9)||action===19);
+    }
+   }
+   if(layered)this.startLayeredFlinch(frame);
+   else this.startFlinch();
+   frame.notifyHit(actor,hit.bearing,this.noticeRadius);
+   if(kind!==3&&!guarded)this.restoreDefaultTarget(frame.player);
+  }
+  this.pendingHit=null;
+  this.pendingDamage=Math.min(999999,this.pendingDamage+hit.damage);
+  frame.enemyEffect(122,[...hit.origin],0);
+  frame.scissorCharge();
+ }
  /** 069830 uses +40(2) for layered recoil and +256/037630 for a full flinch. */
  private applyClassThreeBullet(frame:ClassZeroFrame,hit:StandardHit,damage:number,weak:boolean){
   const {actor,attack,aiOwner}=this,model=actor.model!,action=actor.workView.getUint16(190,true);
@@ -495,7 +516,7 @@ class PlacedEnemyController {
   this.hitSelection=hit.selection;this.weakDefeat=weak;
   if(weak)frame.weakShot!.show();
   const roll=aiOwner.random.inclusive(0,100);
-  const layered=!weak&&(action===23||([2,4,7,8,9,10,18,19,53].includes(action)?roll>=10:action===12&&roll>=30));
+  const layered=!weak&&(action===23||(classThreeRecoilActions.includes(action)?roll>=10:action===12&&roll>=30));
   if(layered)this.startLayeredFlinch(frame);
   else this.startFlinch();
   this.pendingHit=null;

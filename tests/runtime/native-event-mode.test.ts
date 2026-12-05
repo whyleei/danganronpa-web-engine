@@ -469,6 +469,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     shock:{...nativeEnemyShockTiming(combat,combatBase),cue:id=>sfx.push(id),
      effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
     impact:(_position,selection)=>reactions.push(selection),weakShot:{show:()=>reactions.push(100),charge:()=>reactions.push(101),spark:unexpected},
+    scissorCharge:()=>reactions.push(122),
     defeat:{effect:unexpected,drop:(actor,_weak,kind)=>{assert.ok(nativeEnemyDropGroups(actor.eventPlacement!,kind));},
      experience:(amount,weak)=>experience.push([amount,weak]),record:(actor,kind)=>defeats.push([actor,kind])},
     loadAi:async()=>({selection:new NativeAiSelection(aiChoices,aiCharacters,aiActions),random:attackRandom,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
@@ -731,6 +732,17 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     enemies.discard(launched);
     for(let i=0;i<55&&airborne().length;i++)stunnedTick();
     assert.equal(pool.lifecycle.size,0);assert.equal(bursts.length,effectsBefore);
+
+    await resources.effect(122);
+    const cut=spawnGrenadeEnemy() as NativePoolActor,cutHp=cut.workView.getInt16(80,true);
+    const [cx,cy,cz]=cut.model!.position;
+    assert.ok(enemies.offerScissorHit(cut,[cx+2,cy,cz],[cx+.25,cy,cz],30,15));
+    enemies.updateControllers(2,damageClock,pose,motions);
+    assert.equal(cut.workView.getInt16(190,true),23);assert.equal(reactions.at(-1),122);
+    assert.ok(particles.uses(resources.effects.get(122)!));
+    enemies.updateControllers(0,{...damageClock},pose,motions);
+    assert.equal(cut.workView.getInt16(80,true),cutHp-30);
+    enemies.discard(cut);
 
     map=new NativeMapCollision(landingMapBytes,1000);
     b.world.flags=0x100000;await commands.event(765);b.world.flags=0;
@@ -1423,10 +1435,11 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
    const combat=new DataView(params.buffer,params.byteOffset,params.byteLength);
    const shock=nativeEnemyShockTiming(combat,Number(combat.getBigUint64(24,true)));
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(8));
-   let chainSounds=0,chainStops=0;
+   let chainSounds=0,chainStops=0,charges=0;
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals,impact:(_position,selection)=>impacts.push(selection),playAttackCue:(cue,kind)=>{assert.equal(kind,3);cues.push(cue);},
+    scissorCharge:()=>{charges++;},enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
     shock:{...shock,cue:id=>cues.push(id),startJumpShockCue:()=>{chainSounds++;return {stop:()=>{chainStops++;}};},
      effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
     loadAi:async()=>({selection,random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
@@ -1542,6 +1555,18 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     assert.equal(chainStops,1);
     enemies.discard(target);
     assert.equal(chainStops,1);
+    enemies.discard(source);
+
+    await resources.effect(122);
+    const row=new NativeEventFile(ev).placements().find(p=>p.type==='character'&&p.group===14&&p.id===2)!;
+    const sliced=await enemies.create(row.data,row.chunk) as NativePoolActor,slicedHp=sliced.workView.getInt16(80,true);
+    const [sx,sy,sz]=sliced.model!.position,cuesBefore=cues.length;
+    assert.ok(enemies.offerScissorHit(sliced,[sx+2,sy,sz],[sx+.25,sy,sz],27,15));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(sliced.workView.getInt16(190,true),23);assert.equal(cues.length,cuesBefore);
+    assert.equal(charges,1);assert.ok(particles.uses(resources.effects.get(122)!));
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(sliced.workView.getInt16(80,true),slicedHp-27);
    }finally{
     for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
     for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
@@ -1587,8 +1612,10 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     hitVoice:id=>companionCues.push(id),
    });
    const cues:number[]=[],impacts:[number,boolean|undefined][]=[],dropRows:(readonly [number,number]|null)[]=[];
+   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));let charges=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals,impact:(_position,kind,damaging)=>impacts.push([kind,damaging]),playAttackCue:(cue,kind)=>{assert.equal(kind,4);cues.push(cue);},
+    scissorCharge:()=>{charges++;},enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
     prepareDrops:async(record,kind)=>{assert.equal(kind,4);dropRows.push(nativeEnemyDropGroups(record,kind));},
     loadAi:async()=>({selection,random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
@@ -1703,9 +1730,29 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     enemies.discard(actor);
     assert.equal(pool.lifecycle.owns(shield),false);
     assert.equal(pool.lifecycle.owns(swing),false);
+
+    await resources.effect(122);
+    const row=new NativeEventFile(ev).placements().find(p=>p.type==='character'&&p.group===2&&p.id===1)!;
+    const cut=await enemies.create(row.data,row.chunk) as NativePoolActor,cutShield=cut.attachments[2]!;
+    enemies.updateControllers(0,{...clock},pose,motion);
+    const [cx,cy,cz]=cut.model!.position,cutHp=cut.workView.getInt16(80,true);
+    const from:WorldPoint=[cx+2,cy,cz],contact:WorldPoint=[cx+.25,cy,cz];
+    assert.ok(enemies.offerScissorHit(cut,from,contact,31,15));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(cutShield.model!.parent,cut.model);assert.equal(charges,1);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(cut.workView.getInt16(80,true),cutHp-31);
+    assert.ok(enemies.offerScissorHit(cut,from,contact,29,16));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(cut.workView.getInt16(190,true),47);assert.equal(cutShield.model!.parent,null);
+    assert.equal(charges,2);assert.ok(particles.uses(resources.effects.get(122)!));
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(cut.workView.getInt16(80,true),cutHp-60);
+    assert.equal(cut.physics!.verticalVelocity,Math.fround(.05));
    }finally{
     for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
     for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+    for(const effect of resources.effects.values())particles.retire(effect);
     await contexts.pop();resources.dispose();
    }
   }
