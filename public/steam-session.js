@@ -536,7 +536,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
-   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect
+   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode
   });
   cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();gameUi.releaseHelp();dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();

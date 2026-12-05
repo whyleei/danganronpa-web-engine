@@ -1,7 +1,7 @@
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {nativeFlashResourcePath,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
-import {initializeNativeResultFlash,nativeResultFlashRecipe,type NativeResultFlashLayer} from './native-result-flash.ts';
+import {initializeNativeResultFlash,initializeNativeResultRoseCutIn,nativeResultFlashRecipe,nativeResultRoseCutInFile,type NativeResultFlashLayer} from './native-result-flash.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -13,7 +13,7 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
 type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean;kotodamaUv?:readonly Uint8Array[]};
-type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void};
+type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;deviceMode?:()=>number};
 type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUiResource<T>;resource?:NativeUiResource<T>;closing:number};
 type ResultGroup<T>={tier:number;style:number;members:ResultMember<T>[];loading:boolean;error?:unknown};
 const isCutIn=(id:number)=>id===1000||id===1001;
@@ -25,6 +25,46 @@ const KOTODAMA_CUT_IN_ATLASES=[
  ['ktdm_ef_uv_000.bct',['alpha_add_ktdm_ef']],
 ] as const;
 export const NATIVE_KOTODAMA_CUT_IN_FILES=KOTODAMA_CUT_IN_ATLASES.map(([file])=>file);
+/** A9400's bindings for the five help IDs used by the Steam LIN corpus. */
+const SCRIPT_HELP_ATLAS:Readonly<Record<number,readonly (readonly [string,number,number?,number?])[]>>={
+ 1035:[
+  ["i_01",1,0,0],
+  ["i_lr_l1",0,385,129],
+  ["i_vita_000",0,0,0],
+  ["i_02",2,0,0],
+  ["i_lr_r",0,449,129],
+  ["i_lr_2",0,385,129],
+  ["i_03",3,0,0],
+  ["i_00",4,0,0],
+  ["alpha_add_red_gamen_000",0,385,0],
+  ["alpha_add_key_zyuuzi",0,385,64],
+  ["alpha_add_key_bt",0,449,0],
+ ],
+ 1039:[
+  ["i_01",1,0,0],
+  ["i_vita_000",0,0,0],
+  ["alpha_add_key_bt",0,385,0],
+  ["alpha_add_key_bt2",0,385,0],
+  ["i_lr_l1",0,385,33],
+ ],
+ 1042:[
+  ["i_yazirusi",1],
+ ],
+ 1049:[
+  ["i_yazirusi",3],
+ ],
+ 1065:[
+  ["i_01",1,0,0],
+  ["i_vita_000",0,0,0],
+  ["i_02",2,0,0],
+  ["alpha_add_red_gamen_000",0,385,0],
+  ["alpha_add_key_zyuuzi",0,385,64],
+  ["alpha_add_key_bt",0,449,0],
+ ],
+};
+const SCRIPT_HELP_HIDE=["i_lr_l1","i_vita_000","i_lr_r","i_lr_2","alpha_add_red_gamen_000","alpha_add_key_zyuuzi","alpha_add_key_bt","alpha_add_key_bt2"];
+export function nativeScriptHelpFile(id:number){return SCRIPT_HELP_ATLAS[id]?`help_${String(id-1033).padStart(3,'0')}.pak`:undefined;}
+
 
 export class NativeLinFlashTable{
  private readonly names:DataView;
@@ -50,6 +90,8 @@ export class NativeLinFlashTable{
   if(id===1001)return 'kids_cutin.pak';
   if(id===1018)return 'result_mousou.pak';
   if(id===1019)return 'result_bonus_window.pak';
+  const rose=nativeResultRoseCutInFile(id);if(rose)return rose;
+  const help=nativeScriptHelpFile(id);if(help)return help;
   if(nativeKotodamaCutIn(id))return 'ktdm_get.pak';
   if(id>=133)throw Error('Native A8D00 special flash entry unavailable: '+id);
   return this.name(id+1)+'.pak';
@@ -133,6 +175,16 @@ export class NativeLinFlash<T>{
   }
   if(id===1000)record.order(640);
   if(id===1018)record.order(800);
+  if(SCRIPT_HELP_ATLAS[id]){
+   // 09C410 hides console overlays before every playback. 1065 also selects
+   // the platform-specific instruction sheet through 116F90.
+   if(id===1065){
+    const mode=this.cutIn?.deviceMode?.();
+    if(mode===undefined)throw Error('Native 09C410 help input device owner unavailable');
+    if(mode===1||mode===2)record.texture('i_01',record.textureSlot(mode===1?3:4));
+   }
+   for(const name of SCRIPT_HELP_HIDE)record.visibleName(name,false);
+  }
   if(id===1001)this.cutIn!.playCue(1032);
   else{
    const kotodama=nativeKotodamaCutIn(id);
@@ -217,6 +269,11 @@ export class NativeLinFlash<T>{
     const record=state.prepared;
     state.resource=record;state.prepared=undefined;
     for(const [from,to] of KOREAN_SWAPS[state.id]??[])record.swapTextures(from,to);
+    if(nativeResultRoseCutInFile(state.id))initializeNativeResultRoseCutIn(record,state.id);
+    for(const [name,index,x,y] of SCRIPT_HELP_ATLAS[state.id]??[]){
+     record.texture(name,record.textureSlot(index));
+     if(x!==undefined&&y!==undefined)record.uv(name,x,y);
+    }
     if(state.kotodamaUv){
      const offset=(state.id-1021)*16;
      for(const [i,[,labels]] of KOTODAMA_CUT_IN_ATLASES.entries()){

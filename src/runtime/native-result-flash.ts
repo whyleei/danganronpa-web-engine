@@ -108,3 +108,29 @@ export function initializeNativeResultFlash<T>(record:NativeUiResource<T>,role:N
   }
  }
 }
+
+export function nativeResultRoseCutInFile(id:number){
+ if(id<1014||id>1017)return undefined;
+ return `result_rose_feed${id===1017?'':'_'+TIERS[id-1014]}.pak`;
+}
+
+/** AA230 and 2FF390/2FF3E0 bind the same named batches to the two atlas layouts. */
+export function initializeNativeResultRoseCutIn<T>(record:NativeUiResource<T>,id:number){
+ const best=id===1017,edge=best?368:337,petalY=best?88:87;
+ for(const [prefix,count,index,x,y] of [
+  ['i_hanabira_l_',13,1,edge,0],
+  ['i_hanabira_s_',21,1,edge,petalY],
+  ['i_mc_hanabira_s001_',22,1,edge,petalY],
+  ['i_rose_left_',16,1,best?184:169,0],
+  ['i_rose_l_',16,0,0,0],
+  ['i_hanabira_l001_',19,1,edge,0],
+ ] as const){
+  const slot=record.textureSlot(index);
+  for(let i=0;i<count;i++){
+   const name=prefix+String(i).padStart(3,'0');
+   record.texture(name,slot);record.uv(name,x,y);
+  }
+ }
+ record.texture('i_beta',record.textureSlot(2));record.uv('i_beta',0,0);
+ record.order(1000);
+}

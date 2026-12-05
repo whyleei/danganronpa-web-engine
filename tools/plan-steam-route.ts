@@ -10,8 +10,8 @@ import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,nativeKotodamaCutIn} from '../src/runtime/native-lin-flash.ts';
-import {nativeResultFlashRecipe} from '../src/runtime/native-result-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
+import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
@@ -76,7 +76,7 @@ try{
  const effectResources=new NativeCharacterResources(models,effects,preloadState,
   path=>reader.bytes(path),async path=>path,async path=>!!assetPath(path),()=>{});
  const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>(),eventSounds=new NativeEventSoundTable(sound);
- const resultFlashFiles=new Set<string>();
+ const plannedFlashAudio=new Set<string>();
  async function cue(entry:NativeSoundCue,allWaves=false){
   add(entry.acbPath,{format:'bin'});
   let sheet=sheets.get(entry.acbPath);
@@ -86,6 +86,17 @@ try{
    const path=wave.streaming?entry.awbPath:entry.acbPath;
    add(path,{format:'m4a',waveId:wave.waveId},wave.streaming?[entry.acbPath,'data/_dat/sound64.bnd']:['data/_dat/sound64.bnd']);
   }
+ }
+ async function flashAudio(path:string){
+  if(plannedFlashAudio.has(path))return;
+  plannedFlashAudio.add(path);
+  try{
+   const [source]=nativeUiPak(await reader.bytes(path));
+   for(const action of nativeUiAudioCommands(new NativeDialogueMovie(source))){
+    if(action.kind==='se')await cue(resolveNativeSe(sound,action.id),true);
+    else if(action.kind==='voice')await cue(resolveNativeVoice(sound,action));
+   }
+  }catch(error){deferred.add(path+' LLFS audio: '+(error instanceof Error?error.message:String(error)));}
  }
  const texture=(name:string)=>add('data/_tex_pc/'+name,{format:'png'});
  function effect(id:number){
@@ -270,10 +281,13 @@ try{
    if(opcode===0x7006&&p[3]<=100){
     const id=word(p,1);
     const kotodama=nativeKotodamaCutIn(id);
-    if(id<133||id===1000||id===1001||id===1018||id===1019||kotodama){
+    const specialized=nativeResultRoseCutInFile(id)??nativeScriptHelpFile(id);
+    if(id<133||id===1000||id===1001||id===1018||id===1019||kotodama||specialized){
      const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
      const uv=kotodama?NATIVE_KOTODAMA_CUT_IN_FILES.map(file=>nativeUiResourcePath(file,18,3)):[];
-     add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'},uv);
+     const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
+     add(path,{format:'bin'},uv);
+     if(specialized)await flashAudio(path);
      for(const path of uv)add(path,{format:'bin'});
      const cues=kotodama?[72,1026]:id===1001?[1026,1032]:id===1000?[1026]:[];
      for(const se of cues){
@@ -317,15 +331,7 @@ try{
    }
    if(opcode===0x7030&&word(p)===0x47&&word(p,6)===100)for(const {file} of nativeResultFlashRecipe(word(p,4)).layers){
     const path=nativeFlashResourcePath(file,27,3);add(path,{format:'bin'});
-    if(resultFlashFiles.has(path))continue;
-    resultFlashFiles.add(path);
-    try{
-     const [source]=nativeUiPak(await reader.bytes(path));
-     for(const action of nativeUiAudioCommands(new NativeDialogueMovie(source))){
-      if(action.kind==='se')await cue(resolveNativeSe(sound,action.id),true);
-      else if(action.kind==='voice')await cue(resolveNativeVoice(sound,action));
-     }
-    }catch(error){deferred.add(path+' LLFS audio: '+(error instanceof Error?error.message:String(error)));}
+    await flashAudio(path);
    }
    try{
     if(opcode===0x7045&&word(p,4)<10000)await cue(resolveNativeSe(sound,1),true);

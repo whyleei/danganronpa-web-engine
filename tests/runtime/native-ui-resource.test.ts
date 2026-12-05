@@ -137,6 +137,102 @@ test('Steam 7030/47 runs result groups from real LIN and PAK with independent ti
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
 });
+test('Steam 7006 result rose cut-ins bind both original atlases and play their original labels',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd'),lin=decodeLin(await reader.bytes('data/_scr/ha/e00_000_102.lin'));
+  const commands=decodeLinInstructions(lin).filter(c=>c.opcode===0x7006);
+  const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const paths=new Set(reader.index.assets.map(asset=>asset.path));
+  let decoded=0;
+  const {owner,freed}=backend({load:path=>reader.bytes(path),texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async path=>paths.has(path));
+  try{
+   for(const id of [1014,1015,1016,1017]){
+    const actual=commands.filter(c=>c.operands[1]*256+c.operands[2]===id),[start,show,wait,followUp,waitFollowUp,close]=actual;
+    assert.deepEqual([start,show,wait,followUp,waitFollowUp,close].map(c=>c.operands[3]),[100,1,102,6,102,103]);
+    const at=0x76a0b8+16*start.operands[0];
+    assert.deepEqual(flash.execute(start),{yield:true});
+    for(let i=0;i<1000&&!g.readDword(at+4);i++){await delay(2);flash.advance();}
+    const resource=owner.get(g.readDword(at+4));
+    assert.equal(resource.v.getInt16(56,true),1000);assert.equal(resource.names.size,108);
+    const petal=resource.names.get('i_hanabira_s_020')!;
+    assert.equal(petal.v.getInt16(16,true),resource.textureSlot(1));
+    assert.deepEqual([petal.v.getUint16(28,true),petal.v.getUint16(30,true)],id===1017?[368,88]:[337,87]);
+    g.word(0x80352c,0x4040);flash.advance();assert.equal(resource.v.getFloat32(140,true),8);
+    let packets=0;
+    for(const [play,finished] of [[show,wait],[followUp,waitFollowUp]]){
+     assert.deepEqual(flash.execute(play),{yield:false});
+     for(let i=0;i<500&&flash.execute(finished)?.nextOffset!==undefined;i++){
+      flash.advance();packets+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;
+     }
+     assert.deepEqual(flash.execute(finished),{yield:true});
+    }
+    assert.ok(packets>0);
+    assert.deepEqual(flash.execute(close),{yield:false});
+    for(let i=0;i<4;i++)flash.advance();
+    assert.equal(owner.records[resource.id],resource);
+    flash.advance();assert.equal(owner.records[resource.id],null);assert.equal(owner.textures.size,0);
+   }
+   assert.equal(freed.length,decoded);
+  }finally{flash.clear();owner.dispose();}
+ }finally{await reader.close();}
+});
+test('Steam 7006 runs the five original help movies and the device-specific instruction sheet',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd'),lin=decodeLin(await reader.bytes('data/_scr/ha/e00_000_104.lin'));
+  const commands=decodeLinInstructions(lin).filter(c=>c.opcode===0x7006);
+  const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const paths=new Set(reader.index.assets.map(asset=>asset.path));
+  let decoded=0,device=0;
+  const audio:NativeUiAudioAction[]=[];
+  const {owner,freed}=backend({timelineAudio:action=>audio.push(action),load:path=>reader.bytes(path),texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async path=>paths.has(path),{
+   interruptWorldCamera:()=>assert.fail('Unexpected camera interruption'),pauseOneShot:()=>assert.fail('Unexpected one shot pause'),
+   playCue:()=>assert.fail('Unexpected help cut-in cue'),deviceMode:()=>device,
+  });
+  try{
+   for(const [id,name,index] of [[1035,'i_lr_l1',0],[1039,'i_01',1],[1042,'i_yazirusi',1],[1049,'i_yazirusi',3],[1065,'i_01',1]] as const){
+    const group=commands.filter(c=>c.operands[1]*256+c.operands[2]===id),show=group.find(c=>c.operands[3]===2)!,wait=group.find(c=>c.operands[3]===102)!,close=group.find(c=>c.operands[3]===103)!;
+    const at=0x76a0b8+16*show.operands[0];
+    assert.deepEqual(flash.execute(show),{yield:true,nextOffset:show.offset});
+    for(let i=0;i<1000&&!g.readDword(at+4);i++){await delay(2);flash.advance();}
+    const record=owner.get(g.readDword(at+4));
+    assert.equal(record.names.get(name)?.v.getInt16(16,true),record.textureSlot(index));
+    assert.deepEqual(flash.execute(show),{yield:false});
+    assert.equal(record.names.get('i_vita_000')?.bytes[22],0);
+    if(id===1065)for(const sample of [1,2]){
+     device=sample;assert.deepEqual(flash.execute(show),{yield:false});
+     assert.equal(record.names.get('i_01')?.v.getInt16(16,true),record.textureSlot(sample+2));
+    }
+    assert.deepEqual(flash.execute(wait),{yield:true,nextOffset:wait.offset});
+    let packets=0;
+    for(let i=0;i<300&&flash.execute(wait)?.nextOffset!==undefined;i++){
+     flash.advance();packets+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;
+    }
+    assert.ok(packets>0);assert.deepEqual(flash.execute(wait),{yield:true});
+    const labels=new Set([2]);
+    for(const command of group)if(command.operands[3]<100&&!labels.has(command.operands[3])){
+     labels.add(command.operands[3]);assert.deepEqual(flash.execute(command),{yield:false});
+     for(let tick=0;tick<16&&record.bytes[4]&&!record.bytes[6];tick++){
+      flash.advance();owner.advanceDisplayPass(0);owner.advanceDisplayPass(1);
+     }
+    }
+    assert.deepEqual(flash.execute(close),{yield:false});
+    for(let i=0;i<5;i++)flash.advance();
+    assert.equal(owner.textures.size,0);
+   }
+   assert.equal(freed.length,decoded);
+  }finally{flash.clear();owner.dispose();}
+ }finally{await reader.close();}
+});
 test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tracks and cleanup',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
