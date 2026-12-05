@@ -1,5 +1,24 @@
 import type{LinHost,LinMachine}from'./lin-machine.ts';import {readLinArgumentBlock,type LinInstruction}from'../formats/lin.ts';
 const word=(p:Uint8Array,o=0)=>p[o]*256+p[o+1];
+/** 12C200/12BA70 use the native audio sample's 32-unit clock and truncate
+ * the change from the last committed gain to whole percentage points. */
+export class NativeBgmVolume {
+ private committed:number;
+ private fade?:{target:number;duration:number;elapsed:number};
+ constructor(volume:number){this.committed=volume;}
+ request(volume:number,rate:number){
+  if(rate){this.fade={target:volume,duration:32*rate,elapsed:0};return;}
+  return this.committed=volume;
+ }
+ advance(delta:number){
+  const fade=this.fade;
+  if(!fade)return;
+  fade.elapsed+=delta;
+  if(fade.elapsed>=fade.duration){this.fade=undefined;return this.committed=fade.target;}
+  const change=Math.fround(Math.fround(fade.elapsed/fade.duration)*(fade.target-this.committed));
+  return this.committed+Math.trunc(change);
+ }
+}
 /** Narrow native game globals used by exploration scripts. Source09F570,
  * 03F850/860 and B37B0; actor/camera and sound backends are supplied by the port. */
 export class GameplayHost implements LinHost {
@@ -8,7 +27,7 @@ export class GameplayHost implements LinHost {
  voicePending=false;voiceError?:string;private voiceGeneration=0;
  private adapters:{freeze?(frozen:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
   effects?:{play:(id:number,volume:number)=>void;stop:()=>void};
-  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;playerAllows?:()=>boolean}};
+  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
  constructor(adapters:GameplayHost['adapters']={}){this.adapters=adapters;}
  get timerVisible(){return (this.adapters.timer??this.localTimer).enabled;}
@@ -60,8 +79,7 @@ export class GameplayHost implements LinHost {
   if(!((m.nativeGlobals?.world.flags??0)&0x4000)&&this.timerVisible&&m.work[24]>0)
    m.work[24]=Math.max(0,m.work[24]-nativeDelta);
  }
- /** 09C890's actual stop branch and BCFA0/BCF40 state publication. Other
-  * native branches cannot fall through to the older playback-only adapter. */
+ /** 09C890 publishes a different BGM record for script-only and normal modes. */
  private nativeBgm(c:LinInstruction,m:LinMachine){
   const b=this.adapters.nativeBgm!,g=m.nativeGlobals;
   if(!g)throw Error('Native BGM script globals missing');
@@ -69,35 +87,45 @@ export class GameplayHost implements LinHost {
   if(!scriptOnly&&(g.world.flags&0x100))return {yield:false};
   const v=new DataView(b.memory.buffer,b.memory.byteOffset,b.memory.length),at=(a:number)=>a-0x760750;
   let current=v.getUint8(at(0x760752));
+  if(scriptOnly){
+   current=b.playing()?current:255;
+   if(current===id){v.setUint8(at(0x760752),current);return {yield:false};}
+   const commit=()=>{v.setUint8(at(0x760752),id);v.setInt32(at(0x7eaaac),id,true);};
+   if(id!==255)return this.beginNativeBgm(c,b.start,commit);
+   b.stop(volume);commit();return {yield:false};
+  }
   const ordinaryMode=v.getInt32(at(0x7ebbac),true)===1&&!v.getInt32(at(0x7ebbb0),true);
   const deferred=v.getInt32(at(0x7ebcd0),true);
   if(id!==255){
-   if(!scriptOnly&&current===id&&deferred===-1&&v.getUint16(at(0x76075a),true)===volume){
+   if(current===id&&v.getInt16(at(0x76075a),true)!==volume){
+    if(b.playerAllows?.()){if(!b.volume)throw Error('Native BD020 BGM volume owner unavailable');b.volume(volume,fade);}
+    v.setUint16(at(0x76075a),volume,true);
+    return {yield:false};
+   }
+   if(current===id&&deferred===-1){
     if(ordinaryMode){v.setUint8(at(0x7eaac7),id);v.setInt32(at(0x7b97bc),id,true);}
     return {yield:false};
    }
    const eventMode=v.getInt32(at(0x7ebbac),true)===1&&v.getInt32(at(0x7ebbb0),true)===1;
    const immediate=eventMode||b.playerAllows?.()||!!(v.getUint32(at(0x7b9830),true)&0x20000000);
-   if(!immediate||scriptOnly||!b.start||current===id||deferred!==-1)
-    throw Error('Native09C890 BGM start/volume path unavailable');
-   const pending={offset:c.offset,ready:false,error:undefined as string|undefined,commit(){
+   if(!immediate||deferred!==-1)throw Error('Native09C890 deferred BGM start path unavailable');
+   return this.beginNativeBgm(c,b.start,()=>{
     v.setUint8(at(0x760752),id);
     v.setUint16(at(0x76075a),volume,true);
     if(ordinaryMode){v.setUint8(at(0x7eaac7),id);v.setInt32(at(0x7b97bc),id,true);}
-   }};this.pending=pending;
-   void b.start(id,volume,ordinaryMode?0:fade).then(()=>{pending.ready=true;},error=>{pending.error=error instanceof Error?error.message:String(error);});
-   return {yield:true,nextOffset:c.offset};
+   });
   }
-  if(scriptOnly){
-   if(!b.playing())current=255;
-   v.setUint8(at(0x760752),current);
-   if(current!==255){b.stop(volume);v.setUint8(at(0x760752),255);v.setInt32(at(0x7eaaac),255,true);}
-  }else{
-   if(b.playing())current=0;
-   v.setUint8(at(0x760752),current);
-   if(current!==255||deferred!==-1){b.stop(volume);v.setUint8(at(0x760752),255);}
-   if(ordinaryMode){v.setUint8(at(0x7eaac7),255);v.setInt32(at(0x7b97bc),255,true);}
-  }
+  if(b.playing())current=0;
+  v.setUint8(at(0x760752),current);
+  if(current!==255||deferred!==-1){b.stop(volume);v.setUint8(at(0x760752),255);}
+  if(ordinaryMode){v.setUint8(at(0x7eaac7),255);v.setInt32(at(0x7b97bc),255,true);}
   return {yield:false};
+ }
+ private beginNativeBgm(c:LinInstruction,start:NonNullable<GameplayHost['adapters']['nativeBgm']>['start'],commit:()=>void){
+  if(!start)throw Error('Native BCFD0 BGM playback owner unavailable');
+  const pending={offset:c.offset,ready:false,error:undefined as string|undefined,commit};this.pending=pending;
+  const [id,volume,fade]=c.operands;
+  void start(id,volume,fade).then(()=>{pending.ready=true;},error=>{pending.error=error instanceof Error?error.message:String(error);});
+  return {yield:true,nextOffset:c.offset};
  }
 }

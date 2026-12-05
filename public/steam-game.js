@@ -508,7 +508,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    pendingBeam=undefined;
   },
   preparePresentation(sample){
-   session.updateSoundMix();
+   session.updateSoundMix(sample.integerDelta);
    const loading=!!(binding.world.flags&0x200000);
    if(loading)session.stageLoadingUi(sample.integerDelta);
    for(const [model,view] of characterViews)

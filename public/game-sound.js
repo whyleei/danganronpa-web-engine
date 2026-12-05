@@ -1,7 +1,7 @@
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
-export function createGameSound(client,controller,onStatus){
- let context,bgm,bgmGain,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Set(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
+export function createGameSound(client,controller,onStatus,createBgmVolume){
+ let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Set(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
  async function resolve(kind,fields,signal=controller.signal){const q=new URLSearchParams({kind,locale:'jp',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,String(v)]))}),r=await fetch('/api/sound?'+q,{signal});if(!r.ok)throw new Error('음성 자료 연결 실패: HTTP '+r.status);return r.json();}
  function resolveEffect(fields,signal){
@@ -118,12 +118,14 @@ export function createGameSound(client,controller,onStatus){
  }
  const effect=(id,volume,options)=>startEffect(id,volume,options).done;
  function stopEffects(){for(const handle of effects)handle.abort();effects.clear();}
- async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
+ async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
+ function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
+ function changeBgmVolume(volume,rate){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.request(volume,rate));}
  async function playBgm(id,volume,rate){
   if(disposed)return;
   const generation=++bgmGeneration;
-  if(id===bgmId)return;
+  if(id===bgmId&&bgm&&!bgm.ended)return;
   await unlock();
   const cue=await resolve('bgm',{id}),url=await client.assetUrl(cue.awbPath,'m4a',{waveId:cue.waveId});
   if(generation!==bgmGeneration)return;
@@ -136,12 +138,13 @@ export function createGameSound(client,controller,onStatus){
    element.addEventListener('timeupdate',()=>{if(element.currentTime>=end)element.currentTime=start+(element.currentTime-end);});
    element.addEventListener('ended',()=>{if(bgm===element){element.currentTime=start;void element.play().catch(e=>onStatus(e.message));}});
   }
-  bgmGain=context.createGain();bgmGain.gain.value=Math.min(1,volume/100);
+  bgmGain=context.createGain();bgmVolume=createBgmVolume(volume);applyBgmVolume(volume);
   context.createMediaElementSource(element).connect(bgmGain).connect(context.destination);
   try{await element.play();if(bgm===element&&generation===bgmGeneration)bgmId=id;}
   catch(error){if(bgm===element){await releaseBgm(0);throw error;}}
  }
- return {unlock,voice,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopBgm,playBgm,
+ return {unlock,voice,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopBgm,playBgm,changeBgmVolume,
+  advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
   pauseExistingEffects(){for(const record of voices)if(record.kind==='se')record.pausePlayback();},
   pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
   playing:()=>bgmId!==-1&&bgm&&!bgm.ended,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();void context?.close();}};

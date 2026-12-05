@@ -6,7 +6,7 @@ import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
 import {DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
-import {GameplayHost} from './runtime/gameplay-host.js';
+import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
 import {NativeBpeRuntime} from './runtime/native-bpe-runtime.js';
 import {NativeScreenEffects,advanceNativeScriptShake,executeNativeScriptShake} from './runtime/native-screen-effects.js';
 import {startFadeFromColor,startFadeToColor} from './runtime/fade.js';
@@ -521,7 +521,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();gameUi.releaseHelp();dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
-   sound=createGameSound(client,controller,message=>onProgress(message));
+   sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume));
    await shots.prepare();
    if(!characterResources.effects.has(NATIVE_PLAYER_HIT_EFFECT))await characterResources.effect(NATIVE_PLAYER_HIT_EFFECT);
    particleRuntime.prepare(playerHitEffect());
@@ -546,7 +546,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    effects:sound?{play:playEffect,stop:sound.stopEffects}:undefined,
    nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
     playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
-    stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
+    stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm,
+    volume:(volume,rate)=>sound?.changeBgmVolume(volume,rate)}});
   function modeCall(address,...args){
    if(address===0xbcf40){
     if(sound)void sound.stopBgm(args[0]);
@@ -670,7 +671,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   return {
    gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
-   advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:()=>sound?.updateEffectMix(),
+   advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
    advanceScriptUi,advancePointDrops,advancePlayTimer:delta=>gameplay.update(delta,session.machine),
    stageLoadingUi(delta){
     const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);

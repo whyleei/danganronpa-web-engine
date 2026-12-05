@@ -36,7 +36,8 @@ import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
-import {GameplayHost} from '../../src/runtime/gameplay-host.ts';
+import {GameplayHost,NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
+import {resolveNativeBgm} from '../../src/server/sound-cues.ts';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeModeQueue,type NativeModeBindings} from '../../src/runtime/native-mode-queue.ts';
 import {NativeEventModeCommand} from '../../src/runtime/native-event-mode.ts';
@@ -516,6 +517,53 @@ test('MSCRIPT factory initializes shared registry and suppresses dispatch during
 test('canonical EventScriptSession resumes the original EV sample after LIN IO and owns no second stack',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop(0);const event=new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200],gate:true}])),session=new EventScriptSession(event,{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader called');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;const ticks=session.timeline.tracks[0].ticks;assert.equal(f.h.depth,8);session.update(192,90);assert.equal(session.timeline.tracks[0].ticks,ticks);release(syntheticLin([...op(0x7017,0,3,1),...op(0x7025)]));await session.settled();assert.equal(f.h.depth,7);assert.equal(f.contexts.execution?.machine,session.machine);session.update(192,91);assert.equal(session.timeline.tracks[0].ticks,ticks);assert.equal(session.trace.at(-1)?.frame,1);assert.equal(f.b.game.flags[0]&8,8);assert.equal(f.contexts.pc,session.machine!.pc);session.stop();await f.contexts.pop(0);});
 test('cancelled event LIN load cannot resurrect an empty canonical root context',async()=>{let release!:(b:Uint8Array)=>void,entered!:()=>void;const loading=new Promise<Uint8Array>(r=>release=r),started=new Promise<void>(r=>entered=r),f=fixture(1,0x800000,{},()=>{entered();return loading;});await f.contexts.pop();const session=new EventScriptSession(new NativeEventFile(mscriptEvent([{start:0,end:59,script:[0,0,200]}])),{work:f.b.game.work,flags:f.b.game.flags,nativeGlobals:f.g},{contexts:f.contexts,loadScript:async()=>{throw Error('Duplicate loader');},createHost:()=>({execute:()=>undefined}),dialogueBusy:()=>false});session.start(32,0);session.update(32,1);await started;session.stop();release(syntheticLin(op(0x7025)));await session.settled();assert.equal(session.phase,'stopped');assert.equal(f.h.depth,8);assert.equal(f.contexts.execution,undefined);assert.throws(()=>f.contexts.file,/owner missing|depth outside/);});
 test('native BGM stop obeys world/prepass gates and updates shared script state without playback-only fallback',()=>{const f=fixture();let queries=0,stops=0;const host=new GameplayHost({nativeBgm:{memory:f.b.memory,playing:()=>{queries++;return false;},stop:()=>{stops++;}}}),code=decodeLinInstructions(decodeLin(syntheticLin(op(0x7008,255,60,0))))[0];f.b.world.flags|=0x100;host.execute(code,f.vm);assert.equal(queries,0);f.b.world.flags&=~0x100;f.v.setUint8(f.at(0x760752),3);f.v.setInt32(f.at(0x7ebcd0),-1,true);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);f.g.scriptFlags|=0x10000;f.v.setUint8(f.at(0x760752),3);host.execute(code,f.vm);assert.equal(stops,1);assert.equal(f.v.getUint8(f.at(0x760752)),255);});
+
+test('Steam 7008 changes the resident cue gain without restarting the stream',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [script,sound]=await Promise.all([reader.bytes('data/_scr/ha/e65_005_003.lin'),reader.bytes('data/_dat/sound64.bnd')]);
+  const file=decodeLin(script),start=decodeLinInstructionAt(file,1841),quieter=decodeLinInstructionAt(file,1852);
+  assert.deepEqual([start.opcode,quieter.opcode],[0x7008,0x7008]);
+  const cue=resolveNativeBgm(sound,start.operands[0]);
+  assert.ok(reader.index.assets.some(asset=>asset.path===cue.acbPath));
+  assert.ok(reader.index.assets.some(asset=>asset.path===cue.awbPath));
+  for(const scriptOnly of [false,true]){
+   const f=fixture(),updates:number[][]=[],starts:number[][]=[];
+   f.g.scriptFlags=scriptOnly?0x10000:0;
+   f.v.setUint8(f.at(0x760752),255);f.v.setUint16(f.at(0x76075a),80,true);f.v.setInt32(f.at(0x7ebcd0),-1,true);
+   f.v.setInt32(f.at(0x7eaac7),0,true);f.v.setInt32(f.at(0x7b97bc),-1,true);
+   let playing=false,allows=true;
+   const fade=new NativeBgmVolume(100);
+   const host=new GameplayHost({nativeBgm:{memory:f.b.memory,playing:()=>playing,playerAllows:()=>allows,
+    start:async(...args)=>{starts.push(args);playing=true;},volume:(...args)=>{updates.push(args);fade.request(...args);},stop:()=>assert.fail('Cue restart'),
+   }});
+   assert.deepEqual(host.execute(start,f.vm),{yield:true,nextOffset:start.offset});
+   assert.equal(f.v.getUint8(f.at(0x760752)),255);
+   await Promise.resolve();
+   assert.deepEqual(host.execute(start,f.vm),{yield:false});
+   assert.deepEqual(starts,[[52,100,45]]);
+   assert.deepEqual(host.execute(quieter,f.vm),{yield:false});
+   assert.equal(f.v.getUint8(f.at(0x760752)),52);
+   if(scriptOnly){
+    assert.deepEqual(updates,[]);assert.equal(f.v.getInt32(f.at(0x7eaaac),true),52);
+    assert.equal(f.v.getUint16(f.at(0x76075a),true),80);assert.equal(f.v.getInt32(f.at(0x7b97bc),true),-1);
+   }else{
+    assert.deepEqual(updates,[[50,45]]);
+    assert.equal(f.v.getUint16(f.at(0x76075a),true),50);
+    assert.equal(f.v.getInt32(f.at(0x7b97bc),true),52);
+    assert.equal(fade.advance(32),99);
+    assert.equal(fade.advance(32*43),52);
+    assert.equal(fade.advance(32),50);
+    assert.equal(fade.advance(32),undefined);
+    allows=false;
+    assert.deepEqual(host.execute(start,f.vm),{yield:false});
+    assert.equal(f.v.getUint16(f.at(0x76075a),true),100);
+    assert.deepEqual(updates,[[50,45]]);
+   }
+   assert.equal(starts.length,1);
+  }
+ }finally{await reader.close();}
+});
 
 test('actual 702C resolves the POST_TBX item name, collects ammo and honors the saved flag',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
