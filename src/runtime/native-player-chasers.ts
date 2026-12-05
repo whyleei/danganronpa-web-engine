@@ -13,7 +13,8 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeRandom} from './native-random.ts';
 import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-post-motion.ts';
 import {nativeActorContactMovement,nativeBodyMovementView,readNativeActorMovement,writeNativeActorMovement} from './native-body-movement.ts';
-import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,nativeLength3,nativePushLinkedActor,nativeTurn,type Point3} from './player-controller.ts';
+import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,nativeLength3,nativePushLinkedActor,nativeTurn,nativeWrapAngle,type Point3} from './player-controller.ts';
+import {nativeAiAngleWithin,nativeEnemyTargetReachable} from './native-enemy-ai.ts';
 const f=Math.fround;
 const nextWaypoint=(index:number)=>(index+1)&255;
 const aimSideAngles=[45,-45,75,-75] as const;
@@ -28,6 +29,10 @@ type ChaserRuntime={
  globals:NativePlayerStartupGlobals;motion:NativeModelMotion;random:NativeRandom;
  collision:()=>NativeMapCollision|null;cue:(id:number)=>void;
 };
+type ChaserDefense={
+ sample:(weapon:NativePoolActor,clock:NativeWorldClock)=>void;
+ fire:(weapon:NativePoolActor,clock:NativeWorldClock)=>void;
+};
 /** 024340,063EB0,064710/063840. All actors, banks and list membership
  * belong to the existing factory/pool. No separate follower/player engine. */
 export class NativePlayerChasers<T>{
@@ -38,7 +43,7 @@ export class NativePlayerChasers<T>{
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  private readonly targetGenerations=new WeakMap<NativePoolActor,number>();
  private readonly floor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
- private aimWorld?:{pose:NativeModelPose;bodies:()=>readonly NativeWorldPhysics[]};
+ private aimWorld?:{pose:NativeModelPose;bodies:()=>readonly NativeWorldPhysics[];defense?:ChaserDefense};
  private readonly aimJoint=new Float32Array(3);
  private door?:{actor:NativePoolActor;generation:number;target:NativePoolActor;targetGeneration:number};
  constructor(factory:NativePlayerCreation<T>,game:NativeGameState,characters:Uint8Array,params:Uint8Array,
@@ -48,9 +53,9 @@ export class NativePlayerChasers<T>{
   this.params=new DataView(params.buffer,params.byteOffset,params.length);
   this.paramBase=Number(this.params.getBigUint64(24,true));
  }
- bindAimWorld(pose:NativeModelPose,bodies:()=>readonly NativeWorldPhysics[]){
+ bindAimWorld(pose:NativeModelPose,bodies:()=>readonly NativeWorldPhysics[],defense?:ChaserDefense){
   if(this.aimWorld)throw Error('Native chaser aim world already bound');
-  this.aimWorld={pose,bodies};
+  this.aimWorld={pose,bodies,defense};
  }
  private row(id:number){const base=Number(this.chars.getBigUint64(24,true)),count=this.chars.getUint32(32,true);if(id<0||id>=count||base+72*(id+1)>this.chars.byteLength)throw Error('Native063EB0 CHARACTER row unavailable');return base+72*id;}
  private flag500(){return !!(this.game.flags[500>>>5]>>>(500&31)&1);}
@@ -142,7 +147,7 @@ export class NativePlayerChasers<T>{
    }
   }
   if(actor.characterId>=1&&actor.characterId<=3){
-   if(actor.i16(36)<6&&flags&4&&actors.players.controllers.some(Boolean))throw Error('Native040460 chaser response query unavailable');
+   if(actor.i16(36)<6&&flags&4&&this.defenseTargets(this.activePlayer()).length)this.setMotionState(actor,6);
   }else if(((actor.u16(36)-1)&0xfffd)!==0&&(flags&12)===12){
    const player=actors.players.player;
    if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native063492 player owner unavailable');
@@ -165,6 +170,7 @@ export class NativePlayerChasers<T>{
   else if(state===2)this.follow(actor,history,clock);
   else if(state===3)this.reactToAim(actor,clock);
   else if(state===5)this.openDoor(actor);
+  else if(state>=6&&state<=9)this.defend(actor,state,clock);
   else throw Error('Native063665 chaser movement state unavailable: '+state);
   applyNativeActorMotion(actor,clock.floatingDelta);
   applyNativePlayerSurface(actor,g,this.runtime.collision(),this.floor,clock.integerDelta);
@@ -184,6 +190,115 @@ export class NativePlayerChasers<T>{
  }
  private request(actor:NativePoolActor,clip:number,stop=false,noMerge=false){
   requestNativePlayerMotion(actor,clip,0,stop,noMerge,this.runtime.motion);
+ }
+ private activePlayer(){
+  const player=this.factory.pool.lifecycle.players.player;
+  if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native chaser player owner unavailable');
+  return player;
+ }
+
+ /** 040460/041870, the chaser query with mask 4/16 and nearest-first order. */
+ private defenseTargets(player:NativePoolActor){
+  const actors=this.factory.pool.lifecycle,position:Point3=[...player.model!.position],collision=this.runtime.collision();
+  const limit=this.distanceTuning(40);
+  const targets:{actor:NativePoolActor;distance:number}[]=[];
+  for(const controller of actors.players.controllers){
+   if(!controller)continue;
+   const target=controller.actor;
+   if(!(target instanceof NativePoolActor)||!target.model||!actors.owns(target))throw Error('Native040460 invalid enemy controller actor');
+   if(!target.workView.getInt16(80,true)||!(target.flags&4)||target.flags&16)continue;
+   const squared=distanceXY(position,target.model.position);
+   if(squared>=limit)continue;
+   const angle=nativeBearing(position,[...target.model.position]),start=nativeWrapAngle(f(angle+f(-3.1241393)));
+   const end=nativeWrapAngle(f(angle+f(Math.PI)));
+   if(!nativeAiAngleWithin(0,start,end))continue;
+   if(!collision)throw Error('Native027C90 chaser collision owner unavailable');
+   if(nativeEnemyTargetReachable(player,target,collision,()=>actors.ordered(),this.floor,f(Math.sqrt(squared))))
+    targets.push({actor:target,distance:squared});
+  }
+  return targets.sort((a,b)=>a.distance-b.distance);
+ }
+
+ private faceDefenseTarget(actor:NativePoolActor,target:Point3,clock:NativeWorldClock,multiplier:number){
+  const work=actor.workView,model=actor.model!,movement=readNativeActorMovement(work);
+  movement.turnRate=f(movement.turnRate*multiplier);
+  const {heading}=nativeTurn(movement,{targetHeading:nativeBearing([...model.position],target),normalizedDelta:clock.normalizedDelta,multiplier:1,epsilon:.06981316953897476});
+  model.heading=actor.physics!.heading=heading;
+  writeNativeActorMovement(work,movement);
+ }
+ private defenseFocus(player:NativePoolActor):Point3{
+  const {position,heading}=player.model!,distance=f(.3);
+  return [f(position[0]+f(f(Math.cos(heading))*distance)),f(position[1]+f(f(Math.sin(heading))*distance)),position[2]];
+ }
+ /** 625B0/62710/62D00/62D50 share the canonical channel and weapon. */
+ private defend(actor:NativePoolActor,state:number,clock:NativeWorldClock){
+  const work=actor.workView,model=actor.model!,channel=model.channels[0]!;
+  const player=this.activePlayer();
+  if(state===6){
+   if(channel.clip!==124)this.request(actor,124,true);
+   this.faceDefenseTarget(actor,this.defenseFocus(player),clock,1);
+   if(channel.flags&1){
+    work.setInt16(146,0,true);work.setBigUint64(148,0n,true);
+    this.setMotionState(actor,7);
+   }
+   return;
+  }
+  if(state===8){
+   if(channel.clip!==127)this.request(actor,127,true);
+   if(channel.flags&1)this.setMotionState(actor,0);
+   return;
+  }
+  const world=this.aimWorld,weapon=actor.attachments[2];
+  if(!world?.defense||!weapon?.model)throw Error('Native062710 chaser defense weapon owner unavailable');
+  if(state===9){
+   if(channel.clip!==128){world.defense.fire(weapon,clock);this.request(actor,128,true);}
+   if(channel.flags&1)this.setMotionState(actor,7);
+   return;
+  }
+  weapon.word(1370,0);
+  world.defense.sample(weapon,clock);
+  if(channel.clip===125)work.setInt32(116,work.getInt32(116,true)+clock.integerDelta,true);
+  else{this.request(actor,125);this.resetDefenseTimer(work);}
+  const targets=this.defenseTargets(player);
+  const focus:Point3=targets.length>=2?[...targets[0].actor.model!.position]:this.defenseFocus(player);
+  this.faceDefenseTarget(actor,focus,clock,.5);
+  if(!(model.flags&0x1000))world.pose.evaluate(model,clock);
+  if(work.getInt16(146,true)>0){
+   this.advanceDefenseSway(work);
+   world.pose.setJointRotation(model,3,[0,0,nativeDegreesToRadians(work.getFloat32(148,true))],1);
+  }else{
+   world.pose.clearJointTimer(model,3);
+   if(!(work.getUint32(112,true)&4)){this.setMotionState(actor,8);return;}
+   if(work.getInt32(116,true)<work.getInt32(120,true))return;
+   const sway=this.runtime.random.inclusive(0,99)<20;
+   if(targets.length>=2)this.setMotionState(actor,9);
+   else if(sway){
+    work.setFloat32(148,0,true);work.setFloat32(152,1.2,true);work.setInt16(146,1,true);
+   }
+   this.resetDefenseTimer(work);
+  }
+ }
+
+ private resetDefenseTimer(work:DataView){
+  work.setInt32(116,0,true);
+  work.setInt32(120,1920+this.runtime.random.inclusive(0,60),true);
+ }
+ private advanceDefenseSway(work:DataView){
+  const phase=work.getInt16(146,true);
+  if(phase===2||phase===4){
+   if(work.getInt32(116,true)>=work.getInt32(120,true)){
+    work.setInt32(116,0,true);work.setInt16(146,phase+1,true);
+   }
+   return;
+  }
+  const speed=work.getFloat32(152,true),yaw=f(work.getFloat32(148,true)+speed);
+  work.setFloat32(148,yaw,true);
+  if(phase===5&&yaw>=0){work.setBigUint64(148,0n,true);work.setInt16(146,0,true);this.resetDefenseTimer(work);}
+  else if((phase===1&&yaw>=10)||(phase===3&&yaw<=-10)){
+   work.setFloat32(148,phase===1?10:-10,true);work.setFloat32(152,phase===1?-2:1.5,true);
+   work.setInt32(116,0,true);work.setInt32(120,this.runtime.random.inclusive(960,1920),true);
+   work.setInt16(146,phase+1,true);
+  }else if(phase===3?speed<-.25:speed>.25)work.setFloat32(152,f(speed*f(.9)),true);
  }
 
  /** 061360 and 063B30 share the same ring, including the off-camera catch-up. */

@@ -309,7 +309,10 @@ export async function prepareSteamGame(canvas,controller,notify){
  },g.cameraCandidates);
  session.playerUpdate.bindRapidAim((actor,sample)=>
   session.aiming.updateReadyTarget(actor,poses,currentSolver(),world.collisionBodies,sample));
- session.chasers.bindAimWorld(poses,()=>world.collisionBodies);
+ session.chasers.bindAimWorld(poses,()=>world.collisionBodies,{
+  sample:(weapon,sample)=>session.aiming.updateCompanionTarget(weapon,poses,currentSolver(),world.collisionBodies,sample),
+  fire:(weapon,sample)=>session.shots.fire(weapon,false,poses,sample,true)
+ });
  const effectFloor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
 
  let worldCallbackCount=0,lastWorldCallback=null;

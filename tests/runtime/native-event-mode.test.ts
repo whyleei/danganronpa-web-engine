@@ -13,6 +13,8 @@ import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '.
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
+import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
+import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
 import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
@@ -584,6 +586,99 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     enemies.discard(dropping);
     assert.equal(pool.lifecycle.size,0);
    }finally{generators.clear();enemies.clearProjectiles();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam Komaru chaser scans live enemies and fires a bodyless shot through the common registry',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [maps,events,characters,models,effects,tuning,params,kotodama]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
+  const origin:WorldPoint=[row.position[0],row.position[1]-1.5,row.position[2]];
+  const config={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>0,scale:()=>1,stateExit:new Map([[2,actor=>chasers.exit(actor as NativePoolActor)]]),
+    releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+  const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,config);
+  const unexpected=()=>assert.fail('Unexpected player initialization');
+  const factory=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>0,initialPosition:()=>origin,
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),random=NativeRandom.seeded(0);
+  const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{globals,motion,random,collision:()=>map,cue:unexpected});
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+  const data=new NativeKotodamaReset(kotodama);data.reset(game);
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cues:number[]=[];
+  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id));
+  const aiming=new NativePlayerAiming(pool,globals),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+  try{
+   const author=decodeLin(await read('data/_scr/ha/e56_001_002.lin'));
+   const party=new LinMachine(author,{work:game.work,flags:game.flags,chaserSlots:game.chaserSlots,stateOwnership:'shared'});
+   party.enterBorrowed(111);assert.equal(party.step().kind,'continue');assert.deepEqual([...game.chaserSlots],[1,0]);
+   await preloader.prepare(4);await preloader.prepare(1);await preloader.prepare(tables.characterByName(row.name).id);
+   await resources.model(256);await shots.prepare();
+   const player=factory.createResidentCharacter(4)!;actors.players.player=player;
+   placement.heading(player,Math.PI/2);
+   await chasers.create();
+   const chaser=actors.players.chasers[0] as NativePoolActor,model=chaser.model!,channel=model.channels[0]!;
+   const near=await enemies.create(row.data,row.chunk) as NativePoolActor,far=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   placement.place(far,[row.position[0]+.4,row.position[1]+2,row.position[2]],2);
+   const nearHP=near.workView.getInt16(80,true),farHP=far.workView.getInt16(80,true);
+   const bodyModel=pool.allocate(256)!,probe=globals.aimingBody=pool.allocateBody()!;
+   for(const at of [44,48,52,56])probe.dword(at,bodyModel.physics!.u32(at));
+   probe.flags|=0x21;probe.contactFlags|=0x8000;
+   actors.release(bodyModel);
+   globals.dword(0x313cf0,data.value(384));
+   globals.float(0x317370,data.value(64)*.01);globals.float(0x317390,data.value(128)*.001);
+   const bodies=[player.physics!,chaser.physics!,near.physics!,far.physics!],stock=7;
+   game.stock[0]=stock;
+   chasers.bindAimWorld(pose,()=>bodies,{
+    sample:(weapon,tick)=>aiming.updateCompanionTarget(weapon,pose,solver,bodies,tick),
+    fire:(weapon,tick)=>shots.fire(weapon,false,pose,tick,true),
+   });
+   const frame=()=>{
+    chaser.update!(chaser,clock);
+    for(const actor of actors.ordered())if(actor.model){motion.update(actor.model as NativeActorModel,clock);actor.model.flags&=~0x1000;}
+   };
+   chaser.workView.setUint32(112,4,true);
+   near.flags|=16;far.workView.setInt16(80,0,true);
+   frame();assert.notEqual(chaser.u16(36),6);
+   near.flags&=~16;far.workView.setInt16(80,farHP,true);
+   frame();assert.equal(chaser.u16(36),6);assert.equal(channel.clip,124);
+   for(let i=0;i<180&&chaser.u16(36)===6;i++)frame();
+   assert.equal(chaser.u16(36),7);
+   frame();assert.equal(channel.clip,125);assert.equal(globals.readByte(0x317360),1);
+   const heading=Math.atan2(near.model!.position[1]-model.position[1],near.model!.position[0]-model.position[0]);
+   assert.ok(Math.abs(chaser.workView.getFloat32(72,true)-heading)<.001);
+   for(let i=0;i<180&&!shots.active;i++)frame();
+   assert.equal(chaser.u16(36),9);assert.equal(channel.clip,128);
+   const round=[...actors.ordered()].find(actor=>actor.id===256) as NativePoolActor;
+   assert.equal(round.physics,null);assert.deepEqual(cues,[84]);
+   assert.equal(game.stock[0],stock);
+   const shotOrigin=[...round.model!.position];
+   round.update!(round,clock);
+   assert.notDeepEqual([...round.model!.position],shotOrigin);
+   shots.collide(solver,bodies,clock,{game,enemies:{offerStandardHit:()=>assert.fail('Companion round entered damage dispatch')}});
+   assert.equal(near.workView.getInt16(80,true),nearHP);assert.equal(far.workView.getInt16(80,true),farHP);
+   for(let i=0;i<180&&shots.active;i++)round.update!(round,clock);
+   assert.equal(shots.active,false);assert.equal(round.serial,0);
+   chaser.workView.setUint32(112,0,true);
+   const clips=new Set<number>();
+   for(let i=0;i<180&&chaser.u16(36)!==0;i++){frame();clips.add(channel.clip);}
+   assert.ok(clips.has(127));assert.equal(chaser.u16(36),0);
+  }finally{
+   shots.clear();
+   for(const controller of actors.players.controllers)if(controller)enemies.discard(controller.actor);
+   actors.clearPlayers();
+   if(globals.aimingBody)pool.releaseBody(globals.aimingBody);
+   resources.dispose();
   }
  }finally{await reader.close();}
 });

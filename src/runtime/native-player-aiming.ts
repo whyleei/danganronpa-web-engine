@@ -86,6 +86,28 @@ export class NativePlayerAiming<T,U=unknown>{
  updateReadyTarget(player:NativePoolActor,pose:Pick<NativeModelPose,'evaluate'|'bonePosition'>,solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock){
   this.sampleTarget(player,pose,solver,bodies,clock,true,false);
  }
+ /** 062773 passes 032B70(weapon,1,0,1,0): follow the weapon's axis. */
+ updateCompanionTarget(weapon:NativePoolActor,pose:Pick<NativeModelPose,'evaluate'|'bonePosition'>,solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock){
+  const g=this.globals;
+  g.byte(0x317360,0);
+  if(g.readDword(0x7ebba0)&0x10000000)return;
+  const model=weapon.model,body=g.aimingBody,selection=weapon.i16(1370);
+  if(!model||!body||!this.pool.lifecycle.owns(weapon)||selection!==0)throw Error('Native062773 companion weapon or aim probe unavailable');
+  pose.evaluate(model,clock);
+  const joints=new Float32Array(6);
+  pose.bonePosition(model,2,joints,0);pose.bonePosition(model,3,joints,3);
+  const muzzle:WorldPoint=[joints[0],joints[1],joints[2]],tip:WorldPoint=[joints[3],joints[4],joints[5]];
+  const axis=difference(tip,muzzle),direction=normalize(axis,length(axis));
+  const profile=g.readDword(0x313d20);
+  if(profile>1)throw Error('Native034240 unknown aim sample profile');
+  const multiplier=profile===0?.5:.125;
+  const range=g.readFloat(0x317370),step=f(f(clock.normalizedDelta*g.readFloat(0x317390))*multiplier);
+  const {point}=this.sweep(muzzle,addStep(muzzle,direction,range),range,step,solver,bodies,clock);
+  const {target}=this.clipToActor(muzzle,point,step,body.halfX);
+  for(let i=0;i<3;i++){g.float(0x317340+4*i,muzzle[i]);g.float(0x317350+4*i,target[i]);}
+  g.byte(0x317360,1);
+  return {muzzle,target};
+ }
  private sampleTarget(player:NativePoolActor,pose:Pick<NativeModelPose,'evaluate'|'bonePosition'>,solver:NativeBodySolver,bodies:readonly NativeBody[],clock:NativeWorldClock,clipActors:boolean,fullSize:boolean){
   const g=this.globals;
   g.byte(0x317360,0);

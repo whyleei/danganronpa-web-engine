@@ -131,10 +131,11 @@ export class NativePlayerShots<T>{
    this.release(index,shot);
   }
  }
- fire(weapon:NativePoolActor,powered:boolean,poses:Pick<NativeModelPose,'evaluate'|'bonePosition'>,clock:NativeWorldClock){
+ fire(weapon:NativePoolActor,powered:boolean,poses:Pick<NativeModelPose,'evaluate'|'bonePosition'>,clock:NativeWorldClock,visualOnly=false){
   const g=this.g,model=weapon.model,selection=weapon.i16(1370),rapid=selection===1,shock=selection===2;
   this.validateEntry(selection);
   if(selection!==0&&powered)throw Error('Native 0549A0 only weapon 0 carries standard power');
+  if(visualOnly&&selection!==0)throw Error('Native 062D81 companion weapon branch unavailable: '+selection);
   if(!model||!this.pool.lifecycle.owns(weapon))throw Error('Native 033510 invalid weapon lease');
   if(g.readDword(0x7ebba0)&0x100000)throw Error('Native 06AFE0 preload-only effect invocation');
   const flash=this.resource(shock?shockFlash:rapid?rapidFlash:flashId);
@@ -165,13 +166,13 @@ export class NativePlayerShots<T>{
     const trails=g.readDword(0x7ebbc4)&4?alternateSpreadTrails:spreadTrails;
     for(const [i,spread] of this.spreadDirections(direction).entries())rounds.push(this.createRound(selection,false,muzzle,spread,speed,probe.halfX,trails[i]));
     this.playPositionedCue!(spreadFireCue,aimOrigin);
-   }else this.createRound(selection,powered,muzzle,direction,speed,probe.halfX);
+   }else this.createRound(selection,powered,muzzle,direction,speed,probe.halfX,undefined,visualOnly);
   }catch(error){
    for(const index of rounds){const shot=this.slots[index]!;shot.trail?.cancelBeforeUpdate();this.release(index,shot);}
    muzzleFlash?.cancelBeforeUpdate();throw error;
   }
  }
- private createRound(selection:number,powered:boolean,muzzle:WorldPoint,direction:WorldPoint,speed:number,probeRadius:number,spreadTrail?:number){
+ private createRound(selection:number,powered:boolean,muzzle:WorldPoint,direction:WorldPoint,speed:number,probeRadius:number,spreadTrail?:number,visualOnly=false){
   const g=this.g,shock=selection===2,rapid=selection===1;
   const index=this.slots.indexOf(undefined);
   if(index<0)throw Error('Native 033510 projectile registry exhausted');
@@ -209,6 +210,8 @@ export class NativePlayerShots<T>{
     trailEmitter=this.effects.start(this.resource(trailId),[...body.position],round.heading,size);
     this.playCue(powered?85:84);
    }
+   // 033B66 releases the body for the chaser's third argument to 033510.
+   if(visualOnly){this.pool.releaseBody(body);body.actor=null;actor.physics=null;}
    const shot={actor,generation:actor.allocationGeneration,trail:trailEmitter};
    this.slots[index]=shot;this.liveCount++;
    g.dword(registryBase+index*registryStride,actor.poolIndex+1);
