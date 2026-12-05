@@ -267,7 +267,39 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
     enemies.updateControllers(0,{...clock},pose,motion);
     assert.equal(waiting.workView.getInt16(190,true),35);
    }
-   assert.throws(()=>enemies.updateControllers(0,{...clock},pose,motion),/POST_ENM action unavailable: 3/);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(waiting.workView.getInt16(190,true),34);
+   const pathBody=waiting.physics!,pathModel=waiting.model!,initial=[...pathModel.position];
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   function advanceEnemy(enemy:NativePoolActor){
+    const sample={...clock},body=enemy.physics!,model=enemy.model!;
+    solver.advance(body,[],sample);
+    for(let i=0;i<3;i++)model.position[i]=body.position[i];
+    motion.update(model,sample);model.flags&=~0x1000;
+    enemies.updateControllers(0,sample,pose,motion);
+    enemies.updateControllers(2,sample,pose,motion);
+   }
+   let ticks=0;
+   for(;ticks<600&&waiting.workView.getInt16(190,true)===34;ticks++)advanceEnemy(waiting);
+   assert.ok(ticks>1&&ticks<600);
+   assert.equal(waiting.physics,pathBody);
+   assert.notDeepEqual([...pathModel.position],initial);
+   assert.equal(pathModel.channels[0]!.clip,12);
+   assert.equal(waiting.workView.getInt16(190,true),60);
+   pool.lifecycle.releaseController(0);
+
+   const turn=decodeLinInstructionAt(puzzle,133);
+   await commands.characters(671,2,4);
+   const turning=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+   commands.execute(turn);
+   advanceEnemy(turning);assert.equal(turning.workView.getInt16(190,true),68);
+   advanceEnemy(turning);assert.equal(turning.workView.getInt16(190,true),72);
+   const heading=turning.model!.heading;
+   for(ticks=0;ticks<120&&turning.workView.getInt16(190,true)===72;ticks++)advanceEnemy(turning);
+   assert.ok(ticks>1&&ticks<120);
+   assert.notEqual(turning.model!.heading,heading);
+   assert.equal(turning.workView.getInt32(280,true),2);
+   assert.equal(turning.workView.getInt16(190,true),46);
   }finally{
    for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
    for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);

@@ -9,7 +9,7 @@ import type {NativeActorModel} from './native-actor-pool.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
-import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
+import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeWrapAngle,type NativeMovementState,type NativeMotionVectors} from './player-controller.ts';
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import {NativeAiSelection} from './ai-selection.ts';
@@ -94,6 +94,7 @@ class PlacedEnemyController {
  private cursor=0;
  private repeats=0;
  private waitTicks:number|null=null;
+ private scriptPoint:{position:Position;action:33|34|72}|null=null;
  private state=1;
  private target:NativePoolActor|null=null;
  private readonly aiOwner?:ClassZeroAi;
@@ -310,6 +311,8 @@ class PlacedEnemyController {
    const motion=waitMotionIds.get(type);
    if(motion!==undefined)commands.push({command:46,argument:motion,extra:arg});
    else if(type===1)commands.push({command:35,argument:arg,extra:0});
+   else if(type===2||type===3)commands.push({command:type+31,argument:arg,extra:view.getInt16(at+4,true)});
+   else if(type===4)commands.push({command:72,argument:arg,extra:0});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===23)commands.push({command:59,argument:arg,extra:0});
    else if(type===24)commands.push({command:68,argument:arg,extra:0});
@@ -329,6 +332,7 @@ class PlacedEnemyController {
   this.commands=null;
   this.cursor=this.repeats=0;
   this.waitTicks=null;
+  this.scriptPoint=null;
   this.sequence.words=null;
   this.cueSlots.fill(-1);
   actor.stageFlags&=~1;
@@ -365,6 +369,10 @@ class PlacedEnemyController {
    return;
   }
   if(this.waitTicks!==null)return;
+  if(this.scriptPoint){
+   if(this.stepScriptPoint(frame,this.scriptPoint))return;
+   this.scriptPoint=null;
+  }
   // 035990 handles at most three queued commands, stopping at a live action.
   for(let i=0;i<3;i++){
    if(!this.commands||this.cursor>=this.commands.length){
@@ -376,19 +384,50 @@ class PlacedEnemyController {
    if(this.startScriptAction(frame,this.commands[this.cursor++]))return;
   }
  }
- private placeOnScriptPoint(index:number){
-  const {actor}=this,{eventPlacement:source,model,physics:body}=actor;
-  if(!source||!model||!body||index<0||index>=124)throw Error('Native 039AC0 action 68 POST_ENM position unavailable');
+ private readScriptPoint(index:number):Position{
+  const source=this.actor.eventPlacement;
+  if(!source||index<0||index>=124)throw Error('Native 039AC0 POST_ENM position unavailable');
   const view=new DataView(source.buffer,source.byteOffset,source.byteLength),at=80+20*index;
-  const point=[0,4,8].map(offset=>view.getFloat32(at+offset,true));
-  if(!point.every(Number.isFinite))throw Error('Native 039AC0 action 68 invalid POST_ENM position');
+  const point:Position=[view.getFloat32(at,true),view.getFloat32(at+4,true),view.getFloat32(at+8,true)];
+  if(!point.every(Number.isFinite))throw Error('Native 039AC0 invalid POST_ENM position');
+  return point;
+ }
+ private placeOnScriptPoint(index:number){
+  const {actor}=this,{model,physics:body}=actor;
+  if(!model||!body)throw Error('Native 039AC0 action 68 actor detached');
+  const point=this.readScriptPoint(index);
   for(let i=0;i<3;i++)model.position[i]=body.position[i]=point[i];
   body.groundHeight=point[2];
   model.placementRevision++;
   model.flags&=~0x1000;
-  actor.stageFlags&=~1;
-  body.flags&=0xdfef;
   actor.workView.setInt16(190,68,true);
+ }
+ private stepScriptPoint(frame:ClassZeroFrame,point:NonNullable<PlacedEnemyController['scriptPoint']>){
+  const {model,physics:body,workView:work}=this.actor;
+  if(!model||!body)throw Error('Native 026750 actor detached');
+  const dx=f(point.position[0]-model.position[0]),dy=f(point.position[1]-model.position[1]);
+  const angle=nativeBearing([...model.position],[...point.position]);
+  if(point.action===72){
+   if(Math.abs(nativeAngleDifference(model.heading,angle))<=f(Math.PI/180))return false;
+   this.targetMotion(frame,73);
+   this.turnToward(angle,frame.clock.normalizedDelta);
+   return true;
+  }
+  // 026750 / 028B90: the direct action has no time limit and completes strictly inside 0.5m in XY.
+  if(f(f(dx*dx)+f(dy*dy))<.25)return false;
+  const running=point.action===34;
+  this.targetMotion(frame,running?16:2);
+  const difference=this.turnToward(angle,frame.clock.normalizedDelta),heading=model.heading;
+  const state:NativeMovementState={speed:work.getFloat32(40,true),targetSpeed:work.getFloat32(44,true),
+   walkAcceleration:work.getFloat32(48,true),walkSpeed:work.getFloat32(52,true),runAcceleration:work.getFloat32(56,true),runSpeed:work.getFloat32(60,true),
+   turnSlowdown:work.getFloat32(64,true),heading,targetHeading:angle,turnRate:work.getFloat32(76,true)};
+  const vectors:NativeMotionVectors={physicsFlags:body.flags,directXY:[body.position[0],body.position[1]],pendingXY:[body.pendingMovement[0],body.pendingMovement[1]]};
+  const scale=f(f(f(Math.PI)-Math.abs(difference))/f(Math.PI));
+  const result=nativeAccelerate(state,vectors,{running,movementAngle:heading,facingAngle:heading,analogScale:1,speedMultiplier:scale,normalizedDelta:frame.clock.normalizedDelta});
+  const destination=result.channel==='directXY'?body.position:body.pendingMovement;
+  [destination[0],destination[1]]=vectors[result.channel];
+  work.setFloat32(40,state.speed,true);work.setFloat32(44,state.targetSpeed,true);
+  return true;
  }
  private startScriptAction(frame:ClassZeroFrame,cmd:{command:number;argument:number;extra:number}|undefined){
   const state=this.sequence,work=this.actor.workView;
@@ -406,6 +445,13 @@ class PlacedEnemyController {
    state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
    this.repeats=0;
    work.setInt16(190,0,true);
+  }else if(cmd.command===33||cmd.command===34||cmd.command===72){
+   if(cmd.extra!==0)throw Error('Native 039AC0 authored route variant unavailable: '+cmd.extra);
+   const position=this.readScriptPoint(cmd.argument),model=this.actor.model!;
+   if(cmd.command===72&&position[0]===model.position[0]&&position[1]===model.position[1])
+    throw Error('Native 039AC0 action 72 coincident point fallback unavailable');
+   this.scriptPoint={position,action:cmd.command};
+   work.setInt16(190,cmd.command,true);
   }else if(cmd.command===35){
    this.waitTicks=cmd.argument>0?2*cmd.argument:cmd.argument;
    state.words=classZeroTimedIdle;
@@ -580,7 +626,7 @@ class PlacedEnemyController {
    if(this.sequence.words){this.updates++;return;}
    command=0;work.setInt16(190,0,true);
   }
-  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==35&&command!==46&&command!==47&&command!==59&&command!==60&&command!==68)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==59&&command!==60&&command!==68&&command!==72)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));
