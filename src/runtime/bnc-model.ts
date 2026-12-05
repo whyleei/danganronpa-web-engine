@@ -1,6 +1,6 @@
 import {multiplyAffine} from './model-transform.ts';
 import {nativePoseMatrix} from './bnc-animation.ts';
-export type ModelPrimitive={positions:Float32Array;uvs:Float32Array;normals:Float32Array;colors:Float32Array;indices:Uint16Array;textureSlot:number;uvGroup:number;materialFlags:number;flags:number;palette:number[];skin:{positions:Float32Array;boneIndices:Float32Array;weights:Float32Array;offsets:Float32Array}};
+export type ModelPrimitive={positions:Float32Array;uvs:Float32Array;normals:Float32Array;colors:Float32Array;indices:Uint16Array;textureSlot:number;textureSlots?:readonly number[];uvGroup:number;materialFlags:number;flags:number;palette:number[];skin:{positions:Float32Array;normals?:Float32Array;boneIndices:Float32Array;weights:Float32Array;offsets:Float32Array}};
 /** Steam 108910/119540/117A40 native GPU packet, frame-zero pose only.
  * No scanning for geometry, texture pairing or guessed UV records.
  */
@@ -39,13 +39,13 @@ export function decodeNativeBnc(source:Uint8Array){
   if(!vertices||vertices>65535||start+num>indices)throw new Error('Invalid native buffer counts');need(vp,vertices*72);need(ip,indices*2);
   const palette=Array.from({length:paletteCount},(_,i)=>u8(m+11+i));if(palette.some(n=>n>=count))throw new Error('Invalid bone palette');
   const offsets=packetBase+ptr(m);need(offsets,16*12);
-  const raw:number[]=[],bones:number[]=[],weights:number[]=[];
+  const raw:number[]=[],rawNormals:number[]=[],bones:number[]=[],weights:number[]=[];
   const positions:number[]=[],uvs:number[]=[],normals:number[]=[],colors:number[]=[],out:number[]=[],remap=new Map<number,number>();
   for(let k=0;k<num;k++){
    const index=base+u16(ip+(start+k)*2);if(index>=vertices)throw new Error('Native draw index out of range');
    let mapped=remap.get(index);if(mapped!==undefined){out.push(mapped);continue;}mapped=remap.size;remap.set(index,mapped);out.push(mapped);
    const at=vp+index*72,pos=[f32(at),f32(at+4),f32(at+8)],normal=[0,1,2].map(j=>Math.max(-1,v.getInt8(at+12+j)/127));
-   raw.push(...pos);for(let j=0;j<4;j++){bones.push((flags&0x200)||j===0?f32(at+36+j*4):0);weights.push((flags&0x200)?f32(at+52+j*4):j===0?1:0);}
+   raw.push(...pos);rawNormals.push(...normal);for(let j=0;j<4;j++){bones.push((flags&0x200)||j===0?f32(at+36+j*4):0);weights.push((flags&0x200)?f32(at+52+j*4):j===0?1:0);}
    const transformed=[0,0,0],n=[0,0,0],influences=flags&0x200?4:1;
    const firstBone=f32(at+36);if(!Number.isInteger(firstBone)||firstBone<0||firstBone>=palette.length)throw new Error('Invalid first skin bone');
    for(let j=0;j<influences;j++){
@@ -59,7 +59,8 @@ export function decodeNativeBnc(source:Uint8Array){
    }
    positions.push(...transformed);normals.push(...n);uvs.push(f32(at+24),f32(at+28));for(let j=0;j<4;j++)colors.push(u8(at+32+j)/255);
   }
-  primitives.push({positions:new Float32Array(positions),uvs:new Float32Array(uvs),normals:new Float32Array(normals),colors:new Float32Array(colors),indices:new Uint16Array(out),textureSlot:v.getInt8(m+46),uvGroup:u8(m+50),materialFlags:u8(m+51),flags,palette,skin:{positions:new Float32Array(raw),boneIndices:new Float32Array(bones),weights:new Float32Array(weights),offsets:Float32Array.from({length:48},(_,i)=>i<paletteCount*3?f32(offsets+i*4):0)}});
+  const textureSlots=Array.from({length:4},(_,i)=>v.getInt8(m+46+i));
+  primitives.push({positions:new Float32Array(positions),uvs:new Float32Array(uvs),normals:new Float32Array(normals),colors:new Float32Array(colors),indices:new Uint16Array(out),textureSlot:textureSlots[0],textureSlots,uvGroup:u8(m+50),materialFlags:u8(m+51),flags,palette,skin:{positions:new Float32Array(raw),normals:new Float32Array(rawNormals),boneIndices:new Float32Array(bones),weights:new Float32Array(weights),offsets:Float32Array.from({length:48},(_,i)=>i<paletteCount*3?f32(offsets+i*4):0)}});
  }
  return {name:string(pptr(120)),primitives,nodeCount:count,bindPose:matrices as Float32Array[],pose:'frame-zero' as const};
 }

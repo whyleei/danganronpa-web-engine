@@ -11,6 +11,7 @@ import {writeBnbTransform} from './runtime/bnb-map.js';
 import {scriptName} from './runtime/script-host.js';
 import {nativeTriggerContains} from './runtime/world-interaction.js';
 import {nativeCameraMatrices,nativeViewShake} from './runtime/native-camera.js';
+import {nativeModelLight} from './runtime/native-map-publish.js';
 import {RenderIndependentClock} from './runtime/native-clock.js';
 import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/presentation-interpolation.js';
 import {createRenderScheduler,renderSize,resizeDrawingBuffer} from './performance.js';
@@ -157,8 +158,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    for(const [index,instance] of view.object.instances.entries()){
     instance.flags=0;
     instance.presentationTransform=display.matrix;
+    const part=resource.model.primitives[index];
+    instance.lighting=aimPointer?undefined:nativeModelLight(model,part);
     if(aimPointer){
-     const part=resource.model.primitives[index];
      if(part.uvGroup!==1||part.materialFlags!==2)unavailable('119900 alternate aiming model material');
      instance.style={uvOffset:pendingBeam.uvOffset,blend:'one-one'};
     }
@@ -535,6 +537,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    const sprites=drawWorld?particleRuntime.sprites(displayCamera,tint):[];
    bindParticleTextures(sprites);
    displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
+    lighting:drawWorld&&map?session.publisher.sampleLighting():undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
@@ -548,7 +551,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(gl.isContextLost())throw Error('Steam game canvas context lost');
    resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
    if(movie.state)return {gpuDraws:0};
-   const {background,drawWorld,fade,sprites,bands,showOverlay,map,fog}=displayState;
+   const {background,drawWorld,fade,sprites,bands,showOverlay,map,fog,lighting}=displayState;
    const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
    const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
    const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
@@ -561,7 +564,7 @@ export async function prepareSteamGame(canvas,controller,notify){
      const camera=interpolatedInput??displayCamera.input;
      writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ);
     }
-    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog);
+    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog,lighting);
     mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;
    }
    const particleDraws=renderer.drawParticleSprites(sprites,interpolatedInput??displayCamera.input,texture=>{

@@ -5,10 +5,18 @@ import {decodeLin,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from
 import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
+import {CharacterObject} from '../../src/runtime/character-object.ts';
+import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
+import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
+import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
+import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
+import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {World3D} from '../../src/runtime/world3d.ts';
 import {identityMatrix} from '../../src/runtime/model-transform.ts';
-import type {MapDrawState,MapFog,Renderer3D} from '../../src/runtime/renderer3d.ts';
-import {NativeMapPublisher,decodeNativeMapMetadata} from '../../src/runtime/native-map-publish.ts';import type {PreparedNativeMap} from '../../src/runtime/native-map-resources.ts';import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
+import type {Geometry3D,MapDrawState,MapFog,NativeModelLight,NativeSceneLight,Renderer3D,SkinPose} from '../../src/runtime/renderer3d.ts';
+import {NativeMapPublisher,decodeNativeMapMetadata,nativeModelLight} from '../../src/runtime/native-map-publish.ts';import type {PreparedNativeMap} from '../../src/runtime/native-map-resources.ts';import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 function fixture(){const source=Buffer.alloc(1100);source.writeUInt32LE(0x394d5350);source.writeBigUInt64LE(160n,104);source.writeUInt32LE(20,160);for(let i=16;i<20;i++){const at=164+i*28;source.writeInt16LE(i<18?1:2,at+12);source.writeInt16LE(i===16?1:i===17?2:i-11,at+14);source.writeFloatLE(i,at);}
  source.writeBigUInt64LE(800n,120);source.writeUInt32LE(3,800);for(let i=0;i<3;i++)source.fill(255,804+i*24+12,804+i*24+24);[2,3,8,5,7,8].forEach((n,j)=>source.writeFloatLE(n,828+Math.trunc(j/3)*24+j%3*4));source.writeInt8(2,840);source.writeInt8(1,864);
  const params=Buffer.alloc(5700);params.writeBigUInt64LE(64n,24);params.writeInt32LE(-123,64+5580);params.writeUInt32LE(0x12345678,64+5592);const data=Buffer.alloc(104);data.writeInt16LE(-222,18);data.writeInt32LE(250,52);data.writeUInt16LE(123,62);data.writeInt32LE(1050,72);data.writeFloatLE(180,44);data.writeUInt32LE(9,92);
@@ -60,5 +68,93 @@ test('Steam MAPS64 and all five 7044 commands publish fog for the shared PSM9 dr
   assert.equal(world.render(matrix,undefined,undefined,fog).mapDraws,22);
   assert.equal(calls.filter(c=>!c.fogged).length,3);
   assert.equal(frames[0],fog);
+ }finally{await reader.close();}
+});
+
+test('Steam EVTCOLOR drives the alternate character light bank through the shared World3D',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,params,pchr,ptcl,raw]=await Promise.all([
+   'data/_dat/maps64.bnd','data/_dat/params64.bnd','data/_dat/pchr64.bnd','data/_dat/ptcl64.bnd','data/_evt/e04_153_001.ev8',
+  ].map(path=>reader.bytes(path)));
+  const record=new NativeMapTable(maps).record(99),source=await reader.bytes('data/_map/'+record.geometry);
+  const memory=new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),registers=new DataView(memory.buffer);
+  const publisher=new NativeMapPublisher(memory,params,{enabled:false});
+  const map={id:record.id,source,geometry:decodeBnmMap(source,true),collision:new NativeMapCollision(source,1000),textures:[]};
+  const resources=new NativeCharacterResources(pchr,ptcl,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},
+   path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path)),async path=>reader.index.assets.some(asset=>asset.path===path),()=>{});
+  try{
+   await Promise.all([resources.model(1),resources.model(512)]);
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+   const playerModel=pool.allocateModel(1)!;
+   const playerMesh=playerModel.resource!.model;
+   if(!('primitives' in playerMesh))assert.fail('Expected Steam player geometry');
+   assert.deepEqual(nativeModelLight(playerModel,playerMesh.primitives[0]),{bank:1,extra:[0,0,0],fogged:true});
+   playerModel.dword(248,0x80000000);
+   assert.equal(nativeModelLight(playerModel,playerMesh.primitives[0]),undefined);
+   pool.releaseModel(playerModel);
+
+   const model=pool.allocateModel(512)!;
+   const mesh=model.resource!.model;
+   if(!('primitives' in mesh))assert.fail('Expected Steam BNC character geometry');
+   const index=mesh.primitives.findIndex(part=>nativeModelLight(model,part)!==undefined),part=mesh.primitives[index];
+   assert.ok(part?.skin.normals?.some(n=>Math.abs(n)>.5));
+   assert.equal(part.skin.normals!.length,part.positions.length);
+   assert.deepEqual(nativeModelLight(model,part),{bank:1,extra:[0,0,0],fogged:true});
+
+   // The event source changes cb12. Select that pass on the existing model
+   // without relying on the story that originally spawned the model.
+   model.dword(248,0xa0000000);
+   model.dword(140,0x01204080);
+   const light=nativeModelLight(model,part);
+   assert.deepEqual(light,{bank:2,extra:[-32/255,-64/255,-128/255],fogged:false});
+   model.dword(248,0xa0400000);
+   assert.deepEqual(nativeModelLight(model,part)?.extra,[0,0,0]);
+   model.dword(248,0x80100000);
+   assert.equal(nativeModelLight(model,part),undefined);
+
+   const uploaded:Geometry3D[]=[],frames:NativeSceneLight[]=[],calls:{light?:NativeModelLight;skin?:SkinPose}[]=[];
+   const renderer={upload:(data:Geometry3D)=>uploaded.push(data),release:()=>{},
+    begin:(_vp:unknown,_clear:unknown,_fog:unknown,state:NativeSceneLight)=>frames.push(state),
+    draw:(_id:unknown,_matrix:unknown,_tint:unknown,_texture:unknown,skin:SkinPose,_style:unknown,_fog:unknown,work:NativeModelLight)=>calls.push({skin,light:work}),
+   } as unknown as Renderer3D;
+   const world=new World3D(renderer);
+   const view=new CharacterObject(world,mesh,1,new Map(mesh.primitives.map(p=>[p.textureSlot,p.textureSlot])),true);
+   view.prepareWorldPose((palette,matrices)=>{for(const [i,node] of palette.entries())matrices.set(mesh.bindPose[node],i*16);});
+   view.instances[index].lighting=light;
+   assert.equal(uploaded[index].skin?.normals,part.skin.normals);
+   world.prepare();
+   const traces=[];
+   for(const bytes of [raw,prepareEventArtifact(raw)]){
+    publisher.publish(record,map);
+    const before=publisher.sampleLighting();
+    const event=new NativeEventDataResource(1,0,bytes,null,new NativeEventScriptRegistry());
+    await event.prepare();
+    try{
+     const timeline=new NativeEventTimeline(event.file,{dialogueBusy:()=>false,script:()=>{},animation(record,sample){
+      if(record.type==='OBJTYP_EVTCOLOR')event.runtime.sampleColor(record,sample,registers);
+     }});
+     timeline.start(32,0);
+     const lighting=publisher.sampleLighting();
+     assert.deepEqual(lighting.alternate.ambient,[130/255,123/255,125/255]);
+     assert.deepEqual(lighting.main.ambient,lighting.alternate.ambient);
+     assert.deepEqual(lighting.main.diffuse,before.main.diffuse);
+     assert.deepEqual(lighting.alternate.diffuse,before.alternate.diffuse);
+     assert.deepEqual(lighting.direction,before.direction);
+     assert.notDeepEqual(lighting.alternate.ambient,before.alternate.ambient);
+     frames.length=calls.length=0;
+     assert.equal(world.render(identityMatrix(),undefined,undefined,publisher.sampleFog(),lighting).skinnedDraws,mesh.primitives.length);
+     assert.equal(frames[0],lighting);
+     assert.equal(calls[index].light,light);
+     assert.equal(calls[index].skin,view.instances[index].skin);
+     traces.push(lighting);
+    }finally{await event.dispose();}
+   }
+   assert.deepEqual(traces[0],traces[1]);
+   view.destroy();
+   pool.releaseModel(model);
+  }finally{resources.dispose();}
  }finally{await reader.close();}
 });

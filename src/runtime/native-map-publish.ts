@@ -1,8 +1,36 @@
 import type {PreparedNativeMap} from './native-map-resources.ts';import type {NativeMapRecord} from './native-map-table.ts';
 import type {NativeMapCache} from './native-map-cache.ts';
 import type {LinInstruction} from '../formats/lin.ts';
-import type {MapFog} from './renderer3d.ts';
+import type {MapFog,NativeModelLight,NativeSceneLight,LightRgb} from './renderer3d.ts';
+import type {NativeActorModel} from './native-actor-pool.ts';
+import type {ModelPrimitive} from './bnc-model.ts';
 const f=Math.fround,BASE=0x760750;
+const rgb=(packed:number):LightRgb=>[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255];
+
+/** 119900/117A40 choose the base lit shader from the model and packet.
+ * Specialized auxiliary textures retain their existing presentation path. */
+export function nativeModelLight(model:NativeActorModel,part:ModelPrimitive):NativeModelLight|undefined{
+ const flags=model.u32(248);
+ if(!part.skin.normals||!part.textureSlots||(part.flags&2)||(flags&0x4000000))return;
+ const alternate=!!(flags&0x80000000);
+ let features=0;
+ for(let i=0;i<part.textureSlots.length;i++){
+  const slot=part.textureSlots[i];
+  if(slot<(i===0?0:1))continue;
+  if(slot>=10)throw Error('Native 117A40 model texture index outside PCHR bindings');
+  if(model.i16(146+2*slot)<0)continue;
+  const type=model.u32(168+4*slot)>>>24;
+  if((type&15)===10)return;
+  const feature=type&0xf0;
+  if(feature===0x10||feature===0x20||feature===0x40)features|=feature;
+ }
+ if(features===0x20||alternate&&(features===0x10||features===0x40||features===0x50||
+    (flags&0x100000)&&!(part.flags&0x200)))return;
+ const packed=model.u32(140),factor=(packed>>>24)?-1:1;
+ const [r,g,b]=rgb(packed);
+ const extra:LightRgb=flags&0x400000?[0,0,0]:[factor*r,factor*g,factor*b];
+ return {bank:alternate?2:1,extra,fogged:!(flags&0x20000000)};
+}
 export type NativeMapAudioOwner={enabled:boolean;applyPreset?:(id:number,frames:number)=>void};
 export type NativeMapMetadata={markers:DataView;markerCount:number;positions:Float32Array;neighbors:Int8Array;navigationCount:number};
 /** 109F70 primary metadata at PSM9 header104/120 -> runtime264/280.
@@ -37,6 +65,14 @@ export class NativeMapPublisher<T> {
   const span=f(far-near);
   return {color:[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255,(packed>>>24)/255],
    offset:span?f(far/span):0,slope:span?f(-1/span):0};
+ }
+ /** 126080/121D70 publish cb11 and cb12. Both the light and the DXBC normals
+  * use the same axis permutation, so the WebGL dot product uses native XYZ. */
+ sampleLighting():NativeSceneLight{
+  const floats=(at:number)=>this.v.getFloat32(at-BASE,true);
+  return {direction:[-floats(0x802d58),-floats(0x802d5c),-floats(0x802d60)],
+   main:{diffuse:rgb(this.word(0x802d64)),ambient:rgb(this.word(0x802d68))},
+   alternate:{diffuse:rgb(this.word(0x802d7c)),ambient:rgb(this.word(0x802d78))}};
  }
  /** 1054C0 switches to the empty collision workspace before B64D0 frees maps. */
  clearForGroup(){

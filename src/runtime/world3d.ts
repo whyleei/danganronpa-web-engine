@@ -1,6 +1,6 @@
 import { ModelPipeline, type ModelPass } from './model-pipeline.ts';
 import { identityMatrix, multiplyAffine, requireMatrix } from './model-transform.ts';
-import type { Geometry3D, MapDrawState, MapFog, NativeModelDrawStyle, Renderer3D, SkinPose } from './renderer3d.ts';
+import type { Geometry3D, MapDrawState, MapFog, NativeModelDrawStyle, NativeModelLight, NativeSceneLight, Renderer3D, SkinPose } from './renderer3d.ts';
 export type ModelInstance3D = {
   id:number; geometry:number; flags:number; parent?:number;
   local:Float32Array; world:Float32Array; tint:readonly number[];
@@ -9,6 +9,7 @@ export type ModelInstance3D = {
   skin?:SkinPose;
   mapDraw?:MapDrawState;
   style?:NativeModelDrawStyle;
+  lighting?:NativeModelLight;
 };
 /** Common runtime model ownership and render submission. Transforms are supplied
  * by recovered gameplay/pose adapters. Bone-specific attachment is not inferred.
@@ -43,9 +44,9 @@ export class World3D {
   render(viewProjection:Float32Array,clear?:readonly number[],background?:{
     transform:Float32Array;
     packets:readonly {geometry:number;texture:number}[];
-  },fog?:MapFog){
+  },fog?:MapFog,lighting?:NativeSceneLight){
     let mapDraws=0,skinnedDraws=0;
-    this.renderer.begin(viewProjection,clear,fog);
+    this.renderer.begin(viewProjection,clear,fog,lighting);
     if(background)for(const packet of background.packets){
       this.renderer.drawMapBackground(packet.geometry,background.transform,packet.texture);
       mapDraws++;
@@ -57,7 +58,7 @@ export class World3D {
         const {geometry,world,tint,texture,skin,mapDraw,style}=instance;
         if(!mapDraw){
           if(style){this.blended.push(instance);continue;}
-          this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin);
+          this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin,undefined,false,instance.lighting);
           if(skin)skinnedDraws++;
           continue;
         }
