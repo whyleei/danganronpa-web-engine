@@ -77,11 +77,30 @@ type MarkerBindings={actors:NativeActorLifecycle;globals:NativePlayerStartupGlob
 export type NativeStoryObjectEntry={coordinates:readonly[number,number,number];depth:number;offset:number;flag:number;group:number;id:number};
 
 /** 0441D0/0440D0/044050/044150 attach the same 043BA0 world callback. */
-export function bindNativeArchiveObject(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,bindings:MarkerBindings){
+export function bindNativeArchiveObject(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,bindings:MarkerBindings,reader?:{
+ begin:()=>boolean;ready:()=>boolean;endPreparation:()=>void;read:()=>void;
+}){
  const mode=3+2*(opcode-0x7046);
+ if(!(actor instanceof NativePoolActor))throw Error('Native 043BA0 archive work unavailable');
+ const work=actor.workView;
  bindNativeMarkedObject(actor,mode,id,bindings,true,undefined,()=>{
-  throw Error('Native '+['A66F0','A6460','A6310','A65A0'][opcode-0x7046]+' archive acquisition UI owner unavailable');
+  if(!reader)throw Error('Native '+['A66F0','A6460','A6310','A65A0'][opcode-0x7046]+' archive acquisition UI owner unavailable');
+  if(reader.begin())work.setUint8(32,mode+1);
  });
+ if(!reader)return;
+ const prompt=actor.update!,dispose=actor.disposePlacement;
+ actor.disposePlacement=()=>{
+  if(work.getUint8(32)===mode+1)reader.endPreparation();
+  dispose?.();
+ };
+ actor.update=(source,clock)=>{
+  const phase=work.getUint8(32);
+  if(phase===mode){prompt(source,clock);return;}
+  if(phase===mode+1&&reader.ready()){
+   bindings.actors.release(actor);
+   reader.read();
+  }
+ };
 }
 
 /** 043F60 installs a script interaction, or a marker alone for flagged models. */

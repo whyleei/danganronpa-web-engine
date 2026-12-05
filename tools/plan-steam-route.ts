@@ -16,6 +16,7 @@ import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
+import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,isNativeReadableArchive,nativeArchiveReaderFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
@@ -27,7 +28,7 @@ import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GR
 import {nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
-import {NativeDialogueMovie,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
+import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
@@ -78,6 +79,7 @@ try{
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
  const params=await readTable('params'),flash=new NativeLinFlashTable(params);
  let skillRewardTable:NativeSkillValues|undefined;
+ const archiveCatalogs=new Map<string,Uint8Array>();
  const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength),combatParamBase=Number(combatParams.getBigUint64(24,true));
  let portraitAnimations:NativePortraitAnimationTable|undefined,itemTable:NativeItemTable|undefined;
  const preloadState={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
@@ -361,6 +363,20 @@ try{
    }
    if([0x7022,0x7028,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
    if(opcode===0x7045||isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
+   if(isNativeReadableArchive(opcode)){
+    const files=nativeArchiveReaderFiles(opcode,3),catalog=archiveCatalogs.get(files.catalog)??await reader.bytes(files.catalog);
+    archiveCatalogs.set(files.catalog,catalog);
+    const entry=readNativeArchiveEntry(catalog,opcode,word(p,4),3);
+    for(const path of [files.catalog,files.background,...NATIVE_ARCHIVE_READER_DATA])add(path,{format:'bin'});
+    add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+    for(const font of NATIVE_DIALOGUE_FILES.fontNames.slice(0,2)){
+     add('data/_font/ha/'+font+'.table',{format:'bin'});
+     add('data/_font/ha/'+font+'.btx',{format:'png'});
+    }
+    add(nativeFlashResourcePath(files.movie,27,3),{format:'bin'},[entry.image]);
+    add(entry.image,{format:'png'});
+    for(const id of NATIVE_ARCHIVE_READER_CUES)await cue(resolveNativeSe(sound,id),true);
+   }
    if(opcode===0x703d||opcode===0x704a){
     await event(word(p));
     const id=opcode===0x703d?NATIVE_DETECT_REVEAL_CUE:NATIVE_FLAGGED_OBJECT_CUE;

@@ -56,6 +56,14 @@ export class NativeGameState {
   const address=opcode===0x7046?0x7b98f8:opcode===0x7048?0x7b990c:0x7b9914;
   return !!(this.bytes[address-BASE+(id>>>3)]&(1<<(id&7)));
  }
+ /** A66F0/A6310 update acquisition, unread and LIN flag storage together. */
+ acquireReadableArchive(opcode:0x7046|0x7048,id:number,globals?:NativeScriptGlobals){
+  if(this.hasArchiveEntry(opcode,id))return;
+  if(opcode===0x7046){this.setScriptFile(id,true,globals);return;}
+  const offset=id>>>3,bit=1<<(id&7);
+  for(const address of [0x7b990c,0x7b9910])this.bytes[address-BASE+offset]|=bit;
+  this.assignSaveGate(1140+id,true,globals);
+ }
  /** 09FD78 sets both file bitmaps and their associated LIN gate. */
  private setScriptFile(id:number,value:boolean,globals?:NativeScriptGlobals){
   const flag=id+1170;

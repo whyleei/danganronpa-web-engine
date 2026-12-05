@@ -63,16 +63,23 @@ export class NativeFontRules {private d:Data;private base:number;readonly count:
 export type NativeTextGlyph={glyph:NativeGlyph;font:number;rule:NativeFontRule;x:number;y:number;width:number;height:number};
 /** Normal window source prefix #l50#.; CLT maps to the recovered font rules,
  * never CSS's generic font or named colors. Native coordinates are1/16px. */
-export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:ReadonlyMap<number,NativeBitmapFont>,options:{visibleGlyphs?:number;speakerAlternate?:boolean;x?:number;y?:number;baseRule?:number;lineSpacing?:number}={}):{glyphs:NativeTextGlyph[];endX:number;endY:number}{
+export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:ReadonlyMap<number,NativeBitmapFont>,options:{visibleGlyphs?:number;speakerAlternate?:boolean;x?:number;y?:number;baseRule?:number;lineSpacing?:number;lineGap?:number;centerLines?:number}={}):{glyphs:NativeTextGlyph[];endX:number;endY:number}{
  let rule=rules.rule(options.baseRule??50),x=16*(options.x??51),y=16*(options.y??455),visible=0;const start=x,out:NativeTextGlyph[]=[],stack:number[]=[];const normal=options.baseRule??(options.speakerAlternate?5:1);
+ let firstGlyph=0;
+ const centerLine=()=>{
+  if(options.centerLines===undefined)return;
+  const dx=Math.trunc((options.centerLines-(x-start)/16)/2)-start/16;
+  for(let i=firstGlyph;i<out.length;i++)out[i].x+=dx;
+  firstGlyph=out.length;
+ };
  const select=(id:number)=>rules.rule(id===3?(options.speakerAlternate?6:2):id===4?10:id===6?9:normal);
  for(let at=0;at<source.length;){if(source[at]==='<'){const m=/^<CLT\s*(\d*)>/.exec(source.slice(at));if(!m)throw new Error('Unsupported native dialogue text control');if(m[1]){stack.push(Number(m[1]));rule=select(Number(m[1]));}else{if(!stack.length)throw new Error('Native dialogue color stack underflow');stack.pop();rule=select(stack.at(-1)??0);}at+=m[0].length;continue;}
-  const cp=source.codePointAt(at)!;at+=cp>65535?2:1;if(cp===13)continue;const size=Math.trunc(1000*rule.size/30),scale=Math.trunc(8*size/15);if(cp===10){x=start;y+=options.lineSpacing===undefined?Math.trunc(Math.trunc(16*14*size/15)*(30+rule.lineGap)/1000):16*options.lineSpacing;continue;}
+  const cp=source.codePointAt(at)!;at+=cp>65535?2:1;if(cp===13)continue;const size=Math.trunc(1000*rule.size/30),scale=Math.trunc(8*size/15);if(cp===10){centerLine();x=start;y+=options.lineSpacing===undefined?Math.trunc(Math.trunc(16*14*size/15)*((options.lineGap??30)+rule.lineGap)/1000):16*options.lineSpacing;continue;}
   if(visible++>=(options.visibleGlyphs??Infinity))break;
   if(cp===32||cp===12288){x+=(cp===32?128:256)+32;continue;}
   const font=fonts.get(rule.font);if(!font)throw new Error('Native font atlas not loaded: '+rule.font);const glyph=font.glyph(cp),width=Math.trunc(16*glyph.width*scale/1000),height=Math.trunc(16*glyph.height*scale/1000);
   out.push({glyph,font:rule.font,rule,x:x/16,y:(y+Math.trunc(32*size/1000))/16,width:width/16,height:height/16});x+=width+32;
- }return {glyphs:out,endX:x/16,endY:y/16};
+ }centerLine();return {glyphs:out,endX:x/16,endY:y/16};
 }
 
 /** A3530/B2C30/AF430 use the position table and a separate portrait UV array. */

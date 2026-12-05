@@ -107,8 +107,11 @@ export class NativeDialoguePresentation {
     const layout=stageText(host.sourceText,{visibleGlyphs,x:origin?.x,y:origin?.y},4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
-   for(const {sourceText,x,y,width,bucket,baseRule,opacity,lineSpacing,nativeShadow} of additionalText?.(sample)??[]){
-    if(lineSpacing!==undefined){stageText(sourceText,{x,y,baseRule,opacity,lineSpacing},bucket);continue;}
+   for(const {sourceText,x,y,width,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow} of additionalText?.(sample)??[]){
+    if(lineSpacing!==undefined||lineGap!==undefined){
+     stageText('\n'.repeat(leadingLines??0)+sourceText,{x,y,baseRule,opacity,lineSpacing,lineGap,centerLines},bucket);
+     continue;
+    }
     let lineY=y;
     for(const line of sourceText.split('\n')){
      const layout=stageText(line,{x,y:lineY,width,baseRule,opacity,nativeShadow},bucket);

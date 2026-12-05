@@ -42,7 +42,7 @@ import {NativeEventDataResource} from '../../src/runtime/native-event-resource.t
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
 import {NativeEventSoundTable,endNativeEventSound,nativeEventSoundMix,sampleNativeEventSound,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
 import {NativeEventFile,NativeItemTable,NativeLocalizedTextTable,NativeSceneTables} from '../../src/runtime/scene-data.ts';
-import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from '../../src/runtime/dialogue-window.ts';
+import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES,layoutNativeDialogue} from '../../src/runtime/dialogue-window.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
@@ -53,6 +53,7 @@ import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
 import {NativeSkillReward,nativeSkillRewardAssets} from '../../src/runtime/native-skill-reward.ts';
+import {NativeArchiveReader,isNativeReadableArchive,nativeArchiveReaderFiles,readNativeArchiveEntry} from '../../src/runtime/native-archive-reader.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
@@ -2382,8 +2383,26 @@ test('Steam archive commands prepare the common marker and honor their independe
    async path=>prepareEventArtifact(await read(path)),{create:()=>null,tag:()=>{}},null);
   commands.bindObjectResources(resources);commands.bindParticleResources(resources);
   commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),motion:()=>assert.fail('Unexpected motion request')});
+  let readerControl=false,ready=false,pending=false,failImage=false;
+  const cues:number[]=[],closed:number[]=[],atlasReads:string[]=[];
+  const ui=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+   load:read,texture:async body=>{const image=decodeNativeUiTexture(body);return {width:image.width,height:image.height,resource:'llfs'};},
+   releaseTexture:()=>{},occupied:()=>false,textureLifetime:'managed'});
+  const archiveReader=new NativeArchiveReader(ui,b.game,3,{
+   read,cue:id=>cues.push(id),closeEntry:opcode=>closed.push(opcode),
+   enter:()=>{readerControl=true;return ()=>{readerControl=false;};},
+   acquire:(opcode,id)=>b.game.acquireReadableArchive(opcode,id,g),
+   texture:async path=>{
+    if(failImage)throw Error('archive image preparation failed');
+    atlasReads.push(path);const image=decodeBtx(await read(path),path);return {width:image.width,height:image.height,resource:path};
+   },
+  });
   commands.bindArchivePlacement({collected:(opcode,id)=>b.game.hasArchiveEntry(opcode,id),bind:(actor,opcode,id,resource)=>
-   bindNativeArchiveObject(actor,opcode,id,{actors,globals:memory,marker:position=>particles.start(resource,[...position],0),prompt:()=>prompts.push('pickup')})});
+   bindNativeArchiveObject(actor,opcode,id,{actors,globals:memory,marker:position=>particles.start(resource,[...position],0),prompt:()=>prompts.push('pickup')},
+    isNativeReadableArchive(opcode)?{
+     begin:()=>{pending=true;cues.push(23);return true;},
+     ready:()=>ready,endPreparation:()=>{pending=false;},read:()=>archiveReader.start(opcode,id),
+    }:undefined)});
   try{
    await commands.event(4);
    for(const site of sites)await commands.prepassHandlers.get(site.opcode)!(site);
@@ -2404,16 +2423,73 @@ test('Steam archive commands prepare the common marker and honor their independe
    player.workView.setUint32(100,0x100,true);
    target.heading=Math.PI;first.update!(first,clock);assert.deepEqual(prompts,[]);
    target.heading=0;first.update!(first,clock);assert.deepEqual(prompts,['pickup']);
-   memory.word(0x80352e,32);
-   assert.throws(()=>first.update!(first,clock),/Native A66F0 archive acquisition UI owner unavailable/);
-   assert.equal(b.game.hasArchiveEntry(0x7046,1),false);
-   for(const a of archive)actors.release(a);
+   const rules=new NativeFontRules(await read('data/_dat/Font_Rule64.bnd')),fonts=new Map<number,NativeBitmapFont>();
+   for(const [id,name] of ['FontNormal','FontDeco'].entries()){
+    const prefix='data/_font/ha/'+name,[table,texture]=await Promise.all([read(prefix+'.table'),read(prefix+'.btx')]);
+    const {width,height}=decodeBtx(texture);
+    fonts.set(id,new NativeBitmapFont(table,width,height));
+   }
+   for(const [item,opcode,id] of [[first,0x7046,1],[archive[2],0x7048,4]] as const){
+    const [ix,iy,iz]=item.model!.position;
+    [target.position[0],target.position[1],target.position[2]]=[ix-1,iy,iz];
+    ready=false;memory.word(0x80352e,32);
+    item.update!(item,clock);
+    assert.equal(pending,true);assert.equal(item.workView.getUint8(32),opcode===0x7046?4:8);
+    assert.equal(b.game.hasArchiveEntry(opcode,id),false);
+    item.update!(item,clock);assert.ok(actors.owns(item));
+    ready=true;item.update!(item,clock);
+    assert.equal(pending,false);assert.equal(actors.owns(item),false);assert.equal(item.serial,0);
+    assert.equal(b.game.hasArchiveEntry(opcode,id),true);assert.equal(readerControl,true);
+    const flag=(opcode===0x7046?1170:1140)+id;
+    assert.ok(b.game.flags[flag>>>5]&(1<<(flag&31)));
+    const unread=opcode===0x7046?0x5a2:0x5b0;
+    assert.ok(b.game.bytes[unread+(id>>>3)]&(1<<(id&7)));
+    const catalog=await read(nativeArchiveReaderFiles(opcode,3).catalog),entry=readNativeArchiveEntry(catalog,opcode,id,3);
+    const allEntries=opcode===0x7046?69:23;
+    for(let n=0;n<allEntries;n++)assert.ok(readNativeArchiveEntry(catalog,opcode,n,3).pages.length);
+    await archiveReader.settled();
+    let imageDraw=false;
+    const neutral={confirm:false,cancel:false,direction:0};
+    const frame=(edge=neutral)=>{archiveReader.advance(()=>edge);return ui.advanceDisplayPass(0);};
+    for(let tick=0;tick<24;tick++)if(frame().some(draw=>draw.texture?.resource===entry.image))imageDraw=true;
+    assert.equal(imageDraw,true);assert.ok(atlasReads.includes(entry.image));
+    assert.deepEqual(archiveReader.text().map(draw=>draw.sourceText),[entry.title,entry.pages[0].text]);
+    for(const line of archiveReader.text()){
+     const layout=layoutNativeDialogue('\n'.repeat(line.leadingLines??0)+line.sourceText,rules,fonts,line);
+     assert.ok(layout.glyphs.length>0);
+     assert.ok(layout.glyphs.every(glyph=>Number.isFinite(glyph.x)&&Number.isFinite(glyph.y)));
+    }
+    if(entry.pages.length>1){
+     frame({...neutral,direction:1});assert.equal(archiveReader.page,0);
+     for(let tick=0;tick<14;tick++)frame();
+     assert.equal(archiveReader.page,1);
+     assert.equal(archiveReader.text().at(-1)?.sourceText,entry.pages[1].text);
+     frame({...neutral,direction:-1});
+     for(let tick=0;tick<14;tick++)frame();
+     assert.equal(archiveReader.page,0);
+    }
+    frame({...neutral,cancel:true});
+    for(let tick=0;tick<24;tick++)frame();
+    assert.equal(archiveReader.blocksDispatch,false);assert.equal(readerControl,false);assert.equal(ui.textures.size,0);
+   }
+   assert.deepEqual(closed,[0x7046,0x7048]);
+   assert.equal(cues.filter(id=>id===23).length,2);assert.equal(cues.filter(id=>id===4).length,2);
+   archiveReader.start(0x7046,1);assert.equal(archiveReader.pending,false);
+   archiveReader.start(0x7046,2);archiveReader.clear();await archiveReader.settled();
+   assert.equal(readerControl,false);assert.equal(ui.textures.size,0);
+   failImage=true;archiveReader.start(0x7046,3);await archiveReader.settled();
+   assert.throws(()=>archiveReader.advance(()=>assert.fail('read input after load failure')),/archive preparation failed/);
+   assert.equal(readerControl,false);assert.equal(ui.textures.size,0);assert.equal(b.game.hasArchiveEntry(0x7046,3),true);
+   for(const a of archive)if(actors.owns(a))actors.release(a);
    for(let i=0;i<1000&&particles.pools.emitterCount;i++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}
    assert.equal(particles.pools.emitterCount,0);
-   b.game.bytes[0x598]|=2;b.game.flags[1085>>>5]|=1<<(1085&31);b.game.bytes[0x5ac]|=16;b.game.bytes[0x5b4]|=4;
+   b.game.flags[1085>>>5]|=1<<(1085&31);b.game.bytes[0x5b4]|=4;
    for(const site of sites)assert.deepEqual(commands.execute(site),{yield:false});
    assert.equal([...actors.ordered()].length,1);assert.equal(particles.pools.emitterCount,0);
-  }finally{actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();}
+  }finally{
+   archiveReader.clear();await archiveReader.settled();ui.dispose();
+   actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();
+  }
  }finally{await reader.close();}
 });
 

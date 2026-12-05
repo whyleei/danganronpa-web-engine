@@ -78,9 +78,9 @@
 |7043|0x1400a12e0|0x81077f1e|5|10|native-fixed|partial|native-skill-reward.ts, native-game-state.ts, native-ui-resource.ts: A12E0 updates the acquired and new skill bitmaps and uses the shared LIN task schedule, SKILL64 and localized LLFS atlas bindings. All five Steam command sites have focused Node coverage. Browser presentation remains unverified|5|
 |7044|0x1400a13d0|0x81077fce|5|10|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|0|
 |7045|0x1400a1530|0x810780b8|95|190|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|6|
-|7046|0x1400a1760|0x8107824c|70|140|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|
+|7046|0x1400a1760|0x8107824c|70|140|native-fixed|partial|native-context-commands.ts, native-game-state.ts, native-actor-placement.ts, native-archive-reader.ts: A1760/043BA0 gate POST_OBJ placement and the HUD pickup, then A66F0 opens the real memo paper, image and text, with paging, close and save flags. Archive menu, browser pixels and audio output remain unverified|4|
 |7047|0x1400a18f0|0x81078360|15|30|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|
-|7048|0x1400a1a70|0x8107847c|24|48|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|
+|7048|0x1400a1a70|0x8107847c|24|48|native-fixed|partial|native-context-commands.ts, native-game-state.ts, native-actor-placement.ts, native-archive-reader.ts: A1A70/043BA0 gate POST_OBJ placement and the HUD pickup, then A6310 opens the real book image and text, with paging, close and save flags. Archive menu, browser pixels and audio output remain unverified|4|
 |7049|0x1400a1c00|0x81078590|14|28|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|
 |704a|0x1400a1d90|0x810786a4|24|48|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
 |704b|0x1400a1ee0|0x8107879a|27|54|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|

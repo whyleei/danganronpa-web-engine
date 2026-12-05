@@ -25,7 +25,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 export async function prepareSteamGame(canvas,controller,notify){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
- let menuInput={};
+ let menuInput={},archiveCancel=false,archivePadDirection=0;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
   takeDialogueInput:()=>{
@@ -34,6 +34,11 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(advance&&session.dialogue.canAdvance)dialogueAdvanceDelivered=true;
    const direction=choiceDirection;choiceDirection=0;
    return {advance,choiceDirection:direction};
+  },
+  takeArchiveInput:()=>{
+   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection};
+   inputEdge=archiveCancel=false;choiceDirection=archivePadDirection=0;
+   return sample;
   },
   stageDraw(quads){pendingUi.push(...quads);}
  });
@@ -488,6 +493,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    inputEdge=session.gameInput.takeAction();
    menuInput=input.menu;
    choiceDirection=input.choiceDirection;
+   archiveCancel=input.menuCancel;
+   archivePadDirection=Number(!!(input.dpadPressed&0x2000))-Number(!!(input.dpadPressed&0x8000));
    movieSkip=input.movieSkip;
    const {x,y}=input,magnitude=Math.min(1,Math.hypot(x,y));
    if(magnitude)movementSamples++;
