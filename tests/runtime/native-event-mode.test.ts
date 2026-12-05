@@ -6,7 +6,7 @@ import {decodeLinInstructionAt,prepareLinArtifact,readLinArgumentBlock,readPrepa
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery,nativeMaximumHealth} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
-import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
+import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
@@ -1442,6 +1442,74 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     await contexts.pop();resources.dispose();
    }
   }
+ }finally{await reader.close();}
+});
+
+test('Steam RECT00 confirmation branches use the signed heading and the active borrowed callback',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(a=>a.path));
+  const [maps,events,chars,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(n=>read(`data/_dat/${n}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,chars,models);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},
+   read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const playerOwner={player:null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+  const pool=new NativeActorPool(resources,playerOwner,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  try{
+   await resources.model(1);
+   const player=pool.allocate(1,1)!;
+   const cases=[
+    {name:'e43_001_000',event:648,group:1,id:2,pc:1586,heading:-90,prompt:3,taken:1600,skipped:1638},
+    {name:'e51_000_001',event:698,group:2,id:2,pc:1218,heading:0,prompt:7,taken:1232,skipped:1247},
+    {name:'e57_000_002',event:754,group:30,id:1,pc:2262,heading:-180,prompt:8,taken:2276,skipped:2296},
+    {name:'e50_009_001',event:667,group:5,id:2,pc:1734,heading:-90,prompt:1,taken:1748,skipped:1773},
+   ];
+   for(const entry of cases){
+    const raw=await read(`data/_scr/ha/${entry.name}.lin`);
+    for(const prepared of [false,true]){
+     const file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw),{b,g,h,contexts}=fixture(1,0x100000);
+     await contexts.pop();h.commit(entry.name.slice(1).split('_').map(Number) as [number,number,number],file);contexts.attachCurrent(file);
+     const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),prompts:number[]=[];
+     globals.word(0x7b92d0,32);globals.word(0x7b92f8,64);
+     const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+      async path=>{const source=await read(path);return prepared?prepareEventArtifact(source):source;},{create:()=>null,tag:()=>{}},null);
+     commands.bindRectConfirm((heading,prompt,blocked)=>nativeRectConfirm(player,heading,globals,prompt,blocked,id=>prompts.push(id)));
+     try{
+      await commands.event(entry.event);
+      const trigger=contexts.callbacks.find(t=>t.group===entry.group&&t.id===entry.id);
+      assert.ok(trigger,entry.name);assert.equal(trigger.action,entry.heading);
+      b.world.flags=0;
+      const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:commands},h,async()=>raw),vm=session.machine;
+      const terminal=decodeLinInstructions(file).findLast(c=>c.opcode===0x7025)!;
+      const command=decodeLinInstructionAt(file,entry.pc),skipped={yield:false,nextOffset:entry.skipped};
+      globals.word(0x80352e,32);
+      assert.deepEqual(commands.execute(command,vm),skipped); // No active RECT00 context.
+      vm.enterBorrowed(terminal.offset);
+      assert.equal(vm.step().kind,'boundary');
+      contexts.installCallbacks([trigger]);contexts.callWorldCallback(trigger);
+      assert.equal(contexts.worldCallback,trigger);
+      player.stateId=1;player.model!.heading=entry.heading*Math.PI/180;
+      player.workView.setUint32(100,0x3100,true);
+      assert.deepEqual(commands.execute(command,vm),skipped);assert.equal(player.workView.getUint32(100,true),0x3100);
+      player.model!.heading=(entry.heading+180)*Math.PI/180;
+      if(entry.prompt===3){
+       globals.byte(0x76709c,1);assert.deepEqual(commands.execute(command,vm),skipped);assert.deepEqual(prompts,[]);
+       globals.byte(0x76709c,0);
+      }
+      globals.word(0x80352e,0);globals.word(0x80352c,64);
+      assert.deepEqual(commands.execute(command,vm),skipped);assert.equal(prompts.length,0);
+      globals.word(0x80352c,0);
+      assert.deepEqual(commands.execute(command,vm),skipped);assert.deepEqual(prompts,[entry.prompt]);
+      assert.equal(player.workView.getUint32(100,true),0x100);
+      globals.word(0x80352e,32);
+      if(vm.pc!==command.offset)vm.enterBorrowed(command.offset); // Sample the actual selector after its earlier prerequisites.
+      assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,entry.taken);
+      assert.deepEqual(prompts,[entry.prompt]);
+     }finally{while(h.depth<8)await contexts.pop();}
+    }
+   }
+  }finally{for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);resources.dispose();}
  }finally{await reader.close();}
 });
 

@@ -38,7 +38,7 @@ import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE,NATIVE_SCOUT_ALARM_CUE} from './runtime/native-character-spawn.js';
@@ -516,6 +516,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    actors,globals:playerStartup,flagged:id=>!!(binding.game.flags[id>>>5]&(1<<(id&31))),
    writeFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),play:playEffect,prompt:()=>gameUi.showInteractionPrompt(3),
   }));
+  commands.bindRectConfirm((heading,prompt,blocked)=>nativeRectConfirm(players.player,heading,playerStartup,prompt,blocked,id=>gameUi.showInteractionPrompt(id)));
   enemyGenerators=new NativeEnemyGenerators(globals,globals.random,actors,binding.game.work,actor=>placedEnemies.discard(actor));
   commands.bindEnemyGenerators({owner:enemyGenerators,prepare:(record,chunk)=>placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id))});
   const oldModePhase6=[],modeStages=[];

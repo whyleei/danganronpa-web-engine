@@ -34,6 +34,15 @@ test('Steam weapon HUD changes selection data in place and releases the rapid fi
   assert.equal(number.names.get('p_num_fuchi_1_000')!.v.getUint8(22),1);
   hud.showShot(1);assert.equal(label(),'fl_shoot_1');
   hud.endRapidShot();assert.equal(label(),'fl_shoot_1_loop_end');
+  const prompt=ui.get(hud.handles[2]),coordinates=()=>{
+   const v=prompt.names.get('p_act_cmnd_tx_000')!.v;
+   return [v.getUint16(28,true),v.getUint16(30,true)];
+  };
+  g.word(0x7ec250,1);
+  for(const [map,variant,y] of [[34,7,32],[40,7,64],[25,7,96],[114,7,32],[25,8,96]] as const){
+   g.word(0x7ec260,map);hud.showInteractionPrompt(1);hud.showInteractionPrompt(variant);
+   assert.equal(g.readDword(0x301988),variant);assert.deepEqual(coordinates(),[84,y]);
+  }
   hud.dispose();assert.equal(ui.textures.size,0);
  }finally{ui.dispose();await reader.close();}
 });

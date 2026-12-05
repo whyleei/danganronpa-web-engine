@@ -38,6 +38,7 @@ export class NativeContextCommands {
  private objectPlacement?:ObjectPlacementOwner;
  private detectPlacement?:(actor:NativeWorldActor,radius:number,flag:number)=>void;
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
+ private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
  private archivePlacement?:{collected:(opcode:NativeArchivePlacementOpcode,id:number)=>boolean;bind:(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,asset:PreparedNativeEffect<unknown>)=>void};
  private storyPlacement?:(actor:NativeWorldActor,entry:NativeStoryObjectEntry,asset:PreparedNativeEffect<unknown>)=>void;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
@@ -60,6 +61,7 @@ export class NativeContextCommands {
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindDetectPlacement(bind:NonNullable<NativeContextCommands['detectPlacement']>){if(this.detectPlacement)throw Error('Native detect placement already bound');this.detectPlacement=bind;}
  bindFlaggedPlacement(bind:NonNullable<NativeContextCommands['flaggedPlacement']>){if(this.flaggedPlacement)throw Error('Native flagged placement already bound');this.flaggedPlacement=bind;}
+ bindRectConfirm(confirm:NonNullable<NativeContextCommands['rectConfirm']>){if(this.rectConfirm)throw Error('Native RECT00 confirm owner already bound');this.rectConfirm=confirm;}
  bindArchivePlacement(owner:NonNullable<NativeContextCommands['archivePlacement']>){if(this.archivePlacement)throw Error('Native archive placement already bound');this.archivePlacement=owner;}
  bindStoryPlacement(owner:NonNullable<NativeContextCommands['storyPlacement']>){if(this.storyPlacement)throw Error('Native story placement already bound');this.storyPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
@@ -540,6 +542,14 @@ export class NativeContextCommands {
   if(selector===0x14)return this.enemyGenerator(c,m);
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
+  if(selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
+   if(!m||!this.rectConfirm)throw Error('Native AFE40 RECT00 confirm owner unavailable');
+   const {jump,label}=readLinArgumentBlock(m.file,c),trigger=this.contexts.worldCallback;
+   const event=trigger&&this.contexts.events.find(e=>e.id===trigger.eventId);
+   if(!trigger||!event?.resource)return {yield:false,nextOffset:label.nextOffset};
+   const prompt=selector===0xb?3:selector===0xc?7:selector===0x1c?8:word(c.operands,2)===1?6:1;
+   return {yield:false,nextOffset:this.rectConfirm(trigger.action,prompt,selector===0xb)?jump.nextOffset:label.nextOffset};
+  }
   if(selector===0x3e){
    if(!m||!this.enemyCombatState)throw Error('Native B0030 LIN or enemy combat owner unavailable');
    const p=c.operands,eventId=word(p,2),event=this.contexts.events.find(e=>e.id===eventId);

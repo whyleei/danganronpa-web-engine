@@ -337,7 +337,7 @@ export class NativeGameUi<T>{
  /** BE8E0(2) presents the pickup action using the common device atlas. */
  showPickupPrompt(){this.showInteractionPrompt(2);}
  /** BE8E0 shares the existing action movie for use, pickup and flag triggers. */
- showInteractionPrompt(id:-1|1|2|3){
+ showInteractionPrompt(id:-1|1|2|3|6|7|8){
   const g=this.globals;
   if(!g.readByte(0x2fcf68)||this.handles[2]<1||(g.readDword(0x7ebba0)&0x10000000))return;
   g.dword(0x30198c,id);
@@ -348,7 +348,13 @@ export class NativeGameUi<T>{
    if(action.bytes[4]&&!action.bytes[6]){g.byte(0x786615,1);return;}
    action.seekLabel('fl_out');
   }else{
-   action.uv('p_act_cmnd_tx_000',0,id*32);action.seekLabel('fl_in');
+   let index:number=id===8?7:id;
+   if(id===7){
+    const map=g.readWord(0x7ec25c+4*g.readWord(0x7ec250));
+    if((map>=34&&map<=37)||map===114)index=5;
+    else if((map>=38&&map<=40)||map===43||map===44)index=6;
+   }
+   action.uv('p_act_cmnd_tx_000',Math.trunc(index/4)*84,(index%4)*32);action.seekLabel('fl_in');
   }
   g.dword(0x301988,id);
  }

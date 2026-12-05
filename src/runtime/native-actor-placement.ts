@@ -158,10 +158,25 @@ function bindNativeMarkedObject(actor:NativeWorldActor,mode:number,id:number,bin
 
 /** 05C890 consumes the shared player work bits before checking the input edge. */
 function placementConfirm(player:NativePoolActor,heading:number,globals:NativePlayerStartupGlobals){
+ const f=Math.fround,angle=Math.trunc(f(f(heading*360)/f(2*Math.PI)));
+ return interactionConfirm(player,angle,globals);
+}
+
+/** AFE40 passes RECT00's signed degree heading directly to 05C890. */
+export function nativeRectConfirm(player:NativeWorldActor|null,heading:number,globals:NativePlayerStartupGlobals,
+ prompt:1|3|6|7|8,blockedByDialogue:boolean,show:(id:1|3|6|7|8)=>void){
+ if(blockedByDialogue&&globals.readByte(0x76709c))return false;
+ if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 05C890 RECT00 player unavailable');
+ const action=interactionConfirm(player,heading,globals);
+ if(action==='prompt')show(prompt);
+ return action==='confirm';
+}
+
+function interactionConfirm(player:NativePoolActor,angle:number,globals:NativePlayerStartupGlobals){
  const f=Math.fround,work=player.workView,flags=work.getUint32(100,true),state=player.u16(36),world=globals.readDword(0x7ebba0);
  const held=globals.readWord(0x80352c),pressed=globals.readWord(0x80352e),form=globals.readWord(0x7b9364),allowed=!(world&0x18800000);
  if(!(flags&0x100)||state===15||state===16||world&0x10000000||((form<1||form>3)&&allowed&&(held&globals.readWord(0x7b92f8))))return;
- const angle=Math.trunc(f(f(heading*360)/f(2*Math.PI))),difference=nativeAngleDifference(player.model!.heading,f(f(angle*f(2*Math.PI))/360));
+ const difference=nativeAngleDifference(player.model!.heading,f(f(angle*f(2*Math.PI))/360));
  if(difference>=f(-115*Math.PI/180)&&difference<=f(100*Math.PI/180))return;
  work.setUint32(100,flags&0xff0e07ff,true);
  return allowed&&(pressed&globals.readWord(0x7b92d0))?'confirm':'prompt';
