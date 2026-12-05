@@ -19,7 +19,7 @@ import {NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../sr
 import {NATIVE_PLAYER_HIT_EFFECT} from '../src/runtime/native-player-update.ts';
 import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
 import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
-import {NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
+import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NativeDialogueMovie,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
@@ -204,7 +204,7 @@ try{
     if(id===391)model(419);
     model(259);
     for(const [file,kind] of NATIVE_WCM_MOVIES)add(nativeFlashResourcePath(file,kind,3),{format:'bin'});
-    try{for(const id of [2,4])await cue(resolveNativeSe(sound,id),true);}
+    try{for(const id of [2,4,NATIVE_WCM_CONSOLE_CUE])await cue(resolveNativeSe(sound,id),true);}
     catch(error){deferred.add('WCM activation sound: '+(error instanceof Error?error.message:String(error)));}
    }else{
     const character=tables.characterByName(placement.name);

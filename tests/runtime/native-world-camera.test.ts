@@ -22,6 +22,7 @@ import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
+import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
@@ -58,7 +59,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
    device:()=>2,promptFinished:()=>hud.actionAnimationFinished(),hidePrompt:()=>hud.showInteractionPrompt(-1),
    hud:visible=>hud.showWorldCameraHud(visible),playCue:id=>cues.push(id)});
   pool.bindWorldCamera(camera);
-  const actor=placement.createWcm(pool,row,modelId,()=>true)!;
+  let actor=placement.createWcm(pool,row,modelId,()=>true)!;
   const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   let peakUi=0;
   const frameTextures=new Set<number>();
@@ -119,6 +120,48 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
   pool.lifecycle.release(actor);await loading;
   assert.equal(state.world.flags&0x10000000,0);
   assert.equal(ui.records.filter(Boolean).length,baseUi);
+  assert.equal(ui.textures.size,baseTextures);
+
+  // Start from the ordinary console, with the same flag read as A4930.
+  actor=placement.createWcm(pool,row,modelId,()=>!!(state.game.flags[17]&0x20000))!;
+  const model=actor.model!,channel=model.channels[0]!,motion=new NativeModelMotion();
+  const stepConsole=()=>{g.dword(0x802c9c,32);step();motion.update(model,tick);};
+  g.float(0x802cc4,10);g.float(0x802cd4,25);
+  stepConsole();assert.equal(channel.clip,0);
+  pool.requestWorldCamera(actor);stepConsole();await camera.settled();stepConsole();
+  assert.equal(channel.clip,2);assert.equal(camera.capture,undefined);
+  assert.ok(state.game.flags[17]&0x20000);
+  for(let i=0;i<120&&!camera.capture;i++)stepConsole();
+  const capture=camera.capture!;
+  assert.ok(capture);assert.equal(capture.opacity,1);assert.equal(channel.clip,3);
+  assert.equal(g.readFloat(0x802ccc),Math.fround(model.position[2]+2.75));
+  assert.equal(g.readFloat(0x802cd8),Math.fround(model.position[2]+1.25));
+  assert.equal(cues.at(-1),619);
+  stepConsole();assert.equal(camera.capture,capture);assert.equal(capture.opacity,63/64);
+  let startVisible=false;
+  for(let i=0;i<400&&!(actor.stageFlags&2);i++){
+   stepConsole();startVisible||=ui.records.some(r=>r?.v.getInt16(288,true)===4096&&!!r.bytes[3]);
+  }
+  assert.equal(actor.stageFlags&2,2);assert.ok(startVisible);assert.equal(camera.capture,undefined);
+  assert.equal(channel.clip,1);assert.equal(g.readFloat(0x802cc4),actor.workView.getFloat32(0,true));
+  assert.equal(hud.health.bytes[79],0);assert.ok(g.readDword(0x7b930c)&256);
+  camera.requestEnd();
+  for(let i=0;i<120&&(actor.stageFlags&2||state.world.flags&0x10000000||ui.textures.size>baseTextures);i++)stepConsole();
+  assert.equal(actor.stageFlags&2,0);assert.equal(state.world.flags&0x10000000,0);
+  assert.equal(g.readFloat(0x802cc4),10);assert.equal(g.readFloat(0x802cd4),25);
+  assert.equal(hud.health.bytes[79],1);assert.equal(ui.textures.size,baseTextures);
+  pool.lifecycle.release(actor);
+
+  state.game.flags[17]&=~0x20000;
+  actor=placement.createWcm(pool,row,modelId,()=>!!(state.game.flags[17]&0x20000))!;
+  step();pool.requestWorldCamera(actor);step();await camera.settled();
+  for(let i=0;i<120&&!camera.capture;i++){
+   step();motion.update(actor.model!,tick);
+  }
+  assert.ok(camera.capture);
+  pool.lifecycle.release(actor);
+  assert.equal(camera.capture,undefined);
+  assert.equal(g.readFloat(0x802cc4),10);assert.equal(g.readFloat(0x802cd4),25);
   assert.equal(ui.textures.size,baseTextures);
   hud.dispose();resources.dispose();
  }finally{ui.dispose();await reader.close();}

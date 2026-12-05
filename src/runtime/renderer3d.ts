@@ -265,6 +265,25 @@ export class Renderer3D {
     const color=[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255,Math.min(1,(packed>>>24)/128)];
     return this.drawUiQuads([{positions:[0,0,width,0,0,height,width,height],uvs:[0,0,0,0,0,0,0,0],color}],width,height);
   }
+  /** Read the just-composited framebuffer directly into the shared texture bank. */
+  captureFramebuffer():number{
+    const gl=this.gl,texture=gl.createTexture();
+    if(!texture)throw Error('Framebuffer capture texture allocation failed');
+    try{
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D,texture);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.copyTexImage2D(gl.TEXTURE_2D,0,gl.RGB,0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,0);
+      if(gl.getError()!==gl.NO_ERROR)throw Error('Framebuffer capture failed');
+    }catch(error){gl.deleteTexture(texture);throw error;}
+    const id=this.nextId++;this.textures.set(id,texture);return id;
+  }
+  drawCapturedFrame(texture:number,opacity:number,width:number,height:number):number{
+    return this.drawUiQuads([{texture,positions:[0,0,width,0,0,height,width,height],uvs:[0,1,1,1,0,0,1,0],color:[1,1,1,opacity]}],width,height);
+  }
   uploadTexture(source:TexImageSource,addressing:{clampU?:boolean;clampV?:boolean}={}):number{
     const gl=this.gl,texture=gl.createTexture();if(!texture)throw new Error('Texture allocation failed');
     gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);

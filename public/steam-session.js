@@ -712,7 +712,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return {entry:entry?{speaker:entry.speakerId,line:entry.textIndex,voice:entry.voiceState,ticks:entry.remainingTicks,opacity:entry.opacity}:null,
      presentations:oneShotPresentations,error:oneShotFailure?.message??null};
    },
-   healthHud,aiming,camera,cameraInput,chasers,placedEnemies,playerUpdate,players,actorPool,actors,stateEntry,stateExit,playerStartup,
+   healthHud,aiming,camera,cameraInput,worldCamera,chasers,placedEnemies,playerUpdate,players,actorPool,actors,stateEntry,stateExit,playerStartup,
    playerCreation,particles,particleRuntime,shots,screenEffects,characterResources,characterPreloader,publisher,prepared,mapCache,mapTransition,
    commands,fadeHost,prepass,params,cleanup,get geometryStage(){return geometryStage;},modeStages,oldModePhase6,
    defaultFlags,ids,reset,next,rootPrepass,initialMapId,requests,sources,externalCalls,composites,

@@ -78,6 +78,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   mapAngleSpeed:0,mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0}))
  };
  let solver,clock,pendingCamera,displayCamera,previousCamera,displayState,pendingBeam;
+ let captureOwner,captureTexture,captureReplayDraws=0,captureGpuDraws=0;
  let inputSamples=0,lastLin,lastPhase,phase3Count=0,phase4Count=0,phase5Count=0,queueTicks=0,phase3Acknowledgements=0;
  let mapGpuDraws=0,mapFrames=0,mapFrameDraws=0,characterGpuDraws=0,uiGpuDraws=0,fadeGpuDraws=0,gameplayFrames=0,playerFrames=0;
  let movementSamples=0,actionEdges=0,interactiveSamples=0,dialogueAdvances=0,firstCharacterFrame=null;
@@ -423,6 +424,38 @@ export async function prepareSteamGame(canvas,controller,notify){
   unavailable('086230 phase '+phase);
  });
 
+ function resizePresentation(){
+  resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
+ }
+ function drawCommittedFrame(alpha){
+  const {background,drawWorld,fade,sprites,bands,showOverlay,map,fog,lighting,capture}=displayState;
+  const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
+  const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
+  const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
+  let mapDraws=0,characterDraws=0;
+  if(!drawWorld)renderer.begin(viewProjection,background);
+  else {
+   for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
+   if(showOverlay){
+    const camera=interpolatedInput??displayCamera.input;
+    writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ);
+   }
+   const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog,lighting);
+   mapDraws=draws.mapDraws;characterDraws=draws.skinnedDraws;
+  }
+  const particleDraws=renderer.drawParticleSprites(sprites,interpolatedInput??displayCamera.input,texture=>{
+   const handle=particleTextures.get(texture);
+   if(handle===undefined)throw Error('Native BPE GPU texture unavailable');
+   return handle;
+  });
+  const bandDraws=renderer.drawScreenBands(bands,960,544);
+  const uiDraws=renderer.drawUiQuads(displayUi,960,544);
+  const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
+  const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
+  return {mapDraws,characterDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
+   total:mapDraws+characterDraws+particleDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
+ }
+
  const root=new SteamGameRoot(world,modeQueue,{
   sample(sample){
    clock=sample;
@@ -510,11 +543,26 @@ export async function prepareSteamGame(canvas,controller,notify){
    matrices.adjustedTarget.forEach((value,i)=>g.float(target[i],value));
    pendingCamera={input:{...input,target:matrices.adjustedTarget},matrix:matrices.webglViewProjection,
     nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
-    actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision};
+    actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision,
+    worldCameraRevision:session.worldCamera.cameraRevision};
    pendingUi=[];
    pendingBeam=undefined;
   },
   preparePresentation(sample){
+   const capture=session.worldCamera.capture;
+   if(capture!==captureOwner){
+    if(capture){
+     if(!displayState||movie.state)unavailable('128BA0 previous game framebuffer');
+     // Reuse the previous committed render snapshot while its resources are
+     // live. No simulation, and no persistent copy on ordinary frames.
+     resizePresentation();
+     captureReplayDraws+=drawCommittedFrame(1).total;
+     const texture=renderer.captureFramebuffer();
+     if(captureTexture!==undefined)renderer.releaseTexture(captureTexture);
+     captureTexture=texture;
+    }else if(captureTexture!==undefined){renderer.releaseTexture(captureTexture);captureTexture=undefined;}
+    captureOwner=capture;
+   }
    session.updateSoundMix(sample.integerDelta);
    const loading=!!(binding.world.flags&0x200000);
    if(loading)session.stageLoadingUi(sample.integerDelta);
@@ -535,7 +583,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    session.fadeHost.advance(sample.integerDelta);
    if(drawWorld)modelWorld.prepareReusable();
    previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
-    displayCamera.revision===pendingCamera.revision&&!sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
+    displayCamera.revision===pendingCamera.revision&&displayCamera.worldCameraRevision===pendingCamera.worldCameraRevision&&
+    !sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);
    const tint=g.readWord(0x7ecbc6)?[g.readWord(0x7ecbc4,true),g.readWord(0x7ecbc2,true),g.readWord(0x7ecbc0,true)]:undefined;
@@ -543,6 +592,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    bindParticleTextures(sprites);
    displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
     lighting:drawWorld&&map?session.publisher.sampleLighting():undefined,
+    capture:capture?{texture:captureTexture,opacity:capture.opacity}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
@@ -554,42 +604,21 @@ export async function prepareSteamGame(canvas,controller,notify){
   },
   present(alpha){
    if(gl.isContextLost())throw Error('Steam game canvas context lost');
-   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
+   resizePresentation();
    if(movie.state)return {gpuDraws:0};
-   const {background,drawWorld,fade,sprites,bands,showOverlay,map,fog,lighting}=displayState;
-   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
-   const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
-   const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
-   let characterFrameDraws=0;
-   mapFrameDraws=0;
-   if(!drawWorld)renderer.begin(viewProjection,background);
-   else {
-    for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
-    if(showOverlay){
-     const camera=interpolatedInput??displayCamera.input;
-     writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ);
-    }
-    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog,lighting);
-    mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;
-   }
-   const particleDraws=renderer.drawParticleSprites(sprites,interpolatedInput??displayCamera.input,texture=>{
-    const handle=particleTextures.get(texture);
-    if(handle===undefined)throw Error('Native BPE GPU texture unavailable');
-    return handle;
-   });
-   const bandDraws=renderer.drawScreenBands(bands,960,544);
-   const uiDraws=renderer.drawUiQuads(displayUi,960,544);
-   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
+   const {mapDraws,characterDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,total}=drawCommittedFrame(alpha);
    gl.flush();
    if(uiDraws!==preparedUi||gl.getError()!==gl.NO_ERROR)throw Error('Steam game GPU submission failed');
+   mapFrameDraws=mapDraws;
    mapGpuDraws+=mapFrameDraws;
-   characterGpuDraws+=characterFrameDraws;
-   if(characterFrameDraws&&firstCharacterFrame===null)firstCharacterFrame=root.tickCount;
+   characterGpuDraws+=characterDraws;
+   if(characterDraws&&firstCharacterFrame===null)firstCharacterFrame=root.tickCount;
    if(mapFrameDraws)mapFrames++;
    uiGpuDraws+=uiDraws;
    particleGpuDraws+=particleDraws;screenEffectGpuDraws+=bandDraws;
    fadeGpuDraws+=fadeDraws;
-   return {gpuDraws:mapFrameDraws+characterFrameDraws+uiDraws+fadeDraws+particleDraws+bandDraws};
+   captureGpuDraws+=captureDraws;
+   return {gpuDraws:total};
   }
  });
  const report=()=>({
@@ -597,6 +626,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   rates,
   presentations:root.presentations,gpuDraws:root.gpuDraws,assetGpuDraws:mapGpuDraws+characterGpuDraws+uiGpuDraws,
   mapGpuDraws,mapFrames,mapFrameDraws,characterGpuDraws,uiGpuDraws,fadeGpuDraws,preparedUi,inputSamples,queueTicks,firstCharacterFrame,
+  captureReplayDraws,captureGpuDraws,
   effects:{emitters:particles.emitterCount,particles:particles.particleCount,levels:Array.from(screenEffects.levels),particleGpuDraws,screenEffectGpuDraws},
   input:{movementSamples,actionEdges,interactiveSamples,dialogueAdvances},
   dialogue:{visible:session.dialogue.visible,waiting:session.dialogue.canAdvance,textIndex:session.dialogue.textIndex,speaker:session.dialogue.visibleSpeakerId},
@@ -695,6 +725,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     }
     for(const id of displayTextures)renderer.unpinTexture(id);
     displayTextures.clear();displayUi=[];pendingUi=[];
+    if(captureTexture!==undefined){renderer.releaseTexture(captureTexture);captureTexture=undefined;captureOwner=undefined;}
     for(const [model,view] of characterViews)releaseCharacter(model,view);
     releaseMapPresentation();
     bindParticleTextures([]);
