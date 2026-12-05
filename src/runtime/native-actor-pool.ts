@@ -92,6 +92,7 @@ export class NativePoolActor extends Record implements NativeWorldActor {
  followTarget:NativePoolActor|null=null;followHistory:Float32Array|null=null;
  eventPlacement:Uint8Array|null=null;
  disposePlacement:(()=>void)|null=null;
+ stopPlacementEffect(){const dispose=this.disposePlacement;this.disposePlacement=null;dispose?.();}
  hitSource:{actor:NativePoolActor;generation:number}|null=null;
  readonly poolIndex:number;readonly work=new Uint8Array(512);readonly workView=new DataView(this.work.buffer);
  physics:NativeActorBody|null=null;model:NativeActorModel|null=null;attachments:(NativePoolActor|null)[]=Array(4).fill(null);/** player work+240 pointer */playerTool:NativePoolActor|null=null;
@@ -131,7 +132,7 @@ export class NativeActorPool<T> {
  }
  private bindings:NativeActorPoolBindings;private modelCursor=-1;private bodyCursor=-1;private channelCursor=-1;private motionSetCursor=-1;private jointCursor=0;serialCounter=1;
  constructor(resources:NativeCharacterResources<T>,players:NativePlayerOwners,bindings:NativeActorPoolBindings){this.resources=resources;this.bindings=bindings;this.lifecycle=new NativeActorLifecycle(new Uint8Array(256),[],players,{releaseModel:m=>this.releaseModel(m as NativeActorModel<T>),releasePhysics:b=>this.releaseBody(b as NativeActorBody),stateExit:bindings.stateExit,releasePlayerAttachments:bindings.releasePlayerAttachments,onReleased:(actor,candidate)=>{
-  if(actor instanceof NativePoolActor){const dispose=actor.disposePlacement;actor.disposePlacement=null;actor.update=null;actor.eventPlacement=null;actor.hitSource=null;dispose?.();}
+  if(actor instanceof NativePoolActor){actor.stopPlacementEffect();actor.update=null;actor.eventPlacement=null;actor.hitSource=null;}
   if(candidate){if(actor instanceof NativePoolActor)this.worldCamera?.release(actor);this.interactionTasks.reset();}
  }});
  this.lifecycle.initializeFreePool(this.actors.map(actor=>({actor,poolIndex:actor.poolIndex,get stateId(){return actor.stateId;},work:{pooled:true}})));this.pool=this.actors.map(actor=>({actor,get active(){return actor.serial;},get update(){return actor.update;}}));}

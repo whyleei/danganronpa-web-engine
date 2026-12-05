@@ -14,6 +14,8 @@ export type LinEvent =
   | { kind: 'teardown'; offset:number }
   | { kind: 'blocked'; offset: number; opcode?: number; reason: string };
 export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():void;resetContexts?():void;teardown?():void|Promise<void> };
+type BorrowedWrapper={enter:()=>void;leave:()=>void;phase:'enter'|'body'|'leave'};
+type BorrowedFrame={returnOffset:number;wrapper?:BorrowedWrapper};
 export type LinInitialState = { work: Int32Array; flags: Uint32Array; chaserSlots?: Uint16Array; nativeBoot?: NativeBootState; nativeGlobals?:NativeScriptGlobals;stateOwnership?:'copy'|'shared';scriptHost?: boolean; host?: LinHost };
 const be16 = (bytes: Uint8Array, p = 0) => bytes[p] * 256 + bytes[p + 1];
 
@@ -35,7 +37,7 @@ export class LinMachine {
   #scriptHost: boolean;
   #host?: LinHost;
   #conditionalState:Pick<NativeLinScanState,'work'|'flags'|'nativeGlobals'|'readFlag'>;
-  #borrowedReturns:number[]=[];
+  #borrowedReturns:BorrowedFrame[]=[];
   constructor(file: LinFile, initial: LinInitialState) {
     this.#scriptHost = initial.scriptHost === true;
     this.#host = initial.host;
@@ -52,14 +54,17 @@ export class LinMachine {
   get pc() { return this.#pc; }
   get contextDepth() { return 1+this.#borrowedReturns.length; }
   get pending() { return this.#pending; }
-  /** A7DD0/AFA80: an EV trigger borrows the same script, preserving its PC
-   * and resource slots. Only a native terminal wait can be interrupted. */
-  enterBorrowed(entryOffset:number):void {
+  /** A7DD0/AFA80 and A6840 share the active script and resource slots.
+   * A pending native terminal wait may be interrupted; active I/O may not. */
+  enterBorrowed(entryOffset:number,wrapper?:Pick<BorrowedWrapper,'enter'|'leave'>):()=>boolean {
     if(this.#pending&&this.#pending.kind!=='boundary')throw new Error('Script is not interruptible');
     let at=this.file.bytecodeOffset,found=false;
     while(at<this.file.bytecodeEnd){if(at===entryOffset){found=true;break;}at=decodeLinInstructionAt(this.file,at).nextOffset;}
     if(!found)throw new Error('Event entry is not a LIN command boundary');
     const child=this.#borrow(this.#pc,entryOffset);this.#pending=undefined;this.#pc=child;
+    const frame=this.#borrowedReturns.at(-1)!;
+    if(wrapper)frame.wrapper={...wrapper,phase:'enter'};
+    return ()=>this.#borrowedReturns.includes(frame);
   }
   #block(reason: string, opcode?: number): LinEvent {
     return this.#pending = { kind: 'blocked', offset: this.#pc, opcode, reason };
@@ -92,9 +97,19 @@ export class LinMachine {
     }
     return fallback===end?end:this.#borrow(end,fallback);
   }
-  #borrow(parentReturn:number,childEntry:number){if(this.#borrowedReturns.length>=7)throw new Error('Native script context stack overflow');this.#host?.pushBorrowedContext?.(parentReturn,childEntry);this.#borrowedReturns.push(parentReturn);return childEntry;}
+  #borrow(parentReturn:number,childEntry:number){if(this.#borrowedReturns.length>=7)throw new Error('Native script context stack overflow');this.#host?.pushBorrowedContext?.(parentReturn,childEntry);this.#borrowedReturns.push({returnOffset:parentReturn});return childEntry;}
+  #returnBorrowed(){this.#host?.popBorrowedContext?.();this.#pc=this.#borrowedReturns.pop()!.returnOffset;}
   step(): LinEvent {
     if (this.#pending) return this.#pending;
+    const wrapper=this.#borrowedReturns.at(-1)?.wrapper;
+    if(wrapper&&wrapper.phase!=='body'){
+      const offset=this.#pc;
+      try{
+        if(wrapper.phase==='enter'){wrapper.enter();wrapper.phase='body';}
+        else{wrapper.leave();this.#returnBorrowed();}
+      }catch(error){return this.#block((error as Error).message);}
+      return {kind:'yield',offset,reason:'context-return'};
+    }
     let instruction: LinInstruction;
     try { instruction = decodeLinInstructionAt(this.file, this.#pc); }
     catch (error) { return this.#block((error as Error).message); }
@@ -176,7 +191,7 @@ export class LinMachine {
           if(!this.#scriptHost)throw new Error('Script call requires a session host');
           this.#callNext=next;return this.#pending={kind:'call',offset,ids:[be16(p),be16(p,2),be16(p,4)]};
         case 0x7011:
-          if(this.#borrowedReturns.length){this.#host?.popBorrowedContext?.();this.#pc=this.#borrowedReturns.pop()!;return {kind:'yield',offset,reason:'context-return'};}
+          if(this.#borrowedReturns.length){if(wrapper)wrapper.phase='leave';else this.#returnBorrowed();return {kind:'yield',offset,reason:'context-return'};}
           if(!this.#scriptHost)throw new Error('Context return requires a session host');
           return this.#pending={kind:'return',offset};
         case 0x7005:

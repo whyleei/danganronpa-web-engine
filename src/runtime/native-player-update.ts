@@ -50,6 +50,49 @@ export class NativePlayerUpdate{
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
+ /** 03F850/03F860 and BC320 use the canonical actor list and native control bytes. */
+ setScriptActorCallbacks(mask:number,paused:boolean){
+  const actors=this.owners?.actors;
+  if(!actors)throw Error('Native BC320 actor callback owner unavailable');
+  this.g.byte(0x3173d0,Number(!paused));this.g.byte(0x2e27f0,Number(!paused));
+  for(const actor of actors.ordered())if(actor.flags&mask)
+   actor.stageFlags=paused?actor.stageFlags|0x10:actor.stageFlags&~0x10;
+ }
+ /** 09F570/13 uses 058C70 to enter state 12 and 0589D0 to release the lock. */
+ setScriptControl(paused:boolean){
+  const {g,owners,pose}=this;
+  if(!owners)throw Error('Native 7030/13 player owner unavailable');
+  const {player,chasers}=owners.actors.players;
+  if(paused&&player){
+   if(!(player instanceof NativePoolActor)||!player.model?.channels[0]||!player.model.channels[1])
+    throw Error('Native 058C70 player motion owner unavailable');
+   const work=player.workView;
+   if([184,192,200,208].some(at=>work.getBigUint64(at,true))||work.getUint32(224,true))
+    throw Error('Native 058C70 live temporary actor or effect owner unavailable');
+   const state=player.u16(36);
+   if(state<11||state>14){
+    if(!pose)throw Error('Native 107EF0 player pose owner unavailable');
+    pose.setMotionChannel(player.model,4,0);
+   }
+  }
+  this.setScriptActorCallbacks(0x8015,paused);
+  if(paused){
+   if(!(player instanceof NativePoolActor))return;
+   for(const channel of [0,1])if(player.model!.channels[channel]!.clip!==25)
+    requestNativePlayerMotion(player,25,channel,false,false,owners.motion);
+   player.word(38,player.u16(36));player.word(36,12);
+  }
+  for(const chaser of chasers)if(chaser instanceof NativePoolActor){
+   const work=chaser.workView,flags=work.getUint32(112,true);
+   work.setUint32(112,paused?flags|2:flags&~2,true);
+   if(paused&&chaser.u16(36)===2){
+    requestNativePlayerMotion(chaser,0,0,false,false,owners.motion);
+    chaser.word(38,2);chaser.word(36,0);
+   }
+  }
+  const flags=g.readDword(0x7ebba0);
+  g.dword(0x7ebba0,paused?flags|0x8000000:flags&~0x8000000);
+ }
  update(actor:NativePoolActor,clock:NativeWorldClock){const g=this.g,w=actor.workView;if(!actor.physics||!actor.model)throw Error('Native0590C0 common player body/model unavailable');if(g.readDword(0x7ebbc4)&1)actor.physics.flags=(actor.physics.flags&~4)|0x1000;else actor.physics.flags=(actor.physics.flags&~0x1000)|4;g.dword(0x2e4504,0);g.setAimingWeapon(null);if(g.aimingPointer?.model)g.aimingPointer.model.flags|=1;if(g.aimingActors[0]){for(const i of [0,2]){const m=g.aimingActors[i]?.model;if(!m)throw Error('Native035270 target model unavailable');m.parent=null;m.word(224,-1);m.flags|=1;}if(g.aimingActors[1]?.model)g.aimingActors[1].model.flags|=1;if(g.readDword(0x313cf4,true)>0)g.dword(0x313cf4,g.readDword(0x313cf4,true)-1);}const hero=this.game.nativeBoot.playerModelId>=1&&this.game.nativeBoot.playerModelId<=3;if(hero){const weapon=actor.attachments[2];if(!weapon)throw Error('Native059180 weapon actor unavailable');weapon.word(1370,g.readWord(0x7b9372));}w.setUint32(100,w.getUint32(100,true)&0xfffffaff,true);if(w.getBigUint64(136,true)&&actor.u16(36)!==17)throw Error('Native0590C0 interaction target owner unavailable');
   if(actor.u16(36)!==19){if(!hero)throw Error('Native0590C0 alternate battery drain owner unavailable');if(!g.readByte(0x7eaac4)){const capacity=nativeMaximumBattery(this.params,this.game),charge=g.readWord(0x7b93d0,true);if(charge>=capacity)g.dword(0x7b93d4,0);else{const pv=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(pv.getBigUint64(24,true)),amount=f(f(f(pv.getInt32(base+124,true))/f(60))*f(clock.normalizedDelta)),threshold=f(pv.getInt32(base+104,true));let accumulated=f(g.readFloat(0x7b93d4)+amount);if(accumulated>=threshold){g.word(0x7b93d0,charge+1);accumulated=(charge+1===capacity)?0:f(accumulated-threshold);}g.float(0x7b93d4,accumulated);}}}
   if(actor.stageFlags&1){actor.word(34,actor.i16(34)-clock.integerDelta);if(actor.i16(34)<=0)actor.stageFlags&=~1;}if(actor.stageFlags&0x20){w.setInt16(150,w.getInt16(150,true)-clock.integerDelta,true);if(w.getInt16(150,true)<=0)actor.stageFlags&=~0x20;}if(actor.u16(36)===2){w.setInt16(274,w.getInt16(274,true)-clock.integerDelta,true);if(w.getInt16(274,true)<=0)w.setInt16(274,0,true);}else w.setInt16(274,0,true);

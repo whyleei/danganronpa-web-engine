@@ -44,6 +44,20 @@ export class NativeScriptContexts {
   this.frame().worldCallback=trigger;
   this.view.setInt32(this.at()+128,trigger.action,true);
  }
+ /** A6840 borrows LIN and surrounds it with 2FE3A8/2FE3B8 control commands.
+  * The wrappers use the same update path without extra file or EV owners. */
+ callStoryObject(depth:number,offset:number,setControl:(paused:boolean)=>void){
+  const current=this.host.depth,execution=this.execution;
+  if(!execution||current<3||this.frame(depth).file!==execution.machine.file)
+   throw Error('Native A6840 story LIN context unavailable');
+  const active=execution.machine.enterBorrowed(offset,{
+   enter:()=>{setControl(true);this.globals.scriptFlags=(this.globals.scriptFlags&~0x4000)>>>0;},
+   leave:()=>setControl(false),
+  });
+  this.globals.scriptFlags=(this.globals.scriptFlags|0x4000)>>>0;
+  const borrowed=this.frame();
+  return ()=>this.frames[current-1]===borrowed&&active();
+ }
  /** A3130. Canonical pop owns LIN/EV destruction; native scalar resource
   * handles route to the existing UI/IO owners. No second resource registry. */
  async clearForMode(bindings:{releaseScriptUi?:()=>void;texture:(id:number)=>void;ui:(id:number)=>void;io:(id:number)=>void;call:(address:number)=>void;mode:number;modeFlags:number}){

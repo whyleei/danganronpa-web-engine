@@ -25,7 +25,7 @@ export class GameplayHost implements LinHost {
  playerFrozen=false;actorsFrozen=false;
  private localTimer={enabled:false};
  voicePending=false;voiceError?:string;private voiceGeneration=0;
- private adapters:{freeze?(frozen:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
+ private adapters:{freeze?(frozen:boolean):void;scriptControl?(frozen:boolean,changeHud:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
   effects?:{play:(id:number,volume:number)=>void;stop:()=>void};
   nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
@@ -34,7 +34,15 @@ export class GameplayHost implements LinHost {
  execute(c:LinInstruction,m:LinMachine){const p=c.operands;
   if(this.pending){if(c.offset!==this.pending.offset)throw new Error('Concurrent game resource preparation');if(this.pending.error)throw new Error(this.pending.error);if(!this.pending.ready)return {yield:true,nextOffset:c.offset};this.pending.commit?.();this.pending=undefined;return {yield:false};}
   if(c.opcode===0x7030){const selector=word(p),mode=word(p,2),value=word(p,4);
-   if(selector===0x13){if(mode>1||value)throw new Error('Extended player freeze mode not recovered');if(!this.adapters.freeze)throw new Error('Native player/actor freeze owner unavailable');this.adapters.freeze(!!mode);this.playerFrozen=!!mode;this.actorsFrozen=!!mode;return {yield:false};}
+   if(selector===0x13){
+    if(this.adapters.scriptControl)this.adapters.scriptControl(!!mode,!!value);
+    else{
+     if(mode>1||value)throw Error('Extended player freeze mode not recovered');
+     if(!this.adapters.freeze)throw Error('Native player/actor freeze owner unavailable');
+     this.adapters.freeze(!!mode);
+    }
+    this.playerFrozen=!!mode;this.actorsFrozen=!!mode;return {yield:false};
+   }
    if(selector===0x21)return this.timer(c,m,mode<<16>>16,value<<16>>16);
   }
   if(c.opcode===0x7007){if(p[0]===99){if(this.voiceError)throw new Error(this.voiceError);return {yield:this.voicePending,nextOffset:this.voicePending?c.offset:undefined};}

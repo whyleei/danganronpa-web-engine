@@ -6,7 +6,9 @@ import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToR
 import {NativeTaskStack} from './native-task-stack.ts';
 import type {NativeWorldActor,NativeCameraCandidates} from './native-world-state.ts';
 const f=Math.fround;
-export const NATIVE_PLAYER_STARTUP_BASE=0x2e43d8,NATIVE_PLAYER_STARTUP_BYTES=0x317e1a-NATIVE_PLAYER_STARTUP_BASE;
+export const NATIVE_PLAYER_STARTUP_BASE=0x2e43d8;
+const scriptControlByte=0x317e1a-NATIVE_PLAYER_STARTUP_BASE;
+export const NATIVE_PLAYER_STARTUP_BYTES=scriptControlByte+1;
 /** One view for player/camera globals outside the existing world storage.
  * Camera frame consumers can use these same views; no camera is simulated. */
 export class NativePlayerStartupGlobals {
@@ -20,7 +22,12 @@ export class NativePlayerStartupGlobals {
  aimingPointer:NativePoolActor|null=null;aimingBody:NativeActorBody|null=null;readonly aimingTextures=new Int32Array(2).fill(-1);
  aimingWeapon:NativePoolActor|null=null;
  constructor(runtime:Uint8Array,external:Uint8Array,interactionActor:NativePoolActor|null){if(runtime.length!==NATIVE_RUNTIME_STORAGE_BYTES||external.length!==NATIVE_PLAYER_STARTUP_BYTES||external.byteOffset%4)throw Error('Explicit native player startup storage required');this.runtime=new DataView(runtime.buffer,runtime.byteOffset,runtime.length);this.external=new DataView(external.buffer,external.byteOffset,external.length);this.directions=new Float32Array(external.buffer,external.byteOffset+0x313c40-NATIVE_PLAYER_STARTUP_BASE,16);this.interactionActor=interactionActor;}
- private at(address:number){const runtime=address>=NATIVE_RUNTIME_STORAGE_BASE;return {v:runtime?this.runtime:this.external,p:address-(runtime?NATIVE_RUNTIME_STORAGE_BASE:NATIVE_PLAYER_STARTUP_BASE)};}
+ private at(address:number){
+  // 03F850/03F860 mirror control into an earlier static byte. Its sidecar
+  // leaves the camera, aiming and UI work offsets in the existing span intact.
+  if(address===0x2e27f0)return {v:this.external,p:scriptControlByte};
+  const runtime=address>=NATIVE_RUNTIME_STORAGE_BASE;return {v:runtime?this.runtime:this.external,p:address-(runtime?NATIVE_RUNTIME_STORAGE_BASE:NATIVE_PLAYER_STARTUP_BASE)};
+ }
  byte(address:number,value:number){const {v,p}=this.at(address);v.setUint8(p,value);}readByte(address:number){const {v,p}=this.at(address);return v.getUint8(p);}readWord(address:number,signed=false){const {v,p}=this.at(address);return signed?v.getInt16(p,true):v.getUint16(p,true);}readDword(address:number,signed=false){const {v,p}=this.at(address);return signed?v.getInt32(p,true):v.getUint32(p,true);}
  word(address:number,value:number){const {v,p}=this.at(address);v.setUint16(p,value,true);}dword(address:number,value:number){const {v,p}=this.at(address);v.setUint32(p,value,true);}float(address:number,value:number){const {v,p}=this.at(address);v.setFloat32(p,value,true);}qwordZero(address:number){const {v,p}=this.at(address);v.setBigUint64(p,0n,true);}readFloat(address:number){const {v,p}=this.at(address);return v.getFloat32(p,true);}
  /** BE1A0/09AF70 update the common trophy bitmap before the platform adapter. */

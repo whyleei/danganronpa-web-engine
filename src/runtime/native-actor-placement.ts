@@ -12,20 +12,77 @@ import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-cont
 
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
 
+type MarkerBindings={actors:NativeActorLifecycle;globals:NativePlayerStartupGlobals;
+ marker:(position:readonly[number,number,number])=>NativeEmitterHandle|undefined;prompt:()=>void};
+export type NativeStoryObjectEntry={coordinates:readonly[number,number,number];depth:number;offset:number;flag:number;group:number;id:number};
+
 /** 0441D0/0440D0/044050/044150 attach the same 043BA0 world callback. */
-export function bindNativeArchiveObject(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,bindings:{
- actors:NativeActorLifecycle;globals:NativePlayerStartupGlobals;marker:(position:readonly[number,number,number])=>NativeEmitterHandle|undefined;
- prompt:()=>void;
+export function bindNativeArchiveObject(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,bindings:MarkerBindings){
+ const mode=3+2*(opcode-0x7046);
+ bindNativeMarkedObject(actor,mode,id,bindings,true,undefined,()=>{
+  throw Error('Native '+['A66F0','A6460','A6310','A65A0'][opcode-0x7046]+' archive acquisition UI owner unavailable');
+ });
+}
+
+/** 043F60 installs a script interaction, or a marker alone for flagged models. */
+export function bindNativeStoryObject(actor:NativeWorldActor,entry:NativeStoryObjectEntry,bindings:MarkerBindings&{
+ currentCoordinates:()=>readonly[number,number,number]|undefined;
+ begin:()=>void;ready:()=>boolean;endPreparation:()=>void;
+ activate:(entry:NativeStoryObjectEntry)=>()=>boolean;writeFlag:(flag:number)=>void;
 }){
- const {actors,globals}=bindings;
+ const {coordinates,depth,offset,flag,group,id}=entry;
+ const marked=!!(actor.flags8&0x400);
+ if(!(actor instanceof NativePoolActor))throw Error('Native 043F60 story object work unavailable');
+ const work=actor.workView;
+ bindNativeMarkedObject(actor,1,flag,bindings,marked,
+  ()=>{const current=bindings.currentCoordinates();return coordinates.every((value,i)=>current?.[i]===value);},
+  ()=>{bindings.begin();work.setUint8(32,2);});
+ actor.view.setUint8(58,group);actor.view.setUint8(59,id);
+ work.setInt32(4,depth,true);work.setUint32(8,offset,true);
+ coordinates.forEach((value,i)=>work.setInt16(20+i*2,value,true));
+ if(marked&&flag>=10000){actor.update=null;return;}
+ const prompt=actor.update!,dispose=actor.disposePlacement;
+ let active:(()=>boolean)|undefined;
+ actor.disposePlacement=()=>{
+  if(work.getUint8(32)===2)bindings.endPreparation();
+  dispose?.();
+ };
+ actor.update=(source,clock)=>{
+  const state=work.getUint8(32);
+  if(state===1){prompt(source,clock);return;}
+  if(state===2&&bindings.ready()){
+   if(flag>=10000)throw Error('Native A6840 unmarked story sentinel branch unavailable');
+   active=bindings.activate(entry);work.setUint8(32,11);
+   bindings.endPreparation();if(flag>0)bindings.writeFlag(flag);
+  }else if(state===11&&active&&!active()){
+   active=undefined;work.setUint8(32,12);work.setInt32(16,1920,true);
+  }else if(state===12){
+   const remaining=work.getInt32(16,true);
+   if(remaining<=0)work.setUint8(32,1);
+   else work.setInt32(16,remaining-clock.integerDelta,true);
+  }
+ };
+}
+
+function bindNativeMarkedObject(actor:NativeWorldActor,mode:number,id:number,bindings:MarkerBindings,marked:boolean,
+ current:(()=>boolean)|undefined,activate:()=>void){
+ const {actors,globals}=bindings,f=Math.fround;
  if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||!actor.physics||!actor.model||actor.disposePlacement)
-  throw Error('Native 0441D0 archive object body or lifetime unavailable');
- const body=actor.physics,mode=3+2*(opcode-0x7046),f=Math.fround;
- const emitter=bindings.marker([...body.position]);
- actor.disposePlacement=emitter?()=>emitter.stop():null;
- body.flags|=0x8000;actor.stageFlags|=2;
- actor.workView.setUint8(32,mode);actor.workView.setInt32(12,id,true);actor.workView.setInt32(28,6,true);
+  throw Error('Native 043BA0 marked object body or lifetime unavailable');
+ const body=actor.physics;
+ if(marked){
+  const emitter=bindings.marker([...body.position]);
+  actor.disposePlacement=emitter?()=>emitter.stop():null;
+  actor.stageFlags|=2;
+ }
+ body.flags|=0x8000;
+ actor.workView.setUint8(32,mode);actor.workView.setInt32(12,id,true);actor.workView.setInt32(28,mode===1?0:6,true);
  actor.update=()=>{
+  if(!(actor.stageFlags&2)){
+   const heading=f(globals.readFloat(0x802cdc)+f(Math.PI));
+   if(actor.model){actor.model.heading=heading;actor.model.float(128,globals.readFloat(0x802ce0));}
+   if(actor.physics)actor.physics.heading=heading;
+  }
   const player=actors.players.player,source=actor.model;
   if(!(player instanceof NativePoolActor)||!player.model||!source)return;
   const target=player.model,work=player.workView,flags=work.getUint32(100,true),state=player.u16(36),world=globals.readDword(0x7ebba0);
@@ -38,10 +95,9 @@ export function bindNativeArchiveObject(actor:NativeWorldActor,opcode:NativeArch
   if(Math.abs(nativeAngleDifference(bearing,heading))>=f(Math.PI/6))return;
   const angle=Math.trunc(f(f(heading*360)/f(2*Math.PI))),difference=nativeAngleDifference(target.heading,f(f(angle*f(2*Math.PI))/360));
   if(difference>=f(-115*Math.PI/180)&&difference<=f(100*Math.PI/180))return;
-  if(allowed&&(pressed&globals.readWord(0x7b92d0)))
-   throw Error('Native '+['A66F0','A6460','A6310','A65A0'][opcode-0x7046]+' archive acquisition UI owner unavailable');
   work.setUint32(100,flags&0xff0e07ff,true);
-  bindings.prompt();
+  if(allowed&&(pressed&globals.readWord(0x7b92d0))){if(!current||current())activate();}
+  else bindings.prompt();
  };
 }
 

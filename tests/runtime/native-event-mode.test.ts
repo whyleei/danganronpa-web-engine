@@ -6,13 +6,14 @@ import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../s
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
-import {NativeActorPlacement,bindNativeArchiveObject,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
+import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
+import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
@@ -361,6 +362,98 @@ test('Steam archive commands prepare the common marker and honor their independe
    b.game.bytes[0x598]|=2;b.game.flags[1085>>>5]|=1<<(1085&31);b.game.bytes[0x5ac]|=16;b.game.bytes[0x5b4]|=4;
    for(const site of sites)assert.deepEqual(commands.execute(site),{yield:false});
    assert.equal([...actors.ordered()].length,1);assert.equal(particles.pools.emitterCount,0);
+  }finally{actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam 7045 registers real POST_OBJ interaction blocks and decorative markers',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(name:string)=>reader.bytes(name),available=new Set(reader.index.assets.map(a=>a.path));
+  const [maps,events,models,effects,lin,unfreezeLin,params]=await Promise.all([
+   ...['maps','event','pchr','ptcl'].map(name=>`data/_dat/${name}64.bnd`),'data/_scr/ha/e61_008_002.lin','data/_scr/ha/e41_000_000.lin','data/_dat/params64.bnd',
+  ].map(read));
+  const file=readPreparedLin(prepareLinArtifact(lin)),tables=new NativeSceneTables(maps,events,events,models);
+  const sites=decodeLinInstructions(file).filter(c=>c.opcode===0x7045);
+  const interaction=sites[0],decor=sites.find(c=>c.operands[4]===0x27&&c.operands[5]===0x10)!;
+  assert.equal(interaction.offset,475);assert.ok(decor);
+  const {b,g,h,contexts}=fixture(1,0x100000,{},async()=>lin);await contexts.pop();
+  h.commit([61,8,2],file);contexts.attachCurrent(file);
+  const memory=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},read,
+   async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player state exit')});
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(79).file),1000),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const actors=pool.lifecycle,particles=new NativeBpeRuntime(NativeRandom.seeded(0)),hud:boolean[]=[];
+  let prompts=0,ready=false,coordinates:readonly[number,number,number]=[61,8,2];
+  const motion=new NativeModelMotion(),update=new NativePlayerUpdate(memory,b.game,params,NativeRandom.seeded(0),undefined,{actors,motion,collision:()=>map});
+  update.bindPose(new NativeModelPose(pool));
+  const scriptControl=(paused:boolean,changeHud:boolean)=>{update.setScriptControl(paused);if(changeHud)hud.push(!paused);};
+  const gameplay=new GameplayHost({scriptControl});
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>prepareEventArtifact(await read(path)),{create:()=>null,tag:()=>{}},null);
+  commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+  commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),motion:()=>assert.fail('Unexpected motion request')});
+  commands.bindStoryPlacement((actor,entry,asset)=>bindNativeStoryObject(actor,entry,{
+   actors,globals:memory,marker:position=>particles.start(asset,[...position],0),prompt:()=>{prompts++;},
+   currentCoordinates:()=>coordinates,begin:()=>update.setScriptActorCallbacks(3,true),ready:()=>ready,
+   endPreparation:()=>update.setScriptActorCallbacks(3,false),
+   activate:entry=>contexts.callStoryObject(entry.depth,entry.offset,paused=>scriptControl(paused,true)),
+   writeFlag:id=>writeNativeScriptFlag(b.game.flags,id,1,g),
+  }));
+  try{
+   await commands.event(847);
+   for(const site of [interaction,decor])await commands.prepassHandlers.get(0x7045)!(site);
+   assert.equal(actors.placedCount,0);assert.equal(particles.pools.emitterCount,0);
+   await resources.model(1);b.world.flags=0;
+   const flag=639;b.game.flags[flag>>>5]|=1<<(flag&31);
+   assert.deepEqual(commands.execute(interaction),{yield:false});assert.equal(actors.placedCount,0);
+   b.game.flags[flag>>>5]&=~(1<<(flag&31));
+   assert.deepEqual(commands.execute(interaction),{yield:true,nextOffset:475});await commands.settled();
+   assert.deepEqual(commands.execute(interaction),{yield:false,nextOffset:521});
+   const interactive=([...actors.ordered()] as NativePoolActor[]).find(a=>a.workView.getInt32(12,true)===639)!;
+   assert.ok(interactive.update);assert.equal(interactive.workView.getUint32(8,true),487);
+   assert.ok(particles.pools.emitterCount>0);
+   const player=pool.allocate(1,1)!;actors.players.player=player;b.game.nativeBoot.playerModelId=1;memory.word(0x7b92d0,32);
+   player.model!.channels[1]=pool.allocateChannel();
+   const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,
+    host:{execute:(c,m)=>commands.execute(c,m)??gameplay.execute(c,m)}},h,async()=>lin);
+   const parentPc=session.machine.pc;
+   player.workView.setUint32(100,0x100,true);
+   const target=player.model!,[x,y,z]=interactive.model!.position;
+   [target.position[0],target.position[1],target.position[2]]=[x-1,y,z];target.heading=0;
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   interactive.update!(interactive,clock);assert.equal(prompts,1);
+   memory.word(0x80352e,32);coordinates=[61,8,3];
+   interactive.update!(interactive,clock);assert.equal(interactive.workView.getUint8(32),1);
+   coordinates=[61,8,2];interactive.update!(interactive,clock);assert.equal(interactive.workView.getUint8(32),2);
+   interactive.update!(interactive,clock);assert.equal(h.depth,7);
+   assert.equal(b.game.flags[flag>>>5]>>>(flag&31)&1,0);
+   const remove=decodeLinInstructionAt(file,497);assert.equal(remove.opcode,0x7031);
+   assert.ok(interactive.disposePlacement);
+   ready=true;interactive.update!(interactive,clock);assert.equal(h.depth,6);
+   assert.equal(session.machine.pc,487);assert.equal(b.game.flags[flag>>>5]>>>(flag&31)&1,1);
+   assert.equal(session.update(32)?.kind,'yield');assert.deepEqual(hud,[false]);
+   assert.equal(b.world.flags&0x8000000,0x8000000);assert.equal(player.u16(36),12);
+   assert.equal(player.stageFlags&0x10,0x10);assert.deepEqual(player.model!.channels.map(c=>c?.clip),[25,25]);
+   assert.equal(session.update(32)?.offset,497);
+   assert.equal(actors.owns(interactive),false);assert.equal(interactive.disposePlacement,null);
+   assert.equal(session.update(32)?.offset,515);
+   assert.equal(session.update(32)?.kind,'yield');assert.deepEqual(hud,[false,true]);
+   assert.equal(h.depth,7);assert.equal(session.machine.pc,parentPc);assert.equal(contexts.execution?.machine,session.machine);
+   assert.deepEqual(commands.execute(decor),{yield:true,nextOffset:decor.offset});await commands.settled();
+   assert.deepEqual(commands.execute(decor),{yield:false});
+   const decorative=([...actors.ordered()] as NativePoolActor[]).find(a=>a.workView.getInt32(12,true)===10000)!;
+   assert.equal(decorative.update,null);assert.ok(decorative.flags8&0x400);
+   for(let i=0;i<300;i++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}
+   assert.equal(particles.pools.emitterCount,1);assert.equal(actors.owns(decorative),true);
+   const freeze=decodeLinInstructionAt(file,505),unfreezeFile=decodeLin(unfreezeLin),unfreeze=decodeLinInstructionAt(unfreezeFile,214);
+   assert.deepEqual([...freeze.operands],[0,19,0,1,0,0,0,0]);
+   assert.deepEqual([...unfreeze.operands],[0,19,0,0,0,0,0,0]);
+   assert.deepEqual(gameplay.execute(unfreeze,new LinMachine(unfreezeFile,{work:b.game.work,flags:b.game.flags})),{yield:false});
+   assert.equal(b.world.flags&0x8000000,0);assert.equal(player.stageFlags&0x10,0);
+   assert.equal(memory.readByte(0x3173d0),1);assert.equal(memory.readByte(0x2e27f0),1);
   }finally{actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();}
  }finally{await reader.close();}
 });

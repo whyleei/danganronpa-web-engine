@@ -261,8 +261,8 @@ try{
    if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));
    if(opcode===0x7021)await map(word(p));
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
-   if([0x7022,0x7028,0x7041].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
-   if(isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
+   if([0x7022,0x7028,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if(opcode===0x7045||isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
    if(opcode===0x702b){await event(word(p));model(259);}
    if(opcode===0x702c)await event(word(p));
    if(opcode===0x7006&&p[3]<=100){
@@ -314,6 +314,7 @@ try{
     add(nativeFlashResourcePath('help_'+number+'.pak',28,3),{format:'bin'});
    }
    try{
+    if(opcode===0x7045&&word(p,4)<10000)await cue(resolveNativeSe(sound,1),true);
     if(opcode===0x7008&&p[0]!==255)await cue(resolveNativeBgm(sound,p[0]));
     if(opcode===0x7007&&p[0]!==99)await cue(resolveNativeVoice(sound,{speaker:p[0],bank:p[1],line:word(p,2)}));
     if(opcode===0x7009&&word(p)!==255)await cue(resolveNativeSe(sound,word(p)),true);

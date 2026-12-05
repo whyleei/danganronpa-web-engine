@@ -36,7 +36,7 @@ import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativeClassZeroCue,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
@@ -374,6 +374,15 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }});
   commands.bindArchivePlacement({collected:(opcode,id)=>binding.game.hasArchiveEntry(opcode,id),bind:(actor,opcode,id,effect)=>
    bindNativeArchiveObject(actor,opcode,id,{actors,globals:playerStartup,marker:position=>particleRuntime.start(effect,position,0),prompt:()=>gameUi.showPickupPrompt()})});
+  commands.bindStoryPlacement((actor,entry,effect)=>bindNativeStoryObject(actor,entry,{
+   actors,globals:playerStartup,marker:position=>particleRuntime.start(effect,position,0),prompt:()=>gameUi.showInteractionPrompt(1),
+   currentCoordinates:()=>contexts.host.depth<8?contexts.coordinates:undefined,
+   begin:()=>{playEffect(1);playerUpdate.setScriptActorCallbacks(3,true);gameUi.showInteractionPrompt(-1);},
+   ready:()=>gameUi.actionAnimationFinished()&&!commands.hasPendingCommand,
+   endPreparation:()=>playerUpdate.setScriptActorCallbacks(3,false),
+   activate:entry=>contexts.callStoryObject(entry.depth,entry.offset,paused=>scriptPlayerControl(paused,true)),
+   writeFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),
+  }));
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
    prepareDrops:shots?prepareDrops:undefined,
@@ -545,7 +554,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return preparePlayUi({...sample,notice},null);
    };
   }
+  function scriptPlayerControl(paused,changeHud){playerUpdate.setScriptControl(paused);if(changeHud)gameUi.showWorldCameraHud(!paused);}
   const gameplay=new GameplayHost({
+   scriptControl:scriptPlayerControl,
    timer:{get enabled(){return playerStartup.readByte(0x76a173)===1;},set enabled(value){playerStartup.byte(0x76a173,Number(value));}},
    effects:sound?{play:playEffect,stop:sound.stopEffects}:undefined,
    nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),

@@ -9,7 +9,7 @@ import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEventPoint} from './scene-data.ts';
-import {nativeBreakableImpact} from './native-actor-placement.ts';
+import {nativeBreakableImpact,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
@@ -19,7 +19,7 @@ const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
 export class NativeContextCommands {
- private pending?:{offset:number;opcode:number;ready:boolean;failed:boolean;error?:unknown};private task?:Promise<void>;
+ private pending?:{offset:number;opcode:number;ready:boolean;failed:boolean;error?:unknown;nextOffset?:number};private task?:Promise<void>;
  private itemTable?:NativeItemTable;
  private itemTableJob?:Promise<NativeItemTable>;
  private itemGrant?:(kind:number,amount:number)=>void;
@@ -32,6 +32,7 @@ export class NativeContextCommands {
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
  private archivePlacement?:{collected:(opcode:NativeArchivePlacementOpcode,id:number)=>boolean;bind:(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,asset:PreparedNativeEffect<unknown>)=>void};
+ private storyPlacement?:(actor:NativeWorldActor,entry:NativeStoryObjectEntry,asset:PreparedNativeEffect<unknown>)=>void;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
  private particleWorld?:{runtime:Pick<NativeBpeRuntime<unknown>,'prepare'|'start'>;collision:()=>NativeMapCollision|null};
  private preloader?:Pick<NativeCharacterPreloader,'prepareDependency'>;
@@ -48,6 +49,7 @@ export class NativeContextCommands {
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindArchivePlacement(owner:NonNullable<NativeContextCommands['archivePlacement']>){if(this.archivePlacement)throw Error('Native archive placement already bound');this.archivePlacement=owner;}
+ bindStoryPlacement(owner:NonNullable<NativeContextCommands['storyPlacement']>){if(this.storyPlacement)throw Error('Native story placement already bound');this.storyPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
  bindParticleWorld(owner:NonNullable<NativeContextCommands['particleWorld']>){if(this.particleWorld)throw Error('Native particle world already bound');this.particleWorld=owner;}
  readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn;private manager:NativeEventManager;
@@ -334,27 +336,45 @@ export class NativeContextCommands {
  }
  /** 7046–49 share 06C720, then prune the other live alternatives in ID order. */
  private placeArchive(c:LinInstruction,opcode:NativeArchivePlacementOpcode){
-  const owner=this.archivePlacement,resources=this.particleResources;
-  if(!owner||!resources)throw Error('Native archive object owner unavailable');
-  const p=c.operands,event=word(p),group=p[2],selected=p[3],id=word(p,4);
+  const owner=this.archivePlacement,id=word(c.operands,4);
+  if(!owner)throw Error('Native archive object owner unavailable');
   if(owner.collected(opcode,id))return;
-  return (async()=>{
-   const isPrepass=!!(this.contexts.globals.world.flags&0x100000);
-   if(isPrepass&&!resources.effects.has(NATIVE_ARCHIVE_EFFECT))await resources.effect(NATIVE_ARCHIVE_EFFECT);
-   const asset=resources.effects.get(NATIVE_ARCHIVE_EFFECT);
-   if(!asset)throw Error('Native 0441D0 archive marker effect is not prepared');
-   if(isPrepass){await this.preloadObjects(event,group);return;}
-   const placement=this.objectPlacement;
-   if(!placement)throw Error('Native archive object placement owner unavailable');
-   await this.placeObjects(event,group,()=>{
-    const actor=this.objectActor(event,group,selected);
-    if(actor&&selected>0&&selected<100)owner.bind(actor,opcode,id,asset);
-    for(let alt=1;alt<100;alt++)if(alt!==selected){
-     const other=this.objectActor(event,group,alt);
-     if(other)placement.release(other);
-    }
-   });
-  })();
+  return this.placeObjectAlternatives(c,(actor,asset)=>{owner.bind(actor,opcode,id,asset);});
+ }
+ /** A1530 registers an embedded LIN block only if the selected object exists.
+  * A flag of 10000 or greater leaves subsequent commands in the normal flow. */
+ private placeStoryObject(c:LinInstruction,file:LinFile){
+  const flag=word(c.operands,4),flags=this.scan.flags;
+  if(flag<10000&&flag>=flags.length*32)throw Error('Native A1530 story flag outside the supported save bitmap');
+  if(flag>0&&flag<10000&&(flags[flag>>>5]&(1<<(flag&31))))return;
+  const [event,group,id]=[word(c.operands),c.operands[2],c.operands[3]],coordinates=this.contexts.coordinates,depth=this.contexts.host.depth;
+  return this.placeObjectAlternatives(c,(actor,asset)=>{
+   if(!this.storyPlacement)throw Error('Native 043F60 story object placement owner unavailable');
+   const block=flag<10000?readLinArgumentBlock(file,c):undefined;
+   this.storyPlacement(actor,{coordinates,depth,offset:block?.jump.nextOffset??c.nextOffset+2,flag,group,id},asset);
+   return block?.label.nextOffset;
+  });
+ }
+ private async placeObjectAlternatives(c:LinInstruction,bind:(actor:NativeWorldActor,asset:PreparedNativeEffect<unknown>)=>number|void){
+  const {operands:p}=c,event=word(p),group=p[2],selected=p[3],resources=this.particleResources;
+  if(!resources)throw Error('Native 06AFE0 object marker resource owner unavailable');
+  if(this.contexts.globals.world.flags&0x100000){
+   if(!resources.effects.has(NATIVE_ARCHIVE_EFFECT))await resources.effect(NATIVE_ARCHIVE_EFFECT);
+   await this.preloadObjects(event,group);
+   return;
+  }
+  const placement=this.objectPlacement,asset=resources.effects.get(NATIVE_ARCHIVE_EFFECT);
+  if(!placement||!asset)throw Error('Native 06C720 marker object placement or effect unavailable');
+  let nextOffset:number|undefined;
+  await this.placeObjects(event,group,()=>{
+   for(let id=1;id<100;id++){
+    const actor=this.objectActor(event,group,id);
+    if(!actor)continue;
+    if(id===selected){const target=bind(actor,asset);if(typeof target==='number')nextOffset=target;}
+    else placement.release(actor);
+   }
+  });
+  return nextOffset;
  }
  /** 701E/09E1F0 selects the first matching task and asks BC740 to replace
   * channel 0's clip. A missing native actor handle has no effect. */
@@ -394,8 +414,8 @@ export class NativeContextCommands {
  get preparationError(){return this.pending?.failed?(this.pending.error??Error('Native context preparation failed')):null;}
  async settled(){await this.task;}
  private waitForCommand(c:LinInstruction,execution:Promise<unknown>){
-  const p={offset:c.offset,opcode:c.opcode,ready:false,failed:false,error:undefined as unknown};this.pending=p;
-  this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});
+  const p:NonNullable<NativeContextCommands['pending']>={offset:c.offset,opcode:c.opcode,ready:false,failed:false};this.pending=p;
+  this.task=execution.then(result=>{if(c.opcode===0x7045&&typeof result==='number')p.nextOffset=result;p.ready=true;},error=>{p.failed=true;p.error=error;});
   return {yield:true,nextOffset:c.offset};
  }
  /** A0B80 advances the normal VM without allocating. A5590 calls the
@@ -441,7 +461,7 @@ export class NativeContextCommands {
  }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   const selector=c.opcode===0x7030?word(c.operands):-1;
-  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf)return {yield:c.opcode===0x7022};}
+  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
   if(selector===0xf)return this.pointDrop(c,m);
   if(selector===0x10){
    if(!this.pointDrops)throw Error('Native 09F7BD point drop capacity owner unavailable');
@@ -473,6 +493,10 @@ export class NativeContextCommands {
   }
   if(isNativeArchivePlacement(c.opcode)){
    const execution=this.placeArchive(c,c.opcode);
+   return execution?this.waitForCommand(c,execution):{yield:false};
+  }
+  if(c.opcode===0x7045){
+   const execution=this.placeStoryObject(c,m?.file??this.contexts.file);
    return execution?this.waitForCommand(c,execution):{yield:false};
   }
   if(c.opcode===0x701e){
@@ -530,8 +554,8 @@ export class NativeContextCommands {
    const actor=this.objectActor(word(p),word(p,2),word(p,4));
    if(!actor)throw Error('Native A0250 object missing or stale');
    if(actor.flags8&0x400){
-    if(!(actor instanceof NativePoolActor)||actor.workView.getBigUint64(0,true))
-     throw Error('Native A0250 object emitter release owner unavailable');
+    if(!(actor instanceof NativePoolActor))throw Error('Native A0250 object emitter release owner unavailable');
+    actor.stopPlacementEffect();
    }
    owner.release(actor);
    return {yield:true};
@@ -545,9 +569,9 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   return this.waitForCommand(c,execution);
  }
- readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)],[0x703f,c=>this.prepareTypedResource(c)],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,c=>{
+ readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)],[0x703f,c=>this.prepareTypedResource(c)],[0x7045,async c=>{await this.placeStoryObject(c,this.contexts.file);}],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,async c=>{
   if(!isNativeArchivePlacement(c.opcode))throw Error('Native archive prepass command mismatch');
-  return this.placeArchive(c,c.opcode);
+  await this.placeArchive(c,c.opcode);
  }])]);
 }
 
