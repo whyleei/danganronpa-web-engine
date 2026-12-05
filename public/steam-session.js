@@ -860,6 +860,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(phase===0)return prepareReturnedPlay();
    if(phase===1){playerStartup.dword(0x7ebbc4,0);return;}
    if(phase===2){
+    screenEffects.clearAmbientShake();
     const group=!(modeQueue.flags&0x400);
     if(group){
      const slot=mapCache.state.activeSlot,entry=mapCache.buffers[slot];
@@ -878,8 +879,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
    if(phase!==6){
     if(!dispatchPlayPhase)throw Error('Native086230 phase '+phase+' owner unavailable');
-    return dispatchPlayPhase(phase);
+    const result=dispatchPlayPhase(phase);
+    if(phase===5)screenEffects.advanceAmbientShake(playerStartup,globals.random);
+    return result;
    }
+   screenEffects.clearAmbientShake();
    oldModePhase6.push(phase);
    gameOver.dispose();
    dialogue.clearOneShots();

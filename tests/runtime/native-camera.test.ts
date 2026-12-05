@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
-import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';
+import {decodeLin,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {advanceNativeCamera,decodeNativeCameraParameters,interpolateNativeCamera,nativeCameraMatrices,nativeCameraParameterIndex,nativeCameraResetInputs,nativeDegreesToRadians,nativeViewShake,publishNativeCameraFrame,type NativeCameraState,type NativeCameraMatrixInput} from '../../src/runtime/native-camera.ts';
-import {advanceNativeScriptShake,executeNativeScriptShake} from '../../src/runtime/native-screen-effects.ts';
+import {advanceNativeScriptShake,executeNativeScriptShake,NativeScreenEffects} from '../../src/runtime/native-screen-effects.ts';
+import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
@@ -111,5 +113,65 @@ test('7020 runs the 33 original Steam commands through portrait and world shake 
    }
   }
   assert.deepEqual([count,[...modes].sort(),persistent],[33,[0,2,3],9]);
+ }finally{await reader.close();}
+});
+test('Steam 7030/1E starts and stops the ordinary mode camera shake using the shared RNG and view timer',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [pchr,ptcl]=await Promise.all(['data/_dat/pchr64.bnd','data/_dat/ptcl64.bnd'].map(read));
+  const rng=NativeRandom.seeded(34),expected=NativeRandom.seeded(34);
+  const resources=new NativeCharacterResources(pchr,ptcl,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},read,
+   async()=>assert.fail('Camera shake must not prepare textures'),async()=>false,()=>{});
+  const effects=new NativeScreenEffects(resources,new NativeBpeRuntime(rng)),f=Math.fround;
+  const g=new NativePlayerStartupGlobals(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const eye=[0x802cc4,0x802cc8,0x802ccc],target=[0x802cd0,0x802cd4,0x802cd8];
+  const vector=(points:number[])=>points.map(at=>g.readFloat(at));
+  let count=0;
+  try{
+   for(const [index,name] of ['e53_001_001','e56_001_002','e74_002_004','e74_004_004'].entries()){
+    const raw=await read('data/_scr/ha/'+name+'.lin'),file=index%2?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
+    for(const command of decodeLinInstructions(file).filter(c=>c.opcode===0x7030&&c.operands[1]===0x1e)){
+     count++;
+     const enabled=command.operands[3]===1;
+     g.float(0x802cdc,.875);
+     for(let i=0;i<3;i++){g.float(eye[i],2+i);g.float(target[i],5+i);}
+     assert.deepEqual(effects.execute(command),{yield:false});
+     g.dword(0x802d24,128);g.dword(0x802d28,128);
+     for(const gate of [0x802be8,0x802be7]){
+      g.byte(gate,1);effects.advanceAmbientShake(g,rng);g.byte(gate,0);
+      assert.equal(rng.index,expected.index);assert.deepEqual(vector(eye),[2,3,4]);
+     }
+     let duration=128;
+     for(let tick=0;tick<2;tick++){
+      const beforeEye=vector(eye),beforeTarget=vector(target);
+      let dx=0,dy=0;
+      if(enabled){
+       if(duration<128){
+        const replacement=expected.inclusive(30,60)*32;
+        const frequency=f(expected.float(.7,1)*f(.8)),strength=expected.float(.01,.02);
+        effects.advanceAmbientShake(g,rng);
+        assert.equal(g.readFloat(0x802d20),frequency);assert.equal(g.readFloat(0x802d1c),strength);
+        duration=replacement;
+        assert.equal(g.readDword(0x802d28),duration);
+       }else effects.advanceAmbientShake(g,rng);
+       const angle=f(.875+f(Math.PI/2)),distance=f(expected.float(-.1,.1)*.5);
+       dx=f(f(Math.cos(angle))*distance);dy=f(f(Math.sin(angle))*distance);
+      }else effects.advanceAmbientShake(g,rng);
+      assert.equal(rng.index,expected.index);assert.equal(g.readDword(0x802d24),duration);
+      assert.deepEqual(vector(eye),[f(beforeEye[0]+dx),f(beforeEye[1]+dy),beforeEye[2]]);
+      assert.deepEqual(vector(target),[f(beforeTarget[0]+dx),f(beforeTarget[1]+dy),beforeTarget[2]]);
+      duration=nativeViewShake(1,g.readFloat(0x802d20),g.readFloat(0x802d1c),duration,g.readDword(0x802d28),32).ticks;
+      g.dword(0x802d24,duration);
+     }
+     effects.clearAmbientShake();
+     const finalEye=vector(eye);
+     effects.advanceAmbientShake(g,rng);
+     assert.equal(rng.index,expected.index);assert.deepEqual(vector(eye),finalEye);
+     assert.equal(g.readDword(0x802d24),duration);
+    }
+   }
+   assert.equal(count,11);
+  }finally{resources.dispose();}
  }finally{await reader.close();}
 });

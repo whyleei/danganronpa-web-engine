@@ -49,6 +49,7 @@ export class NativeScreenEffects<T>{
  private widthPhase=0;
  private center=200;
  private width=200;
+ private ambientShake=false;
  private preparing?:{command:LinInstruction;task:Promise<void>;error?:unknown};
  readonly levels=new Uint8Array(3);
  constructor(resources:NativeCharacterResources<T>,particles:NativeBpeRuntime<T>){this.resources=resources;this.particles=particles;}
@@ -65,11 +66,35 @@ export class NativeScreenEffects<T>{
   });
  }
  async settled(){await this.preparing?.task;}
+ /** 0863D0/085C00 reset on normal mode entry and exit. Pending 124B80
+  * shake samples still age on the existing timer. */
+ clearAmbientShake(){this.ambientShake=false;}
+ /** 085F30 runs after the ordinary mode's phase 5. B4440 publishes a new
+  * shake only near expiry, then the same RNG nudges the shared eye/target. */
+ advanceAmbientShake(g:NativePlayerStartupGlobals,rng:NativeRandom){
+  if(!this.ambientShake||g.readWord(0x802be8)||g.readByte(0x802be7))return;
+  let ticks=g.readDword(0x802d24,true);
+  if(ticks<128){
+   ticks=32*rng.inclusive(30,60);
+   const frequency=f(rng.float(.7,1)*f(.8));
+   const amplitude=rng.float(.01,.02);
+   g.float(0x802d20,frequency);g.float(0x802d1c,amplitude);
+   g.dword(0x802d24,ticks);g.dword(0x802d28,ticks);
+  }
+  if(!ticks)return;
+  const heading=f(g.readFloat(0x802cdc)+f(Math.PI/2));
+  const distance=f(rng.float(-.1,.1)*.5);
+  const x=f(f(Math.cos(heading))*distance),y=f(f(Math.sin(heading))*distance);
+  for(const [at,shift] of [[0x802cc4,x],[0x802cc8,y],[0x802cd0,x],[0x802cd4,y]])
+   g.float(at,f(g.readFloat(at)+shift));
+ }
  /** 09FAD7 -> 12A200. The native handler does not wait on the color ramp.
   * Keep the VM at its current command only while the provider prepares BPE. */
  execute(command:LinInstruction){
   const bytes=command.operands;
-  if(command.opcode!==0x7030||bytes[0]!==0||bytes[1]!==0x28)return undefined;
+  if(command.opcode!==0x7030||bytes[0]!==0)return;
+  if(bytes[1]===0x1e){this.ambientShake=!!(bytes[2]|bytes[3]);return {yield:false};}
+  if(bytes[1]!==0x28)return;
   const resource=this.resources.effects.get(NATIVE_SCREEN_SPARKS_ID),enabled=!!(bytes[2]|bytes[3]);
   if(enabled&&!resource){
    const p=this.preparing;
