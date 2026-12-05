@@ -401,6 +401,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   }
   if(phase===5){
    if(binding.world.flags&0x200000)return;
+   if(session.advanceShop(clock.integerDelta)){phase5Count++;return;}
    if(session.gameOver.continuing){
     session.gameOver.advance(clock.integerDelta,{...menuInput,confirm:inputEdge});
     inputEdge=false;

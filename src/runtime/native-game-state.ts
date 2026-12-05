@@ -94,6 +94,16 @@ export class NativeGameState {
  }
  get medalBalance(){return this.view.getInt32(0x84,true);}
  get medalsEarned(){return this.view.getInt32(0x31790,true);}
+ /** F0260 reads the seven scissor levels and the acquired modifier list. */
+ shopStock(kotodama:NativeKotodamaReset):readonly[boolean,boolean]{
+  const v=this.view,scissors=Array.from(this.bytes.subarray(0x7c,0x83)).every(level=>level>=3);
+  const lastStage=this.bytes.subarray(0x31760,0x31763).some(value=>(value<<24>>24)>0);
+  const chapter=lastStage?6:this.work[7];
+  const count=v.getUint32(0x1a8,true);
+  if(count>32)throw Error('Native F0260 invalid acquired kotodama modifier count');
+  const acquired=new Set(Array.from({length:count},(_,i)=>v.getInt32(0x1ac+4*i,true)));
+  return [kotodama.availableShopModifiers(chapter).every(id=>acquired.has(id)),scissors];
+ }
  /** 09A330 caps the current balance and counts positive income separately. */
  awardMedals(amount:number){
   if(!Number.isSafeInteger(amount))throw Error('Invalid native medal award');
@@ -319,6 +329,10 @@ export class NativeKotodamaReset {
  private primary:PrimaryTable;private view:DataView;private secondary:number;private count:number;
  constructor(bytes:Uint8Array){this.primary=new PrimaryTable(bytes);this.primary.need(0,224);this.view=this.primary.view;if(bytes.length<52)throw Error('Missing kotodama cost directory');const p=this.view.getBigUint64(40,true);this.count=this.view.getUint32(48,true);if(p>BigInt(bytes.length)||Number(p)+56*this.count>bytes.length)throw Error('Invalid kotodama cost directory');this.secondary=Number(p);}
  value(offset:number){return this.primary.i32(offset);}
+ availableShopModifiers(chapter:number){
+  if(this.count<32||!Number.isInteger(chapter))throw Error('Native F0260 kotodama shop table unavailable');
+  return Array.from({length:32},(_,i)=>i).filter(i=>this.view.getUint8(this.secondary+56*i+17)<=chapter);
+ }
  private validateWeapon(id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');}
  private multiplier(left:number,right:number){
   if(left<0||right<0)return 1;

@@ -55,6 +55,8 @@ import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
+import {NativeShop} from '../../src/runtime/native-shop.ts';
+import {NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
@@ -145,6 +147,103 @@ test('Steam 7030/41 tears down the real LIN before the canonical ordinary checkp
    assert.deepEqual(b.game.placementCoordinates,[101,2,1]);assert.equal(b.game.work[12],134);
    assert.deepEqual(b.game.checkpoint,saved);
    await contexts.pop();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam 7030/48 runs the real shop task and resumes LIN after leaving',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [source,params,stock,flashBytes,buttons,maps,events,characters,models,effects]=await Promise.all([
+   'data/_scr/ha/e52_004_001.lin','data/_dat/params64.bnd','data/_dat/kotodama64.bnd',
+   'data/_dat/FlashTexUV64.bnd','data/_flash/bt_ico_uv_pc.bnu',
+   ...['maps','event','character','pchr','ptcl'].map(name=>`data/_dat/${name}64.bnd`),
+  ].map(path=>reader.bytes(path)));
+  const flash=new NativeFlashTable(flashBytes),uv=new DataView(buttons.buffer,buttons.byteOffset,buttons.length);
+  const kotodama=new NativeKotodamaReset(stock);
+  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+   const {b,g,h,contexts}=fixture(1,0,{},async()=>source);
+   await contexts.pop();h.commit([52,4,1],file);contexts.attachCurrent(file);
+   const cpkPaths=new Set(reader.index.assets.map(entry=>entry.path)),read=(path:string)=>reader.bytes(path);
+   const tables=new NativeSceneTables(maps,events,characters,models);
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>cpkPaths.has(path),()=>{});
+   const preloader=new NativeCharacterPreloader(characters,resources,state),preparedIds:number[]=[];
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,{
+    async create(record){
+     const name=new TextDecoder('shift_jis').decode(record.subarray(2560,2592)).split('\0')[0];
+     const id=tables.characterByName(name).id;
+     await preloader.prepare(id);preparedIds.push(id);return null;
+    },tag:()=>assert.fail('A0A30 prepass published an actor'),
+   },null);
+   commands.bindObjectResources(resources);
+   const provision=decodeLinInstructionAt(file,2053);
+   assert.equal(provision.opcode,0x703e);
+   b.world.flags=0x100000;
+   await commands.event(729);
+   await commands.prepassHandlers.get(0x703e)!(provision);
+   assert.deepEqual(preparedIds,[86]);assert.ok(resources.models.has(NATIVE_ACTOR_USE_INDICATOR));
+   b.world.flags=0;
+   assert.throws(()=>commands.execute(provision),/class 15/);
+   let textureId=0,controlled=false,music=false,failLoad=false;
+   const released=new Set<number>(),cues:number[]=[];
+   const ui=new NativeUiResources<number>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+    load:path=>{if(failLoad&&path.endsWith('shop_top2.pak'))throw Error('shop load failed');return reader.bytes(path);},
+    texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++textureId};},
+    releaseTexture:id=>{assert.ok(!released.has(id));released.add(id);},occupied:()=>false});
+   const shop=new NativeShop(ui,{enter:()=>{assert.ok(!controlled);controlled=true;return ()=>{controlled=false;};},
+    cue:id=>cues.push(id),music:()=>{music=true;return ()=>{music=false;};},device:()=>0,
+    buttonUv:index=>[uv.getInt16(index*4,true),uv.getInt16(index*4+2,true)],language:3,
+    flash,fade:b.fade,palette:readFadePalette(params),medals:()=>b.game.medalBalance,soldOut:()=>b.game.shopStock(kotodama)});
+   const nativeWorld=new DataView(b.game.bytes.buffer,b.game.bytes.byteOffset,b.game.bytes.length);
+   b.game.work[7]=2;nativeWorld.setInt32(0x84,1234,true);
+   nativeWorld.setInt32(0x1a8,1,true);nativeWorld.setInt32(0x1ac,0,true);
+   b.game.bytes.fill(3,0x7c,0x83);
+   assert.deepEqual(b.game.shopStock(kotodama),[false,true]);
+   const seen:number[]=[];
+   const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
+    suspended:()=>shop.running,
+    execute:c=>shop.execute(c)??(seen.push(c.offset),{yield:true}),
+   }},h,async()=>source);
+   const command=decodeLinInstructionAt(file,4658);
+   assert.deepEqual([...command.operands],[0,0x48,0,0,0,0,0,0]);
+   session.machine.enterBorrowed(command.offset);
+   session.update(32);assert.ok(shop.running&&controlled);
+   const neutral={confirm:false,cancel:false,direction:0};
+   const tick=(input=neutral)=>{advanceFade(b.fade,32);shop.advance(32,()=>input);return shop.displayWork();};
+   for(let i=0;i<36&&shop.state==='opening';i++)tick();
+   assert.equal(shop.state,'quiescing');
+   for(let i=0;i<3;i++){tick();assert.equal(shop.state,'quiescing');}
+   tick();
+   assert.equal(shop.state,'preparing');await shop.settled();
+   assert.equal(session.update(32)?.kind,'yield');assert.deepEqual(seen,[]);
+   let geometry=tick();assert.equal(shop.state,'menu');assert.ok(music);assert.equal(b.fade.rate,30);assert.equal(b.fade.direction,0);
+   const top=ui.records.find(record=>record?.names.has('p_shop_menu_tx_hsm'));
+   assert.equal(top?.names.get('p_shop_menu_tx_hsm')?.v.getInt16(28,true),0);
+   assert.equal(top?.names.get('p_shop_menu_tx_dcdm')?.v.getInt16(28,true),256);
+   for(let i=0;i<54;i++)geometry=tick();
+   assert.ok(geometry.some(work=>work.texture&&work.bucket===4103));
+   const balance=shop.text()[0];assert.equal(balance?.sourceText,'1234');assert.equal(balance?.baseRule,31);
+   tick({...neutral,direction:1});assert.equal(shop.selected,1);
+   tick({...neutral,confirm:true});assert.equal(shop.state,'menu');assert.equal(cues.at(-1),0);
+   tick({...neutral,direction:-1});assert.equal(shop.selected,0);
+   tick({...neutral,cancel:true});assert.equal(shop.state,'closing');
+   for(let i=0;i<60&&shop.running;i++)tick();
+   assert.ok(!shop.running&&!controlled&&!music);assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
+   assert.deepEqual(seen,[]);
+   // 7016 in the following authored region owns fade-in. Allow the VM's
+   // post-task dispatch check without simulating the unrelated surrounding scene.
+   session.update(32);assert.deepEqual(seen,[command.nextOffset]);
+   const startBeforeLoad=()=>{
+    shop.start(0,false);
+    for(let i=0;i<44&&shop.state!=='preparing';i++)tick();
+    assert.equal(shop.state,'preparing');
+   };
+   startBeforeLoad();
+   shop.clear();await shop.settled();assert.equal(ui.textures.size,0);assert.ok(!controlled);
+   failLoad=true;startBeforeLoad();
+   await shop.settled();assert.throws(()=>tick(),/F09D0/);assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
+   ui.dispose();while(h.depth<8)await contexts.pop();resources.dispose();
   }
  }finally{await reader.close();}
 });

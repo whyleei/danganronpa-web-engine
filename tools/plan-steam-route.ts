@@ -40,6 +40,8 @@ import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
+import {NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
+import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
@@ -399,7 +401,8 @@ try{
      for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
     }
    }
-   if([0x7022,0x7028,0x702e,0x7041,0x7045,0x704d].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if([0x7022,0x7028,0x702e,0x703e,0x7041,0x7045,0x704d].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if(opcode===0x703e)model(NATIVE_ACTOR_USE_INDICATOR);
    if(opcode===0x704d){
     await cue(resolveNativeSe(sound,NATIVE_PUZZLE_CLEAR_CUE),true);
     if(p[4]===1){
@@ -515,6 +518,14 @@ try{
    if(opcode===0x7030&&word(p)===0x14&&word(p,2))await event(word(p,4));
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
+   if(opcode===0x703e||opcode===0x7030&&word(p)===0x48){
+    for(const [file,kind] of NATIVE_SHOP_FILES){
+     const path=nativeFlashResourcePath(file,kind,3);
+     add(path,{format:'bin'});await flashAudio(path);
+    }
+    for(const id of NATIVE_SHOP_CUES)await cue(resolveNativeSe(sound,id),true);
+    await cue(resolveNativeBgm(sound,43));
+   }
    if(opcode===0x7030&&word(p)===0x43){
     const path=nativeFlashResourcePath(NATIVE_LIN_FINISHER_PAK,28,3);
     add(path,{format:'bin'});await flashAudio(path);

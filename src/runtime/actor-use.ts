@@ -1,5 +1,7 @@
 import {nativeActorUseEligible,type ActorUseBinding} from './world-interaction.ts';
 
+export const NATIVE_ACTOR_USE_INDICATOR=330;
+
 export type ActorUseInput={
  playerPosition:readonly [number,number,number];heading:number;confirm:boolean;allowed:boolean;busy:boolean;
  /** Completion of the player action/turn requested by05D470. Until this is

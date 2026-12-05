@@ -14,6 +14,7 @@ import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATI
 import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {NATIVE_HIDDEN_KID_EFFECTS,type NativeHiddenKids} from './native-hidden-kids.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
+import {NATIVE_ACTOR_USE_INDICATOR} from './actor-use.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
@@ -98,6 +99,13 @@ export class NativeContextCommands {
  constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
  async event(id:number){await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);});}
  async characters(id:number,group:number,recordId=0){const slot=this.contexts.events.find(e=>e.id===id);if(!slot||!(slot.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native character EV runtime task owner unavailable');await spawnNativeEventCharactersAsync(slot.resource.runtime,id,group,recordId,this.actors);}
+ /** A0A30 runs the shared POST_ENM prepass before B5390 requests the use indicator. */
+ private async preloadShopActor(c:LinInstruction){
+  const resources=this.objectResources,p=c.operands;
+  if(!(this.contexts.globals.world.flags&0x100000)||!resources)throw Error('Native A0A30 actor use preparation owner unavailable');
+  await this.characters(word(p),word(p,2));
+  if(!resources.models.has(NATIVE_ACTOR_USE_INDICATOR))await resources.model(NATIVE_ACTOR_USE_INDICATOR);
+ }
  private particleResource(p:Uint8Array){
   const eventId=word(p),group=word(p,2),resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
   if(!(resource instanceof NativeEventDataResource))throw Error('Native 06C850 particle event owner unavailable');
@@ -700,6 +708,10 @@ export class NativeContextCommands {
    return {yield:false};
   }
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
+  if(c.opcode===0x703e){
+   if(this.contexts.globals.world.flags&0x100000)return this.waitForCommand(c,this.preloadShopActor(c));
+   throw Error('Native A0A30 live shop actor requires the class 15 and 045870 interaction owners');
+  }
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
   if(selector===0x38){
@@ -879,7 +891,7 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   return this.waitForCommand(c,execution);
  }
- readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x702e,c=>this.placePowerSwitches(c)],[0x703c,c=>this.preloadParticles(c)],[0x703d,c=>this.placeDetectObject(c)],[0x703f,c=>this.prepareTypedResource(c)],[0x7045,async c=>{await this.placeStoryObject(c,this.contexts.file);}],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,async c=>{
+ readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x702e,c=>this.placePowerSwitches(c)],[0x703c,c=>this.preloadParticles(c)],[0x703d,c=>this.placeDetectObject(c)],[0x703e,c=>this.preloadShopActor(c)],[0x703f,c=>this.prepareTypedResource(c)],[0x7045,async c=>{await this.placeStoryObject(c,this.contexts.file);}],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,async c=>{
   if(!isNativeArchivePlacement(c.opcode))throw Error('Native archive prepass command mismatch');
   await this.placeArchive(c,c.opcode);
  }])]);
