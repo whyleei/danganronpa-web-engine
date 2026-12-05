@@ -88,7 +88,7 @@ export class NativeEventRuntimeMode {
   this.eventModels=bindings.eventModels;
   this.eventCharacters=bindings.eventCharacters;
   this.eventSound=bindings.eventSound;
-  this.eventParticles=bindings.eventParticles;
+  this.eventParticles=bindings.eventParticles&&{...bindings.eventParticles,pose:bindings.eventParticles.pose??bindings.eventCharacters?.pose};
   this.eventPlacements=bindings.eventPlacements;
  }
  setClock(delta:number,frame:number){if(!Number.isInteger(delta)||delta<0||delta>192||!Number.isSafeInteger(frame)||frame<0)throw Error('Native EV mode clock invalid');if(!this.suspended)this.clock={delta,frame};}
@@ -272,7 +272,8 @@ export class NativeEventRuntimeMode {
    const task=resource.runtime.tasks[record.chunk];
    if(!this.eventParticles||!task?.active||task.type!==25||task.records[sample.index]!==record.data)
     throw Error('Native 074C10 EVTPTC task/record mismatch');
-   sampleNativeEventParticle(task,sample,this.eventParticles);
+   const clock=this.motionClock();
+   sampleNativeEventParticle(task,resource.runtime.tasks,sample,this.eventParticles,{...clock,normalizedDelta:Math.fround(clock.floatingDelta/32)});
    return;
   }
   if(record.type==='OBJTYP_EVTSE'){

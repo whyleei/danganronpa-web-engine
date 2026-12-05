@@ -228,6 +228,12 @@ export class NativeModelPose {
   const m=this.matrix(model,part);
   out[offset]=m[12];out[offset+1]=m[13];out[offset+2]=m[14];this.counts.bounds++;
  }
+ /** 108180/10EA20 transforms an authored point by the committed joint matrix. */
+ bonePoint(model:NativeActorModel,part:number,local:readonly [number,number,number]):[number,number,number]{
+  const m=this.matrix(model,part),[x,y,z]=local;
+  const axis=(i:number)=>f(f(f(f(m[i]*x)+f(m[4+i]*y))+f(m[8+i]*z))+m[12+i]);
+  return [axis(0),axis(1),axis(2)];
+ }
  renderPalette(model:NativeActorModel,bones:readonly number[],out:Float32Array){
   for(let i=0;i<bones.length;i++)out.set(this.matrix(model,bones[i]),16*i);
   this.counts.palettes++;

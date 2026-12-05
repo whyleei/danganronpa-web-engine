@@ -3,19 +3,27 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
-import {bindNativeEventModelAttachment,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
+import {bindNativeEventModelAttachment,eventModelName,releaseNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
 import {sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
+import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle} from '../../src/runtime/native-event-particle.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
 import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
-import {NativeActorBody,NativeActorChannel,NativeActorModel,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
+import {NativeActorBody,NativeActorChannel,NativeActorModel,NativeActorPool,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
+import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativeMapTable,nativeEventMapName} from '../../src/runtime/native-map-table.ts';
+import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
+import {NativeBpeRuntime,nativeBpeSpriteTracks,type NativeEmitterHandle} from '../../src/runtime/native-bpe-runtime.ts';
+import {NativeRandom} from '../../src/runtime/native-random.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
 import {playNativeEventMotionSound} from '../../src/runtime/native-event-motion-sound.ts';
 import {NativeMapCollision,type NativeFloorSample} from '../../src/runtime/native-map-collision.ts';
 import type {NativeEventTask} from '../../src/runtime/native-event-tasks.ts';
 import {NativeMotionBank,type NativeMotionChannel} from '../../src/runtime/native-motion.ts';
 import {NativeSceneTables,type EventCameraRecord,type SceneAnimationRecord} from '../../src/runtime/scene-data.ts';
+import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
 
 test('Steam EV596 consumes negative EVTMDL windows as separate terminal samples',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
@@ -75,6 +83,83 @@ test('EVTMDL borrows the first matching character model and honors the signed at
  row[2608]=0;bindNativeEventModelAttachment(child,[parent],model,row);
  assert.equal(model.parent,null);
  assert.ok(Math.abs(nativeEventAngleDelta(3.1,-3.1)-(Math.PI*2-6.2))<.000001);
+});
+
+test('Steam e04_174 EVTPTC shares the live event model pose and releases its borrowed attachment at track end',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [raw,maps,events,characters,pchr,ptcl]=await Promise.all(['data/_evt/e04_174_000.ev8',...['maps','event','character','pchr','ptcl'].map(n=>'data/_dat/'+n+'64.bnd')].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(maps,events,characters,pchr),mapTable=new NativeMapTable(maps);
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(pchr,ptcl,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async path=>reader.index.assets.some(asset=>asset.path===path),()=>{});
+  const actors=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+  {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},pose=new NativeModelPose(actors);
+  try{
+   for(const source of [raw,prepareEventArtifact(raw)]){
+    const resource=new NativeEventDataResource(1,0,source,null,new NativeEventScriptRegistry());
+    await resource.prepare();
+    const tasks=resource.runtime.tasks,particle=tasks.find(task=>task.type===25)!,parent=tasks.find(task=>task.type===24)!;
+    const mapId=mapTable.eventMapId(nativeEventMapName(tasks.find(task=>task.type===21)!.records[0]));assert.notEqual(mapId,null);
+    const collision=new NativeMapCollision(await reader.bytes('data/_map/'+mapTable.record(mapId!).geometry),1000);
+    const placement=new NativeActorPlacement(()=>collision,()=>0,()=>0),motion=new NativeModelMotion();
+    const preload=(id:number)=>resources.ensureEventModel(id);
+    const modelOwner={preload,allocate:(id:number)=>actors.allocate(id),owns:(actor:NativePoolActor)=>actors.lifecycle.owns(actor),release:(actor:NativePoolActor)=>actors.lifecycle.release(actor),placement,motion};
+    const modelId=tables.modelByName(eventModelName(parent.records[0])).id;
+    await preload(modelId);new DataView(parent.memory.buffer).setInt32(104,modelId,true);
+    const effects=new NativeBpeRuntime(NativeRandom.seeded(1));
+    const row=particle.records[0],effect=resources.effectId(nativeEventParticleName(row))!;
+    assert.equal(effect,62);if(!resources.effects.has(effect))await resources.effect(effect);
+    const emitterSamples:{position:WorldPoint;heading:number;size:number}[]=[];
+    const owner={resources,collision:()=>collision,pose:()=>pose,runtime:{start:(...args:Parameters<typeof effects.start>):NativeEmitterHandle|undefined=>{
+     const [prepared,position,heading=0,size=1]=args,handle=effects.start(prepared,position,heading,size);
+     emitterSamples.push({position,heading,size});
+     return handle&&{...handle,move:(next,nextHeading=heading,nextSize=size)=>{
+      emitterSamples.push({position:next,heading:nextHeading,size:nextSize});handle.move(next,nextHeading,nextSize);
+     }};
+    }}};
+    resource.attachConsumer(()=>{endNativeEventParticle(particle);releaseNativeEventModel(parent,modelOwner);});
+    const active={index:0,flags:2,durationTicks:320,elapsedTicks:32,frozen:false,initial:false,setup:false};
+    try{
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     const original=new DataView(row.buffer,row.byteOffset,row.byteLength);
+     assert.deepEqual(emitterSamples.at(-1)?.position,[80,84,88].map(at=>original.getFloat32(at,true)));
+     effects.advanceEmitters(32);effects.advanceParticles(32,1);assert.ok(effects.pools.particleCount>0);
+     endNativeEventParticle(particle);
+
+     sampleNativeEventModel(parent,tasks,active,modelOwner,clock);
+     const attached=parent.modelActor!.actor,model=attached.model!,psca=model.psca!,names=new DataView(psca.buffer,psca.byteOffset,psca.byteLength);
+     const table=Number(names.getBigUint64(104,true)),at=Number(names.getBigUint64(table+8,true)),end=psca.indexOf(0,at);
+     assert.ok(end>at&&end-at<32);
+     // The installed records use world-space effects. Supply the native
+     // attachment fields as a fixture while keeping the EV/BPE/model data real.
+     const attachment=row.slice(),fields=new DataView(attachment.buffer,attachment.byteOffset,attachment.byteLength);
+     attachment[2596]=2;attachment[2597]|=2;attachment[2604]=1;fields.setInt16(2608,parent.group,true);
+     fields.setFloat32(92,.25,true);fields.setFloat32(96,.75,true);fields.setFloat32(2620,2,true);
+     attachment.fill(0,2632,2664);attachment.set(psca.subarray(at,end),2632);
+     particle.records[0]=attachment;
+     placement.heading(attached,Math.fround(Math.PI/2));model.flags&=~0x1000;
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(particle.particleAttachment?.model,model);assert.equal(particle.particleAttachment?.part,1);
+     const matrix=new Float32Array(16);pose.renderPalette(model,[1],matrix);
+     const expected=[12,13,14].map((index,i)=>Math.fround(Math.fround(matrix[i]*2)+matrix[index]));
+     assert.deepEqual(emitterSamples.at(-1),{position:expected,heading:Math.fround(model.heading+.25),size:.75});
+
+     const before=emitterSamples.length;
+     sampleNativeEventParticle(particle,tasks,{...active,frozen:true},owner,clock);
+     assert.equal(emitterSamples.length,before);
+     releaseNativeEventModel(parent,modelOwner);
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(particle.particleAttachment,undefined);assert.deepEqual(emitterSamples.at(-1)?.position,[0,0,0]);
+    }finally{await resource.dispose();}
+    assert.equal(actors.lifecycle.size,0);assert.equal(particle.eventParticle,undefined);
+    const drainTicks=Math.max(100,...nativeBpeSpriteTracks(resources.effects.get(effect)!).map(track=>track.life[1]))+1;
+    for(let i=0;i<drainTicks&&effects.pools.emitterCount;i++){effects.advanceEmitters(32);effects.advanceParticles(32,1);}
+    assert.equal(effects.pools.emitterCount,0);assert.equal(effects.pools.particleCount,0);
+   }
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
 });
 test('0744E0 applies five-part native motion masks, immediate restart and explicit bone adapter requirement',()=>{
  const b=Buffer.alloc(184);b.write('PSCa');b.writeInt16LE(1,6);b.writeUInt16LE(1,10);b.writeBigUInt64LE(128n,32);b.writeBigUInt64LE(160n,128);b.writeUInt16LE(0x8004,162);const bank=new NativeMotionBank(b);
