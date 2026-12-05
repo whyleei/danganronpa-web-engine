@@ -24,6 +24,7 @@ import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
 import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
+import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
 import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
@@ -566,7 +567,12 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preload=new NativeCharacterPreloader(chars,resources,state);
   const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
    preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
-  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true});
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
+   loadAi:async()=>{
+    const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
+    return {selection:new NativeAiSelection(choices,characters,actions),random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0};
+   },
+  });
   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
    async path=>/\.ev8$/i.test(path)?prepareEventArtifact(await read(path)):read(path),
    {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
@@ -636,13 +642,30 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    commands.execute(section);
    assert.equal(work.getInt32(280,true),1);assert.equal(work.getInt16(190,true),59);
    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
-   enemies.updateControllers(0,clock,new NativeModelPose(pool),new NativeModelMotion());
+   await preload.prepare(1);
+   const target=factory.createResidentCharacter(1)!;
+   const [x,y,z]=actor.model!.position;
+   placement.place(target,[x+3,y,z],0);
+   pool.lifecycle.players.player=target;
+   const targetPose=new NativeModelPose(pool),targetMotion=new NativeModelMotion();
+   enemies.updateControllers(0,clock,targetPose,targetMotion);
    assert.equal(work.getInt16(190,true),60);
    enemies.publishScriptCounts(b.game.work);
    assert.deepEqual([...b.game.work.subarray(10,13)],[0,1,1]);
    assert.equal(pool.lifecycle.players.controllers[0],controller);
    assert.equal(pool.lifecycle.players.controllers[0]!.actor,actor);
    assert.throws(()=>commands.execute(section),/action transition unavailable/);
+   enemies.updateControllers(0,{...clock},targetPose,targetMotion);
+   assert.equal(work.getInt16(236,true),1); // The first native group writes AI work without queuing an action.
+   assert.equal(work.getInt16(190,true),0);
+   enemies.updateControllers(0,{...clock},targetPose,targetMotion);
+   assert.equal(actor.model!.channels[0]!.clip,0);
+   enemies.updateControllers(0,{...clock},targetPose,targetMotion);
+   enemies.updateControllers(0,{...clock},targetPose,targetMotion);
+   assert.equal(work.getInt16(190,true),9);
+   assert.equal(actor.model!.channels[0]!.clip,13);
+   pool.lifecycle.players.player=null;
+   factory.releaseAttachments(target);pool.lifecycle.release(target);
    pool.lifecycle.releaseController(0);assert.deepEqual(commands.execute(section),{yield:false});
 
    const puzzle=decodeLin(await read('data/_scr/ha/e50_000_001.lin'));

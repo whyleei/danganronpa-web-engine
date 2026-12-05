@@ -13,6 +13,26 @@ export function nativeClassZeroHitPriority(profile:{left:number;right:number;act
 }
 export type NativeAiQueueState={readIndex:number;count:number;commands:Int32Array;arguments:Int16Array;extras:Int16Array;history:Int32Array;variables:Int16Array};
 export type NativeAiCommand={command:number;argument:number;extra:number};
+/** 003C90 reads the same eight signed actor work words written by 0363A0. */
+export function nativeAiWorkCondition(variables:Int16Array,id:number,operand:number):boolean|undefined{
+ const slot=id-15;
+ if(slot<0||slot>=32)return;
+ const value=variables[slot%8]!;
+ if(slot<8)return value===operand;
+ if(slot<16)return value<operand;
+ if(slot<24)return value>operand;
+ return value!==operand;
+}
+const criterionCommand=new Map([[5,5],[6,5],[8,37],[9,25],[10,39],[11,7],[13,10],[14,10],
+ [15,11],[16,12],[17,13],[18,14],[19,15],[21,18],[22,19],[23,53],[24,54],[26,52]]);
+/** 003C90 @ 0040F0 selects against the querying enemy's action word. */
+export function nativeAiActionCriterion(id:number,command:number):boolean|undefined{
+ if(id===7)return command===23||command===38;
+ if(id===12)return command===8||command===9;
+ if(id===25)return command>=11&&command<=15;
+ const required=criterionCommand.get(id);
+ return required===undefined?undefined:command===required;
+}
 function valid(s:NativeAiQueueState){if(!Number.isInteger(s.count)||s.count<0||s.count>64||!Number.isInteger(s.readIndex)||s.readIndex<0||s.readIndex>64||s.commands.length!==64||s.arguments.length!==64||s.extras.length!==64||s.history.length!==8||s.variables.length!==8)throw new Error('Explicit native AI queue/history state required');}
 const commandMap=new Map([[0,0],[1,2],[2,3],[3,48],[5,32],[6,31],[8,8],[9,9],[10,9],[12,65],[13,66],[14,11],[15,12],[16,13],[17,14],[19,16],[20,17],[21,18],[22,63],[23,19],[24,21],[25,20],[26,1],[27,53]]);
 export function dispatchNativeAiAction(s:NativeAiQueueState,action:number,argument:number,extra:number,randomInclusive:(min:number,max:number)=>number){

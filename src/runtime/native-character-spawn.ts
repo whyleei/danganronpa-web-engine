@@ -13,7 +13,7 @@ import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeWrapAngle,typ
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import {NativeAiSelection} from './ai-selection.ts';
-import {consumeNativeAiCommand,dispatchNativeAiAction,nativeClassZeroHitPriority,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
+import {consumeNativeAiCommand,dispatchNativeAiAction,nativeAiActionCriterion,nativeAiWorkCondition,nativeClassZeroHitPriority,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
 import type {NativeRandom} from './native-random.ts';
 import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
@@ -123,7 +123,7 @@ class PlacedEnemyController {
  private readonly approachRadius:number;
  private readonly weakPointDamage:number;
  private readonly defeatExperience:number;
- private readonly queue:NativeAiQueueState={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),variables:new Int16Array(8)};
+ private readonly queue:NativeAiQueueState;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
  private swinging=false;
@@ -144,6 +144,8 @@ class PlacedEnemyController {
  readonly releaseActor:()=>void;
  constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack,shockAssets?:ShockAssets){
   this.actor=actor;
+  this.queue={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),
+   variables:new Int16Array(actor.work.buffer,actor.work.byteOffset+236,8)};
   this.releaseActor=releaseActor;
   this.aiOwner=aiOwner;
   this.attack=attack;
@@ -573,15 +575,15 @@ class PlacedEnemyController {
   if(this.target!==player)throw Error('Native03CF60 class0 target changed during action');
   const target=player.model,dx=f(target.position[0]-model.position[0]),dy=f(target.position[1]-model.position[1]);
   const squared=f(f(dx*dx)+f(dy*dy));
-  if(this.swinging){
-   const channel=model.channels[0];
-   if(!channel||!this.attack)throw Error('Native02A300 class0 attack owner unavailable');
+  if(this.sequence.words){
+   const channel=model.channels[0],attack=this.attack;
+   if(!channel||this.swinging&&!attack)throw Error('Native02A300 class0 sequence owner unavailable');
    const complete=updateNativeAiSequence(this.sequence,{
     motion:request=>this.targetMotion(frame,request.semantic,request.loop,request.reuse),
     motionFlags:()=>channel.flags,
     setCue:(slot,cue)=>{if(slot<0||slot>=this.cueSlots.length)throw Error('Native02BEC0 cue slot outside controller');this.cueSlots[slot]=cue;}
    },frame.clock.normalizedDelta);
-   if(channel.flags&4){for(let i=0;i<this.cueSlots.length;i++)if(this.cueSlots[i]>=0&&(channel.commands&(0x100<<i)))this.attack.playCue(this.cueSlots[i]);}
+   if(this.swinging&&attack&&(channel.flags&4)){for(let i=0;i<this.cueSlots.length;i++)if(this.cueSlots[i]>=0&&(channel.commands&(0x100<<i)))attack.playCue(this.cueSlots[i]);}
    if(complete){this.swinging=false;this.sequence.words=null;}
    return;
   }
@@ -627,7 +629,7 @@ class PlacedEnemyController {
    const difficulty=ai.difficulty();
    ai.selection.select({characterId:this.actor.characterId,targetMode,difficulty,distanceSquared:squared,
     near:work.getFloat32(192,true),far:work.getFloat32(196,true),roll:()=>ai.random.inclusive(1,100),
-    condition:id=>{
+    condition:(id,operand)=>{
      switch(id){
       case 0:case 5:return false; // 003E13 jumps directly to the next row.
       case 2:return playerState!==1&&!!(player.stageFlags&1)&&player.characterId===5;
@@ -638,23 +640,28 @@ class PlacedEnemyController {
       case 10:return frontAngle<f(-.61086529)&&frontAngle>f(-2.0943952);
       case 13:return backAngle<=f(-1.2217305);
       case 14:return backAngle>=f(1.2217305);
-      default:return undefined;
+      default:return nativeAiWorkCondition(this.queue.variables,id,operand);
      }
-    },criterion:id=>id===5?ownCommand===5:id===25?ownCommand>=11&&ownCommand<=15:undefined
+    },criterion:id=>nativeAiActionCriterion(id,ownCommand)
    },action=>dispatchNativeAiAction(this.queue,action.id,action.argument,0,ai.random.inclusive));
   }
   consumeNativeAiCommand(this.queue,command=>this.startTargetAction(command,frame));
  }
  private startTargetAction(command:NativeAiCommand,frame:ClassZeroFrame){
-  if(command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 class0 target action unavailable: '+command.command);
+  if(command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 class0 target action unavailable: '+command.command);
   const model=this.actor.model!,target=this.target!.model!,work=this.actor.workView;
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   work.setInt16(190,command.command,true);
+  if(command.command===0){
+   // 03CF00 still dispatches action 0 when selection only writes AI work.
+   // 039AC0's default task runs 02A300(1) before the next selection.
+   this.startSequence(classZeroFallback);
+   return;
+  }
   if(command.command===12){
    if(!this.attack)throw Error('Native039AC0 attack tuning owner unavailable');
-   this.sequence.words=classZeroSwing;
-   this.sequence.pc=this.sequence.lastOpcode=this.sequence.delay=this.sequence.initialDelay=0;
+   this.startSequence(classZeroSwing);
    this.cueSlots.fill(-1);
    this.swinging=true;
    this.attack.playCue(50027);
@@ -673,10 +680,12 @@ class PlacedEnemyController {
   this.targetMotion(frame,13);
  }
  private targetMotion(frame:ClassZeroFrame,semantic:number,loop=true,reuse=true){
-  const model=this.actor.model!,clip=nativeEnemyMotionClip(this.actor.characterId,semantic),channel=model.channels[0];
+  // 042EE0 reads controller +4772. This controller handles class 0;
+  // CHARACTER64 row IDs select AI data, whose IDs can overlap other classes.
+  const model=this.actor.model!,clip=nativeEnemyMotionClip(0,semantic),channel=model.channels[0];
   if(!channel||!frame.motion.findClip(model,clip))throw Error('Native02BBB0 target motion unavailable: '+semantic);
   requestNativeAiMotion({get modelFlags(){return model.flags;},set modelFlags(n){model.flags=n;},channels:[channel],hasClip:id=>!!frame.motion.findClip(model,id),linked:[null,null]},
-   {semantic,channel:0,loop,reuse,mergeAllowed:true,propagate:false},id=>nativeEnemyMotionClip(this.actor.characterId,id));
+   {semantic,channel:0,loop,reuse,mergeAllowed:true,propagate:false},()=>clip);
  }
  private turnToward(goal:number,delta:number){
   const {model,physics:body,workView:work}=this.actor;
