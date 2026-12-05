@@ -11,6 +11,7 @@ import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sou
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,nativeKotodamaCutIn} from '../src/runtime/native-lin-flash.ts';
+import {nativeResultFlashRecipe} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
@@ -19,7 +20,7 @@ import {NATIVE_PLAYER_HIT_EFFECT} from '../src/runtime/native-player-update.ts';
 import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
 import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
-import {NATIVE_PICKUP_NOTICE_FILES} from '../src/runtime/dialogue-window.ts';
+import {NativeDialogueMovie,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
@@ -75,6 +76,7 @@ try{
  const effectResources=new NativeCharacterResources(models,effects,preloadState,
   path=>reader.bytes(path),async path=>path,async path=>!!assetPath(path),()=>{});
  const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>(),eventSounds=new NativeEventSoundTable(sound);
+ const resultFlashFiles=new Set<string>();
  async function cue(entry:NativeSoundCue,allWaves=false){
   add(entry.acbPath,{format:'bin'});
   let sheet=sheets.get(entry.acbPath);
@@ -312,6 +314,18 @@ try{
    if(opcode===0x7030&&word(p)===0x42&&word(p,4)){
     const number=String(word(p,2)).padStart(3,'0');
     add(nativeFlashResourcePath('help_'+number+'.pak',28,3),{format:'bin'});
+   }
+   if(opcode===0x7030&&word(p)===0x47&&word(p,6)===100)for(const {file} of nativeResultFlashRecipe(word(p,4)).layers){
+    const path=nativeFlashResourcePath(file,27,3);add(path,{format:'bin'});
+    if(resultFlashFiles.has(path))continue;
+    resultFlashFiles.add(path);
+    try{
+     const [source]=nativeUiPak(await reader.bytes(path));
+     for(const action of nativeUiAudioCommands(new NativeDialogueMovie(source))){
+      if(action.kind==='se')await cue(resolveNativeSe(sound,action.id),true);
+      else if(action.kind==='voice')await cue(resolveNativeVoice(sound,action));
+     }
+    }catch(error){deferred.add(path+' LLFS audio: '+(error instanceof Error?error.message:String(error)));}
    }
    try{
     if(opcode===0x7045&&word(p,4)<10000)await cue(resolveNativeSe(sound,1),true);

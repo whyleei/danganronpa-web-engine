@@ -172,24 +172,70 @@ export function nativeUiTextureRegion(source:{x:number;y:number;width:number;hei
  const x=axis(source.x,source.width,textureWidth),y=axis(source.y,source.height,textureHeight);return {x:x[0],y:y[0],width:x[1],height:y[1]};
 }
 
-/** Shared 07D250 action subset. The header is four bytes, with a u16 length
- * at +2. Resource-backed callers apply 07EA80's bound in the frame setter. */
-export function runNativeUiActions(data:Uint8Array,state:{frame:number;stopped:boolean},frameCount:number):boolean{
+export type NativeUiAudioAction={kind:'se';id:number}|{kind:'voice';speaker:number;bank:number;line:number}|{kind:'stop-se'|'stop-voice'};
+
+function* nativeUiActionRecords(data:Uint8Array){
  const d=new Data(data);
- let at=0,suppressAdvance=false;
- while(at<data.length){
+ for(let at=0;at<data.length;){
   d.need(at,4);
   const op=data[at],length=d.u16(at+2);
   d.need(at+4,length);
   if(op===0)break;
+  yield {op,payload:data.subarray(at+4,at+4+length)};
+  at+=4+length;
+ }
+}
+
+/** 07D250/085210 use Action 83 for local audio cues. */
+function nativeUiAudio(payload:Uint8Array):NativeUiAudioAction|undefined{
+ const d=new Data(payload),name=d.str(0,payload.length);
+ if(name!=='se'&&name!=='voice')return;
+ const parameter=d.str(name.length+1,payload.length);
+ const digits=(value:string)=>value.replace(/[^0-9]/g,'');
+ if(name==='se'){
+  const id=digits(parameter);
+  if(id.length)return Number(id)===999?{kind:'stop-se'}:{kind:'se',id:Number(id)};
+ }else{
+  const [speaker,bank,line]=parameter.split(/[_\-.]/,3).map(digits);
+  if(speaker&&Number(speaker)===99)return {kind:'stop-voice'};
+  if(speaker&&bank&&line)return {kind:'voice',speaker:Number(speaker),bank:Number(bank),line:Number(line)};
+ }
+}
+
+/** The preparation planner follows the same source cues in both timeline kinds. */
+export function* nativeUiAudioCommands(movie:NativeDialogueMovie){
+ for(const timeline of [movie.frames,...movie.timelines.values()])for(const frame of timeline)for(const tag of frame.tags)
+  if(tag.id===12||tag.id===59)for(const {op,payload} of nativeUiActionRecords(tag.data))if(op===0x83){
+   const action=nativeUiAudio(payload);if(action)yield action;
+  }
+}
+
+/** Shared 07D250 interpreter. Child actions share the audio owner but do not
+ * change the main frame or its playback flag. */
+export function runNativeUiActions(data:Uint8Array,state:{frame:number;stopped:boolean}|undefined,frameCount:number,bindings?:{
+ audio:(action:NativeUiAudioAction)=>void;findLabel?:(label:string)=>number;
+}):boolean{
+ let suppressAdvance=false;
+ for(const {op,payload} of nativeUiActionRecords(data)){
+  if(op===0x83){
+   const action=nativeUiAudio(payload);
+   if(action){if(!bindings)throw Error('Native LLFS audio owner unavailable');bindings.audio(action);}
+   continue;
+  }
+  if(![4,5,6,7,0x81,0x8c].includes(op))throw Error('Native UI action not recovered: '+op);
+  if(!state)continue;
   if(op===4){state.frame++;suppressAdvance=true;}
   else if(op===5){state.frame--;suppressAdvance=true;}
   else if(op===6)state.stopped=false;
   else if(op===7){state.stopped=true;suppressAdvance=true;}
-  else if(op===0x81){if(length<2)throw new Error('Native UI goto frame truncated');state.frame=d.i16(at+4);suppressAdvance=true;}
-  else throw new Error('Native UI action not recovered: '+op);
-  if(state.frame<0||state.frame>=frameCount)throw new Error('Native UI action frame outside timeline');
-  at+=4+length;
+  else if(op===0x81){if(payload.length<2)throw Error('Native UI goto frame truncated');state.frame=new Data(payload).i16(0);suppressAdvance=true;}
+  else if(op===0x8c){
+   if(!bindings?.findLabel)throw Error('Native LLFS label owner unavailable');
+   const frame=bindings.findLabel(new Data(payload).str(0,payload.length));
+   if(frame>=0)state.frame=frame;
+   suppressAdvance=true;
+  }
+  if(state.frame<0||state.frame>=frameCount)throw Error('Native UI action frame outside timeline');
  }
  return suppressAdvance;
 }

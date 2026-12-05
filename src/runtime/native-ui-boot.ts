@@ -1,4 +1,4 @@
-import {NativeUiResources,type NativeUiQuadWork} from './native-ui-resource.ts';
+import {NativeUiResources,type NativeUiGeometry} from './native-ui-resource.ts';
 import {NativeHealthHud} from './native-health-hud.ts';
 import {NativeFlashTable,bindNativeMainHudTextures,NATIVE_KOTODAMA_UI_ORDER as ORDER,NATIVE_MAIN_HUD_FILES} from './native-flash-table.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';
@@ -262,7 +262,7 @@ export class NativeGameUi<T>{
      if(this.choice&&this.choice.phase!=='delay')this.ui.advanceOwnedResource(this.choiceHandle);
     }
    },
-   stageUiGeometry:(consume:(work:readonly NativeUiQuadWork<T>[])=>void)=>{
+   stageUiGeometry:(consume:(work:readonly NativeUiGeometry<T>[])=>void)=>{
     this.live();
     if(g.readByte(0x2fcf68))this.ui.submitDialogueWindow(flags(),work=>{
      const staged=[...work];

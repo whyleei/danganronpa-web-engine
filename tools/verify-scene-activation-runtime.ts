@@ -17,7 +17,7 @@ import {bindNativePlayerMotionBanks} from '../src/runtime/native-player-motion-r
 import {continueNativePlayerState} from '../src/runtime/native-player-state-continuation.ts';
 import {NativePlayerAiming} from '../src/runtime/native-player-aiming.ts';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from '../src/runtime/native-ui-boot.ts';import {NativeFlashTable} from '../src/runtime/native-flash-table.ts';
-import {NativeUiResources,nativeUiResourcePath,type NativeUiQuadWork} from '../src/runtime/native-ui-resource.ts';import {decodeNativeUiTexture} from '../src/runtime/dialogue-window.ts';
+import {NativeUiResources,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';import {decodeNativeUiTexture} from '../src/runtime/dialogue-window.ts';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from '../src/runtime/native-player-state.ts';
 import {prepareNativePlayerPrepass} from '../src/runtime/native-player-prepass.ts';
 import {NativeActorPool,NativePoolActor} from '../src/runtime/native-actor-pool.ts';import {NativeActorPlacement} from '../src/runtime/native-actor-placement.ts';import {NativePlayerCreation} from '../src/runtime/native-player-creation.ts';import {NativePlayerCommand} from '../src/runtime/native-player-command.ts';
@@ -53,9 +53,10 @@ const stateExits=new Map<number,(a:NativeWorldActor)=>void>();const reader=await
  const modeCall=(address:number,...args:number[])=>{if(address===0xb4f60){cache.pauseForMode(args[0]);return;}if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}if(address===0xa3130){modeStages.push({stage:'A3130-before',depth:host.depth,events:contexts.events.filter(e=>e.resource).map(e=>e.id)});return Promise.resolve(cleanup.call(address,...args)).then(()=>{modeStages.push({stage:'A3130-after',depth:host.depth,oldPhase:session.phase});});}return cleanup.call(address,...args);};
  const dialoguePlayback=gameUi.eventDialoguePlayback();
  let geometryStage:{delta:number;frame:number;quads:number;prepared:number;slot:number;bucket:number;order:number;visibleGlyphs:number;submissionOwnerBound:boolean;gpuDraws:number}|undefined;
- const stageUiGeometry=(clock:Readonly<{delta:number;frame:number}>,glyphs:DialogueHost|null)=>dialoguePlayback.stageUiGeometry((work:readonly NativeUiQuadWork<ReturnType<typeof decodeNativeUiTexture>>[])=>{
+ const stageUiGeometry=(clock:Readonly<{delta:number;frame:number}>,glyphs:DialogueHost|null)=>dialoguePlayback.stageUiGeometry(work=>{
   assert.equal(work.length,1);
   const quad=work[0];
+  assert.ok(quad.texture);
   assert.equal(uiResources.textures.get(quad.texture.slot),quad.texture);
   assert.equal(quad.texture.references,1);
   assert.ok(quad.positions.every(Number.isFinite));assert.ok(quad.uvs.every(Number.isFinite));

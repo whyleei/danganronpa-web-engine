@@ -55,7 +55,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
   const step=()=>{
    actor.update!(actor,tick);advanceFade(state.fade,32);
    const submitted=ui.advanceDisplayPass(0).concat(ui.advanceDisplayPass(1));
-   peakUi=Math.max(peakUi,submitted.filter(quad=>frameTextures.has(quad.texture.slot)).length);
+   peakUi=Math.max(peakUi,submitted.filter(quad=>quad.texture&&frameTextures.has(quad.texture.slot)).length);
   };
   step();g.float(0x802cc4,10);g.float(0x802cd4,25);g.float(0x802cbc,1.5);
   pool.requestWorldCamera(actor);step();

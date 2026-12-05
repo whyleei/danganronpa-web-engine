@@ -1,6 +1,7 @@
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {nativeFlashResourcePath,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
+import {initializeNativeResultFlash,nativeResultFlashRecipe,type NativeResultFlashLayer} from './native-result-flash.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -13,6 +14,8 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
 };
 type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean;kotodamaUv?:readonly Uint8Array[]};
 type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void};
+type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUiResource<T>;resource?:NativeUiResource<T>;closing:number};
+type ResultGroup<T>={tier:number;style:number;members:ResultMember<T>[];loading:boolean;error?:unknown};
 const isCutIn=(id:number)=>id===1000||id===1001;
 export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
 const KOTODAMA_CUT_IN_ATLASES=[
@@ -58,6 +61,8 @@ export class NativeLinFlashTable{
  * are the same ones examined by script skip and A3130. */
 export class NativeLinFlash<T>{
  private readonly slots:(FlashSlot<T>|undefined)[]=Array(5);
+ private readonly resultGroups:(ResultGroup<T>|undefined)[]=Array(2);
+ private readonly resultRates:Partial<Record<NativeResultFlashLayer,number>>[]=[{},{}];
  private readonly table:NativeLinFlashTable;
  private readonly ui:NativeUiResources<T>;
  private readonly globals:NativePlayerStartupGlobals;
@@ -105,6 +110,7 @@ export class NativeLinFlash<T>{
   }).catch(error=>{if(this.slots[slot]===state)state.error=error;});
  }
  execute(command:LinInstruction){
+  if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x47)return this.executeResultGroup(command);
   if(command.opcode!==0x7006)return;
   const p=command.operands,slot=p[0],id=p[1]*256+p[2],mode=p[3],at=BASE+16*slot;
   if(slot>=this.slots.length)throw Error('Native 09C410 flash work slot unavailable');
@@ -135,6 +141,69 @@ export class NativeLinFlash<T>{
   }
   record.seekLabel(this.table.label(mode));
   return {yield:false};
+ }
+ /** B0BA0. Wait for readiness or stopped LLFS playback across the selected group. */
+ private executeResultGroup(command:LinInstruction){
+  const p=command.operands,slot=p[2]*256+p[3],id=p[4]*256+p[5],mode=p[6]*256+p[7];
+  if(slot>=this.resultGroups.length)throw Error('Native B0BA0 result Flash group outside Steam slots');
+  if(mode===100){this.beginResultGroup(slot,id);return {yield:true};}
+  const group=this.resultGroups[slot],members=group?.members??[];
+  if(mode===101)return group?.loading||members.some(member=>member.prepared)?{yield:true,nextOffset:command.offset}:{yield:true};
+  if(mode===102)return members.some(({resource})=>resource?.bytes[4]&&!resource.bytes[6])?{yield:true,nextOffset:command.offset}:{yield:true};
+  if(mode===103){
+   for(const member of members)if(member.resource&&!member.closing){
+    member.resource.bytes[4]=0;member.resource.visible(false);member.closing=8;
+   }
+   return {yield:false};
+  }
+  const label=this.table.label(mode);
+  // B0BA0 strips the final digit and its separator for the shared underlays.
+  const underlay=/[0-9]$/.test(label)?label.slice(0,-2):label;
+  for(const {resource,role} of members)resource?.seekLabel(role==='background'||role==='effect'?underlay:label,'retain-frame');
+  return {yield:true};
+ }
+ private beginResultGroup(slot:number,id:number){
+  const {tier,style,layers}=nativeResultFlashRecipe(id);
+  this.releaseResultGroup(slot);
+  const group:ResultGroup<T>={tier,style,members:layers.map(layer=>({...layer,closing:0})),loading:true};
+  this.resultGroups[slot]=group;
+  void (async()=>{
+   for(const member of group.members){
+    if(this.resultGroups[slot]!==group)return;
+    const resource=this.ui.get(await this.ui.load(member.file,27));
+    if(this.resultGroups[slot]===group)member.prepared=resource;
+    else this.ui.release(resource.id);
+   }
+   group.loading=false;
+  })().catch(error=>{if(this.resultGroups[slot]===group){group.error=error;group.loading=false;}});
+ }
+ private advanceResultGroups(acceleration:number){
+  for(const [slot,group] of this.resultGroups.entries()){
+   if(!group)continue;
+   try{
+    if(group.error)throw group.error;
+    const rates=this.resultRates[slot];
+    for(const member of group.members){
+     if(member.prepared){
+      initializeNativeResultFlash(member.prepared,member.role,group.tier,group.style,this.globals.readByte(0x7b931d));
+      member.resource=member.prepared;member.prepared=undefined;
+     }else if(member.resource){
+      if(member.closing){
+       if(--member.closing===0){this.ui.release(member.resource.id);member.resource=undefined;}
+      }else if(rates[member.role]!==acceleration){
+       rates[member.role]=acceleration;member.resource.v.setFloat32(140,acceleration,true);
+      }
+     }
+    }
+    if(!group.loading&&!group.members.some(member=>member.prepared||member.resource))this.releaseResultGroup(slot);
+   }catch(error){this.releaseResultGroup(slot);throw Error('Native A86D0 result Flash preparation failed',{cause:error});}
+  }
+ }
+ private releaseResultGroup(slot:number){
+  const group=this.resultGroups[slot];this.resultGroups[slot]=undefined;
+  if(!group)return;
+  for(const member of group.members)for(const resource of [member.prepared,member.resource])
+   if(resource&&this.ui.records[resource.id]===resource)this.ui.release(resource.id);
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
@@ -169,6 +238,7 @@ export class NativeLinFlash<T>{
     state.resource.v.setFloat32(140,(state.id===2?.5:1)*acceleration,true);
    }
   }
+  this.advanceResultGroups((held&0x4040)===0x4040?8:1);
  }
  private release(slot:number){
   const state=this.slots[slot];
@@ -188,5 +258,5 @@ export class NativeLinFlash<T>{
   }
  }
  owns(slot:number){return !!this.slots[slot];}
- clear(){for(let slot=0;slot<this.slots.length;slot++)this.release(slot);}
+ clear(){for(let slot=0;slot<this.slots.length;slot++)this.release(slot);for(let slot=0;slot<this.resultGroups.length;slot++)this.releaseResultGroup(slot);}
 }

@@ -1,4 +1,4 @@
-import {NativeDialogueMovie,nativeUiPak,nativeUiPlacement,nativeUiTextureRegion,runNativeUiActions} from './dialogue-window.ts';
+import {NativeDialogueMovie,nativeUiPak,nativeUiPlacement,nativeUiTextureRegion,runNativeUiActions,type NativeUiAudioAction} from './dialogue-window.ts';
 const view=(b:Uint8Array)=>new DataView(b.buffer,b.byteOffset,b.length);
 const word=(v:DataView,p:number,n:number)=>v.setUint16(p,n,true),dword=(v:DataView,p:number,n:number)=>v.setUint32(p,n,true);
 function matrix(v:DataView){for(const p of [84,100,116])dword(v,p,0x3f800000);}
@@ -26,6 +26,7 @@ export type NativeUiQuadWork<T>={
  readonly blend?:'one-one';
 };
 export type NativeUiSolidWork=Omit<NativeUiQuadWork<never>,'texture'>&{readonly texture:null};
+export type NativeUiGeometry<T>=NativeUiQuadWork<T>|NativeUiSolidWork;
 /** 115440 routes tags below30 (or forced allocations) through FC4A0,
  * which writes 30A390 ->23EF08 `mem_chk!` after the requested bytes.
  * 115520's adjacent heap bytes are deliberately not inferred. */
@@ -48,6 +49,7 @@ export class NativeUiResource<T> {
  readonly id:number;readonly bytes=new Uint8Array(296);readonly v=view(this.bytes);readonly movie:NativeDialogueMovie;readonly source:Uint8Array;
  readonly textureBindings:Uint8Array;readonly rectangles:Uint8Array;readonly clips:Uint8Array;readonly childShapes=new Map<number,Uint8Array>();readonly names=new Map<string,NativeUiNameState>();readonly textures:NativeUiTexture<T>[]=[];
  private frameOffsets:number[]=[];phase:'preparing'|'ready'|'disposed'='preparing';
+ timelineAudio?:(action:NativeUiAudioAction)=>void;
  allocationPolicy?:NativeUiAllocationPolicy;
  readonly adjacentReads:{byteOffset:number;value:number;source:'FC4A0-guard'}[]=[];
  /** CF460 reads word(table+10), even for a one-row table. Preserve that
@@ -134,13 +136,22 @@ export class NativeUiResource<T> {
  order(n:number){this.live();word(this.v,56,n);}visible(n:boolean){this.live();this.bytes[3]=Number(n);}doubleUv(n:boolean){this.live();this.bytes[294]=Number(n);}textureSlot(index:number){this.live();if(!Number.isInteger(index)||index<0||index>=this.textureBindings.length/10)throw Error('Native UI texture index outside source');return view(this.textureBindings).getInt16(index*10,true);}
  /** 080490/084C50/07EBD0. A seek MUST replay preceding place/remove
   * instructions, even when the target label itself only changes Action state. */
- seekLabel(label:string){this.live();
+ seekLabel(label:string,missing:'error'|'retain-frame'='error'){this.live();
   if(this.v.getUint16(54,true))throw Error('Native animated UI wrapper seek owner unavailable');
-  const at=this.movie.frames.findIndex(f=>f.label===label);if(at<0)throw Error('Native UI label missing: '+label);
-  dword(this.v,4,257);dword(this.v,12,1);for(let i=0;i<this.rectangles.length;i+=148){this.rectangles[i]=0;word(view(this.rectangles),i+4,-1);}for(let i=0;i<this.movie.clips.length;i++){const r=this.clip(i),v=view(r);word(v,0,0);word(v,16,-1);dword(v,40,v.getUint32(32,true));dword(v,36,0);r.fill(0,120,184);const shapes=this.childShapes.get(i);if(shapes)for(let j=0;j<shapes.length;j+=148){shapes[j]=0;word(view(shapes),j+4,-1);}}
-  for(let i=0;i<at;i++)for(const tag of this.movie.frames[i].tags)if(tag.id===26||tag.id===28){this.replayTag(tag);}this.setMainFrame(at);this.bytes.fill(0,144,208);this.bytes.set(new TextEncoder().encode(label).subarray(0,64),144);if(this.v.getFloat32(140,true)<1)dword(this.v,136,1056964608);
+  const at=this.movie.frames.findIndex(f=>f.label===label);if(at<0&&missing==='error')throw Error('Native UI label missing: '+label);
+  dword(this.v,4,257);dword(this.v,12,1);this.bytes.fill(0,144,208);this.bytes.set(new TextEncoder().encode(label).subarray(0,64),144);
+  // 0803D0 restarts playback at the current cursor if 07EB20 finds no label.
+  if(at<0)return;
+  for(let i=0;i<this.rectangles.length;i+=148){this.rectangles[i]=0;word(view(this.rectangles),i+4,-1);}for(let i=0;i<this.movie.clips.length;i++){const r=this.clip(i),v=view(r);word(v,0,0);word(v,16,-1);dword(v,40,v.getUint32(32,true));dword(v,36,0);r.fill(0,120,184);const shapes=this.childShapes.get(i);if(shapes)for(let j=0;j<shapes.length;j+=148){shapes[j]=0;word(view(shapes),j+4,-1);}}
+  for(let i=0;i<at;i++)for(const tag of this.movie.frames[i].tags)if(tag.id===26||tag.id===28){this.replayTag(tag);}this.setMainFrame(at);if(this.v.getFloat32(140,true)<1)dword(this.v,136,1056964608);
  }
  private setMainFrame(frame:number){dword(this.v,128,frame);dword(this.v,132,this.frameOffsets[frame]);}
+ private dispatchAudio(action:NativeUiAudioAction){
+  const voice=action.kind==='voice'||action.kind==='stop-voice';
+  if(this.bytes[voice?18:16]!==1)return;
+  if(!this.timelineAudio)throw Error('Native 07D250 LLFS audio owner unavailable');
+  this.timelineAudio(action);
+ }
  /** 07D0F0 main timeline on the existing resource record. Child-timeline
   * playback and submission are separate 0847F0/080CC0/084750 operations. */
  advanceMainTimeline(){
@@ -159,7 +170,9 @@ export class NativeUiResource<T> {
   let suppressAdvance=false;
   for(const tag of source.tags){
    if(tag.id===26||tag.id===28)this.replayTag(tag);
-   else if(tag.id===12||tag.id===59)suppressAdvance=runNativeUiActions(tag.data,actions,last+1);
+   else if(tag.id===12||tag.id===59)suppressAdvance=runNativeUiActions(tag.data,actions,last+1,{
+    audio:action=>this.dispatchAudio(action),findLabel:label=>this.movie.frames.findIndex(frame=>frame.label===label),
+   });
   }
   if(suppressAdvance)return;
   if(frame===last){
@@ -181,7 +194,7 @@ export class NativeUiResource<T> {
    if(!timeline?.[frame]||timeline.length!==v.getUint32(28,true))throw Error('Native0847F0 child timeline missing');
    for(const tag of timeline[frame].tags){
     if(tag.id===26||tag.id===28)this.replayTag(tag,index);
-    else if(tag.id===12||tag.id===59)throw Error('Native07D250 child action not recovered');
+    else if(tag.id===12||tag.id===59)runNativeUiActions(tag.data,undefined,0,{audio:action=>this.dispatchAudio(action)});
    }
    if(frame+1===timeline.length){
     dword(v,36,0);dword(v,40,v.getUint32(32,true));
@@ -191,9 +204,8 @@ export class NativeUiResource<T> {
    }
   }
  }
- /** Standard textured packet branch of 080CC0/082250. Geometry comes from
-  * the live native records, including the child transform and texture overrides. */
- appendQuadWork(out:NativeUiQuadWork<T>[],textures:ReadonlyMap<number,NativeUiTexture<T>>){
+ /** 080CC0/082250 submit 078670 for a solid and 0789A0 for a bound texture. */
+ appendQuadWork(out:NativeUiGeometry<T>[],textures:ReadonlyMap<number,NativeUiTexture<T>>){
   this.live();
   if(this.bytes[3]!==1)return;
   if(this.bytes[28]||this.bytes[292]||this.bytes[295])throw Error('Native transformed UI resource submission unavailable');
@@ -214,13 +226,8 @@ export class NativeUiResource<T> {
     tint[i]=mul(tint[i],override);extra[i]=mul(extra[i],override);
    }
    const override=clip?.getInt16(18,true)??-1;
-   const binding=shape.getInt16(6,true),slot=override<0?this.textureSlot(binding):override,texture=textures.get(slot);
-   if(!texture||texture.references<1)throw Error('Native UI packet texture is not owned');
-   const source=nativeUiTextureRegion({
-    x:clip?clip.getInt16(184,true):shape.getInt16(32,true),
-    y:clip?clip.getInt16(186,true):shape.getInt16(34,true),
-    width:shape.getInt16(36,true),height:shape.getInt16(38,true)
-   },texture.width,texture.height,this.bytes[294]===1);
+   const binding=shape.getInt16(6,true);
+   const slot=override!==-1?override:binding>=0&&binding<this.textureBindings.length/10?this.textureSlot(binding):-1;
    const transform=(v:DataView,x:number,y:number)=>{
     const f=Math.fround;
     return [f(f(f(x*v.getFloat32(84,true))+f(y*v.getFloat32(96,true)))+v.getFloat32(92,true)),
@@ -240,13 +247,25 @@ export class NativeUiResource<T> {
     positions[i]=quantize(Math.fround(x+this.v.getFloat32(60,true)));
     positions[i+1]=quantize(Math.fround(y+this.v.getFloat32(64,true)));
    }
-   const {width,height}=texture,u=source.x/width,v=source.y/height,
-    u1=(source.x+source.width)/width,v1=(source.y+source.height)/height;
    const depth=clip?clip.getUint16(16,true):shape.getUint16(4,true);
-   const work={texture,bucket:this.v.getInt16(288,true)||4103,order:this.v.getInt16(56,true)+2*depth,
-    positions,uvs:[u,v,u1,v,u,v1,u1,v1],color:tint.map(n=>n/255)};
-   out.push(work);
-   if(extra.some(Boolean))out.push({...work,order:work.order+1,color:[...extra,tint[3]].map(n=>n/255)});
+   const geometry={bucket:this.v.getInt16(288,true)||4103,order:this.v.getInt16(56,true)+2*depth,positions};
+   if(slot===-1){
+    const color=tint.slice(0,3).map(n=>n/255);
+    color.push(2*Math.trunc(tint[3]*255/512)/255);
+    out.push({...geometry,texture:null,uvs:[0,0,0,0,0,0,0,0],color});
+   }else{
+    const texture=textures.get(slot);
+    if(!texture||texture.references<1)throw Error('Native UI packet texture is not owned');
+    const {width,height}=texture,source=nativeUiTextureRegion({
+     x:clip?clip.getInt16(184,true):shape.getInt16(32,true),
+     y:clip?clip.getInt16(186,true):shape.getInt16(34,true),
+     width:shape.getInt16(36,true),height:shape.getInt16(38,true),
+    },width,height,this.bytes[294]===1);
+    const u=source.x/width,v=source.y/height,u1=(source.x+source.width)/width,v1=(source.y+source.height)/height;
+    const work={...geometry,texture,uvs:[u,v,u1,v,u,v1,u1,v1],color:tint.map(n=>n/255)};
+    out.push(work);
+    if(extra.some(Boolean))out.push({...work,order:work.order+1,color:[...extra,tint[3]].map(n=>n/255)});
+   }
    if(out.length>256)throw Error('Native UI quad work capacity exceeded');
   };
   const rectangles=(shapes:Uint8Array,clip?:DataView)=>{
@@ -260,7 +279,7 @@ export class NativeUiResource<T> {
  }
 }
 export type PreparedUiTexture<T>={width:number;height:number;resource:T};
-export type NativeUiResourceBackend<T>={textureLifetime?:'managed'|'external-gpu';synchronizeTextureUse?:()=>void;worldFlags:()=>number;resolve:(file:string,kind:number)=>string;load:(path:string)=>Promise<Uint8Array>;texture:(source:Uint8Array,addressing?:{clampU:boolean;clampV:boolean})=>Promise<PreparedUiTexture<T>>;releaseTexture:(resource:T)=>void;occupied:(slot:number)=>boolean;allocationPolicy?:()=>NativeUiAllocationPolicy;};
+export type NativeUiResourceBackend<T>={textureLifetime?:'managed'|'external-gpu';synchronizeTextureUse?:()=>void;worldFlags:()=>number;resolve:(file:string,kind:number)=>string;load:(path:string)=>Promise<Uint8Array>;texture:(source:Uint8Array,addressing?:{clampU:boolean;clampV:boolean})=>Promise<PreparedUiTexture<T>>;releaseTexture:(resource:T)=>void;occupied:(slot:number)=>boolean;allocationPolicy?:()=>NativeUiAllocationPolicy;timelineAudio?:(action:NativeUiAudioAction)=>void;};
 /** 080190 ->07FD90. One serial UI resource/texture owner for handles1..59.
  * Character-range fallback must be integrated explicitly, never overlap it. */
 export class NativeUiResources<T> {
@@ -408,7 +427,7 @@ export class NativeUiResources<T> {
   * deferred HUD records to pass one. Results are consumed in this tick. */
  advanceDisplayPass(pass:0|1){
   this.live();
-  const work:NativeUiQuadWork<T>[]=[];
+  const work:NativeUiGeometry<T>[]=[];
   for(const resource of this.records){
    if(!resource||resource.phase!=='ready'||!resource.bytes[0]||!resource.bytes[2])continue;
    const kind=resource.bytes[293];
@@ -421,9 +440,9 @@ export class NativeUiResources<T> {
  advanceOwnedResource(id:number){this.advanceResource(this.get(id));}
  /** Consume in the same call stack. No work record retains texture ownership
   * across a frame or a mode change. */
- submitDialogueWindow(gameFlags:number,submit:(work:readonly NativeUiQuadWork<T>[])=>void){
+ submitDialogueWindow(gameFlags:number,submit:(work:readonly NativeUiGeometry<T>[])=>void){
   this.live();
-  const work:NativeUiQuadWork<T>[]=[];
+  const work:NativeUiGeometry<T>[]=[];
   this.get(this.protectedHandles[gameFlags&2?2:0]).appendQuadWork(work,this.textures);
   submit(work);
  }
@@ -448,7 +467,7 @@ export class NativeUiResources<T> {
  synchronizeTextureDestruction(){this.live();if(this.backend.textureLifetime==='managed')return;if(this.backend.textureLifetime!=='external-gpu'||!this.backend.synchronizeTextureUse)throw Error('Native125F30 texture completion owner unavailable');this.backend.synchronizeTextureUse();}
  private live(){if(this.closed)throw Error('Native UI resources disposed');}
  load(file:string,kind:number){const run=this.queue.then(()=>this.prepare(file,kind));this.queue=run.then(()=>{},()=>{});return run;}
- private async prepare(file:string,kind:number){this.live();const source=await this.backend.load(this.backend.resolve(file,kind));this.live();const sv=view(source);if(sv.getInt32(0,true)===-1872744208)throw Error('Native0794C0 animated UI wrapper consumer unavailable');const parts=nativeUiPak(source),id=this.records.findIndex((r,i)=>i>0&&!r);if(id<0)throw Error('Native UI resource capacity60 exceeded');const resource=new NativeUiResource<T>(id,parts[0],source.length,parts.length-1);const policy=this.backend.allocationPolicy?.();resource.allocationPolicy=policy?{...policy}:undefined;this.records[id]=resource;
+ private async prepare(file:string,kind:number){this.live();const source=await this.backend.load(this.backend.resolve(file,kind));this.live();const sv=view(source);if(sv.getInt32(0,true)===-1872744208)throw Error('Native0794C0 animated UI wrapper consumer unavailable');const parts=nativeUiPak(source),id=this.records.findIndex((r,i)=>i>0&&!r);if(id<0)throw Error('Native UI resource capacity60 exceeded');const resource=new NativeUiResource<T>(id,parts[0],source.length,parts.length-1);const policy=this.backend.allocationPolicy?.();resource.allocationPolicy=policy?{...policy}:undefined;resource.timelineAudio=this.backend.timelineAudio;this.records[id]=resource;
   try{for(let i=1;i<parts.length;i++){let slot=-1;for(let n=12;n<204;n++)if(!this.textures.has(n)&&!this.backend.occupied(n)){slot=n;break;}if(slot<0)throw Error(this.backend.worldFlags()&0x2000?'Native UI shared character texture fallback owner unavailable':'Native UI texture slots12..203 exhausted');const prepared=await this.backend.texture(parts[i],{clampU:true,clampV:true});if(this.closed||this.records[id]!==resource){this.backend.releaseTexture(prepared.resource);throw Error('Native UI preparation cancelled');}const texture={slot,name:`flash_tex${this.serial}_${String(i).padStart(3,'0')}_${String(slot).padStart(3,'0')}`,resource:prepared.resource,width:prepared.width,height:prepared.height,references:1,addressU:3,addressV:3};this.textures.set(slot,texture);resource.textures.push(texture);if(i-1<resource.textureBindings.length/10){const tv=view(resource.textureBindings);word(tv,(i-1)*10,slot);dword(tv,(i-1)*10+6,0);}}
    resource.bytes[2]=1;resource.phase='ready';this.serial=this.serial===-1?1:(this.serial+1)|0;this.trace.push({file,kind,id});return id;
   }catch(error){if(this.records[id]===resource)this.release(id);throw error;}

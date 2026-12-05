@@ -6,14 +6,14 @@ import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResou
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
-import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
+import {decodeNativeUiTexture,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
-import {setImmediate as settleIo} from 'node:timers/promises';
+import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('B6C20 separates relative language kind28 from fixed resource kinds',()=>{assert.equal(nativeFlashResourcePath('a.pak',28,3),'data/_flash/ha/a.pak');assert.equal(nativeFlashResourcePath('a.pak',28,0),'data/_flash/jp/a.pak');assert.equal(nativeFlashResourcePath('a.pak',27,3),'data/_flash/a.pak');assert.equal(nativeFlashResourcePath('a.pak',29,3),'data/_flash/en/a.pak');assert.throws(()=>nativeFlashResourcePath('a',26,0));assert.throws(()=>nativeFlashResourcePath('a',28,4));});
 test('07E420 retains physical row count and uses LLFS count only without images',()=>{const one=new NativeUiResource(1,llfs(),100,1),none=new NativeUiResource(2,llfs(),100,0);assert.equal(one.movie.textureSizes.length,4);assert.equal(one.textureBindings.length,10);assert.equal(none.textureBindings.length,40);assert.equal(one.v.getUint16(40,true),1);assert.equal(none.v.getUint16(40,true),4);assert.deepEqual([...one.textureBindings],[255,255,16,0,32,0,0,0,0,0]);});
@@ -49,6 +49,93 @@ test('7006 publishes async flash once, delays close five ticks and releases a ca
  flash.clear();resume();await settleIo();flash.advance();
  assert.equal(g.readDword(at),0);assert.equal(g.readDword(at+4),0);
  assert.deepEqual(freed,[1,2]);assert.deepEqual(loaded,Array(2).fill('data/_flash/IVC0_000.pak'));
+});
+test('Steam 7030/47 runs result groups from real LIN and PAK with independent timelines and release',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd');
+  const lin=decodeLin(await reader.bytes('data/_scr/ha/e00_000_102.lin'));
+  const commands=decodeLinInstructions(lin).filter(c=>c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x47);
+  const [beginBody,waitBody,,playBody,finishBody,waitPortrait,,closeBody]=commands;
+  assert.deepEqual([beginBody,waitBody,playBody,finishBody,closeBody].map(c=>c.operands[7]),[100,101,1,102,103]);
+  const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  g.byte(0x7b931d,3);
+  const audio:NativeUiAudioAction[]=[];
+  let textureIndex=0,blockNextLoad=false,unblock!:()=>void,entered!:()=>void;
+  const blockedLoad=new Promise<void>(resolve=>unblock=resolve),loadEntered=new Promise<void>(resolve=>entered=resolve);
+  const {owner,freed}=backend({timelineAudio:action=>audio.push(action),load:async path=>{
+   if(blockNextLoad){blockNextLoad=false;entered();await blockedLoad;}
+   return reader.bytes(path);
+  },texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++textureIndex};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async()=>false);
+  const wait=async(command:typeof waitBody)=>{
+   for(let i=0;i<1000;i++){
+    flash.advance();
+    if(flash.execute(command)?.nextOffset===undefined)return;
+    await delay(2);
+   }
+   assert.fail('Steam result Flash resource did not publish');
+  };
+  try{
+   assert.deepEqual(flash.execute(beginBody),{yield:true});
+   assert.deepEqual(flash.execute(waitBody),{yield:true,nextOffset:waitBody.offset});
+   await wait(waitBody);
+   const group=owner.records.filter(r=>r!==null);
+   assert.deepEqual(group.map(r=>r.v.getInt16(56,true)),[150,50,0,500]);
+   assert.equal(group[0].names.get('i_togami_parts_body')?.v.getInt16(16,true),group[0].textureSlot(0));
+   assert.equal(group[3].names.get('i_fog_000')?.v.getInt16(16,true),group[3].textureSlot(1));
+   assert.deepEqual(flash.execute(commands[2]),{yield:true});await wait(waitPortrait);
+   assert.equal(owner.records.filter(Boolean).length,8);
+   const portrait=owner.records.filter(r=>r!==null)[4];
+   assert.equal(portrait.names.get('i_voice_000')?.v.getInt16(16,true),portrait.textureSlot(23));
+   assert.deepEqual(flash.execute(playBody),{yield:true});
+   assert.deepEqual(flash.execute(finishBody),{yield:true,nextOffset:finishBody.offset});
+   g.word(0x80352c,0x4040);flash.advance();
+   assert.equal(group[0].v.getFloat32(140,true),8);
+   let textured=0,solids=0;
+   for(let i=0;i<300&&flash.execute(finishBody)?.nextOffset!==undefined;i++){
+    flash.advance();
+    for(const packet of owner.advanceDisplayPass(0).concat(owner.advanceDisplayPass(1))){
+     if(packet.texture)textured++;
+     else{solids++;assert.deepEqual(packet.uvs,Array(8).fill(0));}
+    }
+   }
+   assert.ok(textured>0&&solids>0);assert.deepEqual(flash.execute(finishBody),{yield:true});
+   assert.deepEqual(flash.execute(closeBody),{yield:false});
+   for(let i=0;i<7;i++)flash.advance();
+   assert.ok(group.every(r=>owner.records[r.id]===r&&r.bytes[3]===0));
+   flash.advance();assert.ok(group.every(r=>!owner.records[r.id]));
+   assert.equal(owner.records.filter(Boolean).length,4);
+   flash.clear();assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);
+   assert.equal(freed.length,textureIndex);
+   const flashId=(c:typeof beginBody)=>c.operands[4]*256+c.operands[5],mode=(c:typeof beginBody)=>c.operands[7];
+   const ids=new Set(commands.filter(c=>mode(c)===100).map(flashId));
+   assert.equal(ids.size,12);
+   for(const id of ids){
+    const script=commands.filter(c=>flashId(c)===id),begin=script.find(c=>mode(c)===100)!,ready=script.find(c=>mode(c)===101)!;
+    assert.equal(flash.execute(begin)?.yield,true);await wait(ready);
+    assert.equal(owner.records.filter(Boolean).length,(id-1002)%3===1?3:4);
+    for(const play of script.filter((c,i)=>mode(c)<100&&script.findIndex(other=>mode(other)===mode(c))===i)){
+     assert.deepEqual(flash.execute(play),{yield:true});
+     for(let tick=0;tick<300&&owner.records.some(r=>r?.bytes[4]&&!r.bytes[6]);tick++){
+      flash.advance();owner.advanceDisplayPass(0);owner.advanceDisplayPass(1);
+     }
+     assert.ok(owner.records.every(r=>!r?.bytes[4]||r.bytes[6]),'Result Flash label did not finish');
+    }
+    flash.clear();assert.equal(owner.textures.size,0);
+   }
+   assert.ok(audio.some(action=>action.kind==='se'&&action.id===717));
+   blockNextLoad=true;flash.execute(beginBody);await loadEntered;
+   flash.clear();unblock();
+   // Wait behind the captured PAK request on the same UI bank queue.
+   const sentinel=await owner.load('result_togami_bg.pak',27);
+   assert.deepEqual(owner.records.filter(Boolean).map(r=>r?.id),[sentinel]);
+   owner.release(sentinel);assert.equal(freed.length,textureIndex);
+  }finally{flash.clear();owner.dispose();}
+ }finally{await reader.close();}
 });
 test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tracks and cleanup',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();

@@ -237,6 +237,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
  }
  const effect=(id,volume,options)=>startEffect(id,volume,options).done;
  function stopEffects(){for(const handle of effects)handle.abort();effects.clear();for(const record of voices)if(record.kind==='se')record.stop();}
+ function stopVoices(){for(const record of voices)if(record.kind==='voice')record.stop();}
  async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
  function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
@@ -262,7 +263,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   try{await element.play();if(bgm===element&&generation===bgmGeneration)bgmId=id;}
   catch(error){if(bgm===element){await releaseBgm(0);throw error;}}
  }
- return {unlock,voice,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopBgm,playBgm,changeBgmVolume,
+ return {unlock,voice,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,
   advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
   pauseExistingEffects(){for(const record of voices)if(record.kind==='se')record.pausePlayback();},
   pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
