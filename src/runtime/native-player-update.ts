@@ -38,6 +38,10 @@ export type NativePlayerUpdateOwners={
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
  previewWeaponSelection?:(selection:number)=>void;
  playWeaponSelectionCue?:(cue:number)=>void;
+ weaponMenu?:{
+  open:()=>void;animationFinished:()=>boolean;preview:(selection:number)=>void;
+  close:(selection:number|null)=>void;pauseOneShot:()=>()=>void;
+ };
  interactionPrompt?:(id:-1|1)=>void;
  activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
  activatePickup?:(player:NativePoolActor)=>void;
@@ -50,6 +54,7 @@ export class NativePlayerUpdate{
  private owners?:NativePlayerUpdateOwners;
  private pose?:NativeModelPose;
  private refreshRapidAim?:(player:NativePoolActor,clock:NativeWorldClock)=>void;
+ private weaponMenu?:{actor:NativePoolActor;generation:number;paused:boolean;resumeOneShot?:()=>void};
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
@@ -58,6 +63,70 @@ export class NativePlayerUpdate{
  bindRapidAim(refresh:(player:NativePoolActor,clock:NativeWorldClock)=>void){
   if(this.refreshRapidAim)throw Error('Native rapid aim already bound');
   this.refreshRapidAim=refresh;
+ }
+ get weaponMenuActive(){return this.weaponMenu!==undefined;}
+ /** 058770 pumps 317DB0 on phase 5 even when the world simulation is paused. */
+ advanceWeaponMenu(actor:NativePoolActor){
+  const task=this.g.actionTasks?.task;
+  if(!task?.count)return false;
+  const menu=this.weaponMenu;
+  if(!menu||menu.actor!==actor||menu.generation!==actor.allocationGeneration)
+   throw Error('Native058770 stale or unbound player menu task');
+  task.pump();
+  return !!task.count;
+ }
+ releaseWeaponMenu(actor:NativePoolActor){
+  const menu=this.weaponMenu;
+  if(!menu||menu.actor!==actor||menu.generation!==actor.allocationGeneration)return;
+  this.weaponMenu=undefined;
+  if(menu.paused)this.g.word(0x802be8,this.g.readWord(0x802be8)&~2);
+  menu.resumeOneShot?.();
+ }
+ /** 0589F0 installs the three 10C7E0 callbacks in reverse execution order. */
+ private requestWeaponMenu(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
+  const g=this.g,flags=g.readDword(0x7ebba0),task=g.actionTasks?.task;
+  if(flags&0xc00000||task?.count)return;
+  const ui=owners.weaponMenu,play=owners.playWeaponSelectionCue;
+  if(!task||!ui||!play)throw Error('Native0589F0 player menu task or UI owner unavailable');
+  const menu={actor,generation:actor.allocationGeneration,paused:false,resumeOneShot:undefined as (()=>void)|undefined};
+  this.weaponMenu=menu;
+  task.push(phase=>{
+   // 05DB00 waits for the label to finish, then publishes the weapon again.
+   if(phase===1&&ui.animationFinished()){
+    const weapon=actor.attachments[2];
+    if(!weapon||!owners.actors.owns(weapon))throw Error('Native05DB00 weapon lease unavailable');
+    weapon.word(1370,g.readWord(0x7b9372));
+    task.pop();
+   }else if(phase===2)this.releaseWeaponMenu(actor);
+   return 0;
+  });
+  task.push(phase=>{
+   if(phase!==1)return 0;
+   const world=g.readDword(0x7ebba0),locked=!!(world&0x18800000);
+   const selection=this.updateIdleWeaponSelection(actor,world,g.readDword(0x802c9c),owners,ui.preview);
+   if(selection!==-1){
+    g.word(0x7b9372,selection);
+    actor.workView.setUint32(100,actor.workView.getUint32(100,true)&~0x20000000,true);
+    ui.close(selection);play(2);task.pop();
+   }else if((locked||!(g.readWord(0x80352c)&0xf000))&&
+      (g.readWord(0x80352e)&(0x40|(locked?0:g.readWord(0x7b92e0))))){
+    ui.close(null);play(4);task.pop();
+   }
+   actor.workView.setUint16(160,locked?0:g.readWord(0x80352c)&0xf000,true);
+   return 0;
+  });
+  task.push(phase=>{
+   if(phase===0){
+    const paused=g.readWord(0x802be8);
+    menu.paused=!(paused&2);
+    g.word(0x802be8,paused|2);
+    ui.open();
+    actor.workView.setUint16(160,0,true);actor.workView.setUint16(162,0,true);
+    menu.resumeOneShot=ui.pauseOneShot();
+    g.byte(0x76727e,0);
+   }else if(phase===1&&ui.animationFinished())task.pop();
+   return 0;
+  });
  }
  /** 03F850/03F860 and BC320 use the canonical actor list and native control bytes. */
  setScriptActorCallbacks(mask:number,paused:boolean){
@@ -375,7 +444,7 @@ export class NativePlayerUpdate{
      owners.playAimCue(0);
     }
    }else if((edge&g.readWord(0x7b92e0))&&!(this.game.work[22]&2)){
-    throw Error('Native054480/0589F0 weapon menu task unavailable');
+    this.requestWeaponMenu(actor,owners);
    }
   }
   this.aimLocomotion(actor,clock,owners,!!(flags&0x18800000));
@@ -546,7 +615,7 @@ export class NativePlayerUpdate{
    if(!(worldFlags&0x18800000)){
     if(!(this.game.work[22]&2)){
      if(buttons&g.readWord(0x7b92c4)){this.enterAim(actor,true);return;}
-     if(pressed&g.readWord(0x7b92e0))throw Error('Native0516D0 weapon menu task unavailable while moving');
+     if(pressed&g.readWord(0x7b92e0)){this.requestWeaponMenu(actor,owners);return;}
     }
     if(([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
      throw Error('Native0518D2 evasive movement owner unavailable');
@@ -673,7 +742,7 @@ export class NativePlayerUpdate{
   }else{
    if(!actionLock&&controlsEnabled){
     if(!(flags&0x800)&&(g.readWord(0x80352c)&g.readWord(0x7b92c4))){this.enterAim(actor,false);return;}
-    if(pressed&g.readWord(0x7b92e0))throw Error('Native04FAA0 weapon menu task unavailable');
+    if(pressed&g.readWord(0x7b92e0)){this.requestWeaponMenu(actor,owners);return;}
    }
    if(controlsEnabled&&!(g.readDword(0x7b9360)&4)&&g.readWord(0x7b9366)&&
       (pressed&g.readWord(0x7b92d4)))throw Error('Native04FAA0/050003 alternate mode control owner unavailable');
@@ -728,7 +797,7 @@ export class NativePlayerUpdate{
  }
  /** 05F400(1) handles direct shortcuts and signed wheel deltas on the
   * current player. The modal variant has its own task callbacks. */
- private updateIdleWeaponSelection(actor:NativePoolActor,flags:number,delta:number,owners:NativePlayerUpdateOwners){
+ private updateIdleWeaponSelection(actor:NativePoolActor,flags:number,delta:number,owners:NativePlayerUpdateOwners,menuPreview?:(selection:number)=>void){
   const w=actor.workView,g=this.g;
   this.trace.push('05F400');
   if(actor.work[169]>=10)throw Error('Native05F400/116240 touch selection owner unavailable');
@@ -783,8 +852,8 @@ export class NativePlayerUpdate{
    const released=weaponShortcutMasks.findIndex(item=>item===mask);
    if(released>=0&&available(weaponShortcutSlots[released])){
     selection=weaponShortcutSlots[released];
-    play(62+selection);
-   }
+    if(!menuPreview)play(62+selection);
+   }else if(menuPreview&&actor.work[169])selection=actor.work[169]-1;
    actor.work[169]=0;actor.work[168]=0;
    w.setUint16(162,0,true);w.setUint16(164,0,true);w.setUint16(166,0,true);
   }else{
@@ -799,11 +868,12 @@ export class NativePlayerUpdate{
     const slot=weaponShortcutSlots[shortcut],previous=actor.work[169];
     if(available(slot)){
      if(previous!==slot+1)play(61);
-     if(!owners.previewWeaponSelection)throw Error('Native05F400/C07B0 weapon selection presentation unavailable');
-     owners.previewWeaponSelection(slot);
+     const preview=menuPreview??owners.previewWeaponSelection;
+     if(!preview)throw Error('Native05F400/C07B0 weapon selection presentation unavailable');
+     preview(slot);
      actor.work[169]=slot+1;g.dword(0x2e5530,slot+1);
-     selection=slot;
-    }else{
+     if(!menuPreview)selection=slot;
+    }else if(!menuPreview){
      if(previous&&previous!==slot+1)play(62+g.readWord(0x7b9372));
      actor.work[169]=0;
     }

@@ -420,7 +420,7 @@ export class NativeGameUi<T>{
    this.r(this.handles[0]).seekLabel('fl_shoot_1_loop_end');
  }
  /** C0FC0/C0280 updates the selected nodes without restarting the HUD clip. */
- private synchronizeKotodamaSelection(selection:number){
+ private previewKotodamaSelection(selection:number){
   const g=this.globals,r=this.r(this.handles[0]);
   g.word(0x786658,selection);
   for(let i=0;i<ORDER.length;i++){
@@ -428,15 +428,61 @@ export class NativeGameUi<T>{
    r.visibleName(`p_ktdm_kanji_${i}_001`,available&&id!==selection);
    r.visibleName(`p_ktdm_fullname_${i}_000`,available&&id===selection);
   }
+ }
+ private synchronizeKotodamaSelection(selection:number){
+  const g=this.globals;
+  this.previewKotodamaSelection(selection);
   g.byte(0x786614,1);g.word(0x786654,-10);g.byte(0x301990,1);
+ }
+ /** C0C80/C0110 and C01D0/C0150 use the existing HUD movie and handles. */
+ openWeaponMenu(play:(id:number)=>void){
+  const g=this.globals;
+  if(!this.weaponMenuAvailable())return;
+  this.r(this.handles[0]).seekLabel('fl_change_in');
+  play(70);
+  this.updateInventory();
+  g.byte(0x786614,0);g.byte(0x301990,0);g.byte(0x786652,1);
+  this.r(this.handles[2]).visible(false);this.r(this.handles[3]).visible(false);
+  this.r(this.handles[4]).seekLabel('fl_out');
+  this.showGameplayOverlay(false);
+ }
+ weaponMenuAnimationFinished(){
+  const g=this.globals;
+  if(!g.readByte(0x2fcf68)||this.handles[0]<1)return true;
+  const r=this.r(this.handles[0]);
+  if(r.bytes[4]&&!r.bytes[6])return false;
+  g.byte(0x786614,1);
+  return true;
+ }
+ previewWeaponMenu(selection:number){
+  if(!this.weaponMenuAvailable())return;
+  this.previewKotodamaSelection(selection);
+  this.kotodamaSelection(selection);
+ }
+ closeWeaponMenu(selection:number|null,play:(id:number)=>void){
+  const g=this.globals;
+  if(!this.weaponMenuAvailable())return;
+  if(selection!==null){
+   g.word(0x786658,selection);
+   this.updateCounter(this.game.work[22]&4?-2:this.game.stock[selection],selection);
+   this.updateInventory();
+  }
+  this.r(this.handles[0]).seekLabel(selection===null?'fl_change_cancel':'fl_change_ok');
+  play(selection===null?71:62+selection);
+  g.byte(0x301990,1);g.byte(0x786652,0);
+  this.r(this.handles[2]).visible(true);
+  this.r(this.handles[4]).seekLabel('fl_in');
+ }
+ private weaponMenuAvailable(){
+  return !!this.globals.readByte(0x2fcf68)&&this.handles[0]>=1&&!(this.game.work[22]&2);
  }
  /** C18F0 seeks the already loaded act_weakshot HUD animation. */
  showWeakShot(){if(this.globals.readByte(0x2fcf68)&&this.handles[5]>=1)this.r(this.handles[5]).seekLabel('fl_in');}
  /** D1B50 cues the resident level root when rank advances. */
  showLevelUp(){if(this.ready)this.r(view(this.level).getInt32(8,true)).seekLabel('fl_in');}
- private showGameplayOverlay(){
+ private showGameplayOverlay(visible=true){
   const g=this.globals,overlay=g.readDword(0x76a0fc,true);
-  if(overlay>0){g.byte(0x76a105,1);this.r(overlay).visible(true);}
+  if(overlay>0){g.byte(0x76a105,Number(visible));this.r(overlay).visible(visible);}
  }
  /** BFEA0. No main HUD handle is manufactured here to bypass boot. */
  initializeKotodama(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const r=this.r(this.handles[0]),num=this.r(this.handles[4]);if(this.game.work[22]&2){r.visible(false);num.visible(false);this.trace.push('BFEA0-hidden');return;}r.visible(true);num.visible(true);r.visibleName('alpha_add_ktdm_kanji_power',!selection&&(!!this.game.bytes[13]||!!(this.game.work[22]&4)));for(let i=0;i<8;i++){const k=ORDER[i];for(let j=0;j<3;j++)r.uv(`p_ktdm_ui_biri_${i}_${String(j).padStart(3,'0')}`,...this.flash.uv(3*(k+22)+j));r.uv(`p_ktdm_ui_dot_${i}`,...this.flash.uv(k+90));}this.shortcut(selection);r.seekLabel('fl_in');num.seekLabel('fl_in');g.byte(0x786614,1);g.byte(0x301990,1);g.word(0x786654,-10);this.trace.push('BFEA0');}
@@ -461,16 +507,15 @@ export class NativeGameUi<T>{
   if(g.readByte(0x2fcf68)&&selection<=7&&this.handles[0]>=1&&!(this.game.work[22]&2)&&g.readByte(0x786609)!==1){
    let current=label(r);
    if(done(r)&&['fl_change_ok','fl_change_cancel','fl_shoot_0'].includes(current)){
-    if(current!=='fl_shoot_0')throw Error('Native BFCD0 completed selection transition owner unavailable');
     const flags=g.readDword(0x76075c);
-    if((flags&0x20000)&&g.readDword(0x767298,true)>0){
+    if(current==='fl_shoot_0'&&(flags&0x20000)&&g.readDword(0x767298,true)>0){
      const index=g.readDword(0x767290,true),state=0x767e30+1032*index;
      if(index<0||state-0x760750>=g.runtime.byteLength)throw Error('Native A5420 saved dialogue index unavailable');
      const saved=g.readByte(state);
      if(saved>1&&saved<128)throw Error('Native A5420 resumed dialogue owner unavailable');
     }
+    if(current==='fl_shoot_0'&&(flags&0x20000))g.dword(0x76075c,flags&~0x40000);
     current='fl_wait_0';r.seekLabel(current);
-    if(flags&0x20000)g.dword(0x76075c,flags&~0x40000);
     if(!selectedEnemy)this.showGameplayOverlay();
    }
    const power=!!(g.readByte(0x7b936d)||(this.game.work[22]&4));

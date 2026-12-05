@@ -393,8 +393,10 @@ export async function prepareSteamGame(canvas,controller,notify){
      pendingBeam=beam;
     }
     if(!(binding.world.flags&0x10)){
-     if(g.actionTasks?.task.count||g.inventory?.task.count)unavailable('058770 active player menu task owner');
-     if(!(binding.world.flags&0x18800000)&&g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
+     const pending=session.playerUpdate.advanceWeaponMenu(players.player);
+     if(g.inventory?.task.count)unavailable('058770 active inventory task owner');
+     if(!pending&&!(g.readWord(0x802be8)&2)&&!(binding.world.flags&0x18800000)&&
+       g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
     }
     if(g.readDword(0x786968)||g.readDword(0x78696c))unavailable('F16D0 active game menu owner');
     session.gameUi.advancePlayerHud(session.params,!!players.controllers[players.selectedController]);
@@ -468,7 +470,8 @@ export async function prepareSteamGame(canvas,controller,notify){
     g.float(0x802c88,g.readFloat(0x802c88)+Math.fround(sample.floatingDelta/1920));
     g.dword(0x802c8c,g.readDword(0x802c8c)+sample.integerDelta);
    }
-   const input=session.gameInput.sample(0,!(binding.world.flags&0x18800000));
+   const weaponMenu=session.playerUpdate.weaponMenuActive;
+   const input=session.gameInput.sample(0,!(binding.world.flags&0x18800000),weaponMenu);
    const pointer=session.cameraInput.mouse;
    const [lookX,lookY]=input.enabled&&binding.modeState.submode===0?input.look:[0,0];
    // Polls within the same tick share one 115C20 sample. A skipped poll
@@ -497,11 +500,14 @@ export async function prepareSteamGame(canvas,controller,notify){
    const fireMask=combatEnabled?g.readWord(0x7b92c8):0;
    const cameraShortcut=input.worldCameraShortcut&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
    const cameraCancel=input.worldCameraCancel&&(binding.world.flags&0x10000000)?0x40:0;
+   const weaponMenuEdge=input.weaponMenuPressed&&binding.modeState.submode===0?g.readWord(0x7b92e0):0;
+   const weaponMenuCancel=weaponMenu&&input.weaponMenuCancel?0x40:0;
    // 116460 includes VK_END/D-pad down in the shared held-button sample.
    const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
    g.word(0x80352c,actionMask|aimMask|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|input.dpad);
-   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|(input.firePressed?fireMask:0)|input.dpadPressed);
+   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|
+    (input.firePressed?fireMask:0)|input.dpadPressed);
   },
   canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),
   beginSimulation(sample){

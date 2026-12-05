@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeEventFile} from '../../src/runtime/scene-data.ts';
 import {nativeWcmPlacementWork} from '../../src/runtime/native-actor-placement.ts';
-import {NativeGameUi} from '../../src/runtime/native-ui-boot.ts';
+import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
 import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
@@ -13,6 +13,10 @@ import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
+import {NativeTaskStack} from '../../src/runtime/native-task-stack.ts';
+import {SteamGameRoot} from '../../src/runtime/steam-game-root.ts';
+import type {NativeModeQueue} from '../../src/runtime/native-mode-queue.ts';
+import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
 import {NativeGameOver,nativeGameOverPresentation} from '../../src/runtime/native-game-over.ts';
 import {NativeContinueMenu,selectNativeContinueAdvice,type NativeContinueInput} from '../../src/runtime/native-continue-menu.ts';
 import {decodeLin,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
@@ -489,6 +493,76 @@ test('05F400 wheel wraps in shortcut order, skips locked stock and reads once pe
  assert.equal(actor.workView.getUint16(162,true),0);
  assert.equal(actor.workView.getUint16(164,true),0);
  assert.equal(actor.workView.getUint16(166,true),0);
+});
+
+test('0589F0 pauses simulation while the phase 5 task runs the Steam weapon menu PAK to selection and cancel',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),x=await setup(),{actor,g,game,pool}=x;
+ const [params,flash,kotodama]=await Promise.all(['params64','FlashTexUV64','kotodama64'].map(name=>reader.bytes('data/_dat/'+name+'.bnd')));
+ const ui=new NativeUiResources({worldFlags:()=>0,allocationPolicy:()=>({heapTag:29,forcePool:false}),
+  resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path,{maxBytes:64*1024*1024}),
+  texture:async bytes=>{const texture=decodeNativeUiTexture(bytes);return {...texture,resource:texture};},
+  releaseTexture:()=>{},occupied:()=>false});
+ try{
+  const hud=new NativeGameUi(ui,game,g,new NativeFlashTable(flash),()=>2);
+  hud.kotodamaData=new NativeKotodamaReset(kotodama);initializeNativeUiStaticState(g);g.byte(0x7b931d,3);
+  await hud.prepare();
+  game.stock.fill(-1);game.stock[0]=-2;game.stock[1]=17;
+  hud.initializeKotodama(0);
+  const rootHud=ui.get(hud.handles[0]),label=()=>new TextDecoder().decode(rootHud.bytes.subarray(144,208)).split('\0')[0];
+  const cues:number[]=[],pause:string[]=[],cue=(id:number)=>cues.push(id);
+  const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+  const update=new NativePlayerUpdate(g,game,x.params,x.rng,undefined,{
+   actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+   updateWeaponCounter:(count,slot)=>hud.updateCounter(count,slot),
+   readWeaponSelection:()=>({shortcut:0,takeWheel:()=>0}),playWeaponSelectionCue:cue,
+   weaponMenu:{
+    open:()=>hud.openWeaponMenu(cue),animationFinished:()=>hud.weaponMenuAnimationFinished(),
+    preview:id=>hud.previewWeaponMenu(id),close:id=>hud.closeWeaponMenu(id,cue),
+    pauseOneShot:()=>{pause.push('pause');return ()=>pause.push('resume');},
+   }
+  });
+  x.players.player=actor;actor.workView.setInt32(248,-1,true);
+  const tasks=new NativeTaskStack<unknown>(5,{});g.actionTasks={task:tasks};
+  g.word(0x7b92e0,0x80);
+  let held=0,edge=0,simulation=0,lastWork=0;
+  const world=new NativeWorldLoop({flags:0,markerByte:0,movementDelta:0,mapAngleSpeed:0,mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0}))},
+   [{actor,active:1,update:(a,sample)=>update.update(a as typeof actor,sample)}],()=>[actor],{
+    preparation:{pending:false,error:null},managerBusy:()=>false,managerPhaseEnabled:()=>true,
+    managerPhase:phase=>{if(phase===3)simulation++;},
+    body:()=>{},modelMotion:()=>{},actorBounds:()=>{},particleEmitters:()=>{},particleUpdate:()=>{},postEffects:()=>{},
+   },g.cameraCandidates);
+  const modes={dispatchPhase(phase:number){
+   assert.equal(phase,5);
+   update.advanceWeaponMenu(actor);
+   hud.advancePlayerHud(params,false);
+   lastWork=ui.advanceDisplayPass(0).length+ui.advanceDisplayPass(1).length;
+  }} as unknown as NativeModeQueue;
+  const root=new SteamGameRoot(world,modes,{
+   sample(sample){g.dword(0x802c9c,sample.integerDelta);g.word(0x80352c,held);g.word(0x80352e,edge);},
+   canSimulate:()=>!g.readWord(0x802be8),beginSimulation:()=>{},completePhase3:()=>true,completeIo:()=>{},
+   prepareView:()=>{},preparePresentation:()=>{},present:()=>({gpuDraws:0}),
+  });
+  const step=(buttons=0,pressed=0)=>{held=buttons;edge=pressed;root.tick();};
+  const until=(count:number)=>{for(let i=0;tasks.count!==count&&i<300;i++)step();assert.equal(tasks.count,count);};
+  step(0,0x80);assert.equal(label(),'fl_change_in');assert.equal(tasks.count,3);
+  assert.equal(g.readWord(0x802be8),2);assert.equal(simulation,1);assert.equal(lastWork>0,true);
+  until(2);
+  step(0xc000,0xc000);assert.equal(g.readWord(0x786658),1);
+  assert.equal(label(),'fl_change_in');assert.equal(g.readWord(0x7b9372),0);
+  step();assert.equal(label(),'fl_change_ok');assert.equal(tasks.count,1);
+  assert.equal(g.readWord(0x7b9372),1);assert.equal(actor.attachments[2]!.u16(1370),0);
+  until(0);
+  assert.equal(simulation,1);assert.equal(root.frames,1);
+  assert.equal(actor.attachments[2]!.u16(1370),1);assert.equal(g.readWord(0x802be8),0);
+  assert.deepEqual(pause,['pause','resume']);assert.deepEqual(cues,[70,61,63,2]);
+  step();assert.equal(simulation,2);assert.equal(label(),'fl_wait_0');
+  step(0,0x80);until(2);step(0,0x80);
+  assert.equal(label(),'fl_change_cancel');until(0);assert.equal(g.readWord(0x7b9372),1);
+  assert.deepEqual(cues.slice(-3),[70,71,4]);assert.deepEqual(pause,['pause','resume','pause','resume']);
+  step(0,0x80);g.word(0x802be8,6);update.releaseWeaponMenu(actor);tasks.dispose();
+  assert.equal(g.readWord(0x802be8),4);assert.deepEqual(pause.slice(-2),['pause','resume']);
+  hud.dispose();assert.equal(ui.textures.size,0);
+ }finally{ui.dispose();await reader.close();}
 });
 
 test('BC7A0 consumes the last evaluated key across a pending request on the same body and channel',async()=>{
