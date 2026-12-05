@@ -37,6 +37,7 @@ export class NativeLinPictures<T>{
  }
 
  settled(){return Promise.all(this.pending);}
+ get busy(){return this.slots.some(slot=>slot.stack.count!==0);}
  private release(texture?:NativeUiTexture<T>){
   if(texture&&this.ui.textures.get(texture.slot)===texture)this.ui.releaseTexture(texture.slot);
  }

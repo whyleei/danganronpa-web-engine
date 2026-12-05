@@ -46,9 +46,10 @@ export class NativeScriptContexts {
  }
  /** A3130. Canonical pop owns LIN/EV destruction; native scalar resource
   * handles route to the existing UI/IO owners. No second resource registry. */
- async clearForMode(bindings:{texture:(id:number)=>void;ui:(id:number)=>void;io:(id:number)=>void;call:(address:number)=>void;mode:number;modeFlags:number}){
+ async clearForMode(bindings:{releaseScriptUi?:()=>void;texture:(id:number)=>void;ui:(id:number)=>void;io:(id:number)=>void;call:(address:number)=>void;mode:number;modeFlags:number}){
   const v=this.view,at=(a:number)=>a-BASE,u=(a:number)=>v.getUint32(at(a),true),i=(a:number)=>v.getInt32(at(a),true),d=(a:number,n:number)=>v.setInt32(at(a),n,true),w=(a:number,n:number)=>v.setUint16(at(a),n,true),b=(a:number,n:number)=>v.setUint8(at(a),n),zero=(a:number,n:number)=>this.host.state.globals.fill(0,at(a),at(a)+n);
   if(!v.getUint8(0))return;while(this.host.depth<8)await this.pop(0);
+  bindings.releaseScriptUi?.();
   for(let p=0x769b0c;p<0x769d04;p+=84)if(!(u(p-8)&0x80000000)){if(i(p+4)>0){bindings.texture(i(p+4));d(p+4,-1);}if(i(p)>0){bindings.io(i(p));d(p,0);}if(i(p+68)>0){bindings.ui(i(p+68));d(p+68,0);b(p+72,0);}d(p-8,-1);b(p+8,0);}
   for(let p=0x769a78;p<0x769af8;p+=32)if(v.getUint8(at(p+16))){if(v.getBigUint64(at(p-8),true)||v.getBigUint64(at(p),true))throw Error('Native A3130 global EV allocation owner unavailable');b(p+16,0);}
   for(let p=0x769d18;p<0x769d68;p+=40){if(i(p-8)>0){bindings.io(i(p-8));d(p-8,0);}if(i(p)>0){bindings.texture(i(p));d(p,0);}d(p-4,-1);d(p+24,0);b(p+28,0);}

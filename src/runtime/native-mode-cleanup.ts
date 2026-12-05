@@ -1,5 +1,15 @@
 import type {NativeUiResources} from './native-ui-resource.ts';import type {NativeScriptContexts} from './native-script-context.ts';import type {NativeActorPool} from './native-actor-pool.ts';import {resetNativeParticlePools,type NativeParticleResetState} from './native-scene-lifecycle.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
+import type {LinInstruction} from '../formats/lin.ts';
+import type {NativePortraits} from './native-portrait.ts';
+import type {NativeLinPictures} from './native-lin-picture.ts';
+
+/** 09CF50 retries the same command while either existing UI owner is busy. */
+export function executeNativeLinTeardown(command:LinInstruction,portraits:Pick<NativePortraits<unknown>,'closeForScriptTeardown'>,pictures:Pick<NativeLinPictures<unknown>,'busy'>){
+ if(command.opcode!==0x700f)return;
+ if(portraits.closeForScriptTeardown()||pictures.busy)return {yield:true,nextOffset:command.offset};
+ return {yield:true,teardown:true as const};
+}
 /** BBE10 leaves borrowing the canonical UI/context/pool/cache. Platform BSS
  * views below are the state future haptic/audio adapters must also consume.
  * Live audio and unknown resource branches stop at the actual dependency. */
@@ -41,8 +51,7 @@ export class NativeModeCleanup<T,C=T>{
    })();
   }
   if(address===0xa3130){
-   this.clearScriptUi?.();
-   return this.contexts.clearForMode({mode:v.getInt32(at(0x7ebbac),true),modeFlags:v.getUint32(at(0x7ebbb4),true),texture:id=>{this.ui.releaseNativeTexture(id);},ui:id=>this.ui.releaseWithProtection(id),io:()=>{throw Error('Native10D800 live script IO release unavailable');},call:a=>{const r=this.call(a);if(r)throw Error('Native script cleanup async leaf unavailable');}});
+   return this.contexts.clearForMode({releaseScriptUi:this.clearScriptUi,mode:v.getInt32(at(0x7ebbac),true),modeFlags:v.getUint32(at(0x7ebbb4),true),texture:id=>{this.ui.releaseNativeTexture(id);},ui:id=>this.ui.releaseWithProtection(id),io:()=>{throw Error('Native10D800 live script IO release unavailable');},call:a=>{const r=this.call(a);if(r)throw Error('Native script cleanup async leaf unavailable');}});
   }
   if([0x85bb0,0x85b80,0x85b20,0x85b50,0x85af0].includes(address)){
    this.pool.resetModeStorage(address);

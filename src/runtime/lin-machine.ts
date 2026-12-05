@@ -11,8 +11,9 @@ export type LinEvent =
   | { kind: 'transition'; offset: number; ids: [number, number, number] }
   | { kind: 'call'; offset:number;ids:[number,number,number] }
   | { kind: 'return'; offset:number }
+  | { kind: 'teardown'; offset:number }
   | { kind: 'blocked'; offset: number; opcode?: number; reason: string };
-export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():void;resetContexts?():void };
+export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():void;resetContexts?():void;teardown?():void|Promise<void> };
 export type LinInitialState = { work: Int32Array; flags: Uint32Array; chaserSlots?: Uint16Array; nativeBoot?: NativeBootState; nativeGlobals?:NativeScriptGlobals;stateOwnership?:'copy'|'shared';scriptHost?: boolean; host?: LinHost };
 const be16 = (bytes: Uint8Array, p = 0) => bytes[p] * 256 + bytes[p + 1];
 
@@ -102,6 +103,10 @@ export class LinMachine {
     try {
       const effect = this.#host?.execute(instruction, this);
       if (effect) {
+        if(effect.teardown){
+          if(!this.#scriptHost||!this.#host?.teardown)throw Error('Native A3130 LIN teardown owner unavailable');
+          return this.#pending={kind:'teardown',offset};
+        }
         const target = effect.nextOffset ?? next;
         if (!Number.isSafeInteger(target) || target < this.file.bytecodeOffset || target > this.file.bytecodeEnd) throw new Error('Invalid host command PC');
         this.#pc = target;

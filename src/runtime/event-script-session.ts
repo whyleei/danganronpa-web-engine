@@ -67,7 +67,7 @@ export class EventScriptSession {
     }return undefined;},
     readFlag:id=>host.readFlag?.(id),
     pushBorrowedContext:(resume,entry)=>{if(this.contextDepth>=8)throw new Error('Native event script context stack overflow');if(contexts)contexts.borrowExecution(resume,entry);else host.pushBorrowedContext?.(resume,entry);},
-    popBorrowedContext:()=>{if(contexts)contexts.popBorrowedExecution();else host.popBorrowedContext?.();},resetContexts:()=>host.resetContexts?.()
+    popBorrowedContext:()=>{if(contexts)contexts.popBorrowedExecution();else host.popBorrowedContext?.();},resetContexts:()=>host.resetContexts?.(),teardown:host.teardown
    };
    const machine=new LinMachine(file,{...this.scriptState,stateOwnership:'shared',host:routed,scriptHost:true});if(contexts)contexts.bindExecution(machine,host);else{if(machine.nativeGlobals)initializeNativeLinLoad(machine.nativeGlobals);this.stack.push({machine,host,script:ids});}this.adapters.scriptStarted?.(record);this.phase='running';
   }).catch(e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});
@@ -85,10 +85,20 @@ export class EventScriptSession {
    if(this.adapters.updateModal?.(delta,input)||this.adapters.dialogue?.updateScript(delta,input).hold)return;
    if(context){const vm=context.machine;if(vm.nativeGlobals&&nativeScriptFadeBlocked(vm.nativeGlobals))return {kind:'yield',offset:vm.pc,reason:'script-fade'};if(consumeNativeScriptDelay(this.work,delta))return {kind:'yield',offset:vm.pc,reason:'script-delay'};const event=vm.run(2048).event;
     if(this.adapters.contexts)this.adapters.contexts.pc=vm.pc;this.record({frame,effect:'script-update',script:context.script,pc:vm.pc,event});
-    if(event.kind==='return'){if(this.adapters.contexts){this.phase='loading';const token=this.generation;this.task=this.adapters.contexts.pop(0).then(()=>{if(token===this.generation)this.phase='running';},e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});}else{context.host.resetContexts?.();this.stack.pop();}}
+    if(event.kind==='teardown'){
+     pumped=false;
+     this.phase='loading';const token=this.generation;
+     this.task=Promise.resolve().then(async()=>{
+      if(token!==this.generation)return;
+      await context.host.teardown!();
+      if(token!==this.generation)return;
+      if(this.adapters.contexts&&this.contextDepth)throw Error('Native A3130 left live EV LIN contexts');
+      this.stack=[];this.phase=this.timeline.activeCount?'running':'complete';
+     }).catch(error=>{if(token===this.generation){this.phase='faulted';this.error=error instanceof Error?error.message:String(error);}});
+    }else if(event.kind==='return'){if(this.adapters.contexts){this.phase='loading';const token=this.generation;this.task=this.adapters.contexts.pop(0).then(()=>{if(token===this.generation)this.phase='running';},e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});}else{context.host.resetContexts?.();this.stack.pop();}}
     else if(event.kind==='blocked'){this.phase='blocked';this.error=event.reason;}
     else if(event.kind==='transition'||event.kind==='call'){this.phase='blocked';this.error='Event-owned script call/replacement not recovered';}
-    if(!this.timeline.activeCount&&!this.contextDepth)this.phase='complete';
+    if(!this.loading&&!this.timeline.activeCount&&!this.contextDepth)this.phase='complete';
     return event;
    }
    if(!this.timeline.activeCount)this.phase='complete';

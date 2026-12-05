@@ -27,6 +27,12 @@ import {NativeEventFile,NativeItemTable,NativeLocalizedTextTable,NativeSceneTabl
 import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from '../../src/runtime/dialogue-window.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
+import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
+import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
+import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
+import {NativePortraits} from '../../src/runtime/native-portrait.ts';
+import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
+import {createNativePlayerFixture} from '../fixtures/native-player.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {GameplayHost} from '../../src/runtime/gameplay-host.ts';
 import test from 'node:test';import assert from 'node:assert/strict';
@@ -44,6 +50,88 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
+
+test('Steam 700F waits at the original PC for portrait close and both picture stacks before clearing LIN',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [lin,portraitSource,pictureSource,params,sound]=await Promise.all([
+   'data/_scr/ha/e40_001_000.lin','data/_scr/ha/e00_005_000.lin','data/_scr/ha/e01_021_000.lin',
+   'data/_dat/params64.bnd','data/_dat/sound64.bnd',
+  ].map(path=>reader.bytes(path)));
+  const portraitCommand=decodeLinInstructionAt(decodeLin(portraitSource),77),picturesFile=decodeLin(pictureSource);
+  const [loadFirst,showFirst,loadSecond]=[214,237,243].map(pc=>decodeLinInstructionAt(picturesFile,pc));
+  for(const prepare of [false,true]){
+   const {b,g,h,contexts}=fixture(1,0,{},async()=>lin);
+   await contexts.pop();
+   const file=prepare?readPreparedLin(prepareLinArtifact(lin)):decodeLin(lin);
+   assert.equal(decodeLinInstructionAt(file,575).opcode,0x700f);
+   h.commit([40,1,0],file);contexts.attachCurrent(file);
+   const memory=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const released:string[]=[];
+   const ui=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),
+    load:path=>reader.bytes(path),texture:async()=>{throw Error('Unexpected PAK texture');},releaseTexture:path=>released.push(path),occupied:()=>false});
+   const texture=async(path:string)=>{const image=decodeBtx(await reader.bytes(path),path);return {width:image.width,height:image.height,resource:path};};
+   const portraits=new NativePortraits(ui,memory,g,params,()=>reader.bytes('data/_dat/bustupanm64.bnd'),texture);
+   const pictures=new NativeLinPictures(ui,3,()=>2,async path=>reader.index.assets.some(a=>a.path===path),texture);
+   const cleanup=new NativeModeCleanup(b.memory,sound,contexts,ui,createNativePlayerFixture().pool,new NativeBpeRuntime<string>(NativeRandom.seeded(0)).pools,()=>false);
+   cleanup.clearScriptUi=()=>{assert.equal(h.depth,8);portraits.clear();pictures.clear();};
+   const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
+    execute:c=>executeNativeLinTeardown(c,portraits,pictures),teardown:()=>cleanup.call(0xa3130),
+   }},h,async()=>lin);
+   session.machine.enterBorrowed(575);
+   assert.equal(h.depth,6);
+   portraits.execute(portraitCommand);
+   await portraits.settled();
+   for(let i=0;i<256;i++)portraits.advance(32);
+   assert.equal(portraits.work().length,1);
+   pictures.execute(loadFirst);pictures.advance(32);await pictures.settled();pictures.advance(32);
+   pictures.execute(showFirst);
+   assert.equal(pictures.work().length,1);
+   pictures.execute(loadSecond);
+   const expectYield=()=>assert.deepEqual(session.update(32),{kind:'yield',reason:'host-command',offset:575});
+   expectYield();assert.equal(memory.readByte(0x769b14),3);
+   for(let i=2;i>=0;i--){portraits.advance(32);expectYield();assert.equal(memory.readByte(0x769b14),i);}
+   portraits.advance(32);
+   assert.equal(g.scriptFlags>>>31,0);
+   assert.equal(pictures.busy,true);
+   expectYield();assert.deepEqual(cleanup.trace,[]);
+   pictures.advance(32);await pictures.settled();pictures.advance(32);
+   assert.equal(pictures.busy,false);
+   assert.equal(ui.textures.size,2);
+   assert.deepEqual(session.update(32),{kind:'teardown',offset:575});
+   assert.equal(session.phase,'loading');
+   await session.settled();
+   assert.equal(session.phase,'returned');assert.equal(h.depth,8);assert.equal(contexts.execution,undefined);
+   assert.equal(ui.textures.size,0);assert.equal(pictures.work().length,0);
+   assert.deepEqual(released.sort(),['data/_cg/bustup_00_42.btx','data/_cg/ha/pic_021.btx','data/_cg/ha/pic_022_ky.btx']);
+   assert.equal(cleanup.trace.filter(address=>address===0xa3130).length,1);
+   ui.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('canonical EV continues its timeline after 700F releases the current script',async()=>{
+ const {b,g,h,contexts}=fixture(1,0,{},async name=>syntheticLin(name.includes('_200')?op(0x700f):op(0x7025)));
+ await contexts.pop();
+ let teardownCount=0,pumpCount=0;
+ const unexpected=(id:number)=>assert.fail(`Unexpected script resource ${id}`);
+ const session=new EventScriptSession(new NativeEventFile(mscriptEvent([
+  {start:0,end:4,script:[0,0,200]},{start:8,end:30,script:[0,0,201]},
+ ])),{work:b.game.work,flags:b.game.flags,nativeGlobals:g},{contexts,loadScript:async()=>{throw Error('Duplicate event LIN loader');},
+  createHost:()=>({execute:c=>executeNativeLinTeardown(c,{closeForScriptTeardown:()=>false},{busy:false}),teardown:async()=>{
+   ++teardownCount;await contexts.clearForMode({texture:unexpected,ui:unexpected,io:unexpected,call:()=>{},mode:1,modeFlags:0});
+  }}),dialogueBusy:()=>false,afterScriptPump:()=>pumpCount++,
+ });
+ session.start(32,0);session.update(32,1);await session.settled();
+ assert.equal(h.depth,7);
+ assert.deepEqual(session.update(32,2),{kind:'teardown',offset:12});
+ await session.settled();
+ assert.equal(h.depth,8);assert.equal(session.phase,'running');assert.equal(teardownCount,1);assert.equal(pumpCount,0);
+ for(let frame=3;frame<18&&!session.machine;frame++){session.update(32,frame);await session.settled();}
+ assert.deepEqual(contexts.coordinates,[0,0,201]);
+ session.update(32,18);assert.equal(session.machine?.pending?.kind,'boundary');
+ session.stop();await contexts.pop();
+});
 
 test('EVTSE resolves both name columns, starts once and stops the marked cue at the row boundary',()=>{
  const sound=Buffer.alloc(176),row=new Uint8Array(2736);

@@ -122,6 +122,7 @@ export class ScriptSession {
   private abort?: AbortController;
   private commandHost?: LinInitialState['host'];
   private contexts?: NativeScriptContexts;
+  private clearingForTeardown = false;
   readonly host: ScriptTransitionHost;
   private load: (name: string, signal: AbortSignal) => Promise<LinSource>;
   constructor(file: LinFile, initial: LinInitialState, host: ScriptTransitionHost, load: (name: string, signal: AbortSignal) => Promise<LinSource>) {
@@ -134,6 +135,7 @@ export class ScriptSession {
       this.commandHost={
         execute:(c,m)=>commands?.execute(c,m),readFlag:id=>commands?.readFlag?.(id),
         suspended:()=>commands?.suspended?.()??false,resetContexts:()=>commands?.resetContexts?.(),
+        teardown:commands?.teardown,
         pushBorrowedContext:(resume,entry)=>owner.borrowExecution(resume,entry),
         popBorrowedContext:()=>owner.popBorrowedExecution()
       };
@@ -141,7 +143,7 @@ export class ScriptSession {
     this.machine = new LinMachine(file, { ...initial,host:this.commandHost,stateOwnership:'shared', scriptHost: true });
     this.bindExecution();
   }
-  private bindExecution(){this.contexts?.bindExecution(this.machine,this.commandHost??{execute:()=>undefined},()=>this.stop());}
+  private bindExecution(){this.contexts?.bindExecution(this.machine,this.commandHost??{execute:()=>undefined},()=>{if(!this.clearingForTeardown)this.stop();});}
   update(nativeDelta?:number,terminalCallbacks?:()=>Iterable<WorldTrigger>,beforeDispatch?:()=>void): LinEvent | undefined {
     if (this.phase !== 'running') return;
     // BBA50 gates the old mode's LIN while its common task stack transitions.
@@ -158,6 +160,17 @@ export class ScriptSession {
     if(event.kind==='call'){this.phase='blocked';this.error='Owned script calls require WorldScriptRunner';return event;}
     if (event.kind === 'blocked') { this.phase = 'blocked'; this.error = event.reason; return event; }
     if(event.kind==='return'){this.phase='returned';return event;}
+    if(event.kind==='teardown'){
+      const token=++this.generation;
+      this.phase='loading';this.clearingForTeardown=true;
+      this.task=Promise.resolve().then(async()=>{
+        if(token!==this.generation)return;
+        await this.commandHost!.teardown!();
+        if(token!==this.generation)return;
+        if(this.contexts&&this.host.depth!==8)throw Error('Native A3130 left live LIN contexts');
+        this.phase='returned';
+      }).catch(error=>{if(token===this.generation){this.phase='faulted';this.error=error instanceof Error?error.message:String(error);}}).finally(()=>{this.clearingForTeardown=false;});
+    }
     if (event.kind === 'transition') {
       if(!this.contexts){
         try { this.host.validate(); } catch (error) { this.phase = 'faulted'; this.error = (error as Error).message; return event; }

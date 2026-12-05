@@ -70,6 +70,12 @@ export class NativePortraits<T>{
   this.clear();
  }
  get pending(){return this.slots.some(slot=>slot?.pending===true);}
+ /** 09CF50 requests the existing A73F0 three-sample close once. */
+ closeForScriptTeardown(){
+  if(!(this.globals.scriptFlags&0x80000000))return false;
+  for(let slot=0;slot<3;slot++)if(this.get(slot,0)>=0&&!this.memory.readByte(BASE+STRIDE*slot+16))this.byte(slot,16,3);
+  return true;
+ }
  async settled(){await Promise.all(this.jobs);}
  private accelerated(){return ((this.memory.readWord(0x80352c)|this.memory.readWord(0x803536))&0x4040)===0x4040;}
  private get(slot:number,field:number){return this.memory.readDword(BASE+STRIDE*slot+field,true);}
