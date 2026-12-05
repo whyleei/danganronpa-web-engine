@@ -231,12 +231,17 @@ class PlacedEnemyController {
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1)return;
   if(!hit.priority){this.pendingHit=null;return;}
-  if(this.grenades&&hit.selection!==0&&hit.selection!==8)throw Error('Native0371A0 class2 attack kind unavailable: '+hit.selection);
   if(hit.priority>2&&hit.selection!==9&&hit.selection!==8)throw Error('Native 0371A0 specialized enemy reaction unavailable');
   // 0371A0@37277 reduces a nonzero attack kind's priority 2 before dispatch.
   const weak=hit.selection===0&&hit.priority===2;
   const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
   const command=work.getInt16(190,true),ai=this.aiOwner;
+  if(hit.selection===2||hit.selection===9){
+   this.startShock(frame,hit,damage);
+   return;
+  }
+  // The class2 slot +288 tail calls +272 (0656F0), while +296
+  // is the shared 03CD50 direct shock path.
   if(hit.selection===8||this.grenades){
    if(!this.attack)throw Error('Native038780/0656F0 enemy hit cue unavailable');
    const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
@@ -250,16 +255,12 @@ class PlacedEnemyController {
    if(hit.selection===8)this.startLaunch(hit.bearing);else this.startFlinch();
    frame.notifyHit(actor,hit.bearing,this.noticeRadius);
    if(weak){this.attack.playCue(101);frame.weakShot!.charge();}
-   else if(hit.selection===0&&!this.hitEffectCooldown){
+   else if(hit.selection!==8&&!this.hitEffectCooldown){
     if(!frame.impact)throw Error('Native0321E0 class2 impact owner unavailable');
-    frame.impact(hit.origin,0);this.hitEffectCooldown=4;
+    frame.impact(hit.origin,hit.selection);this.hitEffectCooldown=4;
    }
    this.pendingHit=null;
    this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
-   return;
-  }
-  if(hit.selection===2||hit.selection===9){
-   this.startShock(frame,hit,damage);
    return;
   }
   if((!hit.powered&&!ai)||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
@@ -1228,7 +1229,7 @@ export class NativePlacedEnemies<T> {
   const playCue=this.bindings.playAttackCue;
   const attack:EnemyAttack|undefined=playCue?{boneA:this.chars.getInt16(row+28,true),boneB:this.chars.getInt16(row+30,true),
    radii:[32,34,36].map(at=>f(this.chars.getInt16(row+at,true)/100)) as [number,number,number],playCue:id=>playCue(id,kind,[...model.position])}:undefined;
-  const shock=kind===0?this.bindings.shock:undefined;
+  const shock=this.bindings.shock;
   const shockAssets=shock&&{...shock,
    allocate:()=>{
     const child=pool.allocate(NATIVE_CLASS_ZERO_SHOCK_MODEL,8);
@@ -1415,7 +1416,7 @@ export class NativePlacedEnemies<T> {
   if(type!==6&&!grenade)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
-   this.bindings.prepareDrops?.(record,grenade?2:0),grenade?this.prepareGrenadeAssets():this.bindings.shock&&this.prepareShockAssets()]);
+   this.bindings.prepareDrops?.(record,grenade?2:0),grenade&&this.prepareGrenadeAssets(),this.bindings.shock&&this.prepareShockAssets()]);
   return {row,tuning,ai};
  }
  private async prepareGrenadeAssets(){

@@ -291,6 +291,8 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
      bursts.push(position);particles.start(resources.effects.get(150)!,position,heading);
     }},
     enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+    shock:{...nativeEnemyShockTiming(combat,combatBase),cue:id=>sfx.push(id),
+     effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
     impact:(_position,selection)=>reactions.push(selection),weakShot:{show:()=>reactions.push(100),charge:()=>reactions.push(101),spark:unexpected},
     defeat:{effect:unexpected,drop:(actor,weak,kind)=>{assert.ok(nativeEnemyDropGroups(actor.eventPlacement!,kind));assert.equal(weak,true);},
      experience:(amount,weak)=>experience.push([amount,weak]),record:(actor,kind)=>defeats.push([actor,kind])},
@@ -504,6 +506,33 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     assert.deepEqual(defeats,[[victim,2]]);
     assert.equal(pool.lifecycle.owns(victim),false);
     assert.equal(pool.lifecycle.size,0);
+
+    const stunned=spawnGrenadeEnemy() as NativePoolActor;
+    placement.heading(stunned,0);stunned.workView.setFloat32(68,0,true);
+    const [sx,sy,sz]=stunned.model!.position;
+    const hit=(kind:number)=>enemies.offerStandardHit(stunned,[sx+2,sy,sz],[sx+.5,sy,sz],0,20,false,kind);
+    const stunnedTick=()=>{tickProjectile();enemies.updateControllers(2,damageClock,pose,motions);};
+    const stunnedAction=()=>stunned.workView.getInt16(190,true),stunnedHp=()=>stunned.workView.getInt16(80,true);
+    const damage=(kind:number)=>Math.trunc(20*stunned.workView.getInt16(210+2*kind,true)/100);
+    assert.ok(hit(1));enemies.updateControllers(2,damageClock,pose,motions);
+    assert.equal(stunnedAction(),23);stunnedTick();assert.equal(stunnedHp(),300-damage(1));assert.equal(reactions.at(-1),1);
+    for(let i=0;i<8;i++)stunnedTick();
+    const nearby=spawnGrenadeEnemy() as NativePoolActor;
+    placement.place(nearby,[sx+1,sy,sz],0);
+    const capsules=refreshNativeActorBounds(nearby,{shapes:()=>[],
+     volumes:()=>({count:0,ends:new Float32Array(nearby.bytes.buffer,256,6),radii:new Float32Array(nearby.bytes.buffer,72,1)}),
+     evaluatePose:unexpected,bonePosition:unexpected});
+    nearby.bytes[68]=capsules!.count;
+    assert.ok(hit(2));enemies.updateControllers(2,damageClock,pose,motions);
+    assert.equal(stunnedAction(),92);assert.equal(stunned.stageFlags&1,1);
+    assert.equal(nearby.workView.getInt16(190,true),49);assert.equal(nearby.model!.channels[0]!.clip,51);
+    enemies.discard(nearby);
+    const antenna=pool.actors.find(a=>a.id===301&&pool.lifecycle.owns(a))!;
+    assert.equal(antenna.model!.parent,stunned.model);
+    for(let i=0;i<2*nativeEnemyShockTiming(combat,combatBase).duration+5&&stunnedAction()===92;i++)stunnedTick();
+    assert.equal(stunnedAction(),67);assert.equal(stunned.stageFlags&1,0);
+    assert.equal(stunnedHp(),300-damage(1)-damage(2));assert.equal(pool.lifecycle.owns(antenna),false);
+    enemies.discard(stunned);assert.equal(pool.lifecycle.size,0);
 
     map=new NativeMapCollision(landingMapBytes,1000);
     b.world.flags=0x100000;await commands.event(765);b.world.flags=0;
