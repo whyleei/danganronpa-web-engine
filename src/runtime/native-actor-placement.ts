@@ -173,13 +173,20 @@ export function nativeRectConfirm(player:NativeWorldActor|null,heading:number,gl
 }
 
 function interactionConfirm(player:NativePoolActor,angle:number,globals:NativePlayerStartupGlobals){
- const f=Math.fround,work=player.workView,flags=work.getUint32(100,true),state=player.u16(36),world=globals.readDword(0x7ebba0);
- const held=globals.readWord(0x80352c),pressed=globals.readWord(0x80352e),form=globals.readWord(0x7b9364),allowed=!(world&0x18800000);
- if(!(flags&0x100)||state===15||state===16||world&0x10000000||((form<1||form>3)&&allowed&&(held&globals.readWord(0x7b92f8))))return;
+ if(!nativeRectFacing(player,angle,globals,false))return;
+ const work=player.workView,allowed=!(globals.readDword(0x7ebba0)&0x18800000);
+ work.setUint32(100,work.getUint32(100,true)&0xff0e07ff,true);
+ return allowed&&(globals.readWord(0x80352e)&globals.readWord(0x7b92d0))?'confirm':'prompt';
+}
+
+/** 05C890/05D1D0/05D070 share the asymmetric facing bounds. */
+export function nativeRectFacing(player:NativePoolActor,angle:number,globals:NativePlayerStartupGlobals,allowWorldLock:boolean){
+ const f=Math.fround,state=player.u16(36),world=globals.readDword(0x7ebba0);
+ const held=globals.readWord(0x80352c),form=globals.readWord(0x7b9364),allowed=!(world&0x18800000);
+ if(!(player.workView.getUint32(100,true)&0x100)||state===15||state===16||(!allowWorldLock&&(world&0x10000000))||
+  ((form<1||form>3)&&allowed&&(held&globals.readWord(0x7b92f8))))return false;
  const difference=nativeAngleDifference(player.model!.heading,f(f(angle*f(2*Math.PI))/360));
- if(difference>=f(-115*Math.PI/180)&&difference<=f(100*Math.PI/180))return;
- work.setUint32(100,flags&0xff0e07ff,true);
- return allowed&&(pressed&globals.readWord(0x7b92d0))?'confirm':'prompt';
+ return difference<f(-115*Math.PI/180)||difference>f(100*Math.PI/180);
 }
 
 /** 0445E0/044250. The paired gate borrows the plate's callback lifetime. */

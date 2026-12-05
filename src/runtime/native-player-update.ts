@@ -12,12 +12,15 @@ import {nativeBodyMovementView} from './native-body-movement.ts';
 import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
+import {nativeRectFacing,type NativeActorPlacement} from './native-actor-placement.ts';
+import type {NativeWorldActor} from './native-world-state.ts';
 const f=Math.fround;
 const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
 const weaponShortcutMasks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000] as const;
 const weaponDirectionPriority=[7,1,5,3,0,4,6,2] as const;
 export const NATIVE_PLAYER_HIT_EFFECT=9;
 export const NATIVE_PLAYER_SHOCK_CUES=[787,73] as const;
+export const NATIVE_TRAVERSAL_CUES=[2,743,879] as const;
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
  motion:NativeModelMotion;
@@ -44,7 +47,12 @@ export type NativePlayerUpdateOwners={
   open:()=>void;animationFinished:()=>boolean;preview:(selection:number)=>void;
   close:(selection:number|null)=>void;pauseOneShot:()=>()=>void;
  };
- interactionPrompt?:(id:-1|1)=>void;
+ interactionPrompt?:(id:-1|1|5|6)=>void;
+ traversal?:{
+  placement:Pick<NativeActorPlacement,'place'|'heading'>;
+  moveChasers:(active:boolean)=>void;
+  restoreCamera:(actor:NativePoolActor,heading:number)=>void;
+ };
  activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
  activatePickup?:(player:NativePoolActor)=>void;
  secondaryInteractionPressed?:()=>boolean;
@@ -58,11 +66,38 @@ export class NativePlayerUpdate{
  private refreshRapidAim?:(player:NativePoolActor,clock:NativeWorldClock)=>void;
  private weaponMenu?:{actor:NativePoolActor;generation:number;paused:boolean;resumeOneShot?:()=>void};
  private shockSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
+ private traversalTarget?:{player:NativePoolActor;playerGeneration:number;object:NativePoolActor;objectGeneration:number};
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
+ bindTraversal(owner:NonNullable<NativePlayerUpdateOwners['traversal']>){
+  if(!this.owners||this.owners.traversal)throw Error('Native RECT00 traversal owner already bound or unavailable');
+  this.owners.traversal=owner;
+ }
+ /** 05D1D0/05D070 publish an input candidate. AFE40 consumes bit 0x400 from the player update. */
+ offerRectTraversal(selector:1|2,heading:number,hold:boolean,target:NativeWorldActor|undefined){
+  const owners=this.owners,player=owners?.actors.players.player;
+  if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native RECT00 traversal player unavailable');
+  const work=player.workView,flags=work.getUint32(100,true);
+  if(flags&0x400)return true;
+  if(!nativeRectFacing(player,heading,this.g,true))return false;
+  if(target&&(!(target instanceof NativePoolActor)||!owners!.actors.owns(target)))throw Error('Native RECT00 traversal object unavailable');
+  this.traversalTarget=target instanceof NativePoolActor?{player,playerGeneration:player.allocationGeneration,
+   object:target,objectGeneration:target.allocationGeneration}:undefined;
+  const state=selector===1?5:6;
+  if(player.u16(36)!==state){
+   if(!owners?.interactionPrompt)throw Error('Native 05D1D0/05D070 HUD owner unavailable');
+   owners.interactionPrompt(state);
+  }
+  work.setUint32(100,(flags&0xff0e07ff)|(selector===1?0x2000:0x4000),true);
+  work.setUint16(114,Number(hold),true);work.setInt16(116,heading,true);
+  return false;
+ }
+ releaseRectTraversal(player:NativePoolActor){
+  if(this.traversalTarget?.player===player)this.traversalTarget=undefined;
+ }
  releaseShockSound(actor:NativePoolActor){
   const sound=this.shockSound;
   if(sound?.actor!==actor||sound.generation!==actor.allocationGeneration)return;
@@ -192,6 +227,7 @@ export class NativePlayerUpdate{
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
   else if(state===1)this.damageReaction(actor,hero,clock.integerDelta);
   else if(state===2)this.walk(actor,hero,clock);
+  else if(state>=5&&state<=8)this.rectTraversal(actor,state,hero,clock);
   else if(state===11)this.readyAim(actor,clock);
   else if(state===12)this.holdAim(actor,clock);
   else if(state===13)this.lowerAim(actor,clock);
@@ -212,6 +248,62 @@ export class NativePlayerUpdate{
   }
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners);
+ }
+
+ /** 0526C0 / 052AD0 and 052EE0 / 053180 use the existing pose and body. */
+ private rectTraversal(actor:NativePoolActor,state:number,hero:boolean,clock:NativeWorldClock){
+  const owners=this.owners,traversal=owners?.traversal,g=this.g,model=actor.model!,body=actor.physics!,work=actor.workView;
+  const pose=this.pose,channel=model.channels[0];
+  if(!hero||!owners||!traversal||!pose||!channel)throw Error('Native RECT00 movement owner unavailable');
+  const held=state>=7,left=state===5||state===7,clip=left?(held?41:40):(held?44:43),phase=work.getInt16(112,true);
+  actor.stageFlags|=1;body.flags|=0x2000;
+  g.dword(0x2e4504,held?0:1);
+  const angle=nativeDegreesToRadians(work.getInt16(116,true)),heading=nativeWrapAngle(nativeDegreesToRadians(work.getInt16(116,true)+180));
+  if(phase===0){
+   const object=this.requireTraversalObject(actor),[x,y]=object.model!.position;
+   body.flags|=0x80;
+   traversal.placement.heading(actor,heading);
+   traversal.placement.place(actor,[f(x+f(f(Math.cos(angle))*f(.6))),f(y+f(f(Math.sin(angle))*f(.6))),model.position[2]],0);
+   traversal.moveChasers(true);
+   work.setInt16(112,1,true);
+   if(held)g.dword(0x2e4504,6);
+  }else if(phase===1){
+   if(channel.clip!==clip){
+    if(!owners.motion.findClip(model,clip))throw Error('Native RECT00 traversal motion unavailable: '+clip);
+    requestNativePlayerMotion(actor,clip,0,true,false,owners.motion);
+    if(held)actor.word(34,1920);
+   }else if(held&&actor.i16(34)<=0)work.setUint32(100,work.getUint32(100,true)|0x400,true);
+   if((channel.flags&4)&&(channel.commands&0x6000000)){
+    const weapon=actor.attachments[2]?.model;
+    if(!weapon)throw Error('Native BCAC0 traversal weapon unavailable');
+    weapon.parent=model;weapon.word(224,work.getInt16(channel.commands&0x2000000?36:120,true));weapon.position.fill(0);
+   }
+   if(!held){
+    if(channel.flags&1){
+     body.flags&=~0x2080;
+     const exit=new Float32Array(3);
+     pose.evaluate(model,clock);pose.bonePosition(model,0,exit,0);
+     traversal.placement.place(actor,[exit[0],exit[1],exit[2]],2);
+     traversal.placement.heading(actor,heading);
+     actor.stageFlags&=~1;actor.word(38,state);actor.word(36,0);
+     requestNativePlayerMotion(actor,1,0,true,false,owners.motion);
+     traversal.restoreCamera(actor,heading);traversal.moveChasers(false);this.releaseRectTraversal(actor);
+    }else g.dword(0x2e4504,left?6:7);
+   }
+  }else throw Error('Native RECT00 traversal phase unavailable: '+phase);
+  if(!held)work.setUint32(100,work.getUint32(100,true)|0x400,true);
+  if((channel.flags&4)&&(channel.commands&0x800)){
+   if(!owners.playFallCue)throw Error('Native BD420 traversal cue owner unavailable');
+   owners.playFallCue(743,[...model.position]);
+  }
+ }
+
+ private requireTraversalObject(player:NativePoolActor){
+  const target=this.traversalTarget;
+  if(!target||target.player!==player||target.playerGeneration!==player.allocationGeneration||
+   target.objectGeneration!==target.object.allocationGeneration||!this.owners?.actors.owns(target.object)||!target.object.model)
+   throw Error('Native RECT00 traversal target missing or stale');
+  return target.object;
  }
 
  /** 050220 ordinary hit and grounded knockdown. Phase 5 reads the same
@@ -693,8 +785,8 @@ export class NativePlayerUpdate{
   if(result.kind==='accelerate')body.heading=model.heading=result.renderHeading;
   this.postWalk(actor,owners);
   w.setUint32(100,w.getUint32(100,true)|0x100,true);
-  if(!(worldFlags&0x18800000)&&(pressed&g.readWord(0x7b92d0)))this.activateInteraction(actor,owners);
-  if(result.kind==='decelerate'&&result.motion.stopped){actor.word(38,2);actor.word(36,0);}
+  const activated=!(worldFlags&0x18800000)&&!!(pressed&g.readWord(0x7b92d0))&&this.activateInteraction(actor,owners);
+  if(!activated&&result.kind==='decelerate'&&result.motion.stopped){actor.word(38,2);actor.word(36,0);}
   g.dword(0x2e4504,1);
   for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor)
    chaser.workView.setUint32(112,chaser.workView.getUint32(112,true)&~4,true);
@@ -807,11 +899,20 @@ export class NativePlayerUpdate{
  }
  private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){
   const flags=player.workView.getUint32(100,true);
-  if(flags&0x00e1f800)throw Error('Native 05ECE0 other interaction activation unavailable');
+  if(flags&0x00e19800)throw Error('Native 05ECE0 other interaction activation unavailable');
+  if(flags&0x6000){
+   this.requireTraversalObject(player);
+   if(!owners.traversal||!owners.playWeaponSelectionCue)throw Error('Native 05ECE0 traversal activation owners unavailable');
+   const state=(flags&0x2000?5:6)+(player.workView.getUint16(114,true)?2:0);
+   player.word(38,player.u16(36));player.word(36,state);
+   owners.playWeaponSelectionCue(2);
+   return true;
+  }
   if(flags&0x100000){
    if(!owners.activatePickup)throw Error('Native 05DCD0 pickup owner unavailable');
    owners.activatePickup(player);
   }
+  return false;
  }
  /** 05EFA0 has a guarded facing scan and a second input route. The latter
   * tests a raw pointer in Steam, so a stale lease must never be activated. */
