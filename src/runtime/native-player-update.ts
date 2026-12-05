@@ -7,8 +7,8 @@ import {nativeDegreesToRadians} from './native-camera.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import {requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
 import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-post-motion.ts';
-import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,nativeLocomotionPostStep,nativeLocomotionStep,nativeTurn,nativeWrapAngle,type NativeLinkedMotionActor} from './player-controller.ts';
-import {nativeBodyMovementView} from './native-body-movement.ts';
+import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,nativeLocomotionPostStep,nativeLocomotionStep,nativeTurn,nativeWrapAngle} from './player-controller.ts';
+import {nativeActorContactMovement,nativeBodyMovementView,readNativeActorMovement,writeNativeActorMovement} from './native-body-movement.ts';
 import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
@@ -61,6 +61,7 @@ export type NativePlayerUpdateOwners={
  traversal?:{
   placement:Pick<NativeActorPlacement,'place'|'heading'>;
   moveChasers:(active:boolean,door?:boolean)=>void;
+  chaserDoor?:(target:NativePoolActor,heading:number)=>void;
   restoreCamera:(actor:NativePoolActor,heading:number)=>void;
   doorCutIn?:{prepare:()=>void;pending:()=>boolean};
  };
@@ -338,8 +339,11 @@ export class NativePlayerUpdate{
   }
   if(phase<2){
    if(cutIn&&traversal.doorCutIn?.pending())return;
-   if(variant===3&&owners.actors.players.chasers[0])throw Error('Native 064800 chaser door action unavailable');
    traversal.moveChasers(true,true);
+   if(variant===3&&owners.actors.players.chasers[0]){
+    if(!traversal.chaserDoor)throw Error('Native 064800 chaser door action unavailable');
+    traversal.chaserDoor(door,heading);
+   }
    const [x,y,z]=doorModel.position,cos=f(Math.cos(doorModel.heading)),sin=f(Math.sin(doorModel.heading));
    const bias=variant===0?f(.4):f(.5),distance=flip?-bias:bias;
    const lateral=variant===0?f(-.5):0;
@@ -847,11 +851,7 @@ export class NativePlayerUpdate{
      throw Error('Native0518D2 evasive movement owner unavailable');
    }
   }
-  const movement={
-   speed:w.getFloat32(40,true),targetSpeed:w.getFloat32(44,true),walkAcceleration:w.getFloat32(48,true),
-   walkSpeed:w.getFloat32(52,true),runAcceleration:w.getFloat32(56,true),runSpeed:w.getFloat32(60,true),
-   turnSlowdown:w.getFloat32(64,true),heading:w.getFloat32(68,true),targetHeading:w.getFloat32(72,true),turnRate:w.getFloat32(76,true)
-  };
+  const movement=readNativeActorMovement(w);
   let vectors=this.movementViews.get(body);
   if(!vectors){vectors=nativeBodyMovementView(body);this.movementViews.set(body,vectors);}
   const result=nativeLocomotionStep(movement,vectors,{
@@ -861,8 +861,7 @@ export class NativePlayerUpdate{
   });
   if(model.channels[0]?.clip!==result.clip)requestNativePlayerMotion(actor,result.clip,0,false,false,owners.motion);
   w.setInt16(274,result.runTimer,true);
-  for(const [at,value] of [[40,movement.speed],[44,movement.targetSpeed],[68,movement.heading],[72,movement.targetHeading]])
-   w.setFloat32(at,value,true);
+  writeNativeActorMovement(w,movement);
   if(result.kind==='accelerate')body.heading=model.heading=result.renderHeading;
   this.postWalk(actor,owners);
   w.setUint32(100,w.getUint32(100,true)|0x100,true);
@@ -874,26 +873,12 @@ export class NativePlayerUpdate{
   this.trace.push('0516D0/05EA20-return');
  }
  private postWalk(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
-  const body=actor.physics!,model=actor.model!;
-  if(!(body.contactFlags&0x30)||!body.contact)return;
-  const linked=body.contact.actor;
-  if(!linked||!owners.actors.owns(linked)||!linked.model||linked.physics!==body.contact)
-   throw Error('Native023D00 linked collision actor unavailable');
-  const work=linked.workView,pendingMovement:[number,number,number]=[...body.contact.pendingMovement];
-  const request:NativeLinkedMotionActor={
-   actorFlags:linked.flags,stateWord:linked.u16(36),pendingMovement,renderPosition:[...linked.model.position],
-   resultPosition:[work.getFloat32(96,true),work.getFloat32(100,true),work.getFloat32(104,true)],resultFlags:work.getUint32(112,true)
-  };
+  const contact=nativeActorContactMovement(actor,owners.actors);
+  if(!contact)return;
+  const {motion,linked,input}=contact;
   const chasers=owners.actors.players.chasers;
-  const outcome=nativeLocomotionPostStep({
-   contactFlags:body.contactFlags,linkedActor:request,renderHeading:model.heading,
-   renderPosition:[...model.position],pendingMovement:[...body.pendingMovement]
-  },[chasers[0]===linked?request:null,chasers[1]===linked?request:null]);
-  for(let i=0;i<3;i++)body.contact.pendingMovement[i]=pendingMovement[i];
-  if(outcome.companionUpdates.length){
-   request.resultPosition.forEach((v,i)=>work.setFloat32(96+4*i,v,true));
-   work.setUint32(112,request.resultFlags,true);
-  }
+  const outcome=nativeLocomotionPostStep(input,[chasers[0]===linked?motion:null,chasers[1]===linked?motion:null]);
+  contact.commit(outcome.companionUpdates.length>0);
  }
  private idle(actor:NativePoolActor,hero:boolean,delta:number){
   const g=this.g,w=actor.workView,owners=this.owners,model=actor.model;

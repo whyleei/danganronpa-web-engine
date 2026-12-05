@@ -1523,7 +1523,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(a=>a.path));
   const [maps,events,chars,models,effects,params]=await Promise.all(['maps','event','character','pchr','ptcl','params'].map(n=>read(`data/_dat/${n}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,chars,models);
+  const tables=new NativeSceneTables(maps,events,chars,models),partyLin=decodeLin(await read('data/_scr/ha/e50_010_001.lin'));
   const cases:{name:string;occurrence:number;placement:number;event:number;map:number;group:number;id:number;heading?:number;state:number;clip:number;door?:number}[]=[
    {name:'e52_004_001',occurrence:4477,placement:4585,event:728,map:21,group:104,id:1,heading:0,state:5,clip:40},
    {name:'e52_004_001',occurrence:4535,placement:4585,event:728,map:21,group:104,id:2,heading:-180,state:6,clip:43},
@@ -1544,7 +1544,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const stop=()=>assert.fail('Unexpected player creation callback');
    const playerOwner={player:null as NativePoolActor|null,chasers:[null,null] as [NativePoolActor|null,NativePoolActor|null],attachments:Array(80).fill(null),
     attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
-   const pool=new NativeActorPool(resources,playerOwner,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+   const pool=new NativeActorPool(resources,playerOwner,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map([[2,a=>chasers.exit(a as NativePoolActor)]]),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
    const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),prepare=new NativeCharacterPreloader(chars,resources,workFlags);
    const factory=new NativePlayerCreation(chars,pool,placement,{...workFlags,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>prepare.prepare(id),special81:stop,enterState1:stop,motionBanks:stop,camera:stop,update:stop});
@@ -1556,7 +1556,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const input=new NativeCameraInput(globals,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
    const camera=new NativePlayerCamera(globals,playerOwner,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
    camera.bindTraversalTuning(params);
-   const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,stop);
+   const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,{globals,motion,random:NativeRandom.seeded(0),collision:()=>map,cue:id=>sounds.push(id)});
    let releaseCutIn:(source:Uint8Array)=>void;
    const loadCutIn=new Promise<Uint8Array>(resolve=>{releaseCutIn=resolve;});
    let interrupts=0,uploads=0,releases=0;
@@ -1570,7 +1570,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const update=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(0),undefined,{actors,motion,collision:()=>map,
     updateWeaponCounter:()=>{},playWeaponSelectionCue:id=>sounds.push(id),playFootstep:id=>sounds.push(id),playFallCue:id=>sounds.push(id),
     interactionPrompt:id=>prompts.push(id),traversal:{placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),
-     restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),doorCutIn:{prepare:()=>flash.prepareDoorCutIn(),pending:()=>flash.doorCutInPending}}});
+     restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),chaserDoor:(target,heading)=>chasers.enterDoor(target,heading),doorCutIn:{prepare:()=>flash.prepareDoorCutIn(),pending:()=>flash.doorCutInPending}}});
    update.bindPose(pose);
    commands.bindRectTraversal((selector,heading,variant,target)=>update.offerRectTraversal(selector,heading,variant,target));
    try{
@@ -1600,6 +1600,35 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     globals.cameraBody=pool.allocateBody()!;
     globals.word(0x7b92d0,32);globals.byte(0x7eaac4,1);globals.word(0x7b9364,1);globals.float(0x802ca4,1);
     globals.float(0x7ebbd4,4);globals.float(0x7ebbec,1);globals.float(0x2e44f8,1);
+    const clock=()=>({integerDelta:32,floatingDelta:32,normalizedDelta:1});
+    if(entry.door===3){
+     const party=new LinMachine(partyLin,{work:b.game.work,flags:b.game.flags,chaserSlots:b.game.chaserSlots,stateOwnership:'shared'});
+     party.enterBorrowed(330);
+     assert.equal(party.step().kind,'continue');
+     assert.deepEqual([...b.game.chaserSlots],[4,0]);
+     await prepare.prepare(b.game.chaserSlots[0]);
+     const source=new NativeEventFile(await read('data/_evt/'+tables.event(853).file));
+     const origin=source.placements().find(row=>row.type==='player'&&row.group===1&&row.id===1)!.position;
+     placement.place(player,origin,2);
+     await chasers.create();
+     const follower=playerOwner.chasers[0]!;
+     assert.equal(follower.stateId,2);assert.equal(follower.followTarget,player);
+     const history=follower.followHistory!,body=follower.physics!,model=follower.model!;
+     const start=[...body.position];
+     const tick=clock();
+     follower.update!(follower,tick);assert.equal(follower.u16(36),0);
+     placement.place(player,[origin[0],origin[1]+4,origin[2]],2);
+     follower.update!(follower,tick);assert.equal(follower.u16(36),2);
+     assert.equal(follower.workView.getUint16(110,true),1);
+     assert.deepEqual([...history.subarray(3,6)],[...player.model!.position]);
+     follower.update!(follower,tick);assert.equal(model.channels[0]!.clip,5);
+     assert.ok(Math.hypot(body.pendingMovement[0],body.pendingMovement[1])>0);
+     const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+     solver.advance(body,[],tick);
+     assert.ok(Math.hypot(body.position[0]-start[0],body.position[1]-start[1])>0,
+      JSON.stringify({start,position:[...body.position],flags:body.flags,contact:body.contactFlags,polygon:body.polygon,groundHeight:body.groundHeight}));
+     placement.place(player,[x+3,y,z],0);
+    }
     const vm=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:commands},h,async()=>raw).machine;
     vm.enterBorrowed(decodeLinInstructions(file).findLast(c=>c.opcode===0x7025)!.offset);
     assert.equal(vm.step().kind,'boundary');
@@ -1611,7 +1640,6 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     };
     player.workView.setUint32(100,0x100,true);
     assert.equal(ask(),block.label.nextOffset);assert.deepEqual(prompts,[entry.state===3?3:entry.state%2?5:6]);
-    const clock=()=>({integerDelta:32,floatingDelta:32,normalizedDelta:1});
     globals.word(0x80352e,32);update.update(player,clock());globals.word(0x80352e,0);
     assert.equal(player.u16(36),entry.state);
     assert.equal(sounds[0],entry.state===3?undefined:2);
@@ -1635,6 +1663,16 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
       assert.equal(flash.doorCutInPending,false);assert.ok(uploads>0);
      }
      update.update(player,clock());
+     const follower=playerOwner.chasers[0];
+     if(follower){
+      assert.equal(follower.u16(36),5);
+      follower.update!(follower,clock());
+      assert.equal(follower.workView.getInt16(136,true),2);
+      assert.equal(follower.model!.channels[0]!.clip,56);
+      assert.ok(follower.model!.flags&0x40);
+      assert.equal(follower.model!.heading,player.model!.heading);
+      assert.ok(Math.hypot(follower.model!.position[0]-x,follower.model!.position[1]-y)<.001);
+     }
      assert.deepEqual(update.doorTransitionWork(),[]);
      if(cutIn){
       b.game.flags[476>>>5]|=1<<(476&31);
@@ -1658,6 +1696,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
      let observed=false;
      for(let i=0;i<600;i++){
       const frame=clock();motion.update(player.model!,frame);pose.evaluate(player.model!,frame);
+      if(follower){motion.update(follower.model!,frame);follower.update!(follower,frame);}
       const channel=player.model!.channels[0]!,marker=!!(channel.flags&4&&channel.commands&0x1000000);
       update.update(player,frame);
       assert.equal(ask(),marker?block.jump.nextOffset:block.label.nextOffset);
@@ -1665,6 +1704,13 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
      }
      assert.ok(observed,entry.name);
      assert.equal(player.u16(36),3);
+     if(follower){
+      const model=follower.model!,channel=model.channels[0]!;
+      for(let i=0;i<600&&!(channel.flags&1)&&channel.remainingTicks!==32767;i++){
+       const frame=clock();motion.update(model,frame);follower.update!(follower,frame);
+      }
+      assert.deepEqual(sounds.filter(cue=>cue===824||cue===816),[824,816]);
+     }
      if(cutIn){flash.clear();assert.equal(ui.textures.size,0);assert.equal(releases,uploads);}
      continue;
     }
@@ -1689,6 +1735,8 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     flash.clear();ui.dispose();
     while(h.depth<8)await contexts.pop();
     if(playerOwner.player){update.releaseRectTraversal(playerOwner.player);factory.releaseAttachments(playerOwner.player);playerOwner.player=null;}
+    const follower=playerOwner.chasers[0];
+    if(follower){actors.clearPlayers();assert.equal(follower.followHistory,null);assert.equal(follower.serial,0);}
     if(globals.cameraBody)pool.releaseBody(globals.cameraBody);
     for(const actor of actors.ordered())actors.release(actor);
     resources.dispose();

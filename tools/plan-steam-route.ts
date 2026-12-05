@@ -19,6 +19,8 @@ import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/na
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {NATIVE_PLAYER_HIT_EFFECT,NATIVE_PLAYER_SHOCK_CUES,NATIVE_RECT_DOOR_CUES,NATIVE_TRAVERSAL_CUES} from '../src/runtime/native-player-update.ts';
+import {NATIVE_CHASER_DOOR_CUES} from '../src/runtime/native-player-chasers.ts';
+import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
 import {nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
@@ -399,6 +401,17 @@ try{
    if(opcode===0x7030&&word(p)===0){
     const file=flash.file(1000),localized=nativeFlashResourcePath(file,28,3);
     add(available.has(localized)?localized:nativeFlashResourcePath(file,27,3),{format:'bin'});
+    if(word(p,6)===3)for(const id of NATIVE_CHASER_DOOR_CUES){
+     try{await cue(resolveNativeSe(sound,id),true);}
+     catch(error){deferred.add('Chaser door cue '+id+': '+(error instanceof Error?error.message:String(error)));}
+    }
+   }
+   if(opcode===0x7030&&word(p)===0x19&&word(p,4)){
+    const slots=new Uint16Array(2);
+    writeNativeChaser(slots,word(p,2),word(p,4),word(p,6));
+    const id=slots[word(p,6)===1?0:1];
+    await typedResources.prepare(id);
+    if(id<=3)await typedResources.prepareMotionSet(7);
    }
    if(opcode===0x7030&&word(p)<=2)for(const id of word(p)===0?NATIVE_RECT_DOOR_CUES:NATIVE_TRAVERSAL_CUES){
     try{await cue(resolveNativeSe(sound,id),true);}
