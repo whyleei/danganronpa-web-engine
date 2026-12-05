@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam standard and rapid shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam standard, rapid and shock shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -272,6 +272,29 @@ test('Steam standard and rapid shots contact an EVENT209 console without releasi
    assert.deepEqual(impacts.slice(-4).map(hit=>hit.id),[86,103,86,103]);
    assert.equal([78,79,80,81].filter(id=>particles.uses(resources.effects.get(id)!)).length,2);
    assert.ok(particles.uses(resources.effects.get(83)!));
+   weapon.word(1370,2);
+   g.byte(0x317360,0);
+   shots.fire(weapon,false,poses,clock);
+   assert.equal(shots.active,false);
+   assert.equal(cues.at(-1),87);
+   g.byte(0x317360,1);
+   g.float(0x317378,data.value(72)*.01);g.float(0x317398,data.value(136)*.001);
+   muzzle.forEach((value,i)=>g.float(0x317340+4*i,value));
+   muzzle.forEach((value,i)=>g.float(0x317350+4*i,value+(i===0?2:0)));
+   shots.fire(weapon,false,poses,clock);
+   const shock=pool.actors.find(a=>a.serial&&a.id===256)!;
+   assert.equal(shock.u16(1370),2);
+   assert.equal(shock.workView.getFloat32(48,true),probe.halfX);
+   assert.ok(Math.abs(shock.workView.getFloat32(8,true)-g.readFloat(0x317398))<.00001);
+   assert.ok(particles.uses(resources.effects.get(90)!));
+   shock.update!(shock,clock);
+   shots.collide(solver,[target],clock,{game:state.game,enemies:{offerStandardHit:()=>assert.fail('Console entered enemy attack dispatch')}});
+   assert.equal(shock.serial,0);
+   assert.equal(shots.active,false);
+   assert.equal(consoleActor.u16(1368),data.damage(state.game,2));
+   assert.equal(consoleActor.u16(1370),2);
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[87,104]);
+   for(const id of [117,92])assert.ok(particles.uses(resources.effects.get(id)!));
    assert.equal(consoleActor.serial,serial);
    assert.equal(consoleActor.physics,target);
    assert.equal(pool.lifecycle.interactionCandidate().kind,'live');

@@ -170,32 +170,34 @@ test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes
  assert.equal(chaser.workView.getUint32(112,true),8);
 });
 
-test('0549A0 spends one round on entry and returns to aim after the upper clip',async()=>{
+for(const selection of [0,2])test(`0549A0 weapon ${selection} spends one round on entry and returns to aim after the upper clip`,async()=>{
  const x=await setup(),{actor,g,pool}=x,model=actor.model!,weapon=actor.attachments[2]!;
  const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
  const fired:boolean[]=[],shown:number[]=[],counts:number[]=[];
  const update=new NativePlayerUpdate(g,x.game,x.params,x.rng,undefined,{
   actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
   updateWeaponCounter:count=>counts.push(count),aimInput:{poll:()=>{},rawType:()=>0},playAimCue:()=>{},
-  shots:{validateEntry:id=>assert.equal(id,0),fire:(source,powered)=>{assert.equal(source,weapon);fired.push(powered);}},
-  kotodama:{shotMotionRate:(game,id)=>{assert.equal(game,x.game);assert.equal(id,0);return 44;}},
+  shots:{validateEntry:id=>assert.equal(id,selection),fire:(source,powered)=>{assert.equal(source,weapon);assert.equal(weapon.u16(1370),selection);fired.push(powered);}},
+  kotodama:{shotMotionRate:(game,id)=>{assert.equal(game,x.game);assert.equal(id,selection);return 44;}},
   showShot:id=>shown.push(id),
  });
  update.bindPose(new NativeModelPose(pool));
- x.players.player=actor;x.game.work[22]=2;x.game.stock[0]=3;x.game.equipment.fill(-1);
+ x.players.player=actor;x.game.work[22]=2;x.game.stock[selection]=3;x.game.equipment.fill(-1);
+ g.word(0x7b9372,selection);g.byte(0x7b936d,Number(selection===2));
  actor.word(36,12);actor.workView.setInt32(248,-1,true);
  const upper=model.channels[1]=pool.allocateChannel()!;upper.clip=25;
  g.word(0x7b92c4,1);g.word(0x7b92c8,2);g.word(0x80352c,1);g.word(0x80352e,2);
  update.update(actor,tick);
- assert.equal(actor.u16(36),14);assert.deepEqual(shown,[0]);assert.deepEqual(fired,[]);
+ assert.equal(actor.u16(36),14);assert.deepEqual(shown,[selection]);assert.deepEqual(fired,[]);
  update.update(actor,tick);
- assert.equal(upper.clip,28);assert.equal(upper.speed,44);assert.equal(x.game.stock[0],2);
+ assert.equal(upper.clip,28);assert.equal(upper.speed,44);assert.equal(x.game.stock[selection],2);
  update.update(actor,tick);
  assert.deepEqual(fired,[false]);assert.deepEqual(counts,[3,2,2]);
  upper.flags|=1;
  update.update(actor,tick);
  assert.equal(actor.u16(36),12);assert.equal(actor.u16(38),14);assert.equal(upper.speed,32);
- assert.equal(x.game.stock[0],2);
+ assert.equal(x.game.stock[selection],2);
+ assert.equal(g.readByte(0x7b936d),Number(selection===2));
 });
 
 test('0549A0 repeats clip 29 at the equipment interval, spends finite stock and ends the HUD loop',async()=>{
