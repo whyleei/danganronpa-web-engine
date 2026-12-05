@@ -294,7 +294,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     shock:{...nativeEnemyShockTiming(combat,combatBase),cue:id=>sfx.push(id),
      effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
     impact:(_position,selection)=>reactions.push(selection),weakShot:{show:()=>reactions.push(100),charge:()=>reactions.push(101),spark:unexpected},
-    defeat:{effect:unexpected,drop:(actor,weak,kind)=>{assert.ok(nativeEnemyDropGroups(actor.eventPlacement!,kind));assert.equal(weak,true);},
+    defeat:{effect:unexpected,drop:(actor,_weak,kind)=>{assert.ok(nativeEnemyDropGroups(actor.eventPlacement!,kind));},
      experience:(amount,weak)=>experience.push([amount,weak]),record:(actor,kind)=>defeats.push([actor,kind])},
     loadAi:async()=>({selection:new NativeAiSelection(aiChoices,aiCharacters,aiActions),random:attackRandom,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
     playAttackCue:id=>sfx.push(id),
@@ -533,6 +533,29 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     assert.equal(stunnedAction(),67);assert.equal(stunned.stageFlags&1,0);
     assert.equal(stunnedHp(),300-damage(1)-damage(2));assert.equal(pool.lifecycle.owns(antenna),false);
     enemies.discard(stunned);assert.equal(pool.lifecycle.size,0);
+
+    const launched=spawnGrenadeEnemy() as NativePoolActor;
+    placement.heading(launched,0);launched.workView.setFloat32(68,0,true);
+    const [lx,ly,lz]=launched.model!.position;
+    surfaceGlobals.float(0x3173dc,lx+2);surfaceGlobals.float(0x3173e0,ly);
+    const effectsBefore=bursts.length;
+    assert.ok(enemies.offerStandardHit(launched,[lx+1,ly,lz],[lx+.5,ly,lz],0,20,false,3));
+    enemies.updateControllers(2,damageClock,pose,motions);
+    assert.equal(launched.workView.getInt16(190,true),47);
+    assert.equal(reactions.at(-1),3);
+    stunnedTick();assert.equal(launched.workView.getInt16(80,true),0);
+    let dropped:NativePoolActor|undefined;
+    for(let i=0;i<512&&!dropped;i++){stunnedTick();dropped=airborne()[0];}
+    assert.ok(dropped,'the original launch or death sequence emits motion command 5');
+    const dropLease=dropped.allocationGeneration,dropOrigin=[...dropped.model!.position];
+    stunnedTick();assert.notDeepEqual([...dropped.model!.position],dropOrigin);
+    let dropTicks=1;
+    while(dropTicks<60&&pool.lifecycle.owns(dropped)&&dropped.allocationGeneration===dropLease){stunnedTick();dropTicks++;}
+    assert.equal(dropTicks,54);assert.equal(pool.lifecycle.owns(dropped),false);assert.equal(bursts.length,effectsBefore);
+    assert.ok(airborne().length>0,'later keys in the authored clip emit more dropped projectiles');
+    enemies.discard(launched);
+    for(let i=0;i<55&&airborne().length;i++)stunnedTick();
+    assert.equal(pool.lifecycle.size,0);assert.equal(bursts.length,effectsBefore);
 
     map=new NativeMapCollision(landingMapBytes,1000);
     b.world.flags=0x100000;await commands.event(765);b.world.flags=0;

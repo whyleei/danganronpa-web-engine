@@ -506,7 +506,7 @@ export class NativePlayerUpdate{
  private fireAim(actor:NativePoolActor,clock:NativeWorldClock){
   const {g,owners,pose}=this,weapon=actor.attachments[2],channel=actor.model?.channels[1];
   const selection=g.readWord(0x7b9372);
-  if(selection>2||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
+  if(selection>3||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
   const rapid=selection===1,blocked=!!(g.readDword(0x7ebba0)&0x18800000),status=this.game.work[22];
   if(rapid&&(!this.refreshRapidAim||!owners.endRapidShot))throw Error('Native0549A0 rapid aim/HUD owner unavailable');
   const spend=()=>{
@@ -530,6 +530,8 @@ export class NativePlayerUpdate{
    requestNativePlayerMotion(actor,rapid?29:28,1,!rapid,false,owners.motion);
    speed(rate);
    spend();
+   // 054AED/054AFA publish the player position consumed by 0371A0(3).
+   g.float(0x3173dc,actor.model!.position[0]);g.float(0x3173e0,actor.model!.position[1]);
    actor.word(34,0);
   }else if(!rapid&&channel.flags&1){
    speed(32);

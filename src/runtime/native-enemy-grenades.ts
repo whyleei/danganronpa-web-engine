@@ -17,7 +17,7 @@ export const NATIVE_ENEMY_GRENADE_CUES=[179,180] as const;
 export const NATIVE_GRENADE_DEATH_EFFECTS=[30,23] as const;
 const f=Math.fround,mul=(a:number,b:number)=>f(f(a)*f(b)),add=(a:number,b:number)=>f(f(a)+f(b)),sub=(a:number,b:number)=>f(f(a)-f(b)),div=(a:number,b:number)=>f(f(a)/f(b));
 type ActorRef={actor:NativePoolActor;generation:number};
-type GrenadeFlight={lateral:number;forward:number;lift:number;spinX:number;spinY:number;damage:number;ticks:number};
+type GrenadeFlight={lateral:number;forward:number;lift:number;spinX:number;spinY:number;damage:number;ticks:number;dropped:boolean};
 type EnemyGrenade={body:ActorRef;effect:ActorRef|null;thrower:ActorRef;holder:ActorRef|null;flight:GrenadeFlight|null};
 export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;enemyDamage:number};
 type GrenadeContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean)=>void;
@@ -42,13 +42,12 @@ export class NativeEnemyProjectilePool<T>{
   this.enemyContact=enemyContact;
  }
  live(ref:ActorRef){return ref.actor.allocationGeneration===ref.generation&&this.pool.lifecycle.owns(ref.actor);}
- private initialize(actor:NativePoolActor,parent:NativePoolActor,bone:number,heading:number){
+ private initialize(actor:NativePoolActor,parent:NativePoolActor|null,bone:number,heading:number){
   this.placement.place(actor,[0,0,0],0);
   this.placement.heading(actor,heading);
   actor.physics!.flags|=0xa000;
   actor.physics!.contactFlags|=0x8000;
-  actor.model!.parent=parent.model;
-  actor.model!.word(224,bone);
+  if(parent){actor.model!.parent=parent.model;actor.model!.word(224,bone);}
  }
  private freeSlot(){
   const slot=this.entries.findIndex((entry,index)=>entry===null&&index>=this.next);
@@ -58,7 +57,7 @@ export class NativeEnemyProjectilePool<T>{
   const index=this.freeSlot();
   if(index>=0)this.next=(index+1)%this.entries.length;
  }
- attach(owner:NativePoolActor,hand:0|1){
+ attach(owner:NativePoolActor,hand:0|1|null){
   const index=this.freeSlot();
   if(index<0)throw Error('Native030F30 projectile registry exhausted');
   const {pool}=this,heading=owner.model!.heading;
@@ -66,8 +65,8 @@ export class NativeEnemyProjectilePool<T>{
   if(!body)throw Error('Native064A50 grenade actor allocation exhausted');
   let effect:NativePoolActor|null=null;
   try{
-   this.initialize(body,owner,hand===0?29:45,heading);
-   pool.bindMotion(body,NATIVE_ENEMY_GRENADE_MOTION);
+   this.initialize(body,hand===null?null:owner,hand===0?29:45,heading);
+   if(hand!==null)pool.bindMotion(body,NATIVE_ENEMY_GRENADE_MOTION);
    body.physics!.ignoreMask&=~0x1000000;
    effect=pool.allocate(NATIVE_ENEMY_GRENADE_MODELS[1],8);
    if(effect)this.initialize(effect,body,0,heading);
@@ -83,8 +82,16 @@ export class NativeEnemyProjectilePool<T>{
    throw error;
   }
  }
+ /** 064A50(5)/02FB90 creates a short-lived projectile with no blast dispatch. */
+ drop(owner:NativePoolActor,position:WorldPoint,heading:number,damage:number){
+  if(!this.random)throw Error('Native064A50 dropped grenade RNG unavailable');
+  const spinY=add(this.random.float(-.03,.03),.03),lift=add(this.random.float(-.03,.03),.1);
+  const entry=this.attach(owner,null);
+  try{this.launch(entry,position,heading,{lateral:.01,forward:.05,lift,spinX:-0,spinY,damage,ticks:54,dropped:true});}
+  catch(error){this.release(entry);throw error;}
+ }
  launch(entry:EnemyGrenade,position:WorldPoint,heading:number,speed:GrenadeFlight){
-  if(!this.effects||!this.random)throw Error('Native031120 grenade flight owner unavailable');
+  if(!this.random||!speed.dropped&&!this.effects)throw Error('Native031120 grenade flight owner unavailable');
   const {model,physics:body}=entry.body.actor;
   if(!model||!body||!entry.holder||entry.flight)throw Error('Native031120 grenade is not held');
   model.parent=null;model.word(224,-1);
@@ -99,7 +106,7 @@ export class NativeEnemyProjectilePool<T>{
   const holderPosition:WorldPoint=[...entry.holder.actor.model!.position];
   entry.holder=null;
   entry.flight=speed;
-  this.effects.sound(179,holderPosition);
+  if(!speed.dropped)this.effects!.sound(179,holderPosition);
  }
  private bounce(entry:EnemyGrenade,map:NativeMapCollision,clock:NativeWorldClock){
   const motion=entry.flight!,{model,physics:body}=entry.body.actor;
@@ -119,7 +126,7 @@ export class NativeEnemyProjectilePool<T>{
    motion.spinX=mul(motion.spinX,spin);motion.spinY=mul(motion.spinY,spin);
   };
   if(contact&0x42){
-   damp(.55,.4);motion.lift=mul(motion.lift,.5);
+   damp(.55,.4);motion.lift=mul(motion.lift,motion.dropped?.55:.5);
    body.verticalVelocity=f(Math.sqrt(mul(mul(mul(model.f32(124),motion.lift),2),body.gravity)));
   }else if(contact&1){damp(.2,.4);motion.lift=mul(motion.lift,.3);}
   if(contact&0x34){
@@ -176,7 +183,7 @@ export class NativeEnemyProjectilePool<T>{
    }
    if(entry.effect&&this.live(entry.effect))applyNativeActorSurface(entry.effect.actor,entry.holder?.actor??entry.effect.actor,this.globals,map,this.floor,clock.integerDelta);
    if(!flight)continue;
-   if(flight.ticks===0)this.explode(entry);
+   if(flight.ticks===0){if(flight.dropped)this.release(entry);else this.explode(entry);}
    else{flight.ticks--;this.bounce(entry,map,clock);}
   }
  }
@@ -203,6 +210,7 @@ export class NativeEnemyGrenades<T>{
  }
  has(hand:0|1){return this.current(hand)!==null;}
  selfBlast(damage:number){this.pool.applyBlast(this.owner,5,2181,damage,false);this.release();}
+ drop(position:WorldPoint,heading:number,damage:number){this.pool.drop(this.owner,position,heading,damage);}
  reserveNext(){this.pool.reserveNext();}
  attach(hand:0|1){if(!this.current(hand))this.held[hand]=this.pool.attach(this.owner,hand);}
  launch(hand:0|1,origin:WorldPoint,target:WorldPoint,heading:number,paired:boolean,damage:number,random:NativeRandom){
@@ -226,7 +234,7 @@ export class NativeEnemyGrenades<T>{
   }
   lift=add(lift,mul(sub(target[2],this.owner.model!.position[2]),.25));
   if(lift<f(.2)){forward=add(forward,mul(random.float(.6,1.1),div(sub(lift,.2),18)));lift=f(.2);}
-  this.pool.launch(entry,origin,heading,{lateral,forward:mul(forward,1.2),lift,spinX,spinY,damage,ticks:75});
+  this.pool.launch(entry,origin,heading,{lateral,forward:mul(forward,1.2),lift,spinX,spinY,damage,ticks:75,dropped:false});
   this.held[hand]=null;
  }
  release(){for(const hand of [0,1] as const){const entry=this.current(hand);if(entry)this.pool.release(entry);this.held[hand]=null;}}

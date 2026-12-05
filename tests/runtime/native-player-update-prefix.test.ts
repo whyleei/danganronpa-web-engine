@@ -170,7 +170,7 @@ test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes
  assert.equal(chaser.workView.getUint32(112,true),8);
 });
 
-for(const selection of [0,2])test(`0549A0 weapon ${selection} spends one round on entry and returns to aim after the upper clip`,async()=>{
+for(const selection of [0,2,3])test(`0549A0 weapon ${selection} spends one round on entry and returns to aim after the upper clip`,async()=>{
  const x=await setup(),{actor,g,pool}=x,model=actor.model!,weapon=actor.attachments[2]!;
  const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
  const fired:boolean[]=[],shown:number[]=[],counts:number[]=[];
@@ -189,8 +189,10 @@ for(const selection of [0,2])test(`0549A0 weapon ${selection} spends one round o
  g.word(0x7b92c4,1);g.word(0x7b92c8,2);g.word(0x80352c,1);g.word(0x80352e,2);
  update.update(actor,tick);
  assert.equal(actor.u16(36),14);assert.deepEqual(shown,[selection]);assert.deepEqual(fired,[]);
+ g.float(0x3173dc,777);g.float(0x3173e0,777);
  update.update(actor,tick);
  assert.equal(upper.clip,28);assert.equal(upper.speed,44);assert.equal(x.game.stock[selection],2);
+ assert.deepEqual([g.readFloat(0x3173dc),g.readFloat(0x3173e0)],[model.position[0],model.position[1]]);
  update.update(actor,tick);
  assert.deepEqual(fired,[false]);assert.deepEqual(counts,[3,2,2]);
  upper.flags|=1;

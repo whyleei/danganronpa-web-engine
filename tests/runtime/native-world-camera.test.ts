@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam standard, rapid and shock shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam standard, rapid, shock and spread shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -295,6 +295,25 @@ test('Steam standard, rapid and shock shots contact an EVENT209 console without 
    assert.equal(consoleActor.u16(1370),2);
    assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[87,104]);
    for(const id of [117,92])assert.ok(particles.uses(resources.effects.get(id)!));
+   weapon.word(1370,3);
+   g.float(0x317368,data.value(400));g.float(0x31737c,data.value(76)*.01);g.float(0x31739c,data.value(140)*.001);
+   for(const [mode,trails] of [[0,[65,66,67,68]],[4,[166,167,168,169]]] as const){
+    g.dword(0x7ebbc4,mode);
+    shots.fire(weapon,false,poses,clock);
+    const rounds=pool.actors.filter(a=>a.serial&&a.id===256).sort((a,b)=>a.workView.getInt32(56,true)-b.workView.getInt32(56,true));
+    assert.equal(rounds.length,4);
+    const lateral=rounds.map(round=>round.workView.getFloat32(12,true));
+    assert.ok(lateral[0]>lateral[1]&&lateral[1]>0&&lateral[2]<0&&lateral[2]>lateral[3],JSON.stringify(lateral));
+    assert.equal(lateral[0],-lateral[3]);assert.equal(lateral[1],-lateral[2]);
+    assert.equal(impacts.at(-1)!.id,88);
+    for(const id of trails)assert.ok(particles.uses(resources.effects.get(id)!));
+    for(const round of rounds)round.update!(round,clock);
+    shots.collide(solver,[target],clock,{game:state.game,enemies:{offerStandardHit:()=>assert.fail('Console entered enemy attack dispatch')}});
+    assert.ok(shots.active);assert.ok(rounds.every(round=>pool.lifecycle.owns(round)));
+    assert.equal(consoleActor.u16(1368),data.damage(state.game,3));assert.equal(consoleActor.u16(1370),3);
+    assert.equal(impacts.at(-1)!.id,105);assert.ok(particles.uses(resources.effects.get(70)!));
+    shots.clear();assert.ok(rounds.every(round=>!pool.lifecycle.owns(round)));
+   }
    assert.equal(consoleActor.serial,serial);
    assert.equal(consoleActor.physics,target);
    assert.equal(pool.lifecycle.interactionCandidate().kind,'live');
