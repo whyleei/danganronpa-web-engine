@@ -41,7 +41,7 @@ import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/nativ
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
-import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
+import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE} from './runtime/native-character-spawn.js';
 import {NATIVE_ENEMY_GRENADE_EXPLOSION} from './runtime/native-enemy-grenades.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
@@ -455,6 +455,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return handle;
    },
    shock:shots?{...nativeEnemyShockTiming(combatParams,combatParamBase),cue:playPositionedEffect,
+    startJumpShockCue:position=>{
+     const id=nativePlacedEnemyCue(combatParams,combatParamBase,NATIVE_JUMP_CHAIN_CUE,3);
+     if(id>=0)return eventSound.play({id,position,...mix(position)});
+    },
     floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,globals.random,emit),
     effect:(id,position,heading)=>{
      const effect=characterResources.effects.get(id);

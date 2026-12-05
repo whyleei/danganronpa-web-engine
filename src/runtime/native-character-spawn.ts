@@ -67,6 +67,8 @@ export const NATIVE_GRENADE_ENEMY_TYPE=11;
 export const NATIVE_JUMP_ENEMY_TYPE=16;
 export const NATIVE_JUMP_ATTACK_MODEL=265;
 export const NATIVE_JUMP_ATTACK_CUES=[81,101,192,193,50002,50017,50018,50019,50022,50024,50027] as const;
+export const NATIVE_JUMP_CHAIN_EFFECT=49;
+export const NATIVE_JUMP_CHAIN_CUE=50010;
 type PlacedEnemyKind=0|2|3;
 type SequenceActorPool=Pick<NativeActorPool<unknown>,'allocate'|'lifecycle'>;
 export const NATIVE_RESCUE_HEALTH_MODEL=329;
@@ -80,7 +82,8 @@ export const NATIVE_SHOCK_FLOOR_EFFECT=93;
 type ConductiveSurface=6|10;
 type FloorShock={source:NativePoolActor;generation:number;collision:NativeMapCollision;surface:ConductiveSurface;remaining:number};
 type EnemyShock=ReturnType<typeof nativeEnemyShockTiming>&{effect:(id:number,position:Position,heading:number)=>NativeEmitterHandle|undefined;
- cue:(id:number,position:Position)=>void;floorSparks?:(surface:ConductiveSurface,delta:number,emit:(position:WorldPoint)=>void)=>void};
+ cue:(id:number,position:Position)=>void;startJumpShockCue?:(position:Position)=>{stop():void}|undefined;
+ floorSparks?:(surface:ConductiveSurface,delta:number,emit:(position:WorldPoint)=>void)=>void};
 type ShockAssets=EnemyShock&{allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void};
 type RescueVoice={stop:()=>void;done:Promise<unknown>};
 type RescueAssets={kind:20|21;camera:()=>readonly[number,number];allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void;
@@ -178,7 +181,7 @@ class PlacedEnemyController {
  private damageNotice:{heading:number;idle:boolean;remaining:number}|null=null;
  private throwingGrenade=false;
  private readonly shockAssets?:ShockAssets;
- private shockVisuals?:{primary?:NativeEmitterHandle;attached?:NativeEmitterHandle;child?:{actor:NativePoolActor;generation:number};};
+ private shockVisuals?:{primary?:NativeEmitterHandle;attached?:NativeEmitterHandle;voice?:{stop():void};child?:{actor:NativePoolActor;generation:number};};
  private readonly approachRadius:number;
  private readonly targetRadius:number;
  private readonly weakPointDamage:number;
@@ -321,7 +324,6 @@ class PlacedEnemyController {
    return;
   }
   const command=work.getInt16(190,true),ai=this.aiOwner;
-  if(this.kind===3&&hit.selection===9)throw Error('Native069990 class3 chain shock task unavailable');
   if(hit.selection===2||hit.selection===9){
    this.startShock(frame,hit,damage);
    return;
@@ -404,8 +406,9 @@ class PlacedEnemyController {
   * attach both emitters and the temporary model to the shared pose. */
  private startShock(frame:ClassZeroFrame,hit:StandardHit,damage:number){
   const {actor,shockAssets:assets}=this,model=actor.model!;
-  const direct=hit.selection===2;
+  const direct=hit.selection===2,jumpChain=!direct&&this.kind===3;
   if(!assets||(direct&&!frame.impact)||!actor.physics)throw Error('Native 03CD50 class0 shock owner unavailable');
+  if(jumpChain&&!assets.startJumpShockCue)throw Error('Native069990 class3 chain shock sound owner unavailable');
   this.clearPrimaryActions();
   if(this.state===3){this.state=1;this.useTarget(frame.player);}
   this.hitSelection=hit.selection;
@@ -413,14 +416,16 @@ class PlacedEnemyController {
   this.weakDefeat=false;
   this.hitReaction=true;
   this.startSequence(classZeroShock);
-  this.sequence.variables[0]=direct?assets.duration:assets.chainDuration;
+  // 069A5A selects the same bytecode but leaves the sequence's word +632 intact.
+  if(!jumpChain)this.sequence.variables[0]=direct?assets.duration:assets.chainDuration;
   actor.workView.setInt16(190,direct?92:49,true);
   if(direct)actor.stageFlags|=1;
   this.shockVisuals={};
   const visuals=this.shockVisuals;
   try{
    const attachPosition=this.shockPosition(frame);
-   visuals.primary=assets.effect(NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0],attachPosition,model.heading);
+   if(jumpChain)visuals.voice=assets.startJumpShockCue!([...model.position]);
+   visuals.primary=assets.effect(jumpChain?NATIVE_JUMP_CHAIN_EFFECT:NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0],attachPosition,model.heading);
    if(direct){
     visuals.attached=assets.effect(NATIVE_CLASS_ZERO_SHOCK_EFFECTS[1],attachPosition,model.heading);
     const child=assets.allocate(),childModel=child?.model;
@@ -446,7 +451,7 @@ class PlacedEnemyController {
   const visuals=this.shockVisuals;
   if(!visuals)return;
   this.shockVisuals=undefined;
-  visuals.primary?.stop();visuals.attached?.stop();
+  visuals.primary?.stop();visuals.attached?.stop();visuals.voice?.stop();
   const child=visuals.child;
   if(child&&child.actor.allocationGeneration===child.generation)this.shockAssets!.release(child.actor);
  }
@@ -1828,7 +1833,7 @@ export class NativePlacedEnemies<T> {
   if(type!==6&&!grenade&&!jump&&!rescue)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
-   !rescue&&this.bindings.prepareDrops?.(record,grenade?2:jump?3:0),grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(),
+   !rescue&&this.bindings.prepareDrops?.(record,grenade?2:jump?3:0),grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(jump),
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    rescue&&this.factory.pool.resources.ensureEventModel(NATIVE_RESCUE_HEALTH_MODEL),
    rescue&&this.bindings.rescueImpact&&!this.factory.pool.resources.effects.has(NATIVE_RESCUE_HIT_EFFECT)&&this.factory.pool.resources.effect(NATIVE_RESCUE_HIT_EFFECT)]);
@@ -1857,10 +1862,12 @@ export class NativePlacedEnemies<T> {
    },
   };
  }
- private async prepareShockAssets(){
+ private async prepareShockAssets(jump:boolean){
   const {resources}=this.factory.pool;
   await resources.ensureEventModel(NATIVE_CLASS_ZERO_SHOCK_MODEL);
-  for(const id of [...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT])if(!resources.effects.has(id))await resources.effect(id);
+  const effects=[...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT];
+  if(jump)effects.push(NATIVE_JUMP_CHAIN_EFFECT);
+  for(const id of effects)if(!resources.effects.has(id))await resources.effect(id);
  }
 }
 

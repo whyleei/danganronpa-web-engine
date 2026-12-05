@@ -1018,9 +1018,15 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     strike=false;emit?.({id:15,argument:0,stage:'choice'});return null;
    };
    const cues:number[]=[],impacts:number[]=[];
+   const combat=new DataView(params.buffer,params.byteOffset,params.byteLength);
+   const shock=nativeEnemyShockTiming(combat,Number(combat.getBigUint64(24,true)));
+   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(8));
+   let chainSounds=0,chainStops=0;
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals,impact:(_position,selection)=>impacts.push(selection),playAttackCue:(cue,kind)=>{assert.equal(kind,3);cues.push(cue);},
+    shock:{...shock,cue:id=>cues.push(id),startJumpShockCue:()=>{chainSounds++;return {stop:()=>{chainStops++;}};},
+     effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
     loadAi:async()=>({selection,random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async()=>prepared?prepareEventArtifact(ev):ev,{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
@@ -1103,9 +1109,41 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     assert.ok(cues.includes(50002),'the real swipe clip publishes cue slot 4');
     enemies.discard(actor);
     assert.equal(pool.lifecycle.owns(child!),false);
+
+    // Two fresh Steam actors share the normal phase-2 hit and chain queues.
+    await commands.characters(938,14,1);
+    await commands.characters(938,14,2);
+    const source=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+    const target=pool.lifecycle.players.controllers[1]!.actor as NativePoolActor;
+    const [tx,ty,tz]=target.model!.position;
+    placement.place(source,[tx+.5,ty,tz],0);
+    for(const enemy of [source,target]){
+     enemy.bytes[68]=1;enemy.float(72,.2);
+     enemy.model!.position.forEach((n,i)=>{enemy.float(256+i*4,n);enemy.float(268+i*4,n);});
+    }
+    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    const targetHp=target.workView.getInt16(80,true);
+    assert.ok(enemies.offerStandardHit(source,[tx+1,ty,tz],[tx+.5,ty,tz],0,20,false,2));
+    enemies.updateControllers(2,clock,pose,motion);
+    assert.equal(source.workView.getInt16(190,true),92);
+    assert.equal(target.workView.getInt16(190,true),49);
+    assert.equal(target.model!.channels[0]!.clip,51);
+    assert.ok(particles.uses(resources.effects.get(49)!));
+    assert.equal(chainSounds,1);assert.equal(chainStops,0);
+    assert.equal(target.workView.getInt16(80,true),targetHp);
+    for(let i=0;i<3;i++){
+     enemies.updateControllers(0,{...clock},pose,motion);
+     enemies.updateControllers(2,{...clock},pose,motion);
+    }
+    assert.ok(target.workView.getInt16(80,true)<targetHp);
+    assert.equal(target.workView.getInt16(190,true),67,'fresh class3 sequence word 0 does not inherit the generic chain timer');
+    assert.equal(chainStops,1);
+    enemies.discard(target);
+    assert.equal(chainStops,1);
    }finally{
     for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
     for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+    for(const effect of resources.effects.values())particles.retire(effect);
     await contexts.pop();resources.dispose();
    }
   }
