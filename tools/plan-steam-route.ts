@@ -27,7 +27,7 @@ import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_DOOR_CUES,NATIVE_CHASER_GAS_EFFECT,N
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
-import {nativeControlEnemyStyle,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
+import {nativeControlEnemyStyle,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_CUES} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
@@ -202,7 +202,7 @@ try{
   for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
- let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false,scoutAssetsPlanned=false,authoredWaitPlanned=false;
+ let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false,scoutAssetsPlanned=false,authoredWaitPlanned=false,rampageAssetsPlanned=false;
  async function event(id:number){
   if(followedEvents.has(id))return;
   followedEvents.add(id);
@@ -291,7 +291,16 @@ try{
       catch(error){deferred.add('Grenade enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
      }
     }
-    if(placement.type==='character'&&enemyType===NATIVE_RAMPAGE_ENEMY_TYPE)effect(NATIVE_JUMP_CHAIN_EFFECT);
+    if(placement.type==='character'&&enemyType===NATIVE_RAMPAGE_ENEMY_TYPE&&!rampageAssetsPlanned){
+     rampageAssetsPlanned=true;
+     effect(NATIVE_JUMP_CHAIN_EFFECT);
+     model(NATIVE_RAMPAGE_WAKE_MODEL);
+     for(const id of NATIVE_RAMPAGE_CUES){
+      const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,6);
+      try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
+      catch(error){deferred.add('Class6 enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
+     }
+    }
     if(placement.type==='character'&&enemyType===NATIVE_JUMP_ENEMY_TYPE&&!jumpAssetsPlanned){
      jumpAssetsPlanned=true;
      model(NATIVE_JUMP_ATTACK_MODEL);

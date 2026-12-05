@@ -1172,6 +1172,9 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
+  const rampageCues:[number,number][]=[];
+  const aiData=await Promise.all(['Choice','Char','Action'].map(kind=>read('data/_dat/AIData'+kind+'Tbl64.bnd')));
+  const selection=new NativeAiSelection(aiData[0],aiData[1],aiData[2]);
   let callbacksEnabled=true;
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const companionCues:number[]=[],companionStops:number[]=[];
@@ -1181,6 +1184,8 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    callbacksEnabled:()=>callbacksEnabled,
+   loadAi:async()=>({selection,random:NativeRandom.seeded(2),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
+   playAttackCue:(id,kind)=>{if(kind===6)rampageCues.push([id,kind]);},
    impact:(_position,selection)=>impacts.push(selection),shock:{...timing,cue:id=>cues.push(id),
     floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,{inclusive:min=>min},emit),
     effect:(id,position,heading)=>{
@@ -1349,7 +1354,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
      {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
     commands.bindEnemyScriptShock((actor,record)=>enemies.forceScriptShock(actor,record));
     for(const [name,event,count] of [['e65_005_003',881,6],['e71_007_004',956,7],['e82_009_005',1099,4]] as const){
-     if(!prepared&&event!==881||prepared&&event===881)continue;
+     if(!prepared&&event!==881)continue;
      const asset=tables.event(event);
      map=new NativeMapCollision(await read('data/_map/'+asset.file.toLowerCase().replace(/_p0\.ev8$/,'.bnm')),1000);
      const linBytes=await read('data/_scr/ha/'+name+'.lin'),lin=prepared?readPreparedLin(prepareLinArtifact(linBytes)):decodeLin(linBytes);
@@ -1362,6 +1367,44 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
      const id=tables.characterByName(row.name).id;
      await preloader.prepare(id);
      b.world.flags=0;
+     if(event===881){
+      await commands.characters(event,2,2);
+      const sleeper=pool.lifecycle.players.controllers.find(c=>c!==null)!.actor as NativePoolActor;
+      const hp=sleeper.workView.getInt16(80,true),point:WorldPoint=[...sleeper.model!.position];
+      frame();frame();
+      assert.equal(reaction(sleeper),94);
+      for(let i=0;i<419;i++)frame();
+      assert.equal(reaction(sleeper),94);
+      frame();assert.equal(reaction(sleeper),94);
+      frame();assert.notEqual(reaction(sleeper),94);
+
+      // An ordinary round during the authored route activates the class6 prop.
+      const impact=[...impacts];
+      assert.ok(enemies.offerStandardHit(sleeper,[point[0]+1,point[1],point[2]],point,0,14,false,0));
+      enemies.updateControllers(2,clock,poses,motion);
+      assert.equal(reaction(sleeper),55);
+      assert.equal(sleeper.workView.getInt16(80,true),hp);
+      frame();
+      const prop=pool.actors.find(a=>pool.lifecycle.owns(a)&&a.id===276&&a.model?.parent===sleeper.model)!;
+      assert.ok(prop);assert.equal(prop.model!.channels[0]!.clip,0);
+      assert.equal(sleeper.model!.channels[0]!.clip,8); // Class6 semantic 150.
+      assert.deepEqual(rampageCues.at(-1),[258,6]);
+      assert.deepEqual(impacts,impact);
+      if(prepared){
+       const p:WorldPoint=[...sleeper.model!.position];
+       assert.ok(enemies.offerStandardHit(sleeper,[p[0]+1,p[1],p[2]],p,0,14,false,0));
+       enemies.updateControllers(2,clock,poses,motion);
+       assert.equal(reaction(sleeper),23);
+       assert.deepEqual(rampageCues.at(-1),[50024,6]);
+       frame();
+       assert.equal(sleeper.workView.getInt16(80,true),hp-14);
+      }else{
+       for(let i=0;i<24&&pool.lifecycle.owns(prop);i++)frame();
+       assert.equal(sleeper.workView.getInt16(80,true),hp);
+      }
+      assert.equal(pool.lifecycle.owns(prop),false);
+      enemies.discard(sleeper);
+     }
      await commands.characters(event,2,0);
      const group=pool.lifecycle.players.controllers.filter(c=>c!==null).map(c=>c.actor as NativePoolActor);
      assert.equal(group.length,count);
