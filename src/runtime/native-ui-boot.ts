@@ -414,6 +414,22 @@ export class NativeGameUi<T>{
   if(this.globals.readByte(0x2fcf68)&&selection>=0&&selection<=7&&this.handles[0]>=1&&!(this.game.work[22]&2))
    this.r(this.handles[0]).seekLabel(selection===1?'fl_shoot_1':'fl_shoot_0');
  }
+ /** C18B0 releases the looping rapid-fire HUD animation. */
+ endRapidShot(){
+  if(this.globals.readByte(0x2fcf68)&&this.handles[0]>=1&&!(this.game.work[22]&2))
+   this.r(this.handles[0]).seekLabel('fl_shoot_1_loop_end');
+ }
+ /** C0FC0/C0280 updates the selected nodes without restarting the HUD clip. */
+ private synchronizeKotodamaSelection(selection:number){
+  const g=this.globals,r=this.r(this.handles[0]);
+  g.word(0x786658,selection);
+  for(let i=0;i<ORDER.length;i++){
+   const id=ORDER[i],available=this.hasKotodama(id);
+   r.visibleName(`p_ktdm_kanji_${i}_001`,available&&id!==selection);
+   r.visibleName(`p_ktdm_fullname_${i}_000`,available&&id===selection);
+  }
+  g.byte(0x786614,1);g.word(0x786654,-10);g.byte(0x301990,1);
+ }
  /** C18F0 seeks the already loaded act_weakshot HUD animation. */
  showWeakShot(){if(this.globals.readByte(0x2fcf68)&&this.handles[5]>=1)this.r(this.handles[5]).seekLabel('fl_in');}
  /** D1B50 cues the resident level root when rank advances. */
@@ -425,7 +441,7 @@ export class NativeGameUi<T>{
  /** BFEA0. No main HUD handle is manufactured here to bypass boot. */
  initializeKotodama(selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const r=this.r(this.handles[0]),num=this.r(this.handles[4]);if(this.game.work[22]&2){r.visible(false);num.visible(false);this.trace.push('BFEA0-hidden');return;}r.visible(true);num.visible(true);r.visibleName('alpha_add_ktdm_kanji_power',!selection&&(!!this.game.bytes[13]||!!(this.game.work[22]&4)));for(let i=0;i<8;i++){const k=ORDER[i];for(let j=0;j<3;j++)r.uv(`p_ktdm_ui_biri_${i}_${String(j).padStart(3,'0')}`,...this.flash.uv(3*(k+22)+j));r.uv(`p_ktdm_ui_dot_${i}`,...this.flash.uv(k+90));}this.shortcut(selection);r.seekLabel('fl_in');num.seekLabel('fl_in');g.byte(0x786614,1);g.byte(0x301990,1);g.word(0x786654,-10);this.trace.push('BFEA0');}
  /** BF5C0 uses current selection/count, not a synthesized full magazine. */
- updateCounter(count:number,selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||!g.readByte(0x786614))return;const n=this.r(this.handles[4]);if(this.game.work[22]&2){n.visible(false);return;}n.visible(true);if(g.readByte(0x78661d)){g.word(0x786650,count);return;}if(selection!==g.readWord(0x786658,true)){g.word(0x786658,selection);throw Error('Native C0FC0/C0280 kotodama change animation owner unavailable');}const names=['p_num_fuchi_0_000','p_num_fuchi_1_000','p_num_fuchi_1_001','p_num_fuchi_2_000','p_num_fuchi_2_001','p_num_fuchi_2_002','p_num_infinity_0'];for(const label of names)n.visibleName(label,false);if(count===-2)n.visibleName('p_num_infinity_0',true);else if(count!==-1){const hundreds=Math.trunc(count/100),tens=Math.trunc((count-100*hundreds)/10),ones=count-10*(tens+10*hundreds),digits=hundreds>0?[ones,tens,hundreds]:tens>0?[ones,tens]:[ones],group=digits.length-1;digits.forEach((d,i)=>{const name=`p_num_fuchi_${group}_${String(i).padStart(3,'0')}`;n.visibleName(name,true);n.uv(name,36*d,0);});}this.kotodamaSelection(selection);this.trace.push('BF5C0');}
+ updateCounter(count:number,selection:number){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||!g.readByte(0x786614))return;const n=this.r(this.handles[4]);if(this.game.work[22]&2){n.visible(false);return;}n.visible(true);if(g.readByte(0x78661d)){g.word(0x786650,count);return;}if(selection!==g.readWord(0x786658,true))this.synchronizeKotodamaSelection(selection);const names=['p_num_fuchi_0_000','p_num_fuchi_1_000','p_num_fuchi_1_001','p_num_fuchi_2_000','p_num_fuchi_2_001','p_num_fuchi_2_002','p_num_infinity_0'];for(const label of names)n.visibleName(label,false);if(count===-2)n.visibleName('p_num_infinity_0',true);else if(count!==-1){const hundreds=Math.trunc(count/100),tens=Math.trunc((count-100*hundreds)/10),ones=count-10*(tens+10*hundreds),digits=hundreds>0?[ones,tens,hundreds]:tens>0?[ones,tens]:[ones],group=digits.length-1;digits.forEach((d,i)=>{const name=`p_num_fuchi_${group}_${String(i).padStart(3,'0')}`;n.visibleName(name,true);n.uv(name,36*d,0);});}this.kotodamaSelection(selection);this.trace.push('BF5C0');}
  /** C1020 ->C0D40/05E390/05E1D0/05E9D0. */
  updateInventory(){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||(this.game.work[22]&2))return;const r=this.r(this.handles[0]),save=view(this.game.bytes),patterns=['p_ktdm_kanji_','p_ktdm_kanji_l_','p_ktdm_fullname_'];for(let i=0;i<8;i++){for(const prefix of patterns)r.visibleName(prefix+i+'_000',true);r.visibleName(`p_ktdm_kanji_${i}_001`,true);}for(let i=0;i<8;i++){const id=ORDER[i],has=this.hasKotodama(id),selected=id===save.getInt16(0x12,true),count=this.game.work[22]&4?-2:this.game.stock[id];r.visibleName(`p_ktdm_ui_dot_${i}`,has);r.visibleName(`p_ktdm_num_slash_${i}`,has);for(const prefix of ['p_ktdm_num_','p_ktdm_num_max_'])for(let j=0;j<3;j++)r.visibleName(prefix+i+'_'+String(j).padStart(3,'0'),has);r.visibleName(`p_ktdm_num_infinity_${i}`,has);
    if(has){if(selected)g.word(0x786658,id);r.visibleName(`p_ktdm_kanji_${i}_000`,selected);r.visibleName(`p_ktdm_kanji_l_${i}_000`,selected);r.visibleName(`p_ktdm_kanji_${i}_001`,!selected);r.visibleName(`p_ktdm_fullname_${i}_000`,selected);if(count!==-2){if(!this.kotodamaData)throw Error('Native05E9D0 kotodama data owner unavailable');const max=this.kotodamaData.maximum(this.game,id),digits=(v:number)=>{const h=Math.trunc(v/100),t=Math.trunc((v-100*h)/10);return [v-10*(t+10*h),t,h];},a=digits(count),b=digits(max);for(let j=0;j<3;j++){r.uv(`p_ktdm_num_${i}_${String(j).padStart(3,'0')}`,24*a[j],40);r.uv(`p_ktdm_num_max_${i}_${String(j).padStart(3,'0')}`,24*b[2-j],40);}r.visibleName(`p_ktdm_num_infinity_${i}`,false);}}

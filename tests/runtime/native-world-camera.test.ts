@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam standard shot contacts an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam standard and rapid shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -199,10 +199,10 @@ test('Steam standard shot contacts an EVENT209 console without releasing its WCM
    refreshNativeActorBounds(consoleActor,{shapes:()=>shapes,volumes:()=>volumes,evaluatePose:()=>poses.evaluate(consoleModel,clock),
     bonePosition:(_model,bone,out,offset)=>poses.bonePosition(consoleModel,bone,out,offset)});
    consoleActor.bytes[68]=volumes.count;
-   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+   const random=NativeRandom.seeded(1),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
    const cues:number[]=[],impacts:{id:number;position:WorldPoint}[]=[];
    const shots=new NativePlayerShots(pool,g,data,particles,placement,id=>cues.push(id),(id,position)=>impacts.push({id,position}),
-    flag=>writeNativeScriptFlag(state.game.flags,flag,1));
+    flag=>writeNativeScriptFlag(state.game.flags,flag,1),random);
    await shots.prepare();
    const probe=g.aimingBody=pool.allocateBody()!;
    probe.halfX=.1;
@@ -240,6 +240,38 @@ test('Steam standard shot contacts an EVENT209 console without releasing its WCM
    assert.equal(g.readDword(0x3173d4),0);
    assert.ok(impacts.every(hit=>Math.hypot(...hit.position.map((value,i)=>value-pos[i]))<2));
    assert.ok(particles.uses(resources.effects.get(13)!));
+   weapon.word(1370,1);
+   g.byte(0x317360,0);
+   shots.fire(weapon,false,poses,clock);
+   assert.equal(shots.active,false);
+   assert.equal(cues.at(-1),86);
+   assert.ok(particles.uses(resources.effects.get(113)!));
+   const bone=new Float32Array(3);
+   poses.bonePosition(weapon.model!,2,bone,0);
+   for(let i=0;i<3;i++)weapon.model!.position[i]+=muzzle[i]-bone[i];
+   weapon.model!.flags&=~0x1000;
+   g.float(0x317374,data.value(68)*.01);g.float(0x317394,data.value(132)*.001);
+   g.float(0x802cc4,muzzle[0]);g.float(0x802cc8,muzzle[1]);g.float(0x802ccc,muzzle[2]);
+   g.float(0x802cf4,1);
+   g.byte(0x317360,1);
+   consoleActor.stageFlags&=~1;
+   for(let i=0;i<2;i++){
+    shots.fire(weapon,false,poses,clock);
+    const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
+    assert.equal(projectile.u16(1370),1);
+    assert.equal(projectile.workView.getFloat32(48,true),Math.fround(probe.halfX*Math.fround(.8)));
+    assert.ok(Math.abs(projectile.workView.getFloat32(8,true)-g.readFloat(0x317394))<.00001);
+    assert.ok(Math.hypot(...[0,1,2].map(axis=>g.readFloat(0x317340+4*axis)-muzzle[axis]))>.09);
+    projectile.update!(projectile,clock);
+    shots.collide(solver,[target],clock,{game:state.game,enemies:{offerStandardHit:()=>assert.fail('Console entered enemy attack dispatch')}});
+    assert.equal(shots.active,false);
+    assert.equal(projectile.serial,0);
+    assert.equal(consoleActor.u16(1368),data.damage(state.game,1));
+    assert.equal(consoleActor.u16(1370),1);
+   }
+   assert.deepEqual(impacts.slice(-4).map(hit=>hit.id),[86,103,86,103]);
+   assert.equal([78,79,80,81].filter(id=>particles.uses(resources.effects.get(id)!)).length,2);
+   assert.ok(particles.uses(resources.effects.get(83)!));
    assert.equal(consoleActor.serial,serial);
    assert.equal(consoleActor.physics,target);
    assert.equal(pool.lifecycle.interactionCandidate().kind,'live');

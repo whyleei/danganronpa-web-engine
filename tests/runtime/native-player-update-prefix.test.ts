@@ -194,6 +194,50 @@ test('0549A0 spends one round on entry and returns to aim after the upper clip',
  assert.equal(x.game.stock[0],2);
 });
 
+test('0549A0 repeats clip 29 at the equipment interval, spends finite stock and ends the HUD loop',async()=>{
+ const x=await setup(),{actor,g,pool,game}=x,weapon=actor.attachments[2]!;
+ const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+ const actions:string[]=[];
+ const update=new NativePlayerUpdate(g,game,x.params,x.rng,undefined,{
+  actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+  updateWeaponCounter:()=>{},aimInput:{poll:()=>{},rawType:()=>0},playAimCue:()=>{},
+  shots:{validateEntry:id=>assert.equal(id,1),fire:(source,charged)=>{
+   assert.equal(source,weapon);assert.equal(weapon.i16(1370),1);assert.equal(charged,false);actions.push('fire');
+  }},
+  kotodama:{shotMotionRate:()=>64},showShot:()=>actions.push('start'),endRapidShot:()=>actions.push('end'),
+ });
+ update.bindPose(new NativeModelPose(pool));
+ update.bindRapidAim((player,clock)=>{assert.equal(player,actor);assert.equal(clock,tick);actions.push('aim');});
+ x.players.player=actor;game.work[22]=2;game.stock[1]=3;game.equipment.fill(-1);
+ actor.word(36,12);actor.workView.setInt32(248,-1,true);
+ const upper=actor.model!.channels[1]=pool.allocateChannel()!;upper.clip=25;
+ g.word(0x7b9372,1);g.byte(0x7b936d,1);
+ g.word(0x7b92c4,1);g.word(0x7b92c8,2);g.word(0x80352c,3);g.word(0x80352e,2);
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),14);
+ g.word(0x80352e,0);
+ update.update(actor,tick);
+ assert.equal(upper.clip,29);assert.equal(upper.speed,64);assert.equal(upper.flags&0x20,0);
+ assert.equal(game.stock[1],2);assert.equal(actor.i16(34),32);assert.equal(g.readByte(0x7b936d),1);
+ update.update(actor,tick);update.update(actor,tick);
+ assert.equal(actor.i16(34),96);assert.deepEqual(actions,['start','fire']);
+ update.update(actor,tick);
+ assert.equal(game.stock[1],1);assert.equal(actor.i16(34),0);
+ assert.deepEqual(actions,['start','fire','aim','fire']);
+ for(let i=0;i<4;i++)update.update(actor,tick);
+ assert.equal(game.stock[1],0);assert.equal(actor.u16(36),14);
+ update.update(actor,tick);
+ assert.equal(actor.u16(36),12);assert.equal(upper.speed,32);
+ assert.deepEqual(actions,['start','fire','aim','fire','aim','fire','end']);
+ upper.clip=25;game.stock[1]=-2;
+ g.word(0x80352e,2);
+ update.update(actor,tick);update.update(actor,tick);
+ g.word(0x80352c,1);g.word(0x80352e,0);
+ update.update(actor,tick);
+ assert.equal(game.stock[1],-2);assert.equal(actor.u16(36),12);
+ assert.deepEqual(actions.slice(-3),['start','fire','end']);
+});
+
 test('04FAA0 runs from the world pool, accepts an empty candidate and stops before phase 3 at the active-input boundary',async()=>{
  const x=await setup(),{actor,g}=x,body=actor.physics!,model=actor.model!,channel=model.channels[0]!;
  x.players.player=actor;

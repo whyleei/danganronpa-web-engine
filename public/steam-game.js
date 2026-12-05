@@ -307,6 +307,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.word(0x802bd8,a|(b<<8));g.byte(0x802bda,c);
   }
  },g.cameraCandidates);
+ session.playerUpdate.bindRapidAim((actor,sample)=>
+  session.aiming.updateReadyTarget(actor,poses,currentSolver(),world.collisionBodies,sample));
  const effectFloor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
 
  let worldCallbackCount=0,lastWorldCallback=null;

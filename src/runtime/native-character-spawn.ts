@@ -54,8 +54,8 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
-type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
+type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
@@ -116,6 +116,7 @@ class PlacedEnemyController {
  private hitReaction=false;
  private layeredReaction=false;
  private hitFromBehind=false;
+ private hitSelection=0;
  private weakDefeat=false;
  private deathTimeout=0;
  private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean}|null=null;
@@ -141,14 +142,15 @@ class PlacedEnemyController {
  get targetingPlayer(){return this.state===3;}
  /** 037900/0385E0/0376A0. A priority-zero offer may be recorded, but
   * cannot become a reaction. A stronger contact can replace it that tick. */
- offerStandardHit(source:Position,origin:Position,region:number,damage:number,powered:boolean){
+ offerStandardHit(source:Position,origin:Position,region:number,damage:number,powered:boolean,selection=0){
   const model=this.actor.model,profile=this.profile[region];
   if(!model||!profile)throw Error('Native 037900 hit region unavailable');
-  const priority=nativeClassZeroHitPriority(profile,model.heading,nativeBearing([...model.position],[...origin]),this.actor.workView.getInt16(210,true));
+  if(selection!==0&&selection!==1)throw Error('Native 037900 attack kind unavailable: '+selection);
+  const priority=nativeClassZeroHitPriority(profile,model.heading,nativeBearing([...model.position],[...origin]),this.actor.workView.getInt16(210+2*selection,true));
   if((this.pendingHit?.priority??-1)>=priority)return false;
   const first=this.pendingHit===null;
   const bearing=source[0]===origin[0]&&source[1]===origin[1]?0:nativeBearing([...source],[...origin]);
-  this.pendingHit={priority,damage,bearing,origin:[...origin],powered};
+  this.pendingHit={priority,damage,bearing,origin:[...origin],powered,selection};
   return first;
  }
  private consumeStandardHit(frame:ClassZeroFrame){
@@ -159,18 +161,19 @@ class PlacedEnemyController {
   if(!hit.priority){this.pendingHit=null;return;}
   if(hit.priority>2)throw Error('Native 0371A0 specialized enemy reaction unavailable');
   const weak=hit.priority===2;
-  const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210,true))/100);
+  const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
   const command=work.getInt16(190,true),ai=this.aiOwner;
   if((!hit.powered&&!ai)||!this.attack||(weak?!frame.weakShot:!frame.impact))throw Error('Native 038870 class0 hit reaction owner unavailable');
   const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
   this.hitFromBehind=direction<=f(-Math.PI/2)||direction>=f(Math.PI/2);
+  this.hitSelection=hit.selection;
   if(weak)this.weakDefeat=true; // 038870/038A00 latch +698h until the controller exits.
   if(weak)frame.weakShot!.show();
   this.attack.playCue(weak&&!hit.powered?50028:50024);
   if(hit.powered)this.startLaunch(hit.bearing);
   else {
    const roll=ai!.random.inclusive(0,100);
-   if(command===23||roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
+   if((command===23&&hit.selection===0)||roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
    else this.startFlinch();
   }
   this.pendingHit=null;
@@ -179,7 +182,7 @@ class PlacedEnemyController {
    this.attack.playCue(101);frame.weakShot!.charge();
    if(this.effectBone>0)frame.weakShot!.spark(hit.origin);
   }
-  else if(!this.hitEffectCooldown){frame.impact!(hit.origin);this.hitEffectCooldown=4;}
+  else if(!this.hitEffectCooldown){frame.impact!(hit.origin,hit.selection);this.hitEffectCooldown=4;}
  }
  private startFlinch(){
   const work=this.actor.workView;
@@ -728,7 +731,7 @@ class PlacedEnemyController {
    // without flag 0x10, or when the timer reaches zero.
    if(command===28&&((!this.sequence.words&&!(this.actor.flags&0x10))||!this.deathTimeout)){
     if(!this.attack||!frame.defeat)throw Error('Native 026320 death effect owner unavailable');
-    frame.defeat.effect([...this.actor.physics!.position]);
+    frame.defeat.effect([...this.actor.physics!.position],this.hitSelection);
     this.attack.playCue(50022);
    }
   }
@@ -765,7 +768,7 @@ type PlacedEnemyBindings={
  loadTuning:()=>Promise<Uint8Array>; collision:()=>NativeMapCollision|null; current:()=>boolean;
  loadAi?:()=>Promise<ClassZeroAi>;
  playAttackCue?:(id:number)=>void;
- impact?:(position:Position)=>void;
+ impact?:ClassZeroFrame['impact'];
  weakShot?:ClassZeroFrame['weakShot'];
  prepareDrops?:(record:Uint8Array)=>Promise<void>;
  defeat?:ClassZeroFrame['defeat'];
@@ -803,11 +806,11 @@ export class NativePlacedEnemies<T> {
   else this.release(actor);
  }
  /** 03FC20 targets the controller attached to the live actor lease. */
- offerStandardHit(actor:NativePoolActor,source:Position,origin:Position,region:number,damage:number,powered:boolean){
+ offerStandardHit(actor:NativePoolActor,source:Position,origin:Position,region:number,damage:number,powered:boolean,selection=0){
   const actors=this.factory.pool.lifecycle;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
-  return controller.offerStandardHit(source,origin,region,damage,powered);
+  return controller.offerStandardHit(source,origin,region,damage,powered,selection);
  }
  /** 0401E0/040160/040250. The supported class 0 controllers register as
   * enabled at 03E790 and remain counted until removed from the live pool. */

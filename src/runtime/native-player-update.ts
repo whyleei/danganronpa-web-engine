@@ -29,6 +29,7 @@ export type NativePlayerUpdateOwners={
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
  kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'>;
  showShot?:(selection:number)=>void;
+ endRapidShot?:()=>void;
  aimInput?:Pick<NativeCameraInput,'poll'|'rawType'>;
  updateWeaponCounter?:(count:number,selection:number)=>void;
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
@@ -45,11 +46,16 @@ export class NativePlayerUpdate{
  readonly trace:string[]=[];private g:NativePlayerStartupGlobals;private game:NativeGameState;private params:Uint8Array;private rng:NativeRandom;private states:ReadonlyMap<number,(actor:NativePoolActor)=>void>;
  private owners?:NativePlayerUpdateOwners;
  private pose?:NativeModelPose;
+ private refreshRapidAim?:(player:NativePoolActor,clock:NativeWorldClock)=>void;
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
+ bindRapidAim(refresh:(player:NativePoolActor,clock:NativeWorldClock)=>void){
+  if(this.refreshRapidAim)throw Error('Native rapid aim already bound');
+  this.refreshRapidAim=refresh;
+ }
  /** 03F850/03F860 and BC320 use the canonical actor list and native control bytes. */
  setScriptActorCallbacks(mask:number,paused:boolean){
   const actors=this.owners?.actors;
@@ -97,7 +103,7 @@ export class NativePlayerUpdate{
   if(actor.u16(36)!==19){if(!hero)throw Error('Native0590C0 alternate battery drain owner unavailable');if(!g.readByte(0x7eaac4)){const capacity=nativeMaximumBattery(this.params,this.game),charge=g.readWord(0x7b93d0,true);if(charge>=capacity)g.dword(0x7b93d4,0);else{const pv=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(pv.getBigUint64(24,true)),amount=f(f(f(pv.getInt32(base+124,true))/f(60))*f(clock.normalizedDelta)),threshold=f(pv.getInt32(base+104,true));let accumulated=f(g.readFloat(0x7b93d4)+amount);if(accumulated>=threshold){g.word(0x7b93d0,charge+1);accumulated=(charge+1===capacity)?0:f(accumulated-threshold);}g.float(0x7b93d4,accumulated);}}}
   if(actor.stageFlags&1){actor.word(34,actor.i16(34)-clock.integerDelta);if(actor.i16(34)<=0)actor.stageFlags&=~1;}if(actor.stageFlags&0x20){w.setInt16(150,w.getInt16(150,true)-clock.integerDelta,true);if(w.getInt16(150,true)<=0)actor.stageFlags&=~0x20;}if(actor.u16(36)===2){w.setInt16(274,w.getInt16(274,true)-clock.integerDelta,true);if(w.getInt16(274,true)<=0)w.setInt16(274,0,true);}else w.setInt16(274,0,true);
   const stick=g.readFloat(0x80351c);if(g.readFloat(0x803520)<=100||stick<=f(-2.3561945)||stick>=f(-.78539819))g.word(0x317d9c,0);else if(g.readWord(0x317d9c,true)<100)g.word(0x317d9c,g.readWord(0x317d9c,true)+1);const blocked=!!(g.readDword(0x7ebba0)&0x18800000),held=g.readWord(0x317da0,true);if(held){if(blocked||!(g.readWord(0x80352c)&g.readWord(0x7b92cc)))g.word(0x317da0,0);else if(held<100)g.word(0x317da0,held+1);}else if(!blocked)g.word(0x317da0,Number(!!(g.readWord(0x7b92cc)&g.readWord(0x80352e))));
-  const state=actor.i16(36);if(w.getInt16(118,true)!==state){w.setInt16(112,0,true);w.setInt32(96,0,true);w.setInt32(92,0,true);for(const a of [actor,...actor.attachments.slice(0,2)])if(a){const c=a.model?.channels[0];if(!c)throw Error('Native022E20 primary channel unavailable');c.speed=32;}for(const at of [184,192,200])if(w.getBigUint64(at,true))throw Error('Native059640 transition actor owner unavailable');if(w.getInt16(118,true)===14&&state===1&&g.readWord(0x7b9372)===1)throw Error('NativeC18B0 transition HUD unavailable');w.setInt16(272,this.rng.inclusive(0,2),true);}w.setInt16(118,state,true);this.trace.push('0596AD-movement-dispatch');this.dispatch(actor,state,hero,clock);
+  const state=actor.i16(36);if(w.getInt16(118,true)!==state){w.setInt16(112,0,true);w.setInt32(96,0,true);w.setInt32(92,0,true);for(const a of [actor,...actor.attachments.slice(0,2)])if(a){const c=a.model?.channels[0];if(!c)throw Error('Native022E20 primary channel unavailable');c.speed=32;}for(const at of [184,192,200])if(w.getBigUint64(at,true))throw Error('Native059640 transition actor owner unavailable');if(w.getInt16(118,true)===14&&state===1&&g.readWord(0x7b9372)===1){if(!this.owners?.endRapidShot)throw Error('NativeC18B0 transition HUD unavailable');this.owners.endRapidShot();}w.setInt16(272,this.rng.inclusive(0,2),true);}w.setInt16(118,state,true);this.trace.push('0596AD-movement-dispatch');this.dispatch(actor,state,hero,clock);
  }
  private dispatch(actor:NativePoolActor,state:number,hero:boolean,clock:NativeWorldClock){
   const handler=this.states.get(state);
@@ -373,11 +379,17 @@ export class NativePlayerUpdate{
   g.dword(0x2e4504,3);
   this.trace.push('054480/05E3D0-aim');
  }
- /** 0549A0 standard round. The upper clip guards the single fire callback. */
+ /** 0549A0: clip 28 is single-shot, clip 29 repeats while fire is held. */
  private fireAim(actor:NativePoolActor,clock:NativeWorldClock){
   const {g,owners,pose}=this,weapon=actor.attachments[2],channel=actor.model?.channels[1];
   const selection=g.readWord(0x7b9372);
-  if(selection!==0||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
+  if((selection!==0&&selection!==1)||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
+  const rapid=selection===1,blocked=!!(g.readDword(0x7ebba0)&0x18800000),status=this.game.work[22];
+  if(rapid&&(!this.refreshRapidAim||!owners.endRapidShot))throw Error('Native0549A0 rapid aim/HUD owner unavailable');
+  const spend=()=>{
+   const count=this.game.stock[selection];
+   if(!(status&4)&&count!==-2&&count!==-1)this.game.stock[selection]=Math.max(0,count-1);
+  };
   const speed=(value:number)=>{
    channel.speed=value;
    for(const child of actor.attachments.slice(0,2))if(child){
@@ -389,19 +401,36 @@ export class NativePlayerUpdate{
   if(channel.clip<28||channel.clip>30){
    if(!owners.kotodama)throw Error('Native099360 equipment fire-rate owner unavailable');
    const rate=owners.kotodama.shotMotionRate(this.game,selection);
-   const status=this.game.work[22],powered=!!(status&4)||!!g.readByte(0x7b936d);
+   const powered=!rapid&&(!!(status&4)||!!g.readByte(0x7b936d));
    owners.shots.fire(weapon,powered,pose,clock);
-   g.byte(0x7b936d,0);
-   requestNativePlayerMotion(actor,28,1,true,false,owners.motion);
+   if(!rapid)g.byte(0x7b936d,0);
+   requestNativePlayerMotion(actor,rapid?29:28,1,!rapid,false,owners.motion);
    speed(rate);
-   const count=this.game.stock[0];
-   if(!(status&4)&&count!==-2&&count!==-1)this.game.stock[0]=Math.max(0,count-1);
+   spend();
    actor.word(34,0);
-  }else if(channel.flags&1){
+  }else if(!rapid&&channel.flags&1){
    speed(32);
    actor.word(38,14);actor.word(36,12);
   }
-  this.aimLocomotion(actor,clock,owners,!!(g.readDword(0x7ebba0)&0x18800000));
+  if(rapid){
+   const stock=this.game.stock[1];
+   if(blocked||!(g.readWord(0x80352c)&g.readWord(0x7b92c8))||(!(status&4)&&stock!==-2&&stock<1)){
+    speed(32);
+    actor.word(38,14);actor.word(36,12);
+    owners.endRapidShot!();
+   }else{
+    actor.word(34,actor.i16(34)+clock.integerDelta);
+    const divisor=channel.speed>>>5;
+    if(!divisor)throw Error('Native0549A0 rapid shot has invalid channel speed');
+    if(actor.i16(34)>=32*Math.trunc(8/divisor)){
+     this.refreshRapidAim!(actor,clock);
+     owners.shots.fire(weapon,false,pose,clock);
+     actor.word(34,0);
+     spend();
+    }
+   }
+  }
+  this.aimLocomotion(actor,clock,owners,blocked);
   g.dword(0x2e4504,3);
   this.trace.push('0549A0/033510-shot');
  }

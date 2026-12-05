@@ -10,11 +10,24 @@ import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import {nativeLength3} from './player-controller.ts';
+import {nativeDegreesToRadians} from './native-camera.ts';
+import type {NativeRandom} from './native-random.ts';
 
 export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12,85,21,13] as const;
 const [flashId,trailId,impactId,weakId,defeatId,objectImpactId]=NATIVE_STANDARD_SHOT_EFFECTS;
 export const NATIVE_STANDARD_OBJECT_HIT_CUE=102;
+export const NATIVE_RAPID_SHOT_EFFECTS=[113,78,79,80,81,82,83,98] as const;
+export const NATIVE_RAPID_SHOT_CUES=[86,95,103] as const;
+const [rapidFlash,firstRapidTrail,,,,rapidEnemyImpact,rapidObjectImpact,rapidDefeat]=NATIVE_RAPID_SHOT_EFFECTS;
+const [rapidFireCue,rapidEnemyCue,rapidObjectCue]=NATIVE_RAPID_SHOT_CUES;
 const f=Math.fround;
+const difference=(a:WorldPoint,b:WorldPoint)=>a.map((n,i)=>f(n-b[i])) as WorldPoint;
+const cross=(a:WorldPoint,b:WorldPoint):WorldPoint=>[
+ f(f(a[1]*b[2])-f(a[2]*b[1])),f(f(a[2]*b[0])-f(a[0]*b[2])),f(f(a[0]*b[1])-f(a[1]*b[0]))];
+function normalized(direction:WorldPoint):WorldPoint{
+ const distance=nativeLength3(direction);
+ return distance<f(.000001)?[0,0,1]:direction.map(n=>f(n*f(1/distance))) as WorldPoint;
+}
 const registryBase=0x313d40;
 const registryStride=144;
 type Flight={actor:NativePoolActor;generation:number;trail?:NativeEmitterHandle};
@@ -34,13 +47,15 @@ export class NativePlayerShots<T>{
  private readonly playCue:(id:number)=>void;
  private readonly playPositionedCue?: (id:number,position:WorldPoint)=>void;
  private readonly setScriptFlag?: (flag:number)=>void;
+ private readonly random?:NativeRandom;
+ private trailChoices=[0,1,2];
  constructor(pool:NativeActorPool<T>,globals:NativePlayerStartupGlobals,data:NativeKotodamaReset,
-  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void,setScriptFlag?: (flag:number)=>void){
-  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;this.playPositionedCue=playPositionedCue;this.setScriptFlag=setScriptFlag;
+  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void,setScriptFlag?: (flag:number)=>void,random?:NativeRandom){
+  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;this.playPositionedCue=playPositionedCue;this.setScriptFlag=setScriptFlag;this.random=random;
  }
  get active(){return this.liveCount>0;}
  async prepare(){
-  for(const id of NATIVE_STANDARD_SHOT_EFFECTS){
+  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS]){
    if(!this.pool.resources.effects.has(id))await this.pool.resources.effect(id);
    this.effects.prepare(this.resource(id));
   }
@@ -51,13 +66,28 @@ export class NativePlayerShots<T>{
   return effect;
  }
  validateEntry(selection:number){
-  if(selection!==0)throw Error('Native 033510 weapon branch unavailable: '+selection);
+  if(selection!==0&&selection!==1)throw Error('Native 033510 weapon branch unavailable: '+selection);
   for(let i=0;i<this.slots.length;i++){
    const address=registryBase+i*registryStride,flight=this.slots[i];
    if(this.g.readDword(address+4)||this.g.readDword(address)!==(flight?flight.actor.poolIndex+1:0))
     throw Error('Native 0345C0 untracked projectile registry entry');
   }
-  this.resource(flashId);this.resource(trailId);
+  if(selection===1){
+   if(!this.random||!this.playPositionedCue)throw Error('Native 0349D0 rapid-shot RNG or positioned sound unavailable');
+   for(const id of NATIVE_RAPID_SHOT_EFFECTS)this.resource(id);
+  }else{this.resource(flashId);this.resource(trailId);}
+ }
+ /** 0349D0 kind 5 shifts the origin around the aim axis while retaining its direction. */
+ private rapidTrajectory(bone:WorldPoint){
+  const g=this.g,range=g.readFloat(0x317374);
+  const target=bone.map((_,i)=>f(g.readFloat(0x802cc4+4*i)+f(range*g.readFloat(0x802cf4+4*i)))) as WorldPoint;
+  const direction=normalized(difference(target,bone));
+  const perpendicular=cross(direction,[0,0,1]),radial=cross(direction,perpendicular);
+  const angle=nativeDegreesToRadians(this.random!.float(-180,180));
+  const cos=f(Math.cos(angle)),sin=f(Math.sin(angle));
+  const muzzle=bone.map((n,i)=>f(f(n+f(f(radial[i]*f(.1))*cos))+f(f(perpendicular[i]*f(.1))*sin))) as WorldPoint;
+  muzzle.forEach((n,i)=>g.float(0x317340+4*i,n));
+  return {muzzle,direction};
  }
  /** 0345C0 removes only weapon-5 rounds before a WCM shortcut. */
  clearWorldCameraShots(){
@@ -68,18 +98,19 @@ export class NativePlayerShots<T>{
   }
  }
  fire(weapon:NativePoolActor,powered:boolean,poses:Pick<NativeModelPose,'evaluate'|'bonePosition'>,clock:NativeWorldClock){
-  const g=this.g,model=weapon.model;
-  this.validateEntry(weapon.i16(1370));
+  const g=this.g,model=weapon.model,selection=weapon.i16(1370),rapid=selection===1;
+  this.validateEntry(selection);
+  if(rapid&&powered)throw Error('Native 0549A0 rapid shot cannot carry standard power');
   if(!model||!this.pool.lifecycle.owns(weapon))throw Error('Native 033510 invalid weapon lease');
   if(g.readDword(0x7ebba0)&0x100000)throw Error('Native 06AFE0 preload-only effect invocation');
-  const flash=this.resource(flashId),trail=this.resource(trailId);
+  const flash=this.resource(rapid?rapidFlash:flashId);
   poses.evaluate(model,clock);
   const coordinates=new Float32Array(3);
   poses.bonePosition(model,2,coordinates,0);
   const flashPosition:WorldPoint=[coordinates[0],coordinates[1],coordinates[2]];
   if(!g.readByte(0x317360)){
    this.effects.start(flash,flashPosition,0);
-   this.playCue(84);
+   this.playCue(rapid?rapidFireCue:84);
    return;
   }
   const flag=g.readWord(0x769df0,true);
@@ -89,11 +120,9 @@ export class NativePlayerShots<T>{
   }
   const probe=g.aimingBody;
   if(!probe)throw Error('Native 033510 shared aim probe unavailable');
-  const muzzle:WorldPoint=[g.readFloat(0x317340),g.readFloat(0x317344),g.readFloat(0x317348)];
-  const direction:WorldPoint=muzzle.map((n,i)=>f(g.readFloat(0x317350+4*i)-n)) as WorldPoint;
-  const distance=nativeLength3(direction),speed=g.readFloat(0x317390);
-  const inverse=distance<f(.000001)?0:f(1/distance);
-  const velocity:WorldPoint=inverse?direction.map(n=>f(f(n*inverse)*speed)) as WorldPoint:[0,0,speed];
+  const aimOrigin:WorldPoint=[g.readFloat(0x317340),g.readFloat(0x317344),g.readFloat(0x317348)];
+  const aimTarget:WorldPoint=[g.readFloat(0x317350),g.readFloat(0x317354),g.readFloat(0x317358)];
+  const speed=g.readFloat(0x317390+4*selection);
   const index=this.slots.indexOf(undefined);
   if(index<0)throw Error('Native 033510 projectile registry exhausted');
   const actor=this.pool.allocate(256);
@@ -102,20 +131,30 @@ export class NativePlayerShots<T>{
   if(!body||!round){this.pool.lifecycle.release(actor);throw Error('Native 033510 projectile body or model unavailable');}
   let muzzleFlash:NativeEmitterHandle|undefined,trailEmitter:NativeEmitterHandle|undefined;
   try{
+   if(rapid)muzzleFlash=this.effects.start(flash,flashPosition,0);
+   const {muzzle,direction}=rapid?this.rapidTrajectory(flashPosition):{muzzle:aimOrigin,direction:normalized(difference(aimTarget,aimOrigin))};
+   const velocity=direction.map(n=>f(n*speed)) as WorldPoint;
    this.placement.place(actor,muzzle,1);
    body.flags|=0x8000;
    body.contactFlags|=0x8000;
    actor.stageFlags|=2;
-   const scale=f((powered?this.data.value(392):g.readDword(0x313cf0,true))*f(.01)),work=actor.workView;
-   [44,48,52,56].forEach(at=>body.float(at,f(body.f32(at)*scale)));
+   const scale=rapid?f(.8):f((powered?this.data.value(392):g.readDword(0x313cf0,true))*f(.01)),work=actor.workView;
+   if(!rapid)[44,48,52,56].forEach(at=>body.float(at,f(body.f32(at)*scale)));
    velocity.forEach((n,i)=>work.setFloat32(8+4*i,n,true));
    work.setFloat32(48,f(probe.halfX*scale),true);
    work.setFloat32(52,1,true);work.setInt32(56,index,true);work.setUint8(60,Number(powered));
-   actor.word(1370,0);
-   muzzleFlash=this.effects.start(flash,flashPosition,0);
-   const size=f((powered?this.data.value(388):g.readDword(0x313cf0,true))*f(.01));
-   trailEmitter=this.effects.start(trail,[...body.position],round.heading,size);
-   this.playCue(powered?85:84);
+   actor.word(1370,selection);
+   if(rapid){
+    const variant=this.trailChoices[this.random!.inclusive(0,2)];
+    trailEmitter=this.effects.start(this.resource(firstRapidTrail+variant),[...body.position],round.heading);
+    this.playPositionedCue!(rapidFireCue,[...round.position]);
+    this.trailChoices=[0,1,2,3].filter(value=>value!==variant);
+   }else{
+    muzzleFlash=this.effects.start(flash,flashPosition,0);
+    const size=f((powered?this.data.value(388):g.readDword(0x313cf0,true))*f(.01));
+    trailEmitter=this.effects.start(this.resource(trailId),[...body.position],round.heading,size);
+    this.playCue(powered?85:84);
+   }
    const shot={actor,generation:actor.allocationGeneration,trail:trailEmitter};
    this.slots[index]=shot;this.liveCount++;
    g.dword(registryBase+index*registryStride,actor.poolIndex+1);
@@ -143,18 +182,24 @@ export class NativePlayerShots<T>{
   const position=origin.map((n,i)=>f(n+(distance?f(f(toward[i]/distance)*f(.3)):0))) as WorldPoint;
   this.effects.start(this.resource(effect),position,0);
  }
- enemyImpact(origin:readonly [number,number,number]){
-  this.spawnImpact(impactId,origin);
-  this.playCue(94);
+ enemyImpact(origin:readonly [number,number,number],selection=0){
+  if(selection===1){
+   if(!this.playPositionedCue)throw Error('Native 0321E0 positioned hit sound unavailable');
+   this.spawnImpact(rapidEnemyImpact,origin);
+   this.playPositionedCue(rapidEnemyCue,[...origin]);
+  }else{
+   this.spawnImpact(impactId,origin);
+   this.playCue(94);
+  }
  }
  /** 03DC30 uses the contact origin directly for the weak-point particle. */
  weakImpact(origin:readonly [number,number,number]){this.effects.start(this.resource(weakId),[...origin],0);}
- /** 026320 selects effect 21 for class 0 killed with attack kind 0. */
- defeatImpact(origin:readonly [number,number,number]){this.effects.start(this.resource(defeatId),[...origin],0);}
+ /** 026320 selects the death effect by enemy class and attack kind. */
+ defeatImpact(origin:readonly [number,number,number],selection=0){this.effects.start(this.resource(selection===1?rapidDefeat:defeatId),[...origin],0);}
  private advance(index:number,shot:Flight,clock:NativeWorldClock){
   if(!this.owns(shot))throw Error('Native 034690 stale projectile callback');
   const {actor}=shot,work=actor.workView,distance=work.getFloat32(44,true);
-  if(distance>=this.g.readFloat(0x317370)){this.release(index,shot);return;}
+  if(distance>=this.g.readFloat(0x317370+4*actor.u16(1370))){this.release(index,shot);return;}
   if(distance>=100&&shot.trail){shot.trail.stop();shot.trail=undefined;}
   const delta:WorldPoint=[0,1,2].map(i=>f(work.getFloat32(8+4*i,true)*clock.normalizedDelta)) as WorldPoint;
   const pending=actor.physics?.pendingMovement??actor.model!.position;
@@ -188,10 +233,10 @@ export class NativePlayerShots<T>{
         throw Error('Native 0323E0 specialized projectile target unavailable');
        if(!(target.flags&4)&&!this.playPositionedCue)throw Error('Native 0321E0 positional sound owner unavailable');
       }
-      const powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,0);
+      const selection=actor.u16(1370),powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
       let accepted=false;
       for(const {actor:target,region} of contacts){
-       if(target.flags&4&&!(target.stageFlags&1)&&owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered))accepted=true;
+       if(target.flags&4&&!(target.stageFlags&1)&&owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered,selection))accepted=true;
       }
       // 03FC20@3FEB7 increments once for the entire accepted contact list.
       if(accepted)this.g.dword(0x3173d4,this.g.readDword(0x3173d4)+1);
@@ -208,8 +253,8 @@ export class NativePlayerShots<T>{
         target.word(1368,damage);
         target.word(1370,actor.u16(1370));
        }
-       this.spawnImpact(objectImpactId,impact);
-       this.playPositionedCue!(NATIVE_STANDARD_OBJECT_HIT_CUE,impact);
+       this.spawnImpact(selection===1?rapidObjectImpact:objectImpactId,impact);
+       this.playPositionedCue!(selection===1?rapidObjectCue:NATIVE_STANDARD_OBJECT_HIT_CUE,impact);
        if(!(target.stageFlags&1)){
         target.hitSource=null;
         target.word(38,previousState);
