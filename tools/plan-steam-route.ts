@@ -14,6 +14,7 @@ import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
+import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
@@ -329,6 +330,11 @@ try{
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
+   if(opcode===0x7030&&word(p)===0x12){
+    add(nativeFlashResourcePath(NATIVE_LIN_CUTIN_PAK,27,3),{format:'bin'});
+    add(nativeLinCutInTexture(word(p,4),3),{format:'png'});
+    for(const id of NATIVE_LIN_CUTIN_CUES)await cue(resolveNativeSe(sound,id),true);
+   }
    if(opcode===0x7030&&word(p)===0x18){
     add(NATIVE_COUNTDOWN_LAYOUT,{format:'bin'});
     add(NATIVE_COUNTDOWN_ATLAS,{format:'png'});

@@ -353,6 +353,20 @@ export class NativeUiResources<T> {
   return run;
  }
  releaseTexture(slot:number){const t=this.textures.get(slot);if(!t||this.standalone.get(t.name)!==t)throw Error('Native foreign named texture release');this.releaseNativeTexture(slot);}
+ /** 0806D0 redirects one LLFS texture entry without changing its authored UV dimensions.
+  * The resource retains its own reference in addition to the caller's lease. */
+ replaceTextureBinding(id:number,index:number,texture:NativeUiTexture<T>){
+  const record=this.get(id),slot=record.textureSlot(index);
+  if(this.textures.get(texture.slot)!==texture)throw Error('Native 0806D0 replacement texture lease unavailable');
+  if(slot===texture.slot)return;
+  const old=this.textures.get(slot),owned=old?record.textures.indexOf(old):-1;
+  if(slot>=0&&owned<0)throw Error('Native 0806D0 previous texture owner unavailable');
+  texture.references++;
+  record.textures.push(texture);
+  const table=view(record.textureBindings);
+  word(table,index*10,texture.slot);dword(table,index*10+6,0);
+  if(owned>=0){record.textures.splice(owned,1);this.releaseNativeTexture(slot);}
+ }
  /** B5820: type0/255+ is a real no-effect branch, not unconditional success.
   * B6200 installs UI textures with type250; empty slots have native BSS type0.
   * A character-owned slot must be routed to its existing bank owner. */

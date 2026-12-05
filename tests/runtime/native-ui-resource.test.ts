@@ -9,6 +9,7 @@ import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/nati
 import {decodeNativeUiTexture,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
+import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeScriptCountdown,NATIVE_COUNTDOWN_LAYOUT,NATIVE_COUNTDOWN_ATLAS} from '../../src/runtime/native-script-countdown.ts';
@@ -18,6 +19,92 @@ import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('B6C20 separates relative language kind28 from fixed resource kinds',()=>{assert.equal(nativeFlashResourcePath('a.pak',28,3),'data/_flash/ha/a.pak');assert.equal(nativeFlashResourcePath('a.pak',28,0),'data/_flash/jp/a.pak');assert.equal(nativeFlashResourcePath('a.pak',27,3),'data/_flash/a.pak');assert.equal(nativeFlashResourcePath('a.pak',29,3),'data/_flash/en/a.pak');assert.throws(()=>nativeFlashResourcePath('a',26,0));assert.throws(()=>nativeFlashResourcePath('a',28,4));});
+test('Steam 7030/12 runs its real LLFS cut-in with the indexed atlas, cues and shared resource lifetime',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const atlas0=nativeLinCutInTexture(0,3),atlas1=nativeLinCutInTexture(1,3),pakPath=nativeFlashResourcePath(NATIVE_LIN_CUTIN_PAK,27,3);
+  const [first,second,movie,firstAtlas,secondAtlas]=await Promise.all([
+   'data/_scr/ha/e00_014_000.lin','data/_scr/ha/e01_065_000.lin',pakPath,atlas0,atlas1,
+  ].map(path=>reader.bytes(path)));
+  for(const prepared of [false,true]){
+   const decode=(bytes:Uint8Array)=>prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes);
+   const file=decode(first),[open,close]=[1291,1303].map(at=>decodeLinInstructionAt(file,at));
+   const replaced=decodeLinInstructionAt(decode(second),970);
+   const {memory,game}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),cues:number[]=[];
+   let serial=0,movieLoads=0,cancelledUpload:number|undefined;
+   let finishAtlas:(()=>void)|undefined,pauseAtlas=false;
+   const upload=(bytes:Uint8Array)=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++serial};};
+   const {owner,freed}=backend({load:async path=>{assert.equal(path,pakPath);movieLoads++;return movie;},texture:async bytes=>upload(bytes)});
+   const cutIn=new NativeLinCutIn(owner,g,3,async path=>{
+    if(path===atlas0)return upload(firstAtlas);
+    assert.equal(path,atlas1);
+    if(pauseAtlas)await new Promise<void>(resolve=>{finishAtlas=resolve;});
+    const texture=upload(secondAtlas);
+    if(pauseAtlas)cancelledUpload=texture.resource;
+    return texture;
+   },id=>cues.push(id));
+   const pump=async()=>{cutIn.advance();await cutIn.settled();};
+   const initialTexture=await owner.loadResolvedTexture(atlas0,async()=>upload(firstAtlas),true);
+   const vm=new LinMachine(file,{work:game.work,flags:game.flags,stateOwnership:'shared',host:{execute:c=>cutIn.execute(c)}});
+   try{
+    g.byte(0x760755,2);
+    vm.enterBorrowed(open.offset);assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,open.nextOffset);
+    await pump();assert.equal(cutIn.blocksDispatch,true);assert.equal(g.readByte(0x760755),3);
+    for(let i=0;i<5;i++)await pump();
+    assert.equal(cutIn.blocksDispatch,false);assert.equal(g.readByte(0x760755),2);assert.equal(movieLoads,1);
+    const handle=g.readDword(0x76a020),resource=owner.get(handle);
+    assert.equal(resource.textureSlot(0),initialTexture);
+    assert.equal(owner.textures.get(initialTexture)?.references,2);
+    assert.deepEqual(freed,[2]);
+    assert.equal(resource.v.getUint32(288,true),4103);
+    assert.deepEqual(cutIn.eventWork(),[]);
+    cutIn.advance();assert.deepEqual(cues,[17]);
+    const actualWork=[];
+    for(let i=0;i<16;i++){
+     cutIn.advanceEventUi();actualWork.push(...cutIn.eventWork());cutIn.advance();
+    }
+    assert.equal(g.readDword(0x76a028),3);
+    assert.ok(actualWork.some(q=>q.texture?.slot===initialTexture&&q.bucket===4103));
+    assert.deepEqual(cutIn.execute(open),{yield:true});cutIn.advance();
+    assert.equal(movieLoads,1);assert.equal(owner.get(handle),resource);assert.deepEqual(cues,[17,17]);
+    vm.enterBorrowed(close.offset);assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,close.nextOffset);
+    cutIn.advance();assert.deepEqual(cues,[17,17,18]);
+    assert.deepEqual(cutIn.execute(open),{yield:true,nextOffset:open.offset});
+    for(let i=0;i<24&&g.readDword(0x76a028);i++){
+     owner.advanceDisplayPass(0);cutIn.advance();
+    }
+    assert.equal(g.readDword(0x76075c)&0x20000000,0);
+    assert.equal(g.readDword(0x76a020),0);assert.equal(owner.records[handle],null);
+    assert.equal(owner.textures.get(initialTexture)?.references,1);
+
+    cutIn.execute(open);
+    for(let i=0;i<7;i++)await pump();
+    const reloaded=owner.get(g.readDword(0x76a020));
+    assert.equal(reloaded.textureSlot(0),initialTexture);
+    cutIn.execute(replaced);
+    cutIn.advance();assert.equal(cutIn.blocksDispatch,true);
+    assert.equal(reloaded.phase,'ready');
+    for(let i=0;i<10;i++)await pump();
+    const newMovie=owner.get(g.readDword(0x76a020));
+    assert.equal(reloaded.phase,'disposed');assert.notEqual(newMovie,reloaded);
+    assert.equal(owner.textures.get(newMovie.textureSlot(0))?.name,atlas1);
+    assert.equal(owner.textures.get(initialTexture)?.references,1);
+    assert.equal(movieLoads,3);
+    cutIn.clear();
+
+    pauseAtlas=true;
+    cutIn.execute(replaced);cutIn.advance();cutIn.advance();
+    await settleIo();assert.ok(finishAtlas);
+    cutIn.clear();finishAtlas();await cutIn.settled();
+    assert.equal(g.readByte(0x760755),2);assert.equal(movieLoads,3);
+    assert.ok(cancelledUpload!==undefined&&freed.includes(cancelledUpload));
+    owner.releaseTexture(initialTexture);
+    assert.equal(owner.textures.size,0);
+   }finally{cutIn.clear();owner.dispose();}
+  }
+ }finally{await reader.close();}
+});
 test('Steam 7030/18 uses real timer rectangles, the script clock and the shared atlas lease',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
