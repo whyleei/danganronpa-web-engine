@@ -695,6 +695,19 @@ export class NativeContextCommands {
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
+  if(selector===0x38){
+   // B3A10 visits record IDs 1–99 in order and advances the flag only
+   // when 06C330 returns an actor from the live POST_OBJ task.
+   const p=c.operands,event=word(p,2),group=word(p,4);
+   let flag=word(p,6);
+   for(let id=1;id<100;id++){
+    const actor=this.objectActor(event,group,id);
+    if(!actor)continue;
+    if(!(actor instanceof NativePoolActor))throw Error('Native 048A40 POST_OBJ work unavailable');
+    actor.workView.setInt32(0,flag++,true);
+   }
+   return {yield:false};
+  }
   if(selector===0||selector===1||selector===2||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
    if(!m)throw Error('Native AFE40 RECT00 script owner unavailable');
    const {jump,label}=readLinArgumentBlock(m.file,c),trigger=this.contexts.worldCallback;

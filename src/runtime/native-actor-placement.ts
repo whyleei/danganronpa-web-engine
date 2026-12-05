@@ -14,6 +14,7 @@ import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-cont
 const f=Math.fround;
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
 export const NATIVE_DETECT_REVEAL_CUE=656;
+export const NATIVE_DETECT_OBJECT_MOTION_CUE=652;
 export const NATIVE_FLAGGED_OBJECT_CUE=662;
 export const NATIVE_POWER_SWITCH_MODELS=[260,261] as const;
 export const NATIVE_POWER_SWITCH_EFFECTS=[44,45] as const;
@@ -393,8 +394,31 @@ export function nativeBreakableImpact(modelId:number){
 type BreakableBindings={
  effect:(id:number,position:[number,number,number])=>void;
  cue:(id:number,position:[number,number,number])=>void;
+ play?:(id:number)=>void;
  setFlag:(flag:number)=>void;
 };
+
+/** 048A00 installs a Detect-triggered motion and flag callback. */
+function bindDetectMotionObject(actor:NativePoolActor,bindings:BreakableBindings){
+ const body=actor.physics,channel=actor.model?.channels[0],play=bindings.play;
+ if(!body||!channel||!play)throw Error('Native 048A00 Detect object owner unavailable');
+ body.flags|=0x8000;
+ actor.workView.setInt32(0,0,true);
+ channel.flags&=~0x20;
+ actor.update=()=>{
+  if(actor.flags8&0x100){
+   if(actor.u16(1370)!==6){actor.word(36,0);return;}
+   requestNativeActorMotion(actor,1);
+   actor.flags&=~0x1080;
+   actor.flags8&=~0x100;
+   const flag=actor.workView.getInt32(0,true);
+   if(flag>0)bindings.setFlag(flag);
+  }
+  if(channel.clip!==1)return;
+  if(channel.flags&1)requestNativeActorMotion(actor,2);
+  else if((channel.flags&4)&&(channel.commands&0x1000))play(NATIVE_DETECT_OBJECT_MOTION_CUE);
+ };
+}
 
 function bindBreakable<T>(pool:NativeActorPool<T>,actor:NativePoolActor,bindings:BreakableBindings){
  const model=actor.model,channel=model?.channels[0];
@@ -504,7 +528,8 @@ export class NativeActorPlacement {
   const actor=pool.allocate(modelId);
   if(!actor)return null;
   try{
-   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x2145)
+   const detectObject=!!(actor.flags8&0x100);
+   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100||actor.flags8&0x2044))
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -529,6 +554,11 @@ export class NativeActorPlacement {
     }
    }
    this.place(actor,placement.position,record[2644]&1?0:2);
+   if(detectObject){
+    if(!this.breakables)throw Error('Native 048A00 Detect object owner unavailable');
+    bindDetectMotionObject(actor,this.breakables);
+    return actor;
+   }
    if(actor.flags8&2){
     if(!this.powerSwitches)throw Error('Native 048800 power-switch owner unavailable');
     bindPowerSwitch(actor,pool,this.powerSwitches);

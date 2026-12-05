@@ -37,7 +37,7 @@ import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/nativ
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
-import {nativeBreakableImpact,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
+import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
 
@@ -215,6 +215,8 @@ try{
     if(!recipe)continue;
     const modelId=recipe.id;
     model(modelId);
+    const row=effectResources.modelRecipe(modelId),flags=new DataView(row.buffer,row.byteOffset,row.byteLength).getUint32(132,true);
+    if(flags&0x100)await cue(resolveNativeSe(sound,NATIVE_DETECT_OBJECT_MOTION_CUE),true);
     const impact=nativeBreakableImpact(modelId);
     if(impact){
      if(impact.effect!==null)effect(impact.effect);

@@ -3927,6 +3927,69 @@ test('Steam POST_OBJ 703B commits the flag only after the shared breakable clip 
  }finally{await reader.close();}
 });
 
+test('Steam 7030/38 assigns posted Detect object flags and runs its actual motion markers',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(n=>read(`data/_dat/${n}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const cases=[
+   {name:'e52_000_001',map:17,event:690,place:1079,command:1085,flag:668},
+   {name:'e99_000_001',map:25,event:4,place:613,command:647,flag:511},
+  ];
+  for(const spec of cases)for(const prepared of [false,true]){
+   const {b,g,contexts}=fixture(1,0x100000),cues:number[]=[];
+   const raw=await read(`data/_scr/ha/${spec.name}.lin`),file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
+   const post=decodeLinInstructionAt(file,spec.place),select=decodeLinInstructionAt(file,spec.command);
+   assert.equal(post.opcode,0x701d);assert.equal(select.opcode,0x7030);assert.equal(select.operands[1],0x38);
+   const map=new NativeMapCollision(await read('data/_map/'+tables.map(spec.map).file),1000);
+   const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},
+    read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const stop=()=>assert.fail('Unexpected Detect object side effect');
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:stop});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0,{
+    effect:stop,cue:stop,play:id=>cues.push(id),setFlag:id=>writeNativeScriptFlag(b.game.flags,id,1,g),
+   });
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>prepared&&path.endsWith('.ev8')?prepareEventArtifact(await read(path)):read(path),{create:stop,tag:stop},null);
+   commands.bindObjectResources(resources);
+   commands.bindObjectPlacement({create:(row,id,bank)=>placement.createObject(pool,row,id,bank),release:a=>pool.lifecycle.release(a),motion:stop});
+   try{
+    await commands.event(spec.event);
+    await commands.prepassHandlers.get(0x701d)!(post);
+    assert.equal(pool.lifecycle.size,0);
+    b.world.flags=0;
+    assert.equal(commands.execute(post)?.yield,true);await commands.settled();
+    assert.deepEqual(commands.execute(post),{yield:false});
+    const actor=pool.actors.find(a=>a.id===502&&pool.lifecycle.owns(a));
+    assert.ok(actor&&actor.physics!.flags&0x8000);
+    const channel=actor.model!.channels[0]!,clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},motion=new NativeModelMotion();
+    const flag=()=>b.game.flags[spec.flag>>>5]>>>(spec.flag&31)&1;
+    assert.equal(actor.workView.getInt32(0,true),0);
+    const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+    vm.enterBorrowed(select.offset);
+    assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,select.nextOffset);
+    assert.equal(actor.workView.getInt32(0,true),spec.flag);assert.equal(flag(),0);
+    actor.word(36,1);actor.word(1370,0);actor.update!(actor,clock);
+    assert.equal(actor.u16(36),0);assert.equal(channel.clip,0);assert.equal(flag(),0);
+    actor.word(36,1);actor.word(1370,6);actor.update!(actor,clock);
+    assert.equal(channel.clip,1);assert.equal(actor.flags8&0x100,0);assert.equal(flag(),1);
+    for(let i=0;i<480&&channel.clip!==2;i++){
+     motion.update(actor.model!,clock);actor.update!(actor,clock);
+    }
+    assert.equal(channel.clip,2);assert.deepEqual(cues,[652]);
+    pool.lifecycle.release(actor);
+    assert.deepEqual(commands.execute(select),{yield:false});
+    assert.equal(pool.lifecycle.size,0);
+   }finally{
+    for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+    await contexts.pop(0);resources.dispose();
+   }
+  }
+ }finally{await reader.close();}
+});
+
 test('086C40 prepares posted WCM before phase 2 and accepts it through the existing mode owner',async()=>{
  const {b,contexts,v,at}=fixture();
  await contexts.pop(0);

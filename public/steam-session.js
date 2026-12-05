@@ -305,7 +305,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(!effect)throw Error('Native 043290 breakable effect is not prepared');
     particleRuntime.start(effect,position);
    },
-   cue:playPositionedEffect,setFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),
+   cue:playPositionedEffect,play:playEffect,setFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),
   },{
    readScales:()=>[0x7ec252,0x7ec254,0x7ec256].map(address=>memory.getUint16(address-0x760750,true)),
    setScales:(ambient,diffuse,fog)=>publisher.setLightingScales(ambient,diffuse,fog),
