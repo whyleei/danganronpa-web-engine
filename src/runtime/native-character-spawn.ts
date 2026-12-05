@@ -59,7 +59,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'launch'|'drop'|'release'|'reserveNext'|'selfBlast'>;
@@ -320,6 +320,17 @@ class PlacedEnemyController {
   const bearing=source[0]===origin[0]&&source[1]===origin[1]?0:nativeBearing([...source],[...origin]);
   this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:false,selection:7};
  }
+ /** 03FF60 resolves the target controller and selects its fixed-priority
+  * melee slot. Kinds 15 and 16 bypass the gun's susceptibility table. */
+ offerScissorHit(source:Position,origin:Position,damage:number,selection:15|16){
+  if(this.kind!==0||this.rescue||this.grenades)throw Error('Native0371A0 scissor response unavailable for controller '+this.kind);
+  if((this.pendingHit?.priority??-1)>=10)return false;
+  const from=this.actor.model!.position;
+  const bearing=from[0]===source[0]&&from[1]===source[1]?0:nativeBearing([...from],[...source]);
+  const first=this.pendingHit===null;
+  this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:selection===16,selection};
+  return first;
+ }
  private restoreDefaultTarget(player:NativePoolActor|null){
   if(this.assignedTarget===undefined)return;
   this.assignedTarget=undefined;
@@ -341,6 +352,25 @@ class PlacedEnemyController {
     this.hitEffectCooldown=4;
    }
    this.pendingHit=null;
+   return;
+  }
+  if(hit.selection===15||hit.selection===16){
+   if(!this.attack||!this.aiOwner||!frame.enemyEffect||!frame.scissorCharge)throw Error('Native 0379A0 scissor reaction owners unavailable');
+   const command=work.getInt16(190,true);
+   this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
+   this.hitSelection=hit.selection;this.weakDefeat=false;
+   this.attack.playCue(50024);
+   if(hit.selection===16)this.startLaunch(hit.bearing,.12,.035,frame);
+   else{
+    const roll=this.aiOwner.random.inclusive(0,100);
+    if(roll<70&&((command>=7&&command<=9)||command===19))this.startLayeredFlinch(frame);
+    else this.startFlinch();
+    this.restoreDefaultTarget(frame.player);
+   }
+   this.pendingHit=null;
+   this.pendingDamage=Math.min(999999,this.pendingDamage+hit.damage);
+   frame.enemyEffect(122,[...hit.origin],0);
+   frame.scissorCharge();
    return;
   }
   if(this.kind===4&&!hit.powered&&hit.priority===3&&
@@ -1728,6 +1758,7 @@ class PlacedEnemyController {
 }
 
 type PlacedEnemyBindings={
+ scissorCharge?:()=>void;
  placement:NativeActorPlacement; tables:NativeSceneTables; characters:Uint8Array;
  loadTuning:()=>Promise<Uint8Array>; collision:()=>NativeMapCollision|null; current:()=>boolean;
  callbacksEnabled?:()=>boolean;
@@ -1798,6 +1829,13 @@ export class NativePlacedEnemies<T> {
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
   return controller.offerStandardHit(source,origin,region,damage,powered,selection);
+ }
+ offerScissorHit(actor:NativePoolActor,source:Position,origin:Position,damage:number,selection:15|16){
+  const actors=this.factory.pool.lifecycle;
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  if(!controller)return false;
+  if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FF60 enemy controller unavailable');
+  return controller.offerScissorHit(source,origin,damage,selection);
  }
  /** 0401E0/040160/040250. The supported class 0 controllers register as
   * enabled at 03E790 and remain counted until removed from the live pool. */
@@ -1975,7 +2013,7 @@ export class NativePlacedEnemies<T> {
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
    const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,chasers,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
-    controllers,shotOrigin,propagateShock,notifyHit,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,defeat:this.bindings.defeat};
+    controllers,shotOrigin,propagateShock,notifyHit,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,defeat:this.bindings.defeat};
    if(phase===0)controller.update(frame);
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);

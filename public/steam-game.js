@@ -524,8 +524,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.float(0x80351c,magnitude?Math.atan2(y,x):0);
    g.float(0x803520,magnitude*128);
    const actionMask=inputEdge&&binding.modeState.submode===0?g.readWord(0x7b92d0):0;
-   const combatEnabled=input.enabled&&binding.modeState.submode===0&&!(binding.game.work[22]&2);
-   const aimMask=combatEnabled&&input.aimHeld?g.readWord(0x7b92c4):0;
+   const form=binding.game.nativeBoot.playerModelId,armed=!(binding.game.work[22]&2);
+   const combatEnabled=input.enabled&&binding.modeState.submode===0&&(armed||form===5);
+   const aimMask=combatEnabled&&armed&&input.aimHeld?g.readWord(0x7b92c4):0;
    const fireMask=combatEnabled?g.readWord(0x7b92c8):0;
    const cameraShortcut=input.worldCameraShortcut&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
    const cameraCancel=input.worldCameraCancel&&(binding.world.flags&0x10000000)?0x40:0;

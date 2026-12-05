@@ -15,6 +15,7 @@ import type {NativePlayerShots} from './native-player-shots.ts';
 import {nativeRectFacing,type NativeActorPlacement} from './native-actor-placement.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import type {NativeUiSolidWork} from './native-ui-resource.ts';
+import type {NativePlayerScissors} from './native-player-scissors.ts';
 const f=Math.fround;
 const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
 const weaponShortcutMasks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000] as const;
@@ -38,6 +39,8 @@ export type NativePlayerUpdateOwners={
  batterySkillRows?:()=>Uint8Array|undefined;
  playerForm?:{request:(actor:NativePoolActor)=>boolean;begin:(actor:NativePoolActor)=>void};
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
+ alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void};
+ scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'update'|'release'>;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
@@ -107,6 +110,26 @@ export class NativePlayerUpdate{
    g.word(0x7b93d8,params.getUint16(capacity,true));
   }
   work.setUint32(100,enabled?flags|0x40:flags&~0x40,true);
+ }
+ /** 057400 runs on a confirmed alternate-form hit, including at full charge. */
+ rechargeAlternateGauge(){
+  const form=this.game.nativeBoot.playerModelId;
+  if(form>=1&&form<=3)return;
+  const g=this.g,hud=this.owners?.alternateGauge;
+  if(!hud)throw Error('Native 057400 alternate gauge UI owner unavailable');
+  const params=new DataView(this.params.buffer,this.params.byteOffset,this.params.byteLength);
+  const base=Number(params.getBigUint64(24,true));
+  const tier=(address:number)=>(g.readByte(address)<<24)>>24;
+  const threshold=params.getInt32(base+100,true),maximum=params.getInt32(base+352+4*tier(0x7b93e0),true);
+  let progress=(g.readWord(0x7b93da,true)+params.getInt16(base+380+4*tier(0x7b93e1),true))<<16>>16;
+  g.word(0x7b93da,progress);
+  if(progress>=threshold){
+   let charge=g.readWord(0x7b93d8,true);
+   if(charge<maximum){g.word(0x7b93d8,++charge);hud.gain(charge);progress=progress-threshold;}
+   if(charge>=maximum)progress=threshold;
+   g.word(0x7b93da,progress);
+  }
+  hud.recharge(g.readWord(0x7b93da,true),threshold,this.rng);
  }
  /** 059283–059482. The alternate form consumes the shared battery, not
   * the separate attack gauge at 7B93D8. State 19 freezes both battery paths. */
@@ -308,6 +331,7 @@ export class NativePlayerUpdate{
   const state=actor.i16(36);if(w.getInt16(118,true)!==state){w.setInt16(112,0,true);w.setInt32(96,0,true);w.setInt32(92,0,true);for(const a of [actor,...actor.attachments.slice(0,2)])if(a){const c=a.model?.channels[0];if(!c)throw Error('Native022E20 primary channel unavailable');c.speed=32;}for(const at of [184,192,200])if(w.getBigUint64(at,true))throw Error('Native059640 transition actor owner unavailable');if(w.getInt16(118,true)===14&&state===1&&g.readWord(0x7b9372)===1){if(!this.owners?.endRapidShot)throw Error('NativeC18B0 transition HUD unavailable');this.owners.endRapidShot();}w.setInt16(272,this.rng.inclusive(0,2),true);}w.setInt16(118,state,true);this.trace.push('0596AD-movement-dispatch');this.dispatch(actor,state,hero,clock);
  }
  private dispatch(actor:NativePoolActor,state:number,hero:boolean,clock:NativeWorldClock){
+  if(state!==15)this.owners?.scissors?.release(actor);
   const handler=this.states.get(state);
   if(handler)handler(actor);
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
@@ -319,6 +343,7 @@ export class NativePlayerUpdate{
   else if(state===12)this.holdAim(actor,clock);
   else if(state===13)this.lowerAim(actor,clock);
   else if(state===14)this.fireAim(actor,clock);
+  else if(state===15&&!hero&&this.owners?.scissors&&this.pose)this.owners.scissors.update(actor,this.pose,clock);
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
@@ -920,6 +945,7 @@ export class NativePlayerUpdate{
      if(buttons&g.readWord(0x7b92c4)){this.enterAim(actor,true);return;}
      if(pressed&g.readWord(0x7b92e0)){this.requestWeaponMenu(actor,owners);return;}
     }
+    if(!hero&&this.tryScissors(actor,owners))return;
     if(this.tryPlayerForm(actor,worldFlags,pressed,owners))return;
     if(hero&&([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
      throw Error('Native0518D2 evasive movement owner unavailable');
@@ -1028,6 +1054,7 @@ export class NativePlayerUpdate{
     if(!(flags&0x800)&&(g.readWord(0x80352c)&g.readWord(0x7b92c4))){this.enterAim(actor,false);return;}
     if(pressed&g.readWord(0x7b92e0)){this.requestWeaponMenu(actor,owners);return;}
    }
+   if(!hero&&controlsEnabled&&!(flags&0x800)&&this.tryScissors(actor,owners))return;
    if(controlsEnabled&&this.tryPlayerForm(actor,flags,pressed,owners))return;
    w.setUint32(100,w.getUint32(100,true)|0x100,true);
    if(controlsEnabled&&(pressed&g.readWord(0x7b92d0)))this.activateInteraction(actor,owners);
@@ -1041,6 +1068,14 @@ export class NativePlayerUpdate{
   if(!owners.playerForm)throw Error('Native 050003 player form owner unavailable');
   owners.playerForm.request(actor);
   g.dword(0x2e4504,1);
+  return true;
+ }
+ private tryScissors(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
+  if(!owners.scissors?.pressed())return false;
+  const work=actor.workView;
+  work.setInt16(124,0,true);work.setInt16(126,0,true);
+  actor.word(38,actor.u16(36));actor.word(36,15);
+  this.g.dword(0x2e4504,1);
   return true;
  }
  private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){

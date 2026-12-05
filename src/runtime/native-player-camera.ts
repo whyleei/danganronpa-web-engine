@@ -11,6 +11,18 @@ function approachCameraAngle(from:number,to:number,scale:number,minimum:number,m
 }
 /** Actual file-backed .data initializer. Does not reset existing histories. */
 export function initializeNativeCameraStaticState(g:NativePlayerStartupGlobals){g.dword(0x2e4490,1053609165);}
+/** 040190 scans the canonical controller slots in index order. */
+export function nativeControllerCameraActor(players:NativePlayerOwners){
+ for(const controller of players.controllers){
+  if(!controller||!(controller.actor.flags&8))continue;
+  if(controller.cameraEnabled===undefined)throw Error('Native040190 controller camera flag3233 unavailable');
+  if(controller.cameraEnabled){
+   if(!controller.cameraActor)throw Error('Native040190 controller virtual80 unavailable');
+   return controller.cameraActor();
+  }
+ }
+ return null;
+}
 /** 060F80/0583C0/05A870 owner over the SAME startup/runtime bytes, pool
  * actors and controller slots. Kernels and PSM9 collision are reused. */
 export class NativePlayerCamera{
@@ -40,7 +52,7 @@ export class NativePlayerCamera{
  }
  /** 040190/040230 inspect the canonical17 controller slots. Unknown live
   * controller virtual80 is gated; an empty table really returns null. */
- private controllerCamera(){for(const c of this.players.controllers){if(!c||!(c.actor.flags&8))continue;if(c.cameraEnabled===undefined)throw Error('Native040190 controller camera flag3233 unavailable');if(c.cameraEnabled){if(!c.cameraActor)throw Error('Native040190 controller virtual80 unavailable');return c.cameraActor();}}return null;}
+ private controllerCamera(){return nativeControllerCameraActor(this.players);}
  private selectedActor(){const i=this.players.selectedController;if(i===-1)return null;if(!Number.isInteger(i)||i<0||i>=17)throw Error('Native040230 invalid controller index');return this.players.controllers[i]?.actor??null;}
  private copyDesiredToCurrent(){const g=this.globals;for(const [from,to]of [[0x2e44c8,0],[0x2e44cc,1],[0x2e44d0,2],[0x2e44e0,3],[0x2e44e4,4],[0x2e44e8,5],[0x2e44ec,6],[0x2e44f0,7],[0x2e44f8,8],[0x2e44f4,9]])this.state.current[to]=g.readFloat(from);}
  private goal(){const g=this.globals;setNativeCameraGoal(this.state,[g.readFloat(0x2e44e0),g.readFloat(0x2e44e4),g.readFloat(0x2e44e8)],g.readFloat(0x2e44ec),g.readFloat(0x2e44f0),g.readFloat(0x2e44f4),g.readFloat(0x2e44f8));}

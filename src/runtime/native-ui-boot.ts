@@ -5,6 +5,7 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-pl
 import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';
 import {readLinChoice,readLinConfirmation,type LinInstruction} from '../formats/lin.ts';
 import type {LinMachine} from './lin-machine.ts';
+import type {NativeRandom} from './native-random.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {nativeSpeakerRect,type NativeFontRules} from './dialogue-window.ts';
 import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS} from './native-ui-boot-tables.ts';
@@ -631,6 +632,36 @@ export class NativeGameUi<T>{
  private updateAlternateGaugeVisibility(){
   const state=view(this.jeno),record=this.alternateRecord(0),charge=state.getInt32(40,true),capacity=state.getInt32(48,true);
   for(let i=0;i<6;i++)for(let layer=0;layer<6;layer++)record.visibleName(JENO_NAMES[6*layer+i],i<capacity&&(layer<2||i<charge));
+ }
+ /** CD490 reveals the newest scissor on its animation layers before CDAA0
+  * settles the movie back to the ordinary filled state. */
+ gainAlternateGauge(charge:number){
+  if(!this.ready)return;
+  const state=view(this.jeno),capacity=state.getInt32(48,true);
+  if(state.getInt32(40,true)===charge)return;
+  state.setInt32(40,charge,true);
+  const record=this.alternateRecord(0);
+  record.seekLabel(capacity%2?'fl_add_odd':'fl_add_even');
+  for(let i=0;i<6;i++){
+   const present=i<capacity,reveal=present&&i===charge-1,filled=present&&i<charge-1;
+   [present,present,reveal,reveal,filled,filled].forEach((visible,layer)=>record.visibleName(JENO_NAMES[layer*6+i],visible));
+  }
+  this.jeno[52]=1;
+ }
+ /** CD700 and CDEF0 use the existing fever and blood movie records. */
+ rechargeAlternateGauge(progress:number,threshold:number,random:NativeRandom){
+  if(!this.ready)return;
+  const full=progress>=threshold,segment=Math.trunc(progress/20),gauge=this.alternateRecord(1);
+  if(!full)view(this.jeno).setInt32(44,segment,true);
+  if(full||segment>=0){
+   if(!full&&segment>=5)throw Error('Native CD700 alternate gauge segment outside the movie');
+   gauge.seekLabel(full?'fl_max':`fl_charge_00${segment}`);
+   for(let i=0;i<5;i++){
+    const lit=full||i<=segment,level=lit?255:76;
+    for(const slot of [36+i,41+i])gauge.color(JENO_NAMES[slot],level,level,lit?0:76);
+   }
+  }
+  this.alternateRecord(2).seekLabel(`fl_in_${random.inclusive(0,4)+1}`);
  }
  private enterAlternateHud(){
   if(this.jeno[53])return;
