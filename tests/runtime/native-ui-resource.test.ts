@@ -51,8 +51,13 @@ test('Steam 7030/18 uses real timer rectangles, the script clock and the shared 
 
     b.game.work[13]=30*1920;
     b.world.flags|=0x4000;timer.advance(32,vm);assert.equal(b.game.work[13],30*1920);
+    assert.deepEqual(timer.work(b.game.work[13]),[]);
     b.world.flags&=~0x4000;timer.advance(32,vm);
     assert.deepEqual(cues,[51,52]);assert.deepEqual(timer.work(b.game.work[13])[0].color,[1,0,0,1]);
+    g.byte(0x76a41d,1);assert.deepEqual(timer.work(b.game.work[13]),[]);
+    g.byte(0x76a41d,0);
+    g.dword(0x76075c,0x400000);assert.deepEqual(timer.work(b.game.work[13]),[]);
+    g.dword(0x76075c,0);
     timer.advance(32,vm);assert.deepEqual(cues,[51,52]);
     const compare=command(1350),{jump,label}=readLinArgumentBlock(file,compare);
     assert.deepEqual(timer.execute(compare,vm),{yield:false,nextOffset:label.nextOffset});

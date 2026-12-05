@@ -109,6 +109,11 @@ export class NativeScriptCountdown<T>{
  }
  work(ticks:number):NativeUiQuadWork<T>[]{
   if(this.g.readByte(visibleAddress)!==1)return [];
+  // A3A80 leaves this bucket out while a modal UI owns the display.
+  const archive=this.g.readByte(0x76a41d);
+  if((archive>=1&&archive<=4)||this.g.readByte(0x76a193)===1||
+    (this.g.readDword(0x76075c)&0x8400000)||this.g.readWord(0x76a2e8)===257||
+    this.g.readByte(0x786608)||(this.g.readDword(0x7ebba0)&0x4000))return [];
   const texture=this.preparation?.texture,rects=this.preparation?.rectangles;
   if(!texture||!rects||this.ui.textures.get(texture.slot)!==texture)throw Error('Native B3BF0 timer texture owner unavailable');
   const frames=Math.trunc(ticks/32),minutes=Math.trunc(frames/3600),seconds=Math.trunc(frames/60)%60,centis=Math.trunc((frames%60)*100/60);
