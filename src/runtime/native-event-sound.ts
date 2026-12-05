@@ -11,7 +11,8 @@ export type EventSoundBindings={table:NativeEventSoundTable;position:()=>Point;m
 function name(bytes:Uint8Array){
  const end=bytes.indexOf(0);
  if(end<0)throw Error('Unterminated EVTSE name');
- return new TextDecoder('shift_jis',{fatal:true}).decode(bytes.subarray(0,end));
+ // 06DE00 and 108BD0 compare source bytes up to the first NUL.
+ return String.fromCharCode(...bytes.subarray(0,end));
 }
 
 /** 06DE00/06DE70 scan separate symbol and authored-name columns in SOUND64. */
@@ -32,7 +33,7 @@ export class NativeEventSoundTable{
  id(record:Uint8Array){
   if(record.length!==2736)throw Error('Native EVTSE2736 required');
   const symbol=record[2564]!==0,offset=symbol?2564:2692;
-  return this.names[Number(symbol)].get(name(record.subarray(offset,symbol?2692:2724)))??null;
+  return this.names[Number(symbol)].get(name(record.subarray(offset)))??null;
  }
 }
 

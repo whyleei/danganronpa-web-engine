@@ -1,6 +1,6 @@
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
-import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
+import {prepareEventArtifact,readPreparedEvent} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
 import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
@@ -73,6 +73,27 @@ test('EVTSE resolves both name columns, starts once and stops the marked cue at 
  endNativeEventSound(task);endNativeEventSound(task);
  assert.equal(stops,1);
  assert.equal(state.getInt32(148,true),-2);
+});
+
+test('Steam EVTSE long authored names use native byte matching in both EV representations',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [raw,sound]=await Promise.all([reader.bytes('data/_evt/e04_149_001.ev8'),reader.bytes('data/_dat/sound64.bnd')]);
+  const table=new NativeEventSoundTable(sound);
+  for(const source of [raw,readPreparedEvent(prepareEventArtifact(raw))]){
+   const row=new NativeEventFile(source).animationTracks().flat().find(r=>r.type==='OBJTYP_EVTSE'&&r.chunk===9&&r.index===0);
+   assert.ok(row);
+   assert.equal(row.data.indexOf(0,2692)-2692,34);
+   assert.equal(table.id(row.data),720);
+   const task={type:26,chunk:9,eventId:382,group:row.group,active:true,memory:new Uint8Array(272),records:[row.data],actors:null,manager:null,phase:'initialized' as const,current:null};
+   const state=new DataView(task.memory.buffer);state.setInt32(120,-1,true);state.setInt32(148,-2,true);
+   const requests:EventSoundRequest[]=[];
+   sampleNativeEventSound(task,row,{flags:0x22,index:0,durationTicks:64,elapsedTicks:0,frozen:false,initial:true,setup:true},{
+    table,position:()=>[0,0,0],mix:()=>({volume:100,pan:0}),play:request=>{requests.push(request);return {stop:()=>{}};},
+   });
+   assert.deepEqual(requests.map(request=>request.id),[720]);
+  }
+ }finally{await reader.close();}
 });
 
 test('086C40 prepares posted WCM before phase 2 and accepts it through the existing mode owner',async()=>{
