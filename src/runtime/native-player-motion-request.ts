@@ -15,4 +15,15 @@ export function requestNativePlayerMotion(actor:NativePoolActor,clip:number,chan
 export function initializeNativePlayerChannels(actor:NativePoolActor){for(const a of [actor,...actor.attachments.slice(0,2)]){if(!a)continue;const m=a.model;if(!m)throw Error('Native022DD0 model unavailable');if(m.bytes[0]&0x80)throw Error('Native101A80 special motion owner unavailable');if(!m.psca)continue;const v=new DataView(m.psca.buffer,m.psca.byteOffset,m.psca.length);for(let i=0;i<2;i++){const c=m.channels[i];if(!c)continue;c.interpolation=0;if((i===0&&m.motionSet)||v.getBigUint64(32,true))throw Error('Native1014B0 bound motion evaluator owner unavailable');}if(m.u16(144)&0x100)throw Error('Native1013D0 special model parameter owner unavailable');}}
 /** 024A10 selects a CHARACTER secondary row. All five motion IDs are
  * forwarded in022C80 order; the body bank alone is not the whole binding. */
-export function bindNativePlayerMotionBanks<T>(pool:NativeActorPool<T>,actor:NativePoolActor,characters:Uint8Array,bank:number){const v=new DataView(characters.buffer,characters.byteOffset,characters.length),base=Number(v.getBigUint64(40,true)),count=v.getUint32(48,true);if(!Number.isInteger(bank)||bank<0||bank>=count||!Number.isSafeInteger(base)||base<0||base+24*(bank+1)>characters.length)throw Error('Native022C80 CHARACTER bank row unavailable');const row=base+bank*24,ids=Array.from({length:5},(_,i)=>v.getInt16(row+2+2*i,true));pool.bindMotion(actor,ids[0]);for(let i=0;i<4;i++){const child=actor.attachments[i];if(child&&ids[i+1])pool.bindMotion(child,ids[i+1]);}return ids;}
+export function nativePlayerMotionBankIds(characters:Uint8Array,bank:number){
+ const v=new DataView(characters.buffer,characters.byteOffset,characters.length),base=Number(v.getBigUint64(40,true)),count=v.getUint32(48,true);
+ if(!Number.isInteger(bank)||bank<0||bank>=count||!Number.isSafeInteger(base)||base<0||base+24*(bank+1)>characters.length)throw Error('Native022C80 CHARACTER bank row unavailable');
+ const row=base+bank*24;
+ return Array.from({length:5},(_,i)=>v.getInt16(row+2+2*i,true));
+}
+export function bindNativePlayerMotionBanks<T>(pool:NativeActorPool<T>,actor:NativePoolActor,characters:Uint8Array,bank:number){
+ const ids=nativePlayerMotionBankIds(characters,bank);
+ pool.bindMotion(actor,ids[0]);
+ for(let i=0;i<4;i++){const child=actor.attachments[i];if(child&&ids[i+1])pool.bindMotion(child,ids[i+1]);}
+ return ids;
+}

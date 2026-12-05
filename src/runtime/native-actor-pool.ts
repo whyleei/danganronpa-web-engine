@@ -219,12 +219,43 @@ export class NativeActorPool<T> {
  model.bytes[0]=1;model.bytes.set(row.subarray(88,128),168);if(new DataView(row.buffer,row.byteOffset,row.length).getInt8(142)>=0)model.channels[0]=this.allocateChannel();this.modelBusy[i]=1;return model;
  }catch(error){this.freeJoints(model.i16(212));model.word(212,-1);model.bytes[0]=0;throw error;}}
  releaseModel(model:NativeActorModel<T>){if(this.models[model.poolIndex]!==model)throw Error('Native foreign model release');if(model.bytes[0]>127||model.bytes[222]||model.bytes.subarray(80,88).some(v=>v))throw Error('Native special model destructor owner unavailable');this.modelBusy[model.poolIndex]=0;if(model.motionSet){const s=model.motionSet;if(this.motionSets[s.poolIndex]!==s||!this.motionSetBusy[s.poolIndex])throw Error('Native foreign motion set release');this.motionSetBusy[s.poolIndex]=0;s.initialize();model.motionSet=null;}for(const c of model.channels)if(c){this.channelBusy[c.poolIndex]=0;c.bytes[0]=0;c.clearResolvedMotion();}if(model.bytes[0]){this.freeJoints(model.i16(212));model.bytes[1]=0;model.bytes[0]=0;}}
- allocate(id:number,options=0){if(this.bindings.worldFlags()&0x100000)throw Error('Native actor allocation requires normal mode; use shared character preloader');const row=this.resources.modelRecipe(id),r=new DataView(row.buffer,row.byteOffset,row.length),resident=this.resources.models.get(id);if(!resident||!(resident.flags&2))throw Error('Native BA520 model not resident: '+id);const allocation=this.lifecycle.take();if(!allocation)return null;const a=allocation.actor as NativePoolActor;a.allocationGeneration++;a.bytes.fill(0);a.work.fill(0);a.physics=null;a.model=null;a.attachments.fill(null);a.playerTool=null;a.followTarget=null;a.followHistory=null;a.update=null;a.word(54,a.poolIndex);
- try{if(!(options&2)){const model=this.allocateModel(id);if(!model){this.lifecycle.release(a);return null;}a.model=model as NativeActorModel;model.actor=a;}if(!(options&1)){const body=this.allocateBody();if(!body){if(a.model)this.releaseModel(a.model as NativeActorModel<T>);this.lifecycle.release(a);return null;}a.physics=body;body.actor=a;}if(options&8){if(!a.model)throw Error('Native actor option8 requires model');a.model.word(136,4099);}
+ /** BAA50 fills newly allocated parts for BA520 and the live BA950 swap. */
+ private initializeParts(a:NativePoolActor,id:number,row:Uint8Array){
+ const r=new DataView(row.buffer,row.byteOffset,row.length);
  a.id=id;a.flags=r.getUint32(128,true);a.flags8=r.getUint32(132,true);a.word(70,-1);const b=a.physics,m=a.model;
  if(b){b.flags=r.getUint16(144,true);b.slopeLimit=45;b.word(6,-1);b.maxDrop=100;b.dword(64,977574822);if(a.flags&1)b.flags|=0x400;if(m?.psca){const box=bounds(m.psca);if(box.count&&(box.count<2||!m.psca[box.at+36]))b.flags|=0x10;}}
  if(m?.psca){if(m.channels[0])m.channels[0].word(2,r.getUint16(142,true));m.bytes[216]=row[151];m.flags=r.getUint16(146,true)|0x10;m.parent=null;m.word(144,m.u16(144)|0x40);if(this.bindings.worldFlags()&0x20)m.flags|=0x40;initializeNativeActorBounds(a,m.psca,this.bindings.scale());}
  if(b){if(r.getInt16(138,true)>0)b.halfX=f(r.getInt16(138,true)/1000);if(r.getInt16(140,true)>0)b.halfY=f(r.getInt16(140,true)/1000);}
+ }
+ /** BA950 replaces the model/body on the registered actor. Prepare both new
+  * parts before retiring the live pair so pool exhaustion cannot orphan it. */
+ replaceParts(actor:NativePoolActor,id:number,releaseAttachments:()=>void){
+  if(this.bindings.worldFlags()&0x100000||!this.lifecycle.owns(actor)||!actor.model||!actor.physics)
+   throw Error('Native BA950 requires a live actor in normal mode');
+  const row=this.resources.modelRecipe(id),oldModel=actor.model as NativeActorModel<T>,oldBody=actor.physics;
+  const model=this.allocateModel(id);
+  if(!model)throw Error('Native BA950 replacement model allocation failed');
+  if(row[142]<128&&!model.channels[0]){
+   this.releaseModel(model);throw Error('Native BA950 replacement channel allocation failed');
+  }
+  const body=this.allocateBody();
+  if(!body){this.releaseModel(model);throw Error('Native BA950 replacement body allocation failed');}
+  const {id:oldId,flags,flags8}=actor,extra=actor.u16(70);
+  actor.model=model;actor.physics=body;model.actor=actor;body.actor=actor;
+  let newFlags:number,newFlags8:number;
+  try{this.initializeParts(actor,id,row);}
+  catch(error){this.releaseModel(model);this.releaseBody(body);throw error;}
+  finally{
+   newFlags=actor.flags;newFlags8=actor.flags8;
+   actor.model=oldModel;actor.physics=oldBody;actor.id=oldId;actor.flags=flags;actor.flags8=flags8;actor.word(70,extra);
+  }
+  try{releaseAttachments();this.releaseModel(oldModel);this.releaseBody(oldBody);}
+  catch(error){this.releaseModel(model);this.releaseBody(body);throw error;}
+  actor.model=model;actor.physics=body;actor.id=id;actor.flags=newFlags;actor.flags8=newFlags8;actor.word(70,-1);
+ }
+ allocate(id:number,options=0){if(this.bindings.worldFlags()&0x100000)throw Error('Native actor allocation requires normal mode; use shared character preloader');const row=this.resources.modelRecipe(id),resident=this.resources.models.get(id);if(!resident||!(resident.flags&2))throw Error('Native BA520 model not resident: '+id);const allocation=this.lifecycle.take();if(!allocation)return null;const a=allocation.actor as NativePoolActor;a.allocationGeneration++;a.bytes.fill(0);a.work.fill(0);a.physics=null;a.model=null;a.attachments.fill(null);a.playerTool=null;a.followTarget=null;a.followHistory=null;a.update=null;a.word(54,a.poolIndex);
+ try{if(!(options&2)){const model=this.allocateModel(id);if(!model){this.lifecycle.release(a);return null;}a.model=model as NativeActorModel;model.actor=a;}if(!(options&1)){const body=this.allocateBody();if(!body){if(a.model)this.releaseModel(a.model as NativeActorModel<T>);this.lifecycle.release(a);return null;}a.physics=body;body.actor=a;}if(options&8){if(!a.model)throw Error('Native actor option8 requires model');a.model.word(136,4099);}
+ this.initializeParts(a,id,row);
  a.serial=this.serialCounter;this.serialCounter=this.serialCounter===-1?1:(this.serialCounter+1)|0;a.word(56,-1);return a;
  }catch(error){if(a.model&&this.modelBusy[a.model.poolIndex])this.releaseModel(a.model as NativeActorModel<T>);if(a.physics&&this.bodyBusy[a.physics.poolIndex])this.releaseBody(a.physics);a.id=0;this.lifecycle.release(a);throw error;}}
 }

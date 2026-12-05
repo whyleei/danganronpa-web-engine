@@ -68,7 +68,7 @@ import {NativeModeQueue,type NativeModeBindings} from '../../src/runtime/native-
 import {NativeEventModeCommand} from '../../src/runtime/native-event-mode.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';import {ScriptTransitionHost,ScriptSession} from '../../src/runtime/script-host.ts';
-import {NativePoolActor,NativeActorModel} from '../../src/runtime/native-actor-pool.ts';import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
+import {NativePoolActor,NativeActorModel,type NativeActorBody} from '../../src/runtime/native-actor-pool.ts';import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
 
 /** Queue callback probes below are fixtures, NOT implementations of subsystems. */
 function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings>={},load?:(name:string)=>Promise<LinSource>){
@@ -2620,6 +2620,105 @@ test('Steam archive commands prepare the common marker and honor their independe
    archiveReader.clear();await archiveReader.settled();ui.dispose();
    actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();
   }
+ }finally{await reader.close();}
+});
+
+test('Steam player shape replacement shares the actor slot and rebinds real CHARACTER64 parts and motion',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [maps,events,characters,models,effects]=await Promise.all(
+   ['maps','event','character','pchr','ptcl'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  const point=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
+  const config={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+  const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,config);
+  const callback=()=>assert.fail('Unexpected actor tick during the focused shape swap');
+  const factory=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>0,initialPosition:()=>point.position,
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:callback,enterState1:()=>{},
+   motionBanks:(actor,bank)=>{bindNativePlayerMotionBanks(pool,actor,characters,bank);},camera:()=>{},update:callback});
+  try{
+   await preloader.prepare(1);
+   b.game.nativeBoot.playerModelId=1;
+   const actor:NativePoolActor=(await factory.createPlayer(b.game))!;
+   const oldModel=actor.model!,oldBody=actor.physics!,serial=actor.serial,generation=actor.allocationGeneration;
+   placement.heading(actor,.75);oldModel.dword(140,0x123456);
+   actor.dword(1376,0x345678);actor.workView.setUint32(100,0x40,true);
+   assert.throws(()=>factory.replacePlayerForm(actor,5),/not resident/);
+   assert.equal(actor.model,oldModel);assert.equal(actor.physics,oldBody);
+   await preloader.prepare(5);
+   const busy=pool.bodyBusy.slice(),modelsBefore=pool.modelBusy.filter(Boolean).length;
+   pool.bodyBusy.fill(1);
+   assert.throws(()=>factory.replacePlayerForm(actor,5),/body allocation failed/);
+   assert.equal(pool.modelBusy.filter(Boolean).length,modelsBefore);assert.equal(actor.model,oldModel);
+   pool.bodyBusy.set(busy);
+   for(const id of [5,1]){
+    const retiredModel:NativeActorModel=actor.model!,retiredBody:NativeActorBody=actor.physics!;
+    const retiredKids=actor.attachments.filter(a=>a!==null).map(a=>[a,a.allocationGeneration] as const);
+    factory.replacePlayerForm(actor,id,[retiredBody]);
+    assert.equal(actors.players.player,actor);assert.equal(actor.characterId,id);assert.equal(actor.stateId,1);
+    assert.equal(actor.serial,serial);assert.equal(actor.allocationGeneration,generation);assert.equal(actor.update,callback);
+    assert.notEqual(actor.model,retiredModel);assert.notEqual(actor.physics,retiredBody);
+    assert.equal(retiredModel.bytes[0],0);assert.equal(retiredBody.bytes[0],0);
+    assert.ok(retiredKids.every(([a,gen])=>!actors.owns(a)||a.allocationGeneration!==gen));
+    assert.equal(actor.model!.actor,actor);assert.equal(actor.physics!.actor,actor);
+    assert.deepEqual([...actor.model!.position],[...actor.physics!.position]);assert.ok(actor.model!.position.every(Number.isFinite));
+    assert.equal(actor.model!.heading,.75);assert.equal(actor.physics!.maxDrop,2);
+    assert.equal(actor.physics!.ignoreMask,0x0d000000);assert.ok(actor.physics!.flags&0x8000);
+    assert.equal(actor.model!.u32(140),0x123456);assert.equal(actor.u32(1376),0x345678);assert.equal(actor.workView.getUint32(100,true),0x40);
+    assert.ok(actor.model!.motionSet?.banks[0]);assert.equal(actor.model!.channels[1]?.clip,id===1?1:undefined);
+    for(const child of actor.attachments)if(child)assert.equal(child.model!.parent,actor.model);
+    const pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    pose.evaluate(actor.model!,clock);
+    assert.ok(pose.bonePoint(actor.model!,0,[0,0,0]).every(Number.isFinite));
+   }
+  }finally{
+   const player=actors.players.player as NativePoolActor|null;
+   if(player){factory.releaseAttachments(player);actors.players.player=null;}
+   actors.releaseAll();resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam alternate battery drains on the common clock and observes refill, pause and shape-change gates',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd');
+  const pv=new DataView(params.buffer,params.byteOffset,params.length),base=Number(pv.getBigUint64(24,true));
+  const threshold=pv.getInt32(base+104,true),capacity=pv.getInt16(base+780,true),rate=Math.fround(Math.fround(pv.getInt32(base+408+4,true))/60);
+  assert.ok(rate>0&&capacity>1&&threshold>rate);
+  const {b}=fixture(1,0),g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const update=new NativePlayerUpdate(g,b.game,params,NativeRandom.seeded(0)),actor=new NativePoolActor(0);
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  b.game.nativeBoot.playerModelId=5;g.byte(0x7b93e2,1);g.word(0x7b93d0,2);g.float(0x7b93d4,rate/2);
+  g.dword(0x7b93d8,0x23456);actor.workView.setInt16(128,4,true);actor.workView.setInt16(130,64,true);
+  update.advanceBattery(actor,clock);
+  assert.equal(g.readWord(0x7b93d0),1);assert.equal(g.readFloat(0x7b93d4),threshold);
+  assert.equal(actor.workView.getInt16(130,true),32);
+  b.world.flags=0x10000000;
+  update.advanceBattery(actor,clock);
+  assert.equal(g.readFloat(0x7b93d4),threshold);
+  assert.equal(actor.workView.getUint32(128,true),0);
+  b.world.flags=0;
+  actor.word(36,19);
+  update.advanceBattery(actor,clock);
+  assert.equal(g.readFloat(0x7b93d4),threshold);
+  actor.word(36,0);
+  g.byte(0x7b9360,4);b.world.flags=0x800000;
+  update.advanceBattery(actor,clock);
+  assert.equal(g.readWord(0x7b93d0),1);assert.equal(g.readFloat(0x7b93d4),threshold);
+  b.world.flags=0;
+  update.advanceBattery(actor,clock);
+  assert.equal(g.readWord(0x7b93d0),capacity-1);assert.equal(g.readFloat(0x7b93d4),threshold);
+  g.byte(0x7b9360,0);g.word(0x7b93d0,0);g.float(0x7b93d4,0);
+  update.advanceBattery(actor,clock);
+  assert.equal(g.readDword(0x7b93d0),0);assert.equal(g.readFloat(0x7b93d4),0);
+  assert.equal(g.readDword(0x7b93d8),0x23456);
  }finally{await reader.close();}
 });
 

@@ -35,6 +35,7 @@ export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
  motion:NativeModelMotion;
  collision:()=>NativeMapCollision|null;
+ batterySkillRows?:()=>Uint8Array|undefined;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
@@ -104,6 +105,48 @@ export class NativePlayerUpdate{
    g.word(0x7b93d8,params.getUint16(capacity,true));
   }
   work.setUint32(100,enabled?flags|0x40:flags&~0x40,true);
+ }
+ /** 059283–059482. The alternate form consumes the shared battery, not
+  * the separate attack gauge at 7B93D8. State 19 freezes both battery paths. */
+ advanceBattery(actor:NativePoolActor,clock:NativeWorldClock){
+  if(actor.u16(36)===19)return;
+  const g=this.g,form=this.game.nativeBoot.playerModelId;
+  const hero=form>=1&&form<=3;
+  if(hero&&g.readByte(0x7eaac4))return;
+  const pv=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(pv.getBigUint64(24,true));
+  const threshold=f(pv.getInt32(base+104,true));
+  const capacity=()=>nativeMaximumBattery(this.params,this.game,this.owners?.batterySkillRows?.())<<16>>16;
+  const amount=(offset:number)=>f(f(f(pv.getInt32(base+offset,true))/60)*f(clock.normalizedDelta));
+  let charge=g.readWord(0x7b93d0,true),progress=g.readFloat(0x7b93d4);
+  if(hero){
+   const maximum=capacity();
+   if(charge>=maximum){g.dword(0x7b93d4,0);return;}
+   progress=f(progress+amount(124));
+   if(progress>=threshold){g.word(0x7b93d0,++charge);progress=charge===maximum?0:f(progress-threshold);}
+   g.float(0x7b93d4,progress);
+   return;
+  }
+  const flags=g.readDword(0x7ebba0),refill=!!(g.readByte(0x7b9360)&4);
+  if(!(flags&0x10000000)){
+   if(refill&&!(flags&0xc00000)){
+    charge=capacity();g.word(0x7b93d0,charge);progress=0;
+   }else if(!refill&&!(flags&0x800000)){
+    const level=(g.readByte(0x7b93e2)<<24)>>24;
+    const offset=408+level*4;
+    if(level<0||base+offset+4>pv.byteLength)throw Error('Native 059376 alternate battery tier unavailable');
+    progress=f(progress-amount(offset));
+   }
+  }
+  if(progress<=0){
+   if(charge>0){g.word(0x7b93d0,--charge);progress=threshold;}
+   else progress=0;
+  }
+  g.float(0x7b93d4,progress);
+  const work=actor.workView,grace=work.getInt16(130,true);
+  if(grace>0){
+   work.setInt16(130,grace-clock.integerDelta,true);
+   if(work.getInt16(130,true)<=0){work.setInt16(128,0,true);work.setInt16(130,0,true);}
+  }
  }
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
  bindTraversal(owner:NonNullable<NativePlayerUpdateOwners['traversal']>){
@@ -257,7 +300,7 @@ export class NativePlayerUpdate{
   g.dword(0x7ebba0,paused?flags|0x8000000:flags&~0x8000000);
  }
  update(actor:NativePoolActor,clock:NativeWorldClock){const g=this.g,w=actor.workView;if(!actor.physics||!actor.model)throw Error('Native0590C0 common player body/model unavailable');if(g.readDword(0x7ebbc4)&1)actor.physics.flags=(actor.physics.flags&~4)|0x1000;else actor.physics.flags=(actor.physics.flags&~0x1000)|4;g.dword(0x2e4504,0);g.setAimingWeapon(null);if(g.aimingPointer?.model)g.aimingPointer.model.flags|=1;if(g.aimingActors[0]){for(const i of [0,2]){const m=g.aimingActors[i]?.model;if(!m)throw Error('Native035270 target model unavailable');m.parent=null;m.word(224,-1);m.flags|=1;}if(g.aimingActors[1]?.model)g.aimingActors[1].model.flags|=1;if(g.readDword(0x313cf4,true)>0)g.dword(0x313cf4,g.readDword(0x313cf4,true)-1);}const hero=this.game.nativeBoot.playerModelId>=1&&this.game.nativeBoot.playerModelId<=3;if(hero){const weapon=actor.attachments[2];if(!weapon)throw Error('Native059180 weapon actor unavailable');weapon.word(1370,g.readWord(0x7b9372));}w.setUint32(100,w.getUint32(100,true)&0xfffffaff,true);if(w.getBigUint64(136,true)&&actor.u16(36)!==17)throw Error('Native0590C0 interaction target owner unavailable');
-  if(actor.u16(36)!==19){if(!hero)throw Error('Native0590C0 alternate battery drain owner unavailable');if(!g.readByte(0x7eaac4)){const capacity=nativeMaximumBattery(this.params,this.game),charge=g.readWord(0x7b93d0,true);if(charge>=capacity)g.dword(0x7b93d4,0);else{const pv=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(pv.getBigUint64(24,true)),amount=f(f(f(pv.getInt32(base+124,true))/f(60))*f(clock.normalizedDelta)),threshold=f(pv.getInt32(base+104,true));let accumulated=f(g.readFloat(0x7b93d4)+amount);if(accumulated>=threshold){g.word(0x7b93d0,charge+1);accumulated=(charge+1===capacity)?0:f(accumulated-threshold);}g.float(0x7b93d4,accumulated);}}}
+  this.advanceBattery(actor,clock);
   if(actor.stageFlags&1){actor.word(34,actor.i16(34)-clock.integerDelta);if(actor.i16(34)<=0)actor.stageFlags&=~1;}if(actor.stageFlags&0x20){w.setInt16(150,w.getInt16(150,true)-clock.integerDelta,true);if(w.getInt16(150,true)<=0)actor.stageFlags&=~0x20;}if(actor.u16(36)===2){w.setInt16(274,w.getInt16(274,true)-clock.integerDelta,true);if(w.getInt16(274,true)<=0)w.setInt16(274,0,true);}else w.setInt16(274,0,true);
   const stick=g.readFloat(0x80351c);if(g.readFloat(0x803520)<=100||stick<=f(-2.3561945)||stick>=f(-.78539819))g.word(0x317d9c,0);else if(g.readWord(0x317d9c,true)<100)g.word(0x317d9c,g.readWord(0x317d9c,true)+1);const blocked=!!(g.readDword(0x7ebba0)&0x18800000),held=g.readWord(0x317da0,true);if(held){if(blocked||!(g.readWord(0x80352c)&g.readWord(0x7b92cc)))g.word(0x317da0,0);else if(held<100)g.word(0x317da0,held+1);}else if(!blocked)g.word(0x317da0,Number(!!(g.readWord(0x7b92cc)&g.readWord(0x80352e))));
   const state=actor.i16(36);if(w.getInt16(118,true)!==state){w.setInt16(112,0,true);w.setInt32(96,0,true);w.setInt32(92,0,true);for(const a of [actor,...actor.attachments.slice(0,2)])if(a){const c=a.model?.channels[0];if(!c)throw Error('Native022E20 primary channel unavailable');c.speed=32;}for(const at of [184,192,200])if(w.getBigUint64(at,true))throw Error('Native059640 transition actor owner unavailable');if(w.getInt16(118,true)===14&&state===1&&g.readWord(0x7b9372)===1){if(!this.owners?.endRapidShot)throw Error('NativeC18B0 transition HUD unavailable');this.owners.endRapidShot();}w.setInt16(272,this.rng.inclusive(0,2),true);}w.setInt16(118,state,true);this.trace.push('0596AD-movement-dispatch');this.dispatch(actor,state,hero,clock);

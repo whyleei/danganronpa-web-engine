@@ -1,16 +1,17 @@
 import {NativePoolActor,type NativeActorPool,type NativeActorBody,type NativeActorModel} from './native-actor-pool.ts';
 import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState,type NativeFloorBody} from './native-body-floor.ts';
-import type {NativeMapCollision} from './native-map-collision.ts';
+import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
-import type {NativeWorldActor} from './native-world-state.ts';
+import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeArchivePlacementOpcode} from './native-game-state.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import {initializeNativeHiddenKidObject} from './native-hidden-kids.ts';
 import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
 
+const f=Math.fround;
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
 export const NATIVE_DETECT_REVEAL_CUE=656;
 export const NATIVE_FLAGGED_OBJECT_CUE=662;
@@ -467,6 +468,32 @@ export class NativeActorPlacement {
  private powerSwitches?:PowerSwitchBindings;
  constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings,powerSwitches?:PowerSwitchBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;this.powerSwitches=powerSwitches;}
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
+ /** 023DE0/025400 looks for a level footprint before changing the player body. */
+ playerFormPosition(actor:NativePoolActor):WorldPoint{
+  const map=this.collision(),body=actor.physics,model=actor.model;
+  if(!map||!body||!model)throw Error('Native 025400 player floor owner unavailable');
+  const [x,y,z]=model.position,{halfX,halfY,groundHeight}=body;
+  const corners=[[-halfX,-halfY],[-halfX,halfY],[halfX,halfY],[halfX,-halfY]];
+  const out:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+  const span=(cx:number,cy:number)=>{
+   let lo=groundHeight,hi=groundHeight;
+   for(const [ox,oy] of corners){
+    const {height}=map.sampleFloor(f(cx+ox),f(cy+oy),groundHeight,0,false,out);
+    lo=Math.min(lo,height);hi=Math.max(hi,height);
+   }
+   return f(hi-lo);
+  };
+  if(span(x,y)>.25){
+   for(let radius=.25;radius<5;radius+=.25){
+    for(let angle=0;angle<360;angle+=45){
+     const a=f(f(angle*f(2*Math.PI))/360);
+     const cx=f(x+f(f(Math.cos(a))*radius)),cy=f(y+f(f(Math.sin(a))*radius));
+     if(span(cx,cy)<.25)return [cx,cy,z];
+    }
+   }
+  }
+  return [x,y,z];
+ }
  /** 06CA83..06CAD5, called only AFTER024A10 returns in normal dispatch. */
  playerRecord(actor:NativePoolActor,record:Uint8Array){if(record.length!==2604)throw Error('Native POST_PLY2604 required');const v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;this.place(actor,[v.getFloat32(80,true),v.getFloat32(84,true),v.getFloat32(88,true)],record[2602]&1?0:2);if(actor.model)this.heading(actor,f(f(v.getInt16(2592,true)*f(6.2831855))/360));}
  /** 06EA50 normal allocation. The context retains the task handle, while
