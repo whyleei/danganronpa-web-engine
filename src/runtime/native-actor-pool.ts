@@ -91,6 +91,7 @@ export class NativePoolActor extends Record implements NativeWorldActor {
  /** Chaser work+80/+88 pointers borrow common actors and one3072-byte history. */
  followTarget:NativePoolActor|null=null;followHistory:Float32Array|null=null;
  eventPlacement:Uint8Array|null=null;
+ disposePlacement:(()=>void)|null=null;
  hitSource:{actor:NativePoolActor;generation:number}|null=null;
  readonly poolIndex:number;readonly work=new Uint8Array(512);readonly workView=new DataView(this.work.buffer);
  physics:NativeActorBody|null=null;model:NativeActorModel|null=null;attachments:(NativePoolActor|null)[]=Array(4).fill(null);/** player work+240 pointer */playerTool:NativePoolActor|null=null;
@@ -129,7 +130,11 @@ export class NativeActorPool<T> {
   this.worldCamera=owner;
  }
  private bindings:NativeActorPoolBindings;private modelCursor=-1;private bodyCursor=-1;private channelCursor=-1;private motionSetCursor=-1;private jointCursor=0;serialCounter=1;
- constructor(resources:NativeCharacterResources<T>,players:NativePlayerOwners,bindings:NativeActorPoolBindings){this.resources=resources;this.bindings=bindings;this.lifecycle=new NativeActorLifecycle(new Uint8Array(256),[],players,{releaseModel:m=>this.releaseModel(m as NativeActorModel<T>),releasePhysics:b=>this.releaseBody(b as NativeActorBody),stateExit:bindings.stateExit,releasePlayerAttachments:bindings.releasePlayerAttachments,onReleased:(actor,candidate)=>{if(actor instanceof NativePoolActor){actor.update=null;actor.eventPlacement=null;actor.hitSource=null;}if(candidate){if(actor instanceof NativePoolActor)this.worldCamera?.release(actor);this.interactionTasks.reset();}}});this.lifecycle.initializeFreePool(this.actors.map(actor=>({actor,poolIndex:actor.poolIndex,get stateId(){return actor.stateId;},work:{pooled:true}})));this.pool=this.actors.map(actor=>({actor,get active(){return actor.serial;},get update(){return actor.update;}}));}
+ constructor(resources:NativeCharacterResources<T>,players:NativePlayerOwners,bindings:NativeActorPoolBindings){this.resources=resources;this.bindings=bindings;this.lifecycle=new NativeActorLifecycle(new Uint8Array(256),[],players,{releaseModel:m=>this.releaseModel(m as NativeActorModel<T>),releasePhysics:b=>this.releaseBody(b as NativeActorBody),stateExit:bindings.stateExit,releasePlayerAttachments:bindings.releasePlayerAttachments,onReleased:(actor,candidate)=>{
+  if(actor instanceof NativePoolActor){const dispose=actor.disposePlacement;actor.disposePlacement=null;actor.update=null;actor.eventPlacement=null;actor.hitSource=null;dispose?.();}
+  if(candidate){if(actor instanceof NativePoolActor)this.worldCamera?.release(actor);this.interactionTasks.reset();}
+ }});
+ this.lifecycle.initializeFreePool(this.actors.map(actor=>({actor,poolIndex:actor.poolIndex,get stateId(){return actor.stateId;},work:{pooled:true}})));this.pool=this.actors.map(actor=>({actor,get active(){return actor.serial;},get update(){return actor.update;}}));}
  private slot(which:'model'|'body'|'channel'){const busy=which==='model'?this.modelBusy:which==='body'?this.bodyBusy:this.channelBusy,key=which==='model'?'modelCursor':which==='body'?'bodyCursor':'channelCursor';for(let n=0;n<256;n++){this[key]=(this[key]+1)%256;if(!busy[this[key]])return this[key];}return -1;}
  /** 0482D0 flags8 bit 0 placement branch. Input is the backed work span from
   * the placement owner, including the bytes after the common header. */

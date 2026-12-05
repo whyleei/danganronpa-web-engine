@@ -36,7 +36,7 @@ import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativeClassZeroCue,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
@@ -372,6 +372,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(!actors.owns(actor))throw Error('Native A6C90 stale object actor');
     sequenceNativeObjectMotion(actor,clips);
    }});
+  commands.bindArchivePlacement({collected:(opcode,id)=>binding.game.hasArchiveEntry(opcode,id),bind:(actor,opcode,id,effect)=>
+   bindNativeArchiveObject(actor,opcode,id,{actors,globals:playerStartup,marker:position=>particleRuntime.start(effect,position,0),prompt:()=>gameUi.showPickupPrompt()})});
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
    prepareDrops:shots?prepareDrops:undefined,
@@ -595,7 +597,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const teardownLin=()=>modeCall(0xa3130);
   const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))

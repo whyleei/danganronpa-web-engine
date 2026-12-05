@@ -5,7 +5,7 @@ import {NativeGameState,NativeKotodamaReset,NativeSkillValues,NATIVE_GAME_STATE_
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {ScriptTransitionHost} from '../../src/runtime/script-host.ts';
 import {LinMachine} from '../../src/runtime/lin-machine.ts';
-import {decodeLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
+import {decodeLin,decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
 const aux=()=>({sentinelByte:0,modeByte:5,auxiliaryByte:9,optionsTag:0});
 const create=()=>{const a=aux(),world={flags:0x100},s=new NativeGameState(new Uint8Array(NATIVE_GAME_STATE_BYTES),new Uint8Array(NATIVE_GAME_STATE_BYTES),world,a);return {s,a,world};};
 function table(size:number){const b=Buffer.alloc(128+size);b.writeBigUInt64LE(128n,24);b.writeUInt32LE(Math.ceil(size/4),32);return b;}
@@ -41,6 +41,32 @@ test('LIN actor selection, event flag, auxiliary byte, and HP sample use the sha
  const bad=vm.pc;
  assert.equal(vm.step().kind,'blocked');
  assert.equal(vm.pc,bad);
+});
+
+test('Steam file and skill selectors update the save flags used by later LIN',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [noteBytes,skillBytes]=await Promise.all(['e59_001_002.lin','e00_000_102.lin'].map(name=>reader.bytes('data/_scr/ha/'+name)));
+  for(const prepared of [false,true]){
+   const read=prepared?(bytes:Uint8Array)=>readPreparedLin(prepareLinArtifact(bytes)):decodeLin;
+   const file=decodeLinInstructionAt(read(noteBytes),164),skill=decodeLinInstructionAt(read(skillBytes),546);
+   assert.deepEqual([...file.operands],[0,0x3b,0,55,0,1,0,0]);
+   assert.deepEqual([...skill.operands],[0,0x33,0,15,0x04,0xe7,0,0]);
+   const {s}=create(),v=new DataView(s.bytes.buffer),bit=(id:number)=>s.flags[id>>>5]>>>(id&31)&1;
+   assert.deepEqual(s.executeScriptSave(file,0,0),{yield:false});
+   assert.equal(s.bytes[0x59e],128);assert.equal(s.bytes[0x5a8],128);assert.equal(bit(1225),1);
+   s.snapshot();
+   const clear={...file,operands:new Uint8Array(file.operands)};clear.operands[5]=0;
+   s.executeScriptSave(clear,0,0);
+   assert.equal(s.bytes[0x59e],0);assert.equal(s.bytes[0x5a8],0);assert.equal(bit(1225),0);
+   s.restore();assert.equal(s.bytes[0x59e],128);assert.equal(bit(1225),1);
+   v.setUint32(0x94,1<<15,true); // Equipped bits do not satisfy 09A840.
+   s.flags[1255>>>5]|=1<<(1255&31);
+   s.executeScriptSave(skill,0,0);assert.equal(bit(1255),0);
+   v.setUint32(0x8c,1<<15,true);v.setUint32(0x94,0,true);
+   s.executeScriptSave(skill,0,0);assert.equal(bit(1255),1);assert.ok(s.hasAcquiredSkill(15));
+  }
+ }finally{await reader.close();}
 });
 test('058DE0 health adjustment clamps the save-backed value and reports the amount applied',()=>{
  const {s}=create();

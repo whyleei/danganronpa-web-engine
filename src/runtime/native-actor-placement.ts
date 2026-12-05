@@ -5,8 +5,45 @@ import type {NativeMapCollision} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
+import type {NativeArchivePlacementOpcode} from './native-game-state.ts';
+import type {NativePlayerStartupGlobals} from './native-player-state.ts';
+import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
 
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
+
+/** 0441D0/0440D0/044050/044150 attach the same 043BA0 world callback. */
+export function bindNativeArchiveObject(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,bindings:{
+ actors:NativeActorLifecycle;globals:NativePlayerStartupGlobals;marker:(position:readonly[number,number,number])=>NativeEmitterHandle|undefined;
+ prompt:()=>void;
+}){
+ const {actors,globals}=bindings;
+ if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||!actor.physics||!actor.model||actor.disposePlacement)
+  throw Error('Native 0441D0 archive object body or lifetime unavailable');
+ const body=actor.physics,mode=3+2*(opcode-0x7046),f=Math.fround;
+ const emitter=bindings.marker([...body.position]);
+ actor.disposePlacement=emitter?()=>emitter.stop():null;
+ body.flags|=0x8000;actor.stageFlags|=2;
+ actor.workView.setUint8(32,mode);actor.workView.setInt32(12,id,true);actor.workView.setInt32(28,6,true);
+ actor.update=()=>{
+  const player=actors.players.player,source=actor.model;
+  if(!(player instanceof NativePoolActor)||!player.model||!source)return;
+  const target=player.model,work=player.workView,flags=work.getUint32(100,true),state=player.u16(36),world=globals.readDword(0x7ebba0);
+  const held=globals.readWord(0x80352c),pressed=globals.readWord(0x80352e),form=globals.readWord(0x7b9364);
+  const allowed=!(world&0x18800000);
+  if(!(flags&0x100)||state===15||state===16||world&0x10000000||((form<1||form>3)&&allowed&&(held&globals.readWord(0x7b92f8))))return;
+  const dx=f(target.position[0]-source.position[0]),dy=f(target.position[1]-source.position[1]);
+  if(f(f(dx*dx)+f(dy*dy))>2)return;
+  const heading=nativeWrapAngle(f(target.heading+f(Math.PI))),bearing=nativeBearing([...source.position],[...target.position]);
+  if(Math.abs(nativeAngleDifference(bearing,heading))>=f(Math.PI/6))return;
+  const angle=Math.trunc(f(f(heading*360)/f(2*Math.PI))),difference=nativeAngleDifference(target.heading,f(f(angle*f(2*Math.PI))/360));
+  if(difference>=f(-115*Math.PI/180)&&difference<=f(100*Math.PI/180))return;
+  if(allowed&&(pressed&globals.readWord(0x7b92d0)))
+   throw Error('Native '+['A66F0','A6460','A6310','A65A0'][opcode-0x7046]+' archive acquisition UI owner unavailable');
+  work.setUint32(100,flags&0xff0e07ff,true);
+  bindings.prompt();
+ };
+}
 
 /** 0445E0/044250. The paired gate borrows the plate's callback lifetime. */
 export function bindNativePressureGate(plate:NativeWorldActor,gate:NativeWorldActor,flag:number,actors:NativeActorLifecycle,

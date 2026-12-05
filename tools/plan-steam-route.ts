@@ -27,6 +27,7 @@ import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_PRESSURE_GATE_CUES} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
+import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT} from '../src/runtime/native-game-state.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
@@ -260,7 +261,8 @@ try{
    if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));
    if(opcode===0x7021)await map(word(p));
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
-   if([0x7022,0x7028,0x7041].includes(opcode))await event(word(p));
+   if([0x7022,0x7028,0x7041].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if(isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
    if(opcode===0x702b){await event(word(p));model(259);}
    if(opcode===0x702c)await event(word(p));
    if(opcode===0x7006&&p[3]<=100){

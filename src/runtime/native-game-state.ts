@@ -4,8 +4,11 @@
 import type {NativeBootState} from './boot-state.ts';
 import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
 import type {LinMachine} from './lin-machine.ts';
-import type {NativeFlagWord} from './native-script-globals.ts';
+import {writeNativeScriptFlag,type NativeFlagWord,type NativeScriptGlobals} from './native-script-globals.ts';
 const BASE=0x7b9360;export const NATIVE_GAME_STATE_BYTES=0x32768;
+export const NATIVE_ARCHIVE_EFFECT=62;
+export type NativeArchivePlacementOpcode=0x7046|0x7047|0x7048|0x7049;
+export function isNativeArchivePlacement(opcode:number):opcode is NativeArchivePlacementOpcode{return opcode>=0x7046&&opcode<=0x7049;}
 const itemStockSlots=[0,4,3,2,1,5,7,6] as const;
 export type NativeGameAux={sentinelByte:number;modeByte:number;auxiliaryByte:number;optionsTag:number};
 export class NativeGameState {
@@ -31,6 +34,32 @@ export class NativeGameState {
   return [this.stock[slot],bindings.kotodama.maximum(this,slot)<<16>>16];
  }
  hasSkill(id:number){return !!(this.view.getUint32(0x94+4*(id>>>5),true)&(1<<(id&31)));}
+ /** 09A840 reads the acquired skill bits, separately from equipped bits. */
+ hasAcquiredSkill(id:number){return id>=0&&id<64&&!!(this.view.getUint32(0x8c+4*(id>>>5),true)&(1<<(id&31)));}
+ /** A1760/A18F0/A1A70/A1C00 have distinct save gates for the four archive categories. */
+ hasArchiveEntry(opcode:NativeArchivePlacementOpcode,id:number){
+  const limit=[69,14,23,10][opcode-0x7046];
+  if(!Number.isInteger(id)||id<0||id>=limit)throw Error('Native archive entry outside supported save state');
+  if(opcode===0x7047){const flag=1080+id;return !!(this.flags[flag>>>5]&(1<<(flag&31)));}
+  const address=opcode===0x7046?0x7b98f8:opcode===0x7048?0x7b990c:0x7b9914;
+  return !!(this.bytes[address-BASE+(id>>>3)]&(1<<(id&7)));
+ }
+ /** 09FD78 sets both file bitmaps and their associated LIN gate. */
+ private setScriptFile(id:number,value:boolean,globals?:NativeScriptGlobals){
+  const flag=id+1170;
+  this.assignSaveGate(flag,value,globals);
+  if(id>=69)return;
+  const bit=1<<(id&7),offset=id>>>3;
+  for(const address of [0x7b98f8,0x7b9902]){
+   const at=address-BASE+offset,previous=this.bytes[at];
+   this.bytes[at]=value?previous|bit:previous&~bit;
+  }
+ }
+ private assignSaveGate(id:number,value:boolean,globals?:NativeScriptGlobals){
+  if(id<0||id>=this.flags.length*32)throw Error('Native save gate outside supported flag state');
+  if(value)writeNativeScriptFlag(this.flags,id,1,globals);
+  else this.flags[id>>>5]&=~(1<<(id&31)); // 09FCC8 clears the bit directly.
+ }
  get medalBalance(){return this.view.getInt32(0x84,true);}
  get medalsEarned(){return this.view.getInt32(0x31790,true);}
  /** 09A330 caps the current balance and counts positive income separately. */
@@ -159,7 +188,7 @@ export class NativeGameState {
   this.view.setInt16(14,maximumHealth,true);checkpoint.setInt16(14,maximumHealth,true);
  }
  /** 09F570 reads the saved defeat list or publishes checkpoint/HP state. */
- executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number,machine?:Pick<LinMachine,'file'|'labelOffset'>){
+ executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number,machine?:Pick<LinMachine,'file'|'labelOffset'>,globals?:NativeScriptGlobals){
   const p=command.operands;
   if(command.opcode!==0x7030||p[0]!==0)return undefined;
   if(p[1]===0x11){
@@ -174,6 +203,12 @@ export class NativeGameState {
    const slot=p[2]*256+p[3];
    if(slot>=this.work.length)throw Error('Native selector45 work index outside save');
    this.work[slot]=this.playerHealth;
+   return {yield:false};
+  }
+  if(p[1]===0x33||p[1]===0x3b){
+   const id=p[2]*256+p[3],arg=p[4]*256+p[5];
+   if(p[1]===0x33)this.assignSaveGate(arg,this.hasAcquiredSkill(id),globals);
+   else this.setScriptFile(id,arg!==0,globals);
    return {yield:false};
   }
   if(p[1]!==0x16)return undefined;

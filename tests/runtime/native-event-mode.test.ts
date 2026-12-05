@@ -6,7 +6,7 @@ import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../s
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
-import {NativeActorPlacement,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
+import {NativeActorPlacement,bindNativeArchiveObject,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
@@ -305,6 +305,63 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
    await contexts.pop();resources.dispose();
   }
+ }finally{await reader.close();}
+});
+
+test('Steam archive commands prepare the common marker and honor their independent save gates',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(name:string)=>reader.bytes(name),available=new Set(reader.index.assets.map(a=>a.path));
+  const [maps,events,models,effects,lin]=await Promise.all([
+   ...['maps','event','pchr','ptcl'].map(name=>`data/_dat/${name}64.bnd`),'data/_scr/ha/e99_000_001.lin',
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,events,models),file=readPreparedLin(prepareLinArtifact(lin));
+  const sites=[1025,1033,1041,1049].map(pc=>decodeLinInstructionAt(file,pc));
+  assert.deepEqual(sites.map(c=>c.opcode),[0x7046,0x7047,0x7048,0x7049]);
+  const {b,g,contexts}=fixture(1,0x100000),prompts:string[]=[];
+  const memory=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},read,
+   async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player state exit')});
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(25).file),1000),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const actors=pool.lifecycle,particles=new NativeBpeRuntime(NativeRandom.seeded(0));
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>prepareEventArtifact(await read(path)),{create:()=>null,tag:()=>{}},null);
+  commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+  commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),motion:()=>assert.fail('Unexpected motion request')});
+  commands.bindArchivePlacement({collected:(opcode,id)=>b.game.hasArchiveEntry(opcode,id),bind:(actor,opcode,id,resource)=>
+   bindNativeArchiveObject(actor,opcode,id,{actors,globals:memory,marker:position=>particles.start(resource,[...position],0),prompt:()=>prompts.push('pickup')})});
+  try{
+   await commands.event(4);
+   for(const site of sites)await commands.prepassHandlers.get(site.opcode)!(site);
+   assert.ok(resources.models.has(511));assert.ok(resources.effects.has(62));
+   assert.equal(particles.pools.emitterCount,0);assert.equal(actors.placedCount,0);
+   await resources.model(1);
+   b.world.flags=0;
+   for(const site of sites){commands.execute(site);await commands.settled();assert.deepEqual(commands.execute(site),{yield:false});}
+   const archive=[...actors.ordered()].map(a=>a as NativePoolActor).sort((a,b)=>a.workView.getUint8(32)-b.workView.getUint8(32));
+   assert.deepEqual(archive.map(a=>[a.id,a.workView.getUint8(32),a.workView.getInt32(12,true)]),[[511,3,1],[511,5,5],[511,7,4],[511,9,2]]);
+   assert.equal(particles.pools.emitterCount,4);
+   for(let i=0;i<30;i++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}
+   assert.ok(particles.pools.particleCount>0);
+   const player=pool.allocate(1,1)!;
+   actors.players.player=player;b.game.nativeBoot.playerModelId=1;memory.word(0x7b92d0,32);
+   const first=archive[0],target=player.model!,source=first.model!,clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const [x,y,z]=source.position;[target.position[0],target.position[1],target.position[2]]=[x-1,y,z];
+   player.workView.setUint32(100,0x100,true);
+   target.heading=Math.PI;first.update!(first,clock);assert.deepEqual(prompts,[]);
+   target.heading=0;first.update!(first,clock);assert.deepEqual(prompts,['pickup']);
+   memory.word(0x80352e,32);
+   assert.throws(()=>first.update!(first,clock),/Native A66F0 archive acquisition UI owner unavailable/);
+   assert.equal(b.game.hasArchiveEntry(0x7046,1),false);
+   for(const a of archive)actors.release(a);
+   for(let i=0;i<1000&&particles.pools.emitterCount;i++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}
+   assert.equal(particles.pools.emitterCount,0);
+   b.game.bytes[0x598]|=2;b.game.flags[1085>>>5]|=1<<(1085&31);b.game.bytes[0x5ac]|=16;b.game.bytes[0x5b4]|=4;
+   for(const site of sites)assert.deepEqual(commands.execute(site),{yield:false});
+   assert.equal([...actors.ordered()].length,1);assert.equal(particles.pools.emitterCount,0);
+  }finally{actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();}
  }finally{await reader.close();}
 });
 
