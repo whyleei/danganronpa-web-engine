@@ -1,12 +1,20 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
-import {bindNativeEventModelAttachment} from '../../src/runtime/native-event-model.ts';
+import {bindNativeEventModelAttachment,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
+import {sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
+import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
+import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
+import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
+import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
+import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {NativeActorBody,NativeActorChannel,NativeActorModel,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
 import {playNativeEventMotionSound} from '../../src/runtime/native-event-motion-sound.ts';
 import {NativeMapCollision,type NativeFloorSample} from '../../src/runtime/native-map-collision.ts';
 import type {NativeEventTask} from '../../src/runtime/native-event-tasks.ts';
 import {NativeMotionBank,type NativeMotionChannel} from '../../src/runtime/native-motion.ts';
-import type {EventCameraRecord,SceneAnimationRecord} from '../../src/runtime/scene-data.ts';
+import {NativeSceneTables,type EventCameraRecord,type SceneAnimationRecord} from '../../src/runtime/scene-data.ts';
 test('native curve distinguishes constant, normalized two-point and stored cubic coefficients',()=>{
  const b=new Uint8Array(1028),v=new DataView(b.buffer);v.setInt16(128,1,true);[3,4,5].forEach((n,i)=>v.setFloat32(132+128*i,n,true));assert.deepEqual(sampleNativeEventCurve(b,0,3,.7),[3,4,5]);
  v.setInt16(128,2,true);v.setFloat32(0,.25,true);v.setFloat32(4,.75,true);v.setFloat32(136,7,true);assert.equal(sampleNativeEventCurve(b,0,3,.5)[0],5,'native two-point path uses normalized time directly');
@@ -78,4 +86,40 @@ test('002080 selects one sound marker with body priority, native floor material 
  body.commands=0x4800;playNativeEventMotionSound(actor,0,0,owner);
  body.flags|=16;playNativeEventMotionSound(actor,0,0,owner);
  assert.deepEqual(ids,[666,152,743,702]);
+});
+
+test('Steam EVENT67 freezes EVTMDL and DSOCHR placement and record timing in both EV representations',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [raw,maps,events,characters,models]=await Promise.all(['data/_evt/e00_005_000.ev8',...['maps64','event64','character64','pchr64'].map(n=>'data/_dat/'+n+'.bnd')].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(maps,events,characters,models),clock={integerDelta:32,floatingDelta:32};
+  const placement=new NativeActorPlacement(()=>null,()=>0,()=>0),unexpected=()=>assert.fail('A frozen live actor changed its resource bindings');
+  for(const source of [raw,prepareEventArtifact(raw)]){
+   const resource=new NativeEventDataResource(67,tables.event(67).flags,source,null,new NativeEventScriptRegistry());
+   await resource.prepare();
+   for(const [type,index,elapsed,last] of [[24,136,156,164],[23,136,144,212]]){
+    const task=resource.runtime.tasks.find(t=>t.type===type&&t.records[0][752]===1&&(type===23||!t.records[0][2608]))!;
+    assert.ok(task);
+    const actor=new NativePoolActor(type),model=actor.model=new NativeActorModel(type);
+    model.channels[0]=new NativeActorChannel(type);
+    model.position[0]=123;model.position[1]=321;
+    task.modelActor={actor,generation:actor.allocationGeneration};
+    const memory=new DataView(task.memory.buffer),row=task.records[0],v=new DataView(row.buffer,row.byteOffset,row.byteLength);
+    const duration=32*(v.getInt32(4,true)-v.getInt32(0,true));
+    memory.setInt32(index,0,true);memory.setInt32(last,0,true);memory.setInt32(elapsed,32,true);
+    memory.setInt32(type===23?140:152,duration,true);
+    const owner={owns:(a:NativePoolActor)=>a===actor,release:unexpected,placement,motion:new NativeModelMotion(),
+     preload:unexpected,allocate:unexpected,preloadCharacter:unexpected,preloadMotionSet:unexpected,createCharacter:unexpected,bindMotionSet:unexpected};
+    const sample={index:0,flags:2,durationTicks:duration,elapsedTicks:64,frozen:true,initial:false,setup:false};
+    const update=()=>type===24?sampleNativeEventModel(task,resource.runtime.tasks,sample,owner,clock):
+     sampleNativeEventCharacter(task,sample,owner,tables,clock,0);
+    update();
+    assert.equal(memory.getInt32(elapsed,true),32);assert.deepEqual([...model.position],[123,321,0]);
+    sample.frozen=false;update();
+    assert.equal(memory.getInt32(elapsed,true),Math.min(72,duration));
+    assert.notDeepEqual([...model.position],[123,321,0]);assert.equal(task.modelActor.actor,actor);
+   }
+   await resource.dispose();
+  }
+ }finally{await reader.close();}
 });

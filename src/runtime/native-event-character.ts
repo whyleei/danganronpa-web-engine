@@ -84,13 +84,17 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
   return;
  }
  if(sample.flags&1)return;
- const changed=v.getInt32(136,true)!==sample.index||v.getInt32(212,true)!==sample.index||
-   (sample.index===0&&v.getInt32(140,true)>sample.durationTicks);
- v.setInt32(136,sample.index,true);
- v.setInt32(140,sample.durationTicks,true);
- v.setInt32(144,Math.min(sample.durationTicks,sample.elapsedTicks+8),true);
- v.setInt32(212,sample.index,true);
- if(changed)v.setUint32(40,sample.flags|4,true);
+ let changed=false;
+ // 074A26 retains the index and elapsed time while CEvtHnd+8 is set.
+ if(!sample.frozen){
+  changed=v.getInt32(136,true)!==sample.index||v.getInt32(212,true)!==sample.index||
+    (sample.index===0&&v.getInt32(140,true)>sample.durationTicks);
+  v.setInt32(136,sample.index,true);
+  v.setInt32(140,sample.durationTicks,true);
+  v.setInt32(144,Math.min(sample.durationTicks,sample.elapsedTicks+8),true);
+  v.setInt32(212,sample.index,true);
+  v.setUint32(40,(sample.flags&~4)|(changed?4:0),true);
+ }
  if(sample.setup)return;
  const born=!actor;
  if(!actor){
@@ -127,9 +131,9 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
    });
   }
  }
- if(actor.model)updateOverride(task,actor.model,owner,sample.index,v.getInt32(144,true));
+ if(actor.model)updateOverride(task,actor.model,owner,v.getInt32(136,true),v.getInt32(144,true));
  for(const model of characterModels(actor))if(model)model.flags=(model.flags&~1)|(flags&2?1:0);
- if(!sample.frozen||sample.initial)
+ if(!sample.frozen)
   placeNativeEventActor(actor,row,sample,owner.placement,!!(row[2641]&2),row[2640],flags,[0,0,0]);
 }
 

@@ -105,13 +105,17 @@ export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly Nativ
   return;
  }
  if(sample.flags&1)return;
- const oldIndex=v.getInt32(136,true),oldTicks=v.getInt32(156,true),lastLive=v.getInt32(164,true);
- const changed=sample.index!==oldIndex||(!terminal&&lastLive!==sample.index)||(sample.index===0&&oldTicks>sample.elapsedTicks);
- if(!terminal)v.setInt32(164,sample.index,true);
- if(changed)v.setUint32(40,sample.flags|4,true);
- v.setInt32(136,sample.index,true);
- v.setInt32(152,sample.durationTicks,true);
- v.setInt32(156,Math.min(sample.elapsedTicks+8,sample.durationTicks),true);
+ let changed=false;
+ // 074B89 returns after publishing row/status during a handler pause.
+ if(!sample.frozen){
+  const oldIndex=v.getInt32(136,true),oldTicks=v.getInt32(156,true),lastLive=v.getInt32(164,true);
+  changed=sample.index!==oldIndex||(!terminal&&lastLive!==sample.index)||(sample.index===0&&oldTicks>sample.elapsedTicks);
+  if(!terminal)v.setInt32(164,sample.index,true);
+  v.setUint32(40,(sample.flags&~4)|(changed?4:0),true);
+  v.setInt32(136,sample.index,true);
+  v.setInt32(152,sample.durationTicks,true);
+  v.setInt32(156,Math.min(sample.elapsedTicks+8,sample.durationTicks),true);
+ }
  if(sample.setup)return;
  const relative=!!(data[2601]&2);
  const clip=source.getInt16(2596,true);
@@ -145,7 +149,9 @@ export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly Nativ
  }
  if(data[2608]&&!model.parent&&!(changed||created))bindNativeEventModelAttachment(task,tasks,model,data);
  if(!data[2608]){model.parent=null;task.parentGeneration=undefined;}
- placeNativeEventActor(actor,data,sample,owner.placement,relative,data[2600],mask,offset);
+ // 06FE53 still permits first allocation and a missing parent to bind.
+ // The sampled position and collider are assigned only after thawing.
+ if(!sample.frozen)placeNativeEventActor(actor,data,sample,owner.placement,relative,data[2600],mask,offset);
 }
 
 /** 06F6A0 → 06BCD0 hides a terminal model if requested by this record. */
