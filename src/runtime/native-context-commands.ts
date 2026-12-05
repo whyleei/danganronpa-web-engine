@@ -12,6 +12,7 @@ import type {NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-
 import type {NativeEventPoint} from './scene-data.ts';
 import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
+import {NATIVE_HIDDEN_KID_EFFECTS,type NativeHiddenKids} from './native-hidden-kids.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
@@ -39,6 +40,7 @@ export class NativeContextCommands {
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
  private puzzleClear?:(actor:NativePoolActor,mode:0|1)=>void;
+ private hiddenKids?:Pick<NativeHiddenKids<unknown,unknown>,'prepare'|'bind'>;
  private gacha?:{difficulty:()=>number;play:(id:number)=>void;drop:(actor:NativePoolActor,item:NativeItemRecipe)=>NativePoolActor|null};
  private detectPlacement?:(actor:NativeWorldActor,radius:number,flag:number)=>void;
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
@@ -68,6 +70,10 @@ export class NativeContextCommands {
  bindPuzzleClear(start:NonNullable<NativeContextCommands['puzzleClear']>){
   if(this.puzzleClear)throw Error('Native A2080 puzzle owner already bound');
   this.puzzleClear=start;
+ }
+ bindHiddenKids(owner:NonNullable<NativeContextCommands['hiddenKids']>){
+  if(this.hiddenKids)throw Error('Native B1A40 hidden kid owner already bound');
+  this.hiddenKids=owner;
  }
  bindGacha(bindings:NonNullable<NativeContextCommands['gacha']>){
   if(this.gacha)throw Error('Native B1000 gacha owner already bound');
@@ -365,6 +371,33 @@ export class NativeContextCommands {
    throw error;
   }
  }
+ /** B1A40 associates consecutive saved flags only with live POST_OBJ handles. */
+ async placeHiddenKids(c:LinInstruction){
+  const p=c.operands,event=word(p,2),group=word(p,4),events=this.contexts.events;
+  let flag=word(p,6);
+  if(this.contexts.globals.world.flags&0x100000){
+   const resources=this.particleResources;
+   if(!resources)throw Error('Native B54F0 hidden kid effect owner unavailable');
+   await this.preloadObjects(event,group);
+   for(const id of NATIVE_HIDDEN_KID_EFFECTS)if(!resources.effects.has(id))await resources.effect(id);
+   if(this.contexts.events!==events)throw Error('Native B1A40 hidden kid preparation cancelled');
+   return;
+  }
+  const objects=this.objectPlacement,kids=this.hiddenKids,flags=this.scan.flags;
+  if(!objects||!kids)throw Error('Native B1A40 hidden kid object owner unavailable');
+  await kids.prepare();
+  if(this.contexts.events!==events)throw Error('Native B1A40 hidden kid placement cancelled');
+  await this.placeObjects(event,group,()=>{
+   for(let id=1;id<100;id++){
+    const actor=this.objectActor(event,group,id);
+    if(!actor)continue;
+    if(!(actor instanceof NativePoolActor)||flag<1024||flag>1048)throw Error('Native 046650 hidden kid flag or actor unavailable');
+    if(flags[flag>>>5]&(1<<(flag&31)))objects.release(actor);
+    else kids.bind(actor,flag);
+    flag++;
+   }
+  });
+ }
  /** B1000 draws a shared reward for all live objects in the selected group.
   * The preparation pass loads the boxes and all potentially selected items. */
  async placeGacha(c:LinInstruction,file:LinFile){
@@ -648,6 +681,7 @@ export class NativeContextCommands {
    if(!m)throw Error('Native B1000 gacha LIN owner unavailable');
    return this.waitForCommand(c,this.placeGacha(c,m.file));
   }
+  if(selector===0x2b)return this.waitForCommand(c,this.placeHiddenKids(c));
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}

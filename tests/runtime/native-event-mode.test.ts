@@ -14,6 +14,7 @@ import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.t
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
+import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
 import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
@@ -22,6 +23,7 @@ import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeCameraInput} from '../../src/runtime/native-camera-input.ts';
+import {nativeCameraMatrices} from '../../src/runtime/native-camera.ts';
 import {NativePlayerCamera} from '../../src/runtime/native-player-camera.ts';
 import {NativeMapPublisher} from '../../src/runtime/native-map-publish.ts';
 import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
@@ -2616,6 +2618,157 @@ test('Steam archive commands prepare the common marker and honor their independe
   }finally{
    archiveReader.clear();await archiveReader.settled();ui.dispose();
    actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam alternate aim publishes a real bone-derived area and checks range, facing and all four corners',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(row=>row.path));
+  const [maps,models,effects]=await Promise.all(['maps','pchr','ptcl'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const {b}=fixture(1,0),g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},
+   read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player exit')});
+  const pose=new NativeModelPose(pool),aiming=new NativePlayerAiming(pool,g),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const map=new NativeMapCollision(await read('data/_map/'+new NativeMapTable(maps).record(17).geometry),1000);
+  const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+  try{
+   await Promise.all([4,267,274,277].map(id=>resources.model(id)));
+   const player=pool.allocate(4,1)!,weapon=pool.allocate(4,1)!;
+   player.attachments[2]=weapon;pool.lifecycle.players.player=player;
+   g.setAimingWeapon(weapon);g.dword(0x317d74,weapon.serial);g.word(0x7b9372,7);
+   g.float(0x802cc4,-4);g.float(0x802ccc,1);g.float(0x802cf4,1);
+   const camera=nativeCameraMatrices({eye:[-4,0,1],target:[0,0,1],yaw:0,pitch:0,roll:0,zoom:1,near:.05,far:100,fov:1,
+    logicalWidth:960,logicalHeight:544,specialUp:false,shakeTicks:0});
+   aiming.initializeTargets();
+   assert.deepEqual(aiming.preparePresentation(player,pose,solver,[],clock,{...camera,logicalWidth:960,logicalHeight:544}).packets,[]);
+   assert.equal(g.readDword(0x313cf4),2);
+   const [marker,background,outline]=g.aimingActors;
+   assert.equal(marker!.model!.parent,weapon.model);assert.equal(outline!.model!.parent,weapon.model);
+   assert.equal(background!.model!.flags&1,0);
+   assert.ok(marker!.f32(72)>0&&marker!.f32(76)>0);
+   const [x,y,z]=pose.bonePoint(marker!.model!,2,[0,0,0]),d=.002;
+   const origin:WorldPoint=[x,y,z],corners:[WorldPoint,WorldPoint,WorldPoint,WorldPoint]=[
+    [x,y,z],[x,y+d,z],[x,y+d,z+d],[x,y,z+d]
+   ];
+   assert.equal(aiming.intersectsAlternateArea(origin,corners),true);
+   assert.equal(aiming.intersectsAlternateArea([x+100,y,z],corners),false);
+   assert.equal(aiming.intersectsAlternateArea(origin,[corners[0],corners[3],corners[2],corners[1]]),false);
+   assert.equal(aiming.intersectsAlternateArea(origin,[corners[0],corners[1],corners[2],[x,y,z+100]]),false);
+   g.dword(0x313cf4,0);assert.equal(aiming.intersectsAlternateArea(origin,corners),false);
+  }finally{
+   aiming.releaseTargetsNative();pool.lifecycle.players.player=null;
+   for(const a of pool.lifecycle.ordered())pool.lifecycle.release(a);
+   resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam selector2B places and inspects a real hidden kid through pose, particles and the reward movie',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(row=>row.path));
+  const [maps,events,characters,models,effects]=await Promise.all(
+   ['maps','event','character','pchr','ptcl'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const tables=new NativeSceneTables(maps,events,characters,models),name='e52_000_001';
+  const source=await read('data/_scr/ha/'+name+'.lin');
+  for(const [prepared,cancel] of [[false,false],[true,true]] as const){
+   const file=prepared?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   const command=decodeLinInstructionAt(file,1648),event=690,group=19,flag=1024;
+   assert.deepEqual([...command.operands],[0,0x2b,2,178,0,group,4,0]);
+   const {b,g,contexts}=fixture(1,0x100000),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   globals.dword(0x802c9c,32);globals.float(0x802ca0,32);globals.float(0x802ca4,1);
+   const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},
+    read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player exit')});
+   const map=new NativeMapCollision(await read('data/_map/'+tables.map(17).file),1000);
+   const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),pose=new NativeModelPose(pool);
+   const random=NativeRandom.seeded(8),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
+   const requests:string[]=[],cues:number[]=[],trophies:number[]=[],released:number[]=[];
+   let textures=0,inspection=0,pointChecks=0,rank=0;
+   const ui=new NativeUiResources<number>({worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),
+    load:path=>{requests.push(path);return read(path);},
+    texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++textures};},
+    releaseTexture:id=>released.push(id),occupied:()=>false});
+   const flagged=(id:number)=>!!(b.game.flags[id>>>5]&(1<<(id&31)));
+   const kids=new NativeHiddenKids({pool,ui,globals,effects:particles,pose:()=>pose,random,flagged,
+    setFlag:id=>writeNativeScriptFlag(b.game.flags,id,1,g),trophy:id=>trophies.push(id),
+    pauseDialogue:()=>{inspection++;return ()=>{inspection--;};},
+    targeted:(origin,bones)=>{
+     pointChecks++;assert.ok(bones.some(p=>p.some((n,i)=>n!==origin[i])));
+     return rank===4;
+    },
+    play:id=>cues.push(id),playAt:(id,p)=>{assert.ok(p.every(Number.isFinite));cues.push(id);}
+   });
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>prepared?prepareEventArtifact(await read(path)):read(path),{create:()=>null,tag:()=>{}},null);
+   commands.bindObjectResources(resources);commands.bindParticleResources(resources);commands.bindHiddenKids(kids);
+   commands.bindObjectPlacement({create:(row,id,bank)=>placement.createObject(pool,row,id,bank),release:a=>actors.release(a),
+    motion:()=>assert.fail('Unexpected hidden kid motion dispatch')});
+   try{
+    await commands.event(event);await commands.placeHiddenKids(command);
+    assert.equal(actors.size,0);assert.deepEqual(requests,[]);
+    assert.ok(resources.effects.has(121)&&resources.effects.has(170));
+    b.world.flags=0;
+    assert.deepEqual(commands.execute(command),{yield:true,nextOffset:command.offset});
+    await commands.settled();
+    assert.deepEqual(commands.execute(command),{yield:false});
+    const resource=contexts.events.find(entry=>entry.id===event)!.resource as NativeEventDataResource;
+    const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===group)!;
+    const actor=task.actors![0] as NativePoolActor;
+    assert.ok(actor.stageFlags&2);assert.equal(actor.u16(64),flag);assert.equal(particles.pools.emitterCount,1);
+    assert.ok(actor.workView.getFloat32(56,true)>0);
+    const player=pool.allocate(actor.id,1)!;actors.players.player=player;
+    actor.model!.position.forEach((value,i)=>player.model!.position[i]=value);
+    globals.dword(0x313cf4,2);
+    globals.float(0x802cc4,23);globals.float(0x802cc8,25);globals.float(0x802ccc,3);
+    globals.float(0x802cd0,24);globals.float(0x802cd4,26);globals.float(0x802cd8,2);
+    globals.float(0x802ce4,3);globals.byte(0x3173d0,1);globals.byte(0x2e27f0,1);
+    const tick=()=>{
+     globals.dword(0x802c90,globals.readDword(0x802c90)+1);
+     if(actors.owns(actor))actor.update!(actor,clock);
+     particles.advanceEmitters(32);particles.advanceParticles(32,1);
+     return ui.advanceDisplayPass(0).length+ui.advanceDisplayPass(1).length;
+    };
+    rank=4;for(let i=0;i<25;i++)tick();
+    assert.equal(actor.workView.getFloat32(8,true),25);assert.equal(actor.workView.getUint16(12,true),1);
+    assert.ok(cues.includes(27));
+    rank=3;tick();assert.equal(actor.workView.getFloat32(8,true),0);
+    rank=4;for(let i=0;i<=224;i++)tick();
+    assert.equal(inspection,0);assert.equal(b.world.flags&0x10000000,0);assert.equal(actor.stageFlags&2,0);
+    tick();
+    assert.equal(inspection,1);assert.ok(b.world.flags&0x10000000);assert.equal(actor.stageFlags&2,0);
+    assert.ok(pointChecks>224);assert.equal(flagged(flag),false);
+    let submissions=0;
+    for(let i=0;i<650&&actors.owns(actor);i++){
+     submissions+=tick();if(i%4===0)await new Promise<void>(resolve=>setImmediate(resolve));
+     if(cancel&&requests.length===2&&ui.textures.size){
+      actors.release(actor);break;
+     }
+    }
+    assert.equal(actors.owns(actor),false);
+    assert.equal(flagged(flag),!cancel);assert.equal(inspection,0);assert.equal(b.world.flags&0x10000000,0);
+    assert.equal(globals.readFloat(0x802cc4),23);assert.equal(globals.readFloat(0x802cd0),24);
+    assert.deepEqual(requests,['data/_flash/ha/kids_get.pak','data/_cg/kids_ico_000.btx']);
+    if(!cancel){
+     assert.ok(submissions>0);assert.deepEqual(trophies,[23]);assert.deepEqual(cues.filter(c=>c!==27),[25,26,1026,1026]);
+     assert.deepEqual(commands.execute(command),{yield:true,nextOffset:command.offset});
+     await commands.settled();assert.deepEqual(commands.execute(command),{yield:false});
+     assert.equal(actors.size,1);
+    }
+    // Cancellation can finish while the last texture upload is still in flight.
+    for(let i=0;i<12&&ui.textures.size;i++)await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(ui.textures.size,0);assert.equal(released.length,textures);
+   }finally{
+    kids.cancel();actors.players.player=null;for(const a of actors.ordered())actors.release(a);ui.dispose();resources.dispose();
+   }
   }
  }finally{await reader.close();}
 });

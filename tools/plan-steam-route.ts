@@ -28,6 +28,7 @@ import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GR
 import {nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
+import {NATIVE_HIDDEN_KID_PAK,NATIVE_HIDDEN_KID_EFFECTS,NATIVE_HIDDEN_KID_CUES,nativeHiddenKidIcon} from '../src/runtime/native-hidden-kids.ts';
 import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
@@ -480,6 +481,17 @@ try{
    if(opcode===0x7030&&word(p)===0x43){
     const path=nativeFlashResourcePath(NATIVE_LIN_FINISHER_PAK,28,3);
     add(path,{format:'bin'});await flashAudio(path);
+   }
+   if(opcode===0x7030&&word(p)===0x2b){
+    const eventId=word(p,2),group=word(p,4);
+    await event(eventId);
+    const data=new NativeEventFile(await reader.bytes('data/_evt/'+tables.event(eventId).file));
+    const count=data.placements().filter(row=>row.type==='object'&&row.group===group&&row.id>0&&row.id<100&&tables.objectModel(row)).length;
+    const path=nativeFlashResourcePath(NATIVE_HIDDEN_KID_PAK,28,3);
+    add(path,{format:'bin'});await flashAudio(path);
+    for(let n=0;n<count;n++)add('data/_cg/'+nativeHiddenKidIcon(word(p,6)+n),{format:'bin'});
+    for(const id of NATIVE_HIDDEN_KID_EFFECTS)effect(id);
+    for(const id of [...NATIVE_HIDDEN_KID_CUES,92,93])await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&(word(p)===0x2d||word(p)===0x40)){
     add(nativeFlashResourcePath('sys_pl.pak',28,3),{format:'bin'});

@@ -578,7 +578,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    pendingCamera={input:{...input,target:matrices.adjustedTarget},matrix:matrices.webglViewProjection,
     nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
     actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision,
-    worldCameraRevision:session.worldCamera.cameraRevision,puzzleCameraRevision:session.puzzleCameraRevision};
+    worldCameraRevision:session.worldCamera.cameraRevision,puzzleCameraRevision:session.puzzleCameraRevision,
+    hiddenKidCameraRevision:session.hiddenKidCameraRevision};
    pendingUi=[];
    pendingBeam=undefined;
   },
@@ -623,6 +624,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
     displayCamera.revision===pendingCamera.revision&&displayCamera.worldCameraRevision===pendingCamera.worldCameraRevision&&
     displayCamera.puzzleCameraRevision===pendingCamera.puzzleCameraRevision&&
+    displayCamera.hiddenKidCameraRevision===pendingCamera.hiddenKidCameraRevision&&
     !sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);

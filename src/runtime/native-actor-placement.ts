@@ -8,6 +8,7 @@ import type {NativeWorldActor} from './native-world-state.ts';
 import type {NativeArchivePlacementOpcode} from './native-game-state.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+import {initializeNativeHiddenKidObject} from './native-hidden-kids.ts';
 import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
 
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
@@ -476,7 +477,7 @@ export class NativeActorPlacement {
   const actor=pool.allocate(modelId);
   if(!actor)return null;
   try{
-   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x2155)
+   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x2145)
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -509,6 +510,7 @@ export class NativeActorPlacement {
     if(!this.breakables)throw Error('Native 043480 breakable object owner unavailable');
     bindBreakable(pool,actor,this.breakables);
    }
+   if(!(actor.flags8&0xe)&&(actor.flags8&0x10))initializeNativeHiddenKidObject(actor,0);
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
  }

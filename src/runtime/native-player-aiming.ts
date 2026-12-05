@@ -14,6 +14,10 @@ const rightAngle=f(Math.PI/2);
 const difference=(a:WorldPoint,b:WorldPoint):WorldPoint=>[f(a[0]-b[0]),f(a[1]-b[1]),f(a[2]-b[2])];
 const length=([x,y,z]:WorldPoint)=>f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));
 const addStep=(a:WorldPoint,d:WorldPoint,n:number):WorldPoint=>[f(a[0]+f(d[0]*n)),f(a[1]+f(d[1]*n)),f(a[2]+f(d[2]*n))];
+const dot=(a:WorldPoint,b:WorldPoint)=>f(f(f(a[0]*b[0])+f(a[1]*b[1]))+f(a[2]*b[2]));
+const cross=(a:WorldPoint,b:WorldPoint):WorldPoint=>[
+ f(f(a[1]*b[2])-f(a[2]*b[1])),f(f(a[2]*b[0])-f(a[0]*b[2])),f(f(a[0]*b[1])-f(a[1]*b[0])),
+];
 function normalize(v:WorldPoint,n:number):WorldPoint{
  if(n<f(.000001))return [0,0,1];
  const inv=f(1/n);return [f(v[0]*inv),f(v[1]*inv),f(v[2]*inv)];
@@ -23,6 +27,7 @@ function normalize(v:WorldPoint,n:number):WorldPoint{
 export class NativePlayerAiming<T,U=unknown>{
  readonly trace:string[]=[];private pool:NativeActorPool<T>;readonly globals:NativePlayerStartupGlobals;private leases:{actor:NativePoolActor;generation:number}[]=[];private ui:NativeUiResources<U>|null;private textures:number[]=[];private epoch=0;private pointerPending:Promise<void>|null=null;private pointerFailed=false;
  private kotodama?:NativeKotodamaReset;
+ private alternateProjection?:NativeScreenProjection;
  private readonly clearShots?:()=>void;
  constructor(pool:NativeActorPool<T>,globals:NativePlayerStartupGlobals,ui:NativeUiResources<U>|null=null,clearShots?:()=>void){this.pool=pool;this.globals=globals;this.ui=ui;this.clearShots=clearShots;}
  initializeTargets(){const g=this.globals;if(g.aimingActors.some(Boolean))throw Error('Native035010 target actors already owned');const allocate=(id:number,slot:number)=>{const a=this.pool.allocate(id,1);g.aimingActors[slot]=a;if(a)this.leases.push({actor:a,generation:a.allocationGeneration});return a;},a=allocate(267,0);if(a?.model){const m=a.model;m.dword(248,0x4000010);m.word(136,2048);g.textureScroll[4]=g.textureScroll[5]=Math.fround(.04);g.textureTransforms.set([1,1,0,.25],4);m.word(2,m.u16(2)|1);m.dword(8,-1110651699);m.dword(128,1083624420);m.dword(132,1070141403);const b=allocate(274,1);if(b?.model){b.model.dword(248,0x4800110);b.model.word(136,2051);}const c=allocate(277,2);if(c?.model){c.model.dword(132,1070141403);c.model.word(2,c.model.u16(2)|1);c.model.word(136,4099);}}g.dword(0x313cf4,0);this.trace.push('035010-target-actors');}
@@ -148,7 +153,7 @@ export class NativePlayerAiming<T,U=unknown>{
   if(weapon!==player.attachments[2])throw Error('Native0582D0 aim weapon differs from player attachment');
   const selected=g.readWord(0x7b9372,true);
   if(selected<0||selected>7)return {packets};
-  if(selected===7)throw Error('Native035270 alternate player target presentation unavailable');
+  if(selected===7){this.prepareAlternateArea(weapon,pose,clock,camera);return {packets};}
   const spread=selected===3;
   const aim=this.sampleTarget(player,pose,solver,bodies,clock,!spread,selected===0&&g.readByte(0x7b936d)!==0);
   if(!aim)return {packets};
@@ -179,6 +184,61 @@ export class NativePlayerAiming<T,U=unknown>{
   }
   return {packets,beam:{model:pointer,uvOffset:[aim.selection/8,0] as const}};
  }
+ /** 035270 publishes the projected area from the resident 267/274/277 models. */
+ private prepareAlternateArea(weapon:NativePoolActor,pose:Pick<NativeModelPose,'evaluate'|'bonePosition'>,clock:NativeWorldClock,camera:NativeScreenProjection){
+  const g=this.globals,[area,background,outline]=g.aimingActors;
+  if(!weapon.model||!area?.model||!outline?.model)throw Error('Native 035270 alternate target models unavailable');
+  for(const m of [area.model,outline.model]){
+   m.parent=weapon.model;m.word(224,2);m.position.fill(0);
+   m.flags=(m.flags&~0x1001)|0x40;
+  }
+  area.model.dword(8,-1110651699);
+  if(background?.model){
+   const m=background.model,direction=this.cameraDirection(),d=normalize(direction,length(direction));
+   const eye:WorldPoint=[g.readFloat(0x802cc4),g.readFloat(0x802cc8),g.readFloat(0x802ccc)];
+   const position=addStep(eye,d,3),yaw=f(-Math.atan2(d[0],d[1])),pitch=f(Math.atan2(f(d[2]-1),0));
+   const diagonal=f(yaw+f(Math.PI/4)),x=f(f(Math.cos(diagonal))*.25),y=f(f(Math.sin(diagonal))*.25);
+   m.position[0]=f(position[0]+f(x-y));m.position[1]=f(position[1]+f(x+y));m.position[2]=position[2];
+   m.float(128,yaw);m.float(132,pitch);m.flags=(m.flags&~0x1001)|0x40;
+  }
+  pose.evaluate(area.model,clock);
+  const positions=new Float32Array(12),world=(i:number):WorldPoint=>[positions[i*3],positions[i*3+1],positions[i*3+2]];
+  const projected=[];
+  for(let n=0;n<4;n++){
+   pose.bonePosition(area.model,n+1,positions,n*3);
+   projected.push(projectNativeScreenPoint(world(n),camera));
+  }
+  const center=world(0);
+  center.forEach((value,i)=>area.float(304+4*i,value));
+  area.float(76,f(length(difference(center,world(1)))+length(difference(world(2),world(1)))));
+  area.float(72,f(Math.hypot(f(projected[2][0]-projected[1][0]),f(projected[2][1]-projected[1][1]))));
+  projected.forEach(([x,y],i)=>{area.float(256+12*i,x);area.float(260+12*i,y);});
+  area.bytes[68]=0;
+  this.alternateProjection=camera;
+  g.dword(0x313cf4,2);
+ }
+ private cameraDirection():WorldPoint{
+  const g=this.globals;
+  return [g.readFloat(0x802cf4),g.readFloat(0x802cf8),g.readFloat(0x802cfc)];
+ }
+ /** 046470 needs all four target bones, the range gate and the facing gate. */
+ intersectsAlternateArea(origin:WorldPoint,points:readonly [WorldPoint,WorldPoint,WorldPoint,WorldPoint]){
+  const area=this.globals.aimingActors[0],projection=this.alternateProjection;
+  if(!this.globals.readDword(0x313cf4)||!area||!projection)return false;
+  const center:WorldPoint=[area.f32(304),area.f32(308),area.f32(312)];
+  if(!(f(3*area.f32(76))>length(difference(origin,center))))return false;
+  const normal=cross(difference(points[2],points[1]),difference(points[1],points[0]));
+  if(!(-dot(normalize(normal,length(normal)),this.cameraDirection())>f(-.1)))return false;
+  const a=[area.f32(256),area.f32(260)],b=[area.f32(280),area.f32(284)],c=[area.f32(292),area.f32(296)];
+  const xMid=area.f32(268),yMid=area.f32(272),r=area.f32(72);
+  const side=([ax,ay]:number[],[bx,by]:number[],x:number,y:number)=>f(f(f(y-by)*f(bx-ax))-f(f(x-bx)*f(by-ay)));
+  return points.every(point=>{
+   const [x,y]=projectNativeScreenPoint(point,projection);
+   if(f(Math.hypot(f(x-xMid),f(y-yMid)))<r)return true;
+   const p=side(a,b,x,y),q=side(b,c,x,y),s=side(c,a,x,y);
+   return (p>0&&q>0&&s>0)||(p<0&&q<0&&s<0);
+  });
+ }
  private aimMark(slot:number,x:number,y:number,size:number,u:number,v:number,width:number,height:number):NativeUiQuadWork<U>{
   const texture=this.ui?.textures.get(this.globals.aimingTextures[slot]);
   if(!texture)throw Error('Native aiming mark texture lease unavailable');
@@ -191,11 +251,11 @@ export class NativePlayerAiming<T,U=unknown>{
  private releaseActorNative(actor:NativePoolActor){const index=this.leases.findIndex(l=>l.actor===actor&&l.generation===actor.allocationGeneration);if(index<0)throw Error('Native aiming actor lease missing');this.pool.lifecycle.release(actor);this.leases.splice(index,1);}
  private releaseNamedNative(slot:number){if(!this.ui)throw Error('Native aiming texture owner unavailable');const index=this.textures.indexOf(slot);if(index<0)throw Error('Native aiming texture lease missing');this.ui.releaseTexture(slot);this.textures.splice(index,1);}
  /** 0351D0, distinct from prefix cancellation. */
- releaseTargetsNative(){for(let i=0;i<3;i++){const a=this.globals.aimingActors[i];if(a){this.releaseActorNative(a);this.globals.aimingActors[i]=null;}}this.globals.dword(0x313cf4,0);this.trace.push('0351D0');}
+ releaseTargetsNative(){for(let i=0;i<3;i++){const a=this.globals.aimingActors[i];if(a){this.releaseActorNative(a);this.globals.aimingActors[i]=null;}}this.alternateProjection=undefined;this.globals.dword(0x313cf4,0);this.trace.push('0351D0');}
  releaseTargetTextureNative(actor:NativePoolActor){const slot=actor.workView.getInt32(144,true);if(slot!==-1){if(!this.ui)throw Error('Native target texture owner unavailable');this.ui.synchronizeTextureDestruction();this.releaseNamedNative(slot);}this.trace.push('05DC41-target-texture');}
  /** 033C20 retains the registry's native row tail and does not free the
   * independent7EBBC8 camera body. Live effect/actor rows need their owners. */
  releasePointerNative(){this.clearShots?.();const g=this.globals;for(let i=0;i<96;i++){const at=0x313d40+144*i;if(g.readDword(at)||g.readDword(at+4))throw Error('Native033C20 live aiming registry actor owner unavailable');if(g.readDword(at+136,true)!==-1)throw Error('Native06AF10 live aiming effect owner unavailable');new Uint8Array(g.external.buffer,g.external.byteOffset+at+8-NATIVE_PLAYER_STARTUP_BASE,128).fill(0);}if(g.aimingPointer){this.releaseActorNative(g.aimingPointer);g.aimingPointer=null;}if(!this.ui)throw Error('Native033C20 named texture owner unavailable');this.ui.synchronizeTextureDestruction();for(let i=0;i<2;i++){const slot=g.aimingTextures[i];if(slot!==-1){this.releaseNamedNative(slot);g.aimingTextures[i]=-1;}}if(g.aimingBody){this.pool.releaseBody(g.aimingBody);g.aimingBody=null;}this.kotodama=undefined;this.trace.push('033C20');}
  releaseBoneLinkNative(){if(this.globals.readByte(0x313d28))throw Error('Native0331E0/CEC00 active bone HUD owner unavailable');this.trace.push('0331E0-native-disabled');}
- disposePrefix(){this.epoch++;this.clearShots?.();this.kotodama=undefined;this.pointerFailed=false;if(this.globals.aimingBody){this.pool.releaseBody(this.globals.aimingBody);this.globals.aimingBody=null;}for(const slot of this.textures)this.ui!.releaseTexture(slot);this.textures=[];for(const {actor,generation}of this.leases){if(actor.allocationGeneration!==generation)throw Error('Native aiming actor lease changed');this.pool.lifecycle.release(actor);}this.leases=[];this.globals.aimingActors.fill(null);this.globals.aimingPointer=null;this.globals.aimingTextures.fill(-1);}
+ disposePrefix(){this.epoch++;this.clearShots?.();this.kotodama=undefined;this.pointerFailed=false;if(this.globals.aimingBody){this.pool.releaseBody(this.globals.aimingBody);this.globals.aimingBody=null;}for(const slot of this.textures)this.ui!.releaseTexture(slot);this.textures=[];for(const {actor,generation}of this.leases){if(actor.allocationGeneration!==generation)throw Error('Native aiming actor lease changed');this.pool.lifecycle.release(actor);}this.leases=[];this.globals.aimingActors.fill(null);this.globals.aimingPointer=null;this.globals.aimingTextures.fill(-1);this.alternateProjection=undefined;this.globals.dword(0x313cf4,0);}
 }

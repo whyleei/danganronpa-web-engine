@@ -39,6 +39,7 @@ export type NativePlayerUpdateOwners={
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
  playShockLoop?:(id:number,position:[number,number,number])=>{stop:()=>void};
+ playAlternateAim?:()=>{stop:()=>void};
  showHitImpact?:(position:[number,number,number])=>void;
  interruptWorldCamera?:()=>void;
  playFallCue?:(id:number,position:[number,number,number])=>void;
@@ -78,6 +79,7 @@ export class NativePlayerUpdate{
  private refreshRapidAim?:(player:NativePoolActor,clock:NativeWorldClock)=>void;
  private weaponMenu?:{actor:NativePoolActor;generation:number;paused:boolean;resumeOneShot?:()=>void};
  private shockSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
+ private alternateAimSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
  private traversalTarget?:{player:NativePoolActor;playerGeneration:number;object:NativePoolActor;objectGeneration:number};
  private doorBackdropFrame:number|undefined;
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
@@ -117,6 +119,12 @@ export class NativePlayerUpdate{
   if(sound?.actor!==actor||sound.generation!==actor.allocationGeneration)return;
   this.shockSound=undefined;
   sound.stop();
+ }
+ releaseAlternateAimSound(actor:NativePoolActor){
+  const sound=this.alternateAimSound;
+  if(sound?.actor!==actor||sound.generation!==actor.allocationGeneration)return;
+  this.alternateAimSound=undefined;
+  sound.stop();actor.workView.setInt32(248,-1,true);
  }
  bindRapidAim(refresh:(player:NativePoolActor,clock:NativeWorldClock)=>void){
   if(this.refreshRapidAim)throw Error('Native rapid aim already bound');
@@ -1109,8 +1117,17 @@ export class NativePlayerUpdate{
   const g=this.g,w=actor.workView,selection=g.readWord(0x7b9372);
   const effect=w.getInt32(248,true);
   if(movementState===12&&selection===7){
-   if(effect===-1)throw Error('Native0590C0/BD290 weapon loop audio owner unavailable');
-  }else if(effect!==-1)throw Error('Native0590C0/BD5A0 weapon loop audio stop owner unavailable');
+   if(effect===-1){
+    if(!owners.playAlternateAim)throw Error('Native0590C0/BD290 weapon loop audio owner unavailable');
+    const handle=owners.playAlternateAim();
+    this.alternateAimSound={actor,generation:actor.allocationGeneration,stop:()=>handle.stop()};
+    w.setInt32(248,92,true);
+   }
+  }else if(effect!==-1){
+   if(this.alternateAimSound?.actor!==actor||this.alternateAimSound.generation!==actor.allocationGeneration||!owners.playAimCue)
+    throw Error('Native0590C0/BD5A0 weapon loop audio stop owner unavailable');
+   owners.playAimCue(93);this.releaseAlternateAimSound(actor);
+  }
   if(!hero)throw Error('Native0590C0 alternate charge update owner unavailable');
   const v=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(v.getBigUint64(24,true));
   w.setInt16(152,32*Math.trunc(f(f(f(v.getInt32(base+112,true))/1000)*60)),true);
