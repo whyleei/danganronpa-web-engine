@@ -210,7 +210,7 @@ class PlacedEnemyController {
  private readonly aiOwner?:ClassZeroAi;
  private readonly attack?:EnemyAttack;
  private readonly grenades?:GrenadeOwner;
- private readonly kind:PlacedEnemyKind;
+ private readonly kind:PlacedEnemyKind|15;
  private readonly rampage:boolean;
  private capture?:{victim:NativePoolActor;generation:number;pose:NativeModelPose;basis:Float32Array};
  private shieldAttached=false;
@@ -286,7 +286,7 @@ class PlacedEnemyController {
  private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean}|null=null;
  readonly releaseActor:()=>void;
  constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack,shockAssets?:ShockAssets,grenades?:GrenadeOwner,rescue?:RescueAssets,
-  sequencePool?:SequenceActorPool,kind:PlacedEnemyKind=0,startScoutAlarm?:ScoutAlarm,rampage=false,controlStyle=-1){
+  sequencePool?:SequenceActorPool,kind:PlacedEnemyKind|15=0,startScoutAlarm?:ScoutAlarm,rampage=false,controlStyle=-1){
   this.actor=actor;
   this.grenades=grenades;
   this.rescue=rescue;
@@ -967,7 +967,9 @@ class PlacedEnemyController {
    // 38B30 returns before drop selection for excluded floor masks or recipe mode 1.
    if(!(body.floorMask&0x0d000000)&&recipe.getInt16(3144,true)!==1){
     if(!frame.defeat.drop)throw Error('Native 038B30 enemy drop owner unavailable');
-    frame.defeat.drop(this.actor,this.weakDefeat,this.nativeKind);
+    const kind=this.nativeKind;
+    if(kind===15)throw Error('Native038B30 shop NPC defeat owner unavailable');
+    frame.defeat.drop(this.actor,this.weakDefeat,kind);
    }
    frame.defeat.experience(this.defeatExperience,weak);
    if(command===15){
@@ -2236,7 +2238,9 @@ class PlacedEnemyController {
    if(this.removalDelay>0)this.removalDelay--;
    else {
     if(!frame.defeat)throw Error('Native 041C40 defeat tracking owner unavailable');
-    frame.defeat.record(this.actor,this.nativeKind);
+    const kind=this.nativeKind;
+    if(kind===15)throw Error('Native041C40 shop NPC defeat owner unavailable');
+    frame.defeat.record(this.actor,kind);
     return true;
    }
   }
@@ -2325,6 +2329,14 @@ export class NativePlacedEnemies<T> {
  private release(actor:NativePoolActor){
   this.factory.releaseAttachments(actor);
   this.factory.pool.lifecycle.release(actor);
+ }
+ /** 045B75/040340 synchronizes the placed NPC and its controller after a use turn. */
+ faceInteractiveActor(actor:NativePoolActor,heading:number){
+  const controller=this.factory.pool.lifecycle.players.controllers.find(entry=>entry?.actor===actor);
+  if(!(controller instanceof PlacedEnemyController)||!actor.model||!actor.physics)throw Error('Native045B75 actor controller unavailable');
+  this.bindings.placement.heading(actor,heading);
+  controller.placeHeading(heading);
+  actor.workView.setFloat32(68,heading,true);actor.workView.setFloat32(72,heading,true);
  }
  discard(actor:NativeWorldActor){
   const actors=this.factory.pool.lifecycle;
@@ -2433,7 +2445,7 @@ export class NativePlacedEnemies<T> {
   if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
-  const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:type===NATIVE_GRENADE_ENEMY_TYPE?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:0,rescueKind=nativeRescueKind(type);
+  const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:type===NATIVE_GRENADE_ENEMY_TYPE?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:type===84?15:0,rescueKind=nativeRescueKind(type);
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE;
   const grenades=kind===2?new NativeEnemyGrenades(actor,this.projectiles!):undefined;
   const slot=owners.controllers.indexOf(null);
@@ -2456,10 +2468,10 @@ export class NativePlacedEnemies<T> {
   // Class 0 virtual +88 clears body bit 4 at 03C786. 039A90 adds the
   // secondary channel from the same pool (BA2D0 releases both channels).
   const playCue=this.bindings.playAttackCue;
-  const attack:EnemyAttack|undefined=playCue?{boneA:this.chars.getInt16(row+28,true),boneB:this.chars.getInt16(row+30,true),
+  const attack:EnemyAttack|undefined=playCue&&kind!==15?{boneA:this.chars.getInt16(row+28,true),boneB:this.chars.getInt16(row+30,true),
    radii:[32,34,36].map(at=>f(this.chars.getInt16(row+at,true)/100)) as [number,number,number],playCue:id=>playCue(id,rampage?6:kind,[...model.position])}:undefined;
   const shock=this.bindings.shock;
-  const shockAssets=shock&&{...shock,
+  const shockAssets=shock&&kind!==15?{...shock,
    allocate:()=>{
     const child=pool.allocate(NATIVE_CLASS_ZERO_SHOCK_MODEL,8);
     if(child){
@@ -2470,7 +2482,7 @@ export class NativePlacedEnemies<T> {
     return child;
    },
    release:(child:NativePoolActor)=>{if(actors.owns(child)){child.model!.parent=null;child.model!.word(224,-1);actors.release(child);}},
-  };
+  }:undefined;
   const rescue:RescueAssets|undefined=rescueKind===null?undefined:{
    kind:rescueKind,
    allocate:()=>pool.allocate(NATIVE_RESCUE_HEALTH_MODEL,0),
@@ -2490,7 +2502,7 @@ export class NativePlacedEnemies<T> {
   }
   const controlStyle=this.bindings.beginControl?nativeControlEnemyStyle(type):-1;
   const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue,
-   rampage||kind>=3||kind<2&&controlStyle>=0?pool:undefined,kind,this.bindings.startScoutAlarm,rampage,controlStyle);
+   rampage||kind===3||kind===4||kind<2&&controlStyle>=0?pool:undefined,kind,this.bindings.startScoutAlarm,rampage,controlStyle);
   body.flags&=~4;
   if(kind!==2&&!rescue)model.channels[1]=pool.allocateChannel();
   owners.controllers[slot]=controller;
@@ -2685,12 +2697,12 @@ export class NativePlacedEnemies<T> {
  private async prepareController(record:Uint8Array,id:number){
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
   const type=this.chars.getInt16(row+2,true),scout=nativeScoutEnemy(type),grenade=type===NATIVE_GRENADE_ENEMY_TYPE,jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
-  const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE;
-  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,shopNpc=type===84;
+  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!shopNpc)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
-   !rescue&&this.bindings.prepareDrops?.(record,rampage?6:scout?1:grenade?2:jump?3:shield?4:0),
-   grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
+   !rescue&&!shopNpc&&this.bindings.prepareDrops?.(record,rampage?6:scout?1:grenade?2:jump?3:shield?4:0),
+   grenade&&this.prepareGrenadeAssets(),!rescue&&!shopNpc&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_WAKE_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_SWING_MODEL),

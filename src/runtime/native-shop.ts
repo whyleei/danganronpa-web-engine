@@ -73,6 +73,11 @@ export class NativeShop<T>{
     return 0;
    });
   }catch(error){this.clear();throw error;}
+  const generation=this.generation;
+  return {
+   running:()=>this.generation===generation&&this.running,
+   cancel:()=>{if(this.generation===generation&&this.running)this.clear();},
+  };
  }
  private load(){
   this.active='preparing';

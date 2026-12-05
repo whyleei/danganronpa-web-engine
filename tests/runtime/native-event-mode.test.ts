@@ -56,7 +56,7 @@ import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mod
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
-import {NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
+import {bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
@@ -151,30 +151,44 @@ test('Steam 7030/41 tears down the real LIN before the canonical ordinary checkp
  }finally{await reader.close();}
 });
 
-test('Steam 7030/48 runs the real shop task and resumes LIN after leaving',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
-  const [source,params,stock,flashBytes,buttons,maps,events,characters,models,effects]=await Promise.all([
+  const [source,params,stock,flashBytes,buttons,maps,events,characters,models,effects,tuning]=await Promise.all([
    'data/_scr/ha/e52_004_001.lin','data/_dat/params64.bnd','data/_dat/kotodama64.bnd',
    'data/_dat/FlashTexUV64.bnd','data/_flash/bt_ico_uv_pc.bnu',
-   ...['maps','event','character','pchr','ptcl'].map(name=>`data/_dat/${name}64.bnd`),
+   ...['maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),
   ].map(path=>reader.bytes(path)));
   const flash=new NativeFlashTable(flashBytes),uv=new DataView(buttons.buffer,buttons.byteOffset,buttons.length);
   const kotodama=new NativeKotodamaReset(stock);
-  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+  const cpkPaths=new Set(reader.index.assets.map(entry=>entry.path)),read=(path:string)=>reader.bytes(path);
+  const tables=new NativeSceneTables(maps,events,characters,models),eventPath='data/_evt/'+tables.event(729).file;
+  const [map,ev]=await Promise.all([read('data/_map/'+tables.map(21).file).then(bytes=>new NativeMapCollision(bytes,1000)),read(eventPath)]);
+  for(const prepared of [false,true]){
+   const file=prepared?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
    const {b,g,h,contexts}=fixture(1,0,{},async()=>source);
    await contexts.pop();h.commit([52,4,1],file);contexts.attachCurrent(file);
-   const cpkPaths=new Set(reader.index.assets.map(entry=>entry.path)),read=(path:string)=>reader.bytes(path);
-   const tables=new NativeSceneTables(maps,events,characters,models);
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>cpkPaths.has(path),()=>{});
    const preloader=new NativeCharacterPreloader(characters,resources,state),preparedIds:number[]=[];
-   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,{
-    async create(record){
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+   const unexpected=()=>assert.fail('Unexpected player callback');
+   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
+    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,
+    motionBanks:unexpected,camera:unexpected,update:unexpected});
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>path===eventPath?(prepared?prepareEventArtifact(ev):ev):reader.bytes(path),{
+    async create(record,chunk,current){
+     if(!(b.world.flags&0x100000))return enemies.create(record,chunk,current);
      const name=new TextDecoder('shift_jis').decode(record.subarray(2560,2592)).split('\0')[0];
      const id=tables.characterByName(name).id;
      await preloader.prepare(id);preparedIds.push(id);return null;
-    },tag:()=>assert.fail('A0A30 prepass published an actor'),
+    },tag:tagNativePlacedActor,discard:actor=>enemies.discard(actor),
    },null);
    commands.bindObjectResources(resources);
    const provision=decodeLinInstructionAt(file,2053);
@@ -182,9 +196,8 @@ test('Steam 7030/48 runs the real shop task and resumes LIN after leaving',{skip
    b.world.flags=0x100000;
    await commands.event(729);
    await commands.prepassHandlers.get(0x703e)!(provision);
-   assert.deepEqual(preparedIds,[86]);assert.ok(resources.models.has(NATIVE_ACTOR_USE_INDICATOR));
+   assert.deepEqual(preparedIds,[86]);assert.ok(resources.models.has(NATIVE_ACTOR_USE_INDICATOR));assert.equal(pool.lifecycle.size,0);
    b.world.flags=0;
-   assert.throws(()=>commands.execute(provision),/class 15/);
    let textureId=0,controlled=false,music=false,failLoad=false;
    const released=new Set<number>(),cues:number[]=[];
    const ui=new NativeUiResources<number>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
@@ -200,6 +213,12 @@ test('Steam 7030/48 runs the real shop task and resumes LIN after leaving',{skip
    nativeWorld.setInt32(0x1a8,1,true);nativeWorld.setInt32(0x1ac,0,true);
    b.game.bytes.fill(3,0x7c,0x83);
    assert.deepEqual(b.game.shopStock(kotodama),[false,true]);
+   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),prompts:number[]=[];
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const playerUpdate=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(4),undefined,{actors:pool.lifecycle,motion,collision:()=>map,
+    interactionPrompt:id=>prompts.push(id),updateWeaponCounter:(_quantity,id)=>assert.equal(id,0)});
+   commands.bindShopActorUse((actor,id)=>bindNativeShopActorUse(actor,id,{pool,placement,player:playerUpdate,
+    start:shopId=>shop.start(shopId,true),face:(actor,heading)=>enemies.faceInteractiveActor(actor,heading),cue:id=>cues.push(id)}));
    const seen:number[]=[];
    const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
     suspended:()=>shop.running,
@@ -243,6 +262,78 @@ test('Steam 7030/48 runs the real shop task and resumes LIN after leaving',{skip
    shop.clear();await shop.settled();assert.equal(ui.textures.size,0);assert.ok(!controlled);
    failLoad=true;startBeforeLoad();
    await shop.settled();assert.throws(()=>tick(),/F09D0/);assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
+
+   failLoad=false;b.world.flags=0;b.fade.rate=0;
+   const actorScript=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:commands});
+   actorScript.enterBorrowed(provision.offset);
+   assert.equal(actorScript.step().kind,'yield');await commands.settled();assert.equal(actorScript.step().kind,'continue');
+   assert.equal(actorScript.pc,provision.nextOffset);
+   const currentEvent=contexts.events.find(entry=>entry.id===729)!.resource as NativeEventDataResource;
+   const seller=currentEvent.runtime.placedEnemy(729,11,1)?.actor;
+   assert.ok(seller instanceof NativePoolActor&&seller.model&&seller.physics);
+   assert.equal(seller.characterId,86);assert.equal(seller.stateId,3);
+   assert.equal(pool.lifecycle.players.controllers[0]?.actor,seller);
+   assert.equal(seller.workView.getUint8(130),1);assert.equal(seller.physics.flags&0x8000,0x8000);
+   const marker=[...pool.lifecycle.ordered()].find(actor=>actor.id===NATIVE_ACTOR_USE_INDICATOR);
+   assert.ok(marker?.model);assert.equal(marker.stageFlags&0x4000,0x4000);
+   assert.equal(marker.model.position[2],Math.fround(Math.fround(seller.physics.height+seller.physics.position[2])+Math.fround(.1)));
+   for(let i=0;i<3;i++){
+    enemies.updateControllers(0,clock,pose,motion);
+    motion.update(seller.model,clock);
+    enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
+   }
+   assert.equal(seller.model.channels[0]?.resolvedClip?.id,0);
+   assert.equal(seller.model.motionSet?.banks[0]?.id,94);
+   await preloader.prepare(1);
+   const player=factory.createResidentCharacter(1)!;
+   pool.lifecycle.players.player=player;b.game.nativeBoot.playerModelId=1;b.game.work[22]=2;
+   player.workView.setInt32(248,-1,true);
+   bindNativePlayerMotionBanks(pool,player,characters,1);
+   const [x,y,z]=seller.model.position;
+   placement.place(player,[x-3,y,z],0);placement.heading(player,0);
+   globals.word(0x7b92d0,1);
+   playerUpdate.update(player,clock);seller.update!(seller,clock);
+   assert.deepEqual(prompts,[]);
+   placement.place(player,[x-1,y,z],0);
+   seller.update!(seller,clock);assert.equal(prompts.at(-1),0);
+   assert.equal(player.workView.getUint32(100,true)&0x400010,0x400010);
+   playerUpdate.update(player,clock);seller.update!(seller,clock);assert.ok(!shop.running);
+   globals.byte(0x76727e,1);globals.word(0x80352e,1);
+   playerUpdate.update(player,clock);
+   assert.equal(player.u16(36),0);assert.equal(globals.readByte(0x76727e),0);
+   assert.equal(player.workView.getUint32(100,true)&0x600000,0);
+   globals.word(0x80352e,0);seller.update!(seller,clock);
+   assert.equal(seller.workView.getUint8(129),4);assert.ok(shop.running);assert.equal(cues.at(-1),2);
+   for(let i=0;i<44&&shop.state!=='preparing';i++)tick();
+   await shop.settled();tick();assert.equal(shop.state,'menu');
+   tick({...neutral,cancel:true});
+   for(let i=0;i<100&&shop.running;i++)tick();
+   assert.ok(!shop.running);assert.equal(b.fade.rate,0);assert.equal(b.fade.worldFlags&0xc00000,0);
+   seller.update!(seller,clock);assert.equal(seller.workView.getUint8(129),5);
+   seller.update!(seller,clock);assert.equal(seller.workView.getUint8(129),6);
+   seller.update!(seller,clock);assert.equal(seller.workView.getUint8(129),0);
+   seller.update!(seller,clock);assert.equal(player.workView.getUint32(100,true)&0x600000,0x400000);
+   enemies.discard(seller);
+   assert.ok(!pool.lifecycle.owns(marker)&&!pool.lifecycle.owns(seller));
+   assert.equal(player.workView.getUint32(100,true)&0x600000,0);
+
+   const secondShop=decodeLinInstructionAt(file,2094);
+   actorScript.enterBorrowed(secondShop.offset);
+   assert.equal(actorScript.step().kind,'yield');await commands.settled();assert.equal(actorScript.step().kind,'continue');
+   const secondSeller=currentEvent.runtime.placedEnemy(729,18,1)?.actor;
+   assert.ok(secondSeller instanceof NativePoolActor&&secondSeller.model);
+   const [secondX,secondY,secondZ]=secondSeller.model.position;
+   placement.place(player,[secondX-1,secondY,secondZ],0);
+   secondSeller.update!(secondSeller,clock);
+   globals.word(0x80352e,1);playerUpdate.update(player,clock);
+   globals.word(0x80352e,0);secondSeller.update!(secondSeller,clock);
+   assert.ok(shop.running);assert.equal(secondSeller.workView.getUint8(129),4);
+   for(let i=0;i<44&&shop.state!=='preparing';i++)tick();
+   assert.equal(shop.state,'preparing');
+   enemies.discard(secondSeller);await shop.settled();
+   assert.ok(!shop.running&&!controlled);assert.equal(ui.textures.size,0);
+   assert.equal([...pool.lifecycle.ordered()].filter(actor=>actor.id===NATIVE_ACTOR_USE_INDICATOR).length,0);
+   pool.lifecycle.clearPlayers();assert.equal(pool.lifecycle.size,0);
    ui.dispose();while(h.depth<8)await contexts.pop();resources.dispose();
   }
  }finally{await reader.close();}

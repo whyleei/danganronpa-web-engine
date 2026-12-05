@@ -1,6 +1,92 @@
 import {nativeActorUseEligible,type ActorUseBinding} from './world-interaction.ts';
+import {NativePoolActor,type NativeActorPool} from './native-actor-pool.ts';
+import type {NativeActorPlacement} from './native-actor-placement.ts';
+import type {NativePlayerUpdate} from './native-player-update.ts';
+import type {NativeShop} from './native-shop.ts';
+import {nativeAngleDifference,nativeWrapAngle} from './player-controller.ts';
 
 export const NATIVE_ACTOR_USE_INDICATOR=330;
+
+type ShopActorUseBindings<T>={
+ pool:NativeActorPool<T>;
+ placement:Pick<NativeActorPlacement,'place'>;
+ player:Pick<NativePlayerUpdate,'offerActorUse'|'releaseActorUse'|'setScriptControl'>;
+ start:(id:number)=>ReturnType<NativeShop<unknown>['start']>;
+ face:(actor:NativePoolActor,heading:number)=>void;
+ cue:(id:number)=>void;
+};
+
+/** 045E00 uses the common callback's type 1 phases 0/4/5/6. The indicator
+ * and +1384 lease follow the actual placed actor's lifetime. */
+export function bindNativeShopActorUse<T>(actor:NativePoolActor,shopId:number,b:ShopActorUseBindings<T>){
+ const {pool,player}=b,actors=pool.lifecycle,{model,physics:body,workView:work}=actor;
+ if(!model||!body||!actors.owns(actor)||actor.update||actor.disposePlacement)
+  throw Error('Native045E00 placed actor callback owner unavailable');
+ const marker=pool.allocate(NATIVE_ACTOR_USE_INDICATOR,1),markerGeneration=marker?.allocationGeneration;
+ const height=()=>Math.fround(Math.fround(body.height+body.position[2])+Math.fround(.1));
+ if(marker){
+  b.placement.place(marker,[body.position[0],body.position[1],height()],0);
+  marker.stageFlags|=0x4000;
+ }
+ body.flags|=0x8000;
+ work.setFloat32(108,model.heading,true);
+ work.setInt32(116,0,true);work.setInt32(120,0,true);work.setInt32(124,shopId,true);
+ work.setUint8(129,0);work.setUint8(130,1);
+ let activated:{player:NativePoolActor;generation:number}|undefined;
+ const latch=(owner:NativePoolActor)=>{activated={player:owner,generation:owner.allocationGeneration};};
+ let menu:ReturnType<NativeShop<unknown>['start']>|undefined;
+ actor.disposePlacement=()=>{
+  player.releaseActorUse(actor);
+  menu?.cancel();
+  if(marker&&actors.owns(marker)&&marker.allocationGeneration===markerGeneration)actors.release(marker);
+ };
+ actor.update=(_,clock)=>{
+  switch(work.getUint8(129)){
+   case 0:{
+    if(marker&&actors.owns(marker)&&marker.allocationGeneration===markerGeneration&&marker.model){
+     const clip=model.channels[0]?.clip;
+     if(actor.id===198||actor.id===199){
+      const offset=clip===222||clip===225||clip===234?1:clip===18?0.8:clip===228?0.5:0;
+      marker.model.position[2]=Math.fround(height()-Math.fround(offset));
+     }else if((actor.id===65||actor.id===66)&&clip===258)marker.model.position[2]=Math.fround(height()-Math.fround(.6));
+    }
+    if(activated){
+     const source=activated.player;
+     if(actors.players.player===source&&source.allocationGeneration===activated.generation&&actors.owns(source)){
+      menu=b.start(work.getInt32(124,true));work.setUint8(129,4);b.cue(2);
+      return;
+     }
+     activated=undefined;
+    }
+    const source=actors.players.player;
+    if(source instanceof NativePoolActor&&source.model&&nativeActorUseEligible([...source.model.position],source.model.heading,[...model.position])){
+     if(player.offerActorUse(actor,latch))actor.stageFlags|=0x80;
+    }else if(actor.stageFlags&0x80){
+     actor.stageFlags&=~0x80;
+     player.releaseActorUse(actor);
+    }
+    return;
+   }
+   case 4:
+    if(!menu)throw Error('Native086390 shop actor lost its task');
+    if(!menu.running()){menu=undefined;work.setUint8(129,5);}
+    return;
+   case 5:
+    player.setScriptControl(false,false);
+    work.setUint32(104,work.getUint32(108,true),true);work.setUint8(129,6);
+    return;
+   case 6:{
+    const delta=nativeAngleDifference(model.heading,work.getFloat32(104,true));
+    const rate=Math.fround(work.getFloat32(112,true)*clock.normalizedDelta);
+    const step=Math.abs(delta)<=Math.fround(.0017453294)?0:Math.max(-rate,Math.min(rate,delta));
+    if(step)b.face(actor,nativeWrapAngle(Math.fround(model.heading+step)));
+    else{activated=undefined;work.setUint8(129,0);}
+    return;
+   }
+   default:throw Error('Native045870 shop actor phase unavailable');
+  }
+ };
+}
 
 export type ActorUseInput={
  playerPosition:readonly [number,number,number];heading:number;confirm:boolean;allowed:boolean;busy:boolean;

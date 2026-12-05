@@ -67,7 +67,7 @@ export type NativePlayerUpdateOwners={
   open:()=>void;animationFinished:()=>boolean;preview:(selection:number)=>void;
   close:(selection:number|null)=>void;pauseOneShot:()=>()=>void;
  };
- interactionPrompt?:(id:-1|1|3|5|6)=>void;
+ interactionPrompt?:(id:-1|0|1|3|5|6)=>void;
  traversal?:{
   placement:Pick<NativeActorPlacement,'place'|'heading'>;
   moveChasers:(active:boolean,door?:boolean)=>void;
@@ -90,6 +90,7 @@ export class NativePlayerUpdate{
  private shockSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
  private alternateAimSound?:{actor:NativePoolActor;generation:number;stop:()=>void};
  private traversalTarget?:{player:NativePoolActor;playerGeneration:number;object:NativePoolActor;objectGeneration:number};
+ private actorUse?:{player:NativePoolActor;playerGeneration:number;target:NativePoolActor;targetGeneration:number;activate:(player:NativePoolActor)=>void};
  private doorBackdropFrame:number|undefined;
  private readonly surfaceSample:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
@@ -203,6 +204,27 @@ export class NativePlayerUpdate{
  releaseRectTraversal(player:NativePoolActor){
   if(this.traversalTarget?.player===player)this.traversalTarget=undefined;
   this.doorBackdropFrame=undefined;
+ }
+ /** 05D470 offers a type-1 action. 05ECE0 consumes the same work bits on confirm. */
+ offerActorUse(target:NativePoolActor,activate:(player:NativePoolActor)=>void){
+  const owners=this.owners,player=owners?.actors.players.player,g=this.g;
+  if(!owners||!(player instanceof NativePoolActor)||!player.model||!owners.actors.owns(target))return false;
+  const work=player.workView,flags=work.getUint32(100,true),world=g.readDword(0x7ebba0);
+  if(flags&0x400)return true;
+  if(!(flags&0x100)||player.u16(36)===15||player.u16(36)===16)return false;
+  if(((g.readWord(0x7b9364)-1)&0xffff)>2&&!(world&0x18800000)&&(g.readWord(0x80352c)&g.readWord(0x7b92f8)))return false;
+  if(!owners.interactionPrompt)throw Error('Native05D470 interaction HUD owner unavailable');
+  work.setUint32(100,(flags&0xff0e07ef)|0x400010,true);
+  this.actorUse={player,playerGeneration:player.allocationGeneration,target,targetGeneration:target.allocationGeneration,activate};
+  owners.interactionPrompt(0);
+  return true;
+ }
+ releaseActorUse(actor:NativePoolActor){
+  const use=this.actorUse;
+  if(!use||use.target!==actor&&use.player!==actor)return;
+  this.actorUse=undefined;
+  if(use.player.allocationGeneration===use.playerGeneration)
+   use.player.workView.setUint32(100,use.player.workView.getUint32(100,true)&0xff9fffff,true);
  }
  releaseShockSound(actor:NativePoolActor){
   const sound=this.shockSound;
@@ -1192,13 +1214,23 @@ export class NativePlayerUpdate{
  }
  private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){
   const flags=player.workView.getUint32(100,true);
-  if(flags&0x00e19000)throw Error('Native 05ECE0 other interaction activation unavailable');
+  if(flags&0x00a19000)throw Error('Native 05ECE0 other interaction activation unavailable');
   if(flags&0x6800){
    this.requireTraversalObject(player);
    if(!owners.traversal||!owners.playWeaponSelectionCue)throw Error('Native 05ECE0 traversal activation owners unavailable');
    const state=flags&0x800?3:(flags&0x2000?5:6)+(player.workView.getUint16(114,true)?2:0);
    player.word(38,player.u16(36));player.word(36,state);
    if(state!==3)owners.playWeaponSelectionCue(2);
+   return true;
+  }
+  if(flags&0x400000){
+   const use=this.actorUse;
+   if(!use||use.player!==player||use.playerGeneration!==player.allocationGeneration)
+    throw Error('Native05ECE0 offered actor use owner unavailable');
+   this.releaseActorUse(player);
+   if(!owners.actors.owns(use.target)||use.targetGeneration!==use.target.allocationGeneration)return false;
+   use.activate(player);
+   this.g.byte(0x76727e,0); // A45D0
    return true;
   }
   if(flags&0x100000){

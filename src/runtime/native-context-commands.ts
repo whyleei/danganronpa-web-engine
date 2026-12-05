@@ -49,6 +49,7 @@ export class NativeContextCommands {
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
  private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
  private rectTraversal?:(selector:0|1|2,heading:number,variant:number,target:NativeWorldActor|undefined)=>boolean;
+ private shopActorUse?:(actor:NativePoolActor,shopId:number)=>void;
  private archivePlacement?:{collected:(opcode:NativeArchivePlacementOpcode,id:number)=>boolean;bind:(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,asset:PreparedNativeEffect<unknown>)=>void};
  private storyPlacement?:(actor:NativeWorldActor,entry:NativeStoryObjectEntry,asset:PreparedNativeEffect<unknown>)=>void;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
@@ -91,6 +92,7 @@ export class NativeContextCommands {
  bindFlaggedPlacement(bind:NonNullable<NativeContextCommands['flaggedPlacement']>){if(this.flaggedPlacement)throw Error('Native flagged placement already bound');this.flaggedPlacement=bind;}
  bindRectConfirm(confirm:NonNullable<NativeContextCommands['rectConfirm']>){if(this.rectConfirm)throw Error('Native RECT00 confirm owner already bound');this.rectConfirm=confirm;}
  bindRectTraversal(traverse:NonNullable<NativeContextCommands['rectTraversal']>){if(this.rectTraversal)throw Error('Native RECT00 traversal owner already bound');this.rectTraversal=traverse;}
+ bindShopActorUse(bind:NonNullable<NativeContextCommands['shopActorUse']>){if(this.shopActorUse)throw Error('Native045E00 shop actor use already bound');this.shopActorUse=bind;}
  bindArchivePlacement(owner:NonNullable<NativeContextCommands['archivePlacement']>){if(this.archivePlacement)throw Error('Native archive placement already bound');this.archivePlacement=owner;}
  bindStoryPlacement(owner:NonNullable<NativeContextCommands['storyPlacement']>){if(this.storyPlacement)throw Error('Native story placement already bound');this.storyPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
@@ -105,6 +107,18 @@ export class NativeContextCommands {
   if(!(this.contexts.globals.world.flags&0x100000)||!resources)throw Error('Native A0A30 actor use preparation owner unavailable');
   await this.characters(word(p),word(p,2));
   if(!resources.models.has(NATIVE_ACTOR_USE_INDICATOR))await resources.model(NATIVE_ACTOR_USE_INDICATOR);
+ }
+ private async placeShopActor(c:LinInstruction){
+  const bind=this.shopActorUse,p=c.operands,id=word(p),group=word(p,2),recordId=word(p,4);
+  if(!bind)throw Error('Native045E00 shop actor use owner unavailable');
+  const resource=this.contexts.events.find(e=>e.id===id)?.resource;
+  if(!(resource instanceof NativeEventDataResource))throw Error('Native A0A30 shop EV owner unavailable');
+  await this.characters(id,group);
+  const entry=resource.runtime.placedEnemy(id,group,recordId);
+  if(!(entry?.actor instanceof NativePoolActor)||entry.actor.eventPlacement!==entry.record)
+   throw Error('Native06C240 live shop actor unavailable');
+  try{bind(entry.actor,word(p,6));}
+  catch(error){this.actors.discard?.(entry.actor);throw error;}
  }
  private particleResource(p:Uint8Array){
   const eventId=word(p),group=word(p,2),resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
@@ -709,8 +723,7 @@ export class NativeContextCommands {
   }
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x703e){
-   if(this.contexts.globals.world.flags&0x100000)return this.waitForCommand(c,this.preloadShopActor(c));
-   throw Error('Native A0A30 live shop actor requires the class 15 and 045870 interaction owners');
+   return this.waitForCommand(c,this.contexts.globals.world.flags&0x100000?this.preloadShopActor(c):this.placeShopActor(c));
   }
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
