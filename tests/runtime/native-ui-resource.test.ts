@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
-import {decodeLin,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
+import {decodeLin,decodeLinInstructionAt,decodeLinInstructions,prepareLinArtifact,readLinArgumentBlock,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResourcePath,nativeUiChildShapeCount,type NativeUiResourceBackend} from '../../src/runtime/native-ui-resource.ts';
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
@@ -11,11 +11,66 @@ import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
+import {NativeScriptCountdown,NATIVE_COUNTDOWN_LAYOUT,NATIVE_COUNTDOWN_ATLAS} from '../../src/runtime/native-script-countdown.ts';
+import {LinMachine} from '../../src/runtime/lin-machine.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('B6C20 separates relative language kind28 from fixed resource kinds',()=>{assert.equal(nativeFlashResourcePath('a.pak',28,3),'data/_flash/ha/a.pak');assert.equal(nativeFlashResourcePath('a.pak',28,0),'data/_flash/jp/a.pak');assert.equal(nativeFlashResourcePath('a.pak',27,3),'data/_flash/a.pak');assert.equal(nativeFlashResourcePath('a.pak',29,3),'data/_flash/en/a.pak');assert.throws(()=>nativeFlashResourcePath('a',26,0));assert.throws(()=>nativeFlashResourcePath('a',28,4));});
+test('Steam 7030/18 uses real timer rectangles, the script clock and the shared atlas lease',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [original,visibility,layout,atlas]=await Promise.all([
+   'data/_scr/ha/e53_001_001.lin','data/_scr/ha/e56_001_002.lin',NATIVE_COUNTDOWN_LAYOUT,NATIVE_COUNTDOWN_ATLAS,
+  ].map(path=>reader.bytes(path)));
+  const {width,height}=decodeNativeUiTexture(atlas);
+  for(const prepared of [false,true]){
+   const decode=(bytes:Uint8Array)=>prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes);
+   const file=decode(original),showFile=decode(visibility);
+   const {owner,freed}=backend(),b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),cues:number[]=[];
+   let count=0;
+   const timer=new NativeScriptCountdown(owner,g,async()=>layout,async()=>({width,height,resource:++count}),id=>cues.push(id));
+   const nativeGlobals={...b,gameFlags:b.game.gameFlags,scriptFlags:0,textDelay:0,textSpeed:1,resourceLoaded:1,scanLimit:8};
+   const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals,stateOwnership:'shared',host:{execute:(c,m)=>timer.execute(c,m)}});
+   const command=(at:number)=>decodeLinInstructionAt(file,at);
+   try{
+    vm.enterBorrowed(261);
+    assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,261);assert.equal(b.game.work[13],0);
+    await timer.settled();
+    assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,271);
+    assert.equal(b.game.work[13],150*1920);assert.deepEqual(cues,[51]);assert.equal(b.game.gameFlags.flags&8,8);
+    const white=timer.work(b.game.work[13]);
+    assert.equal(white.length,8);
+    assert.deepEqual(white[0].positions,[680,9,726,9,680,59,726,59]);
+    assert.deepEqual(white[0].color,[1,1,1,1]);
+    assert.equal(white[0].bucket,4106);assert.equal(white[2].color[3],0);
+    assert.ok(white[2].uvs[0]>.89);
+    assert.ok(white.every(q=>q.texture===white[0].texture));
+
+    b.game.work[13]=30*1920;
+    b.world.flags|=0x4000;timer.advance(32,vm);assert.equal(b.game.work[13],30*1920);
+    b.world.flags&=~0x4000;timer.advance(32,vm);
+    assert.deepEqual(cues,[51,52]);assert.deepEqual(timer.work(b.game.work[13])[0].color,[1,0,0,1]);
+    timer.advance(32,vm);assert.deepEqual(cues,[51,52]);
+    const compare=command(1350),{jump,label}=readLinArgumentBlock(file,compare);
+    assert.deepEqual(timer.execute(compare,vm),{yield:false,nextOffset:label.nextOffset});
+    timer.execute(command(559),vm);
+    const paused=b.game.work[13];timer.advance(192,vm);assert.equal(b.game.work[13],paused);assert.deepEqual(timer.work(paused),[]);
+    const show=decodeLinInstructionAt(showFile,342);
+    assert.deepEqual([...show.operands],[0,0x18,0,3,0,0,0,1]);
+    timer.execute(show,vm);timer.advance(32,vm);assert.equal(b.game.work[13],paused-32);
+    b.game.work[13]=32;timer.advance(32,vm);timer.advance(32,vm);assert.deepEqual(cues,[51,52,53]);
+    assert.deepEqual(timer.execute(compare,vm),{yield:false,nextOffset:jump.nextOffset});
+    assert.deepEqual(timer.execute(command(299),vm),{yield:true});
+    assert.equal(timer.blocksDispatch,true);assert.deepEqual(timer.work(0),[]);
+    for(let i=0;i<4;i++){timer.advanceTasks();assert.equal(freed.length,0);}
+    timer.advanceTasks();assert.equal(timer.blocksDispatch,false);assert.deepEqual(freed,[1]);assert.equal(owner.textures.size,0);
+   }finally{timer.clear();owner.dispose();}
+  }
+ }finally{await reader.close();}
+});
 test('Steam 7030/39 reuses one song gauge timeline and releases its actual atlas',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

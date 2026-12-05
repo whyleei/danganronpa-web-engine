@@ -19,6 +19,7 @@ export type EventScriptAdapters={
  takeDialogueInput?:()=>DialogueInput;
  updateModal?:(delta:number,input:DialogueInput)=>boolean;
  afterScriptPump?:(delta:number)=>void;
+ beforeScriptDispatch?:(delta:number,machine:LinMachine)=>void;
  animation?:EventTimelineCallbacks['animation'];
  animationEnd?:EventTimelineCallbacks['animationEnd'];
  staticChunks?:EventTimelineCallbacks['staticChunks'];
@@ -83,7 +84,9 @@ export class EventScriptSession {
    pumped=!!context;
    const input=options.dialogueInput??this.adapters.takeDialogueInput?.()??{};
    if(this.adapters.updateModal?.(delta,input)||this.adapters.dialogue?.updateScript(delta,input).hold)return;
-   if(context){const vm=context.machine;if(vm.nativeGlobals&&nativeScriptFadeBlocked(vm.nativeGlobals))return {kind:'yield',offset:vm.pc,reason:'script-fade'};if(consumeNativeScriptDelay(this.work,delta))return {kind:'yield',offset:vm.pc,reason:'script-delay'};const event=vm.run(2048).event;
+   if(context){const vm=context.machine;if(vm.nativeGlobals&&nativeScriptFadeBlocked(vm.nativeGlobals))return {kind:'yield',offset:vm.pc,reason:'script-fade'};if(consumeNativeScriptDelay(this.work,delta))return {kind:'yield',offset:vm.pc,reason:'script-delay'};
+    this.adapters.beforeScriptDispatch?.(delta,vm);
+    const event=vm.run(2048).event;
     if(this.adapters.contexts)this.adapters.contexts.pc=vm.pc;this.record({frame,effect:'script-update',script:context.script,pc:vm.pc,event});
     if(event.kind==='teardown'){
      pumped=false;

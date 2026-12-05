@@ -7,6 +7,7 @@ import {DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
+import {NativeScriptCountdown,NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_LAYOUT} from './runtime/native-script-countdown.js';
 import {NativeBpeRuntime} from './runtime/native-bpe-runtime.js';
 import {NativeScreenEffects,advanceNativeScriptShake,executeNativeScriptShake} from './runtime/native-screen-effects.js';
 import {startFadeFromColor,startFadeToColor} from './runtime/fade.js';
@@ -65,7 +66,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
  };
  const loadLin=createPreparedLinLoader(name=>bytes('data/_scr/ha/'+name,{format:'lin'}));
  const assetExists=client.exists;
- let session,healthHud,uiResources,gameUi,linFlash,portraits,pictures,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
+ let session,healthHud,uiResources,gameUi,linFlash,portraits,pictures,countdown,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
 
  let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup,gameOver;
  function dispose(){
@@ -92,6 +93,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
       linFlash?.releaseSongGauge();
       portraits?.clear();
       pictures?.clear();
+      countdown?.clear();
       gameUi?.dispose();
       uiResources?.dispose();
       renderer?.dispose();
@@ -479,7 +481,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   portraits=new NativePortraits(uiResources,playerStartup,globals,params,()=>bytes('data/_dat/bustupanm64.bnd'),loadUiAtlas);
   pictures=new NativeLinPictures(uiResources,3,deviceMode,assetExists,loadUiAtlas,globals);
-  const advanceScriptUi=delta=>{advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);};
+  countdown=new NativeScriptCountdown(uiResources,playerStartup,()=>bytes(NATIVE_COUNTDOWN_LAYOUT),()=>loadUiAtlas(NATIVE_COUNTDOWN_ATLAS),playEffect);
+  const advanceScriptUi=delta=>{advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);countdown.advanceTasks();};
   let oneShotLayout,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;
   function oneShotGeometry(){
@@ -511,7 +514,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12]:[]});
    }catch(error){speakerNames=undefined;gameUi.releaseChoice();throw error;}
    const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),oneShotWork(),portraits.colorFlash()))),
+    width:960,height:544,collectGeometry:consume=>dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13])))),
     additionalText:()=>gameUi.choiceText().concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
@@ -572,7 +575,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   cleanup.releaseSongGauge=()=>linFlash.releaseSongGauge();
-  cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();gameUi.releaseHelp();dialogue.reset();pickupNotice?.clear();};
+  cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();countdown.clear();gameUi.releaseHelp();dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume));
@@ -585,7 +588,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotTexture=uiResources.textures.get(slot);
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,55]});
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash())),
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]))),
     additionalText:sample=>sample.continueScreen?continueMenu.text:oneShotText().concat(sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{
@@ -606,6 +609,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
     stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm,
     volume:(volume,rate)=>sound?.changeBgmVolume(volume,rate)}});
+  const advanceScriptTimers=(delta,machine)=>{countdown.advance(delta,machine);gameplay.update(delta,machine);};
   function modeCall(address,...args){
    if(address===0xbdc80){sound?.stopVoices();gameplay.clearVoiceWait();return;}
    if(address===0xbcf40){
@@ -652,7 +656,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const teardownLin=()=>modeCall(0xa3130);
   const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))
@@ -661,7 +665,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      throw Error('Native 09C410 flash slot already owned by help');
     return gameUi.executeHelp(c)??executeGameplay(c,m);
    };
-   return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended()||portraits.pending,execute,teardown:teardownLin}},host,loadLin);
+   return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended()||portraits.pending||countdown.blocksDispatch,execute,teardown:teardownLin}},host,loadLin);
   }
   async function prepareReturnedPlay(){
    const preserving=!!(modeQueue.flags&0x400);
@@ -723,8 +727,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   let eventPose;
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
-  const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null},dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advancePointDrops,scriptUiPending:()=>portraits.pending,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
-  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled(),continueMenu?.settled()]);
+  const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null},dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advancePointDrops,beforeScriptDispatch:advanceScriptTimers,scriptUiPending:()=>portraits.pending||countdown.blocksDispatch,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
+  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled(),countdown.settled(),continueMenu?.settled()]);
   const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),()=>modeCall(0xbdc80));
   session=makePlaySession();
 
@@ -732,7 +736,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
-   advanceScriptUi,advancePointDrops,advancePlayTimer:delta=>gameplay.update(delta,session.machine),
+   advanceScriptUi,advancePointDrops,advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),
    stageLoadingUi(delta){
     const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);
     if(ticks>=4096){
