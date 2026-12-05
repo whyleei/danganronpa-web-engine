@@ -218,6 +218,7 @@ class PlacedEnemyController {
  private readonly alertSightRange:number;
  private readonly startScoutAlarm?:ScoutAlarm;
  private scoutAlarm?:{stop():void};
+ private scoutAlarmMode:0|1|3=0;
  private scoutAlertQueued=false;
  private enteredPlayerCombat=false;
  private danceResume:0|2|32|60=0;
@@ -495,7 +496,7 @@ class PlacedEnemyController {
  /** 037C30 uses resistance-scaled power as the duration of action 27. */
  private applyDanceHit(frame:ClassZeroFrame,hit:StandardHit){
   const {actor,attack}=this,model=actor.model!,work=actor.workView;
-  if(this.kind===1||this.rescue)throw Error('Native0371A0 special dance reaction unavailable');
+  if(this.rescue)throw Error('Native0371A0 rescue dance reaction unavailable');
   const guarded=this.kind===4&&hit.priority===3;
   if(!this.hitEffectCooldown&&!frame.impact)throw Error('Native0379A0 dance impact owner unavailable');
   if(guarded){
@@ -503,7 +504,10 @@ class PlacedEnemyController {
   }else{
    const player=frame.player?.model;
    if(!player||!attack)throw Error('Native039AC0 dance player or cue owner unavailable');
-   const duration=Math.trunc(Math.imul(hit.damage,work.getInt16(218,true))/100);
+   const scout=this.kind===1;
+   const power=Math.trunc(Math.imul(hit.damage,work.getInt16(218,true))/100);
+   const duration=((power+(scout?750:0))<<16)>>16; // 037C30 / 06A7D0 enqueue a signed word.
+   if(scout)this.setScoutAlarmMode(3);
    this.clearPrimaryActions();
    this.damageNotice=null;
    this.waitTicks=null;this.scriptPoint=null;
@@ -513,7 +517,7 @@ class PlacedEnemyController {
    work.setFloat32(68,heading,true);work.setFloat32(72,heading,true);
    work.setInt16(190,27,true);
    this.state=9;
-   this.danceResume=this.enteredPlayerCombat?60:32;
+   this.danceResume=!scout&&this.enteredPlayerCombat?60:32;
    this.hitReaction=true;
    this.hitSelection=4;this.weakDefeat=false;
    this.sequence.variables[0]=duration;
@@ -1010,6 +1014,7 @@ class PlacedEnemyController {
    if(action===60){this.startScriptAction(frame,{command:60,argument:0,extra:0});return;}
    this.actor.workView.setInt16(190,action,true);
    if(action===32){
+    if(this.scoutAlarmMode===3)this.setScoutAlarm(false); // 06A980 retires mode 3 on ordinary recovery.
     this.state=2;
     this.damageNotice={heading:this.actor.model!.heading,idle:true,remaining:1800};
     this.targetMotion(frame,1,false);
@@ -1088,7 +1093,7 @@ class PlacedEnemyController {
   this.damageNotice={heading,idle:false,remaining:1800};
  }
  /** 03FA10 optionally requires sight. Scout calls still require 035F30's floor check. */
- observeDecoy(decoy:NativePoolActor,radius:number,collision:NativeMapCollision,actors:()=>Iterable<NativeWorldActor>,requireSight=true){
+ observeDecoy(decoy:NativePoolActor,radius:number,collision:NativeMapCollision,actors:()=>Iterable<NativeWorldActor>,requireSight=true,force=false){
   const {actor}=this,work=actor.workView;
   if(!this.aiOwner||this.targetDisabled||work.getInt16(80,true)<=0)return;
   const alerted=this.state===2||this.state===4,cautious=this.cautiousSight&&!alerted;
@@ -1096,7 +1101,7 @@ class PlacedEnemyController {
    alerted?this.alertSightRange:this.sightRange,cautious,this.sightNear*(alerted?2:1))))return;
   if(this.decoy){this.decoy.remaining=180;return;}
   const command=work.getUint16(190,true);
-  if(this.state===2||this.state===3||[25,26,27,37,38,47,73].includes(command))return;
+  if((!force&&(this.state===2||this.state===3))||[25,26,27,37,38,47,73].includes(command))return;
   if(!requireSight){
    const position=actor.model!.position,ground=collision.sampleFloor(...position,0,false,this.floor).height;
    if(!(actor.physics!.contactFlags&1)||ground===collision.noFloor||position[2]>f(ground+f(.1)))return;
@@ -1624,16 +1629,20 @@ class PlacedEnemyController {
  }
  /** 06A900 and 06ACA0 use work +8's attachment and one positional cue handle. */
  private setScoutAlarm(active:boolean){
+  this.setScoutAlarmMode(active?1:0);
+ }
+ private setScoutAlarmMode(mode:0|1|3){
   if(this.kind!==1)return;
-  const attachment=this.actor.attachments[1],channel=attachment?.model?.channels[0],clip=Number(active);
+  const attachment=this.actor.attachments[1],channel=attachment?.model?.channels[0];
   if(!attachment||!channel)throw Error('Native 06A900 scout alarm channel unavailable');
-  if(channel.clip===clip)return;
-  if(active&&!this.scoutAlarm){
+  if(channel.clip===mode)return;
+  if(mode&&!this.scoutAlarm){
    if(!this.startScoutAlarm)throw Error('Native 06A900 scout alarm owner unavailable');
    this.scoutAlarm=this.startScoutAlarm(()=>[...this.actor.model!.position]);
   }
-  requestNativeActorMotion(attachment,clip);
-  if(!active){this.scoutAlarm?.stop();this.scoutAlarm=undefined;}
+  requestNativeActorMotion(attachment,mode);
+  this.scoutAlarmMode=mode;
+  if(mode!==1){this.scoutAlarm?.stop();this.scoutAlarm=undefined;}
  }
  /** 06A760 appends action 31 after the hit and optional 036230 turn.
   * Player targeting, alert idle and decoy pursuit are phases 3, 2 and 4. */
@@ -1667,8 +1676,10 @@ class PlacedEnemyController {
    delete shock.pendingEmitter;
   }
   // 06AD90 broadcasts before the base controller update without requiring sight.
-  if(this.scoutAlarm)for(const target of frame.controllers){
-   if(target instanceof PlacedEnemyController&&target!==this)target.observeDecoy(actor,2,frame.collision,frame.actors,false);
+  if(this.scoutAlarmMode===3&&work.getInt16(190,true)!==27)this.setScoutAlarm(false);
+  if(this.scoutAlarmMode)for(const target of frame.controllers){
+   if(target instanceof PlacedEnemyController&&target!==this)
+    target.observeDecoy(actor,2,frame.collision,frame.actors,false,this.scoutAlarmMode===3); // 03FA8A carries the force bit.
   }
   if(this.kind===4&&!this.shieldInitialized){
    const shield=actor.attachments[2]?.model;

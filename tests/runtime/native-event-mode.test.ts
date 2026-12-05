@@ -1856,11 +1856,13 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    let scanDisabled=false;
    let alarms=0,stops=0,charges=0;
+   const impacts:Array<[number,boolean|undefined]>=[];
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    let soundPosition:(()=>WorldPoint)|undefined;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     startScoutAlarm:position=>{alarms++;soundPosition=position;return {stop:()=>{stops++;soundPosition=undefined;}};},
     scissorCharge:()=>{charges++;},enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+    impact:(_position,selection,damaging)=>impacts.push([selection,damaging]),
     playAttackCue:id=>attackCues.push(id),loadAi:async()=>({selection:new NativeAiSelection(choice,aiChar,action),random:NativeRandom.seeded(19),
      difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
@@ -2033,6 +2035,28 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     }
     assert.deepEqual([...visited],[23,45,32,31]);
     assert.equal(alarms,3);assert.equal(stops,2);
+    const danceSiren=grounded.attachments[1]!.model!,danceChannel=danceSiren.channels[0]!;
+    const danceHP=grounded.workView.getInt16(80,true),damage=40;
+    const duration=750+Math.trunc(damage*grounded.workView.getInt16(218,true)/100);
+    const danceContact:WorldPoint=[...groundedModel.position];
+    assert.ok(enemies.offerStandardHit(grounded,from,danceContact,0,damage,false,4));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(groundedAction(),27);
+    assert.equal(danceChannel.clip,3);assert.ok(motion.findClip(danceSiren,3));
+    assert.equal(alarms,3);assert.equal(stops,3);assert.equal(soundPosition,undefined);
+    assert.equal(attackCues.at(-1),50030);assert.deepEqual(impacts.at(-1),[4,true]);
+    for(let i=0;i<2*duration;i++){
+     const sample={...clock};
+     enemies.updateControllers(0,sample,pose,motion);
+     for(const model of [groundedModel,danceSiren]){model.flags&=~0x1000;motion.update(model,sample);}
+     enemies.updateControllers(2,sample,pose,motion);
+     assert.equal(groundedAction(),27);
+    }
+    for(let i=0;i<3&&groundedAction()===27;i++){
+     const sample={...clock};enemies.updateControllers(0,sample,pose,motion);enemies.updateControllers(2,sample,pose,motion);
+    }
+    assert.equal(groundedAction(),32);assert.equal(danceChannel.clip,0);
+    assert.equal(grounded.workView.getInt16(80,true),danceHP);
     enemies.discard(grounded);
     assert.equal(stops,3);
     actors.players.player=null;factory.releaseAttachments(player);actors.release(player);
