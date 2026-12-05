@@ -94,3 +94,28 @@ test('Steam gate effects resolve their wave, timed 7101 stop, and AISAC curves',
   }
  }finally{await cpk.close();}
 });
+
+test('Steam cut-in effects resolve action-only categories and delayed subcues',{skip:!existsSync('dataset.local.json')},async()=>{
+ const cpk=await localCpkReader();
+ try{
+  const sound=await cpk.bytes('data/_dat/sound64.bnd'),close=resolveNativeSe(sound,1026),open=resolveNativeSe(sound,1032);
+  assert.equal(close.acbPath,open.acbPath);
+  const resolver=new AcbWaveResolver(await cpk.bytes(open.acbPath));
+  const end=resolver.resolvePlayback(close.cueId),start=resolver.resolvePlayback(open.cueId);
+  assert.equal(end.waves.length,0);
+  const ramps=(actions:typeof end.actions)=>actions.map(a=>{
+   assert.equal(a.kind,'category-ramp');
+   return [a.categoryId,a.parameter,a.value,Math.round(a.velocity*10)/10];
+  });
+  assert.deepEqual(ramps(end.actions),[[2,'gain',.4,10],[2,'high-cutoff',1,10],[1,'gain',.8,10]]);
+  assert.deepEqual(start.waves.map(w=>[w.waveId,w.categoryId]),[[446,0]]);
+  assert.deepEqual(start.actions.map(a=>{
+   assert.equal(a.kind,'start-cue');assert.equal(a.plan.waves.length,0);
+   return [a.cueId,a.startMs,ramps(a.plan.actions)];
+  }),[[160,0,[[2,'gain',.12,.5]]],[154,1167,[[2,'gain',.4,.3],[2,'high-cutoff',1,.3]]],
+   [169,0,[[1,'gain',.24,10]]],[164,1167,[[1,'gain',.8,.3]]]]);
+  assert.equal(resolver.resolve(7).categoryId,2);
+  assert.equal(resolver.resolve(1500).categoryId,3);
+  assert.deepEqual(resolver.candidateWaves(open.cueId).map(w=>w.waveId),[446]);
+ }finally{await cpk.close();}
+});

@@ -160,3 +160,60 @@ test('BGM cancels a pending Continue cue and changes gain on the next live strea
   assert.equal(audio.playing(),false);
  }finally{audio.dispose();}
 });
+
+test('ACB subcues share the audio clock and replace only their category ramps',async t=>{
+ const clock={now:4};
+ function parameter(value:number){return {value,events:[] as [string,number,number][],
+  cancelScheduledValues(when:number){this.events.push(['cancel',0,when]);},
+  setValueAtTime(next:number,when:number){this.events.push(['set',next,when]);},
+  linearRampToValueAtTime(next:number,when:number){this.events.push(['linear',next,when]);},
+  exponentialRampToValueAtTime(next:number,when:number){this.events.push(['exp',next,when]);}};}
+ class AudioNode {
+  gain=parameter(1);frequency=parameter(0);Q={value:0};offset={value:0};
+  onended:(()=>void)|null=null;target:AudioNode|null=null;stopTime?:number;
+  connect(next:AudioNode){this.target=next;return next;}disconnect(){this.target=null;}
+  start(){}stop(time?:number){this.stopTime=time;}
+ }
+ const notes:AudioNode[]=[],timers:AudioNode[]=[],filters:AudioNode[]=[];
+ class TestAudioContext {
+  get currentTime(){return clock.now;}
+  state='running';destination=new AudioNode();
+  async decodeAudioData(){return {duration:3};}
+  createGain(){return new AudioNode();}
+  createBufferSource(){const node=new AudioNode();notes.push(node);return node;}
+  createConstantSource(){const node=new AudioNode();timers.push(node);return node;}
+  createBiquadFilter(){const node=new AudioNode();filters.push(node);return node;}
+  close(){return Promise.resolve();}
+ }
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:TestAudioContext,configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ const ramp=(parameter:string,value:number,velocity:number)=>({kind:'category-ramp',categoryId:2,startMs:0,parameter,value,velocity});
+ const start=(cueId:number,startMs:number,actions:unknown[])=>({kind:'start-cue',cueId,startMs,plan:{waves:[],actions}});
+ t.mock.method(globalThis,'fetch',async (url:string)=>{
+  if(!url.startsWith('/api/sound'))return new Response(Uint8Array.of(1),{headers:{'content-length':'1'}});
+  const id=Number(new URL(url,'http://localhost').searchParams.get('id'));
+  const actions=id===3?[start(7,0,[ramp('gain',.2,1),ramp('high-cutoff',.5,1)]),start(8,400,[ramp('gain',.8,1)])]:[];
+  return Response.json({acbPath:'bank',awbPath:'bank',cueId:id,waves:id===3?[]:[{waveId:id,categoryId:id}],actions});
+ });
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:async()=>'/asset'},new AbortController(),()=>{},createBgmVolume);
+ const active=[audio.effect(1),audio.effect(2)];
+ try{
+  await settle();
+  const [other,affected]=notes.map(note=>note.target!.target!);
+  active.push(audio.effect(3));await settle();
+  assert.deepEqual(affected.gain.events,[['cancel',0,4],['set',1,4],['linear',.2,4.8]]);
+  assert.deepEqual(other.gain.events,[]);assert.equal(affected.target,filters[0]);
+  assert.equal(filters[0].frequency.events[2][0],'exp');
+  assert.ok(Math.abs(filters[0].frequency.events[2][1]-24*Math.sqrt(1000))<1e-9);
+  assert.equal(timers[0].stopTime,4.4);
+  clock.now=4.4;timers[0].onended!();
+  const [[,value],[,destination,when]]=affected.gain.events.slice(-2);
+  assert.ok(Math.abs(value-.6)<1e-9);assert.equal(destination,.8);assert.ok(Math.abs(when-4.6)<.002);
+  const current=audio.startEffect(3);await settle();const stale=timers[1].onended!;
+  current.stop();await current.done;
+  const count=affected.gain.events.length;stale();assert.equal(affected.gain.events.length,count);
+  notes.forEach(note=>note.onended!());await Promise.all(active);
+ }finally{audio.dispose();await Promise.allSettled(active);}
+});

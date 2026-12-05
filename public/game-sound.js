@@ -37,7 +37,46 @@ function detunedOffset(curve,from,to){
  * decoding, long BGM/video remain ranged HTML media streams. */
 export function createGameSound(client,controller,onStatus,createBgmVolume){
  let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Set(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
+ const categories=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
+ function categoryBus(id){
+  let bus=categories.get(id);
+  if(!bus){
+   const gain=context.createGain();gain.connect(context.destination);
+   bus={gain,input:gain,ramps:new Map()};categories.set(id,bus);
+  }
+  return bus;
+ }
+ function outputFor(id){return id===undefined?context.destination:categoryBus(id).input;}
+ function cutoff(value){return 24*1000**Math.max(0,Math.min(1,value));}
+ function rampCategory(action){
+  const bus=categoryBus(action.categoryId),now=context.currentTime,filtering=action.parameter==='high-cutoff';
+  let parameter=bus.gain.gain;
+  if(filtering){
+   if(!bus.filter){
+    const filter=context.createBiquadFilter();filter.type='lowpass';filter.Q.value=-3.01029995664;
+    bus.gain.disconnect();bus.gain.connect(filter);filter.connect(context.destination);bus.filter=filter;
+   }
+   parameter=bus.filter.frequency;
+  }
+  const previous=bus.ramps.get(action.parameter);
+  const start=previous&&previous.end>now?previous.from+(previous.to-previous.from)*(now-previous.start)/(previous.end-previous.start):previous?.to??1;
+  const seconds=Math.trunc(Math.abs((action.value-start)/action.velocity)*1000)/1000;
+  // 1B75B8 writes the sum on the zero-duration branch, including when both endpoints match.
+  const end=now+seconds,to=seconds?action.value:start+action.value,convert=filtering?cutoff:value=>value;
+  parameter.cancelScheduledValues(now);
+  parameter.setValueAtTime(convert(seconds?start:to),now);
+  if(seconds){
+   if(filtering){
+    // Keep the normalized ramp linear before applying 1894F4's logarithmic mapping.
+    const initial=Math.min(1,start);
+    if(initial!==start&&to<1)parameter.setValueAtTime(cutoff(initial),now+seconds*(start-initial)/(start-to));
+    parameter.exponentialRampToValueAtTime(convert(to),end);
+   }
+   else parameter.linearRampToValueAtTime(to,end);
+  }
+  bus.ramps.set(action.parameter,{from:seconds?start:to,to,start:now,end});
+ }
  async function resolve(kind,fields,signal=controller.signal){const q=new URLSearchParams({kind,locale:'jp',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,String(v)]))}),r=await fetch('/api/sound?'+q,{signal});if(!r.ok)throw new Error('음성 자료 연결 실패: HTTP '+r.status);return r.json();}
  function resolveEffect(fields,signal){
   const id=fields.id,previous=pendingCues.get(id);
@@ -66,18 +105,28 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   signal.throwIfAborted();await unlock();signal.throwIfAborted();
   const cue=await (kind==='se'?resolveEffect(fields,signal):resolve(kind,fields,signal));
   if(cue.silent)return;
-  const waves=cue.waves??[cue],actions=cue.actions??[];
   const decoding=new Map();
-  const buffers=await Promise.all(waves.map(wave=>{
+  const getBuffer=wave=>{
    const key=JSON.stringify([wave.sourcePath??cue.awbPath,wave.waveId]);
    if(!decoding.has(key))decoding.set(key,decodeWave(cue.awbPath,wave,signal));
    return decoding.get(key);
-  }));
+  };
+  async function prepare(waves,actions){
+   const [buffers,preparedActions]=await Promise.all([Promise.all(waves.map(getBuffer)),Promise.all(actions.map(async action=>
+    action.kind==='start-cue'?{...action,plan:await prepare(action.plan.waves,action.plan.actions)}:action))]);
+   return {waves,buffers,actions:preparedActions};
+  }
+  const plan=await prepare(cue.waves??[cue],cue.actions??[]);
   signal.throwIfAborted();if(disposed)throw new Error('Audio disposed');
+  return playShort(cue.acbPath,cue.cueId,kind,plan,volume,{signal,onPlaying,pan,mix,oneShot});
+ }
+ function playShort(acbPath,cueId,kind,{waves,buffers,actions},volume,{signal,onPlaying,pan,mix,oneShot}){
+  const categoryId=waves[0]?.categoryId;
+  if(waves.some(wave=>wave.categoryId!==categoryId))throw Error('ACB cue output categories differ');
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null;
    const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set();
-   const record={cancel,stop:()=>finish(),started:false,acbPath:cue.acbPath,cueId:cue.cueId,oneShot,kind,pausePlayback,resumePlayback};
+   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,pausePlayback,resumePlayback};
    let elapsed=0,playbackStart=null;
    function cancelSource(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
    function clearSources(){
@@ -103,8 +152,16 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
    }
    function runAction(index,action){
     acted.add(index);
-    // 7101 scope 0 selects the target ACB and cue among already started instances.
-    for(const other of voices)if(other.started&&other.acbPath===cue.acbPath&&other.cueId===action.cueId)other.stop();
+    try{
+     if(action.kind==='stop-cue'){
+      // 7101 scope 0 selects the target ACB and cue among already started instances.
+      for(const other of voices)if(other.started&&other.acbPath===acbPath&&other.cueId===action.cueId)other.stop();
+     }else if(action.kind==='start-cue'){
+      const options={signal,pan,mix,oneShot};
+      void playShort(acbPath,action.cueId,kind,action.plan,volume,options).catch(error=>{if(!signal.aborted)onStatus(error.message);});
+     }else if(action.kind==='category-ramp')rampCategory(action);
+     else throw Error('Unsupported ACB playback action');
+    }catch(error){finish(error);return;}
     completeIfReady();
    }
    function resumePlayback(){
@@ -140,7 +197,6 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
      }
      for(const [i,action] of actions.entries()){
       if(acted.has(i))continue;
-      if(action.kind!=='stop-cue')throw Error('Unsupported ACB playback action');
       const remaining=action.startMs/1000-elapsed;
       if(remaining<=0){runAction(i,action);if(!voices.has(record))return;continue;}
       // A silent scheduled source uses the same AudioContext clock as the notes.
@@ -161,8 +217,9 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
    }
    function updateMix(){const sample=mix();applyMix(sample.volume,sample.pan);}
    applyMix(volume,pan);
-   if(panner)gain.connect(panner).connect(context.destination);
-   else gain.connect(context.destination);
+   const output=outputFor(categoryId);
+   if(panner)gain.connect(panner).connect(output);
+   else gain.connect(output);
    if(mix)effectMixers.add(updateMix);
    voices.add(record);signal.addEventListener('abort',cancel,{once:true});
    if(!oneShot||!oneShotsPaused)resumePlayback();
@@ -179,7 +236,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   return {stop:()=>handle.abort(),done};
  }
  const effect=(id,volume,options)=>startEffect(id,volume,options).done;
- function stopEffects(){for(const handle of effects)handle.abort();effects.clear();}
+ function stopEffects(){for(const handle of effects)handle.abort();effects.clear();for(const record of voices)if(record.kind==='se')record.stop();}
  async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
  function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
@@ -201,7 +258,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
    element.addEventListener('ended',()=>{if(bgm===element){element.currentTime=start;void element.play().catch(e=>onStatus(e.message));}});
   }
   bgmGain=context.createGain();bgmVolume=createBgmVolume(volume);applyBgmVolume(volume);
-  context.createMediaElementSource(element).connect(bgmGain).connect(context.destination);
+  context.createMediaElementSource(element).connect(bgmGain).connect(outputFor(cue.categoryId));
   try{await element.play();if(bgm===element&&generation===bgmGeneration)bgmId=id;}
   catch(error){if(bgm===element){await releaseBgm(0);throw error;}}
  }
@@ -209,5 +266,5 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
   pauseExistingEffects(){for(const record of voices)if(record.kind==='se')record.pausePlayback();},
   pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
-  playing:()=>bgmId!==-1&&bgm&&!bgm.ended,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();void context?.close();}};
+  playing:()=>bgmId!==-1&&bgm&&!bgm.ended,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();for(const bus of categories.values()){bus.gain.disconnect();bus.filter?.disconnect();}categories.clear();void context?.close();}};
 }

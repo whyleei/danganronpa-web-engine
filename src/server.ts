@@ -11,7 +11,7 @@ import { JobManager, LIMITS } from './server/jobs.ts';
 import {PreparedArtifactStore} from './server/prepared-store.ts';
 import { sendRepresentation } from './server/http.ts';
 import { Readable } from 'node:stream';
-import {AcbWaveResolver,resolveNativeVoice,resolveNativeBgm,resolveNativeSe} from './server/sound-cues.ts';
+import {AcbWaveResolver,resolveNativeVoice,resolveNativeBgm,resolveNativeSe,type AcbPlan,type AcbWave} from './server/sound-cues.ts';
 
 const publicRoot = fileURLToPath(new URL('../public/', import.meta.url));
 const staticFiles = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/model.js', ['model.js', 'text/javascript; charset=utf-8']], ['/script.js', ['script.js', 'text/javascript; charset=utf-8']], ['/performance.js', ['performance.js', 'text/javascript; charset=utf-8']]]);
@@ -124,18 +124,21 @@ export async function createAssetServer(config: Config, datasetId: string, optio
           throw new RepositoryError('Invalid sound selection history',400);
         const prior=Object.fromEntries(saved?saved.split(',').map(entry=>{const [key,value]=entry.split(':');return [key,Number(value)];}):[]);
         const playback=kind==='se'?resolver.resolvePlayback(cue.cueId,prior):{waves:[resolver.resolve(cue.cueId)],actions:[],selection:{}};
-        const waves=playback.waves.map(wave=>{
+        const locateWave=(wave:AcbWave)=>{
           const sourcePath=wave.streaming?cue.awbPath:cue.acbPath;
           const asset=repository.index.assets.find(a=>a.path===sourcePath);
           if(!asset)throw new RepositoryError('Sound archive not found',404);
           return {...wave,sourcePath,assetId:asset.assetId};
-        });
+        };
+        const locatePlan=(plan:AcbPlan):{waves:ReturnType<typeof locateWave>[];actions:object[]}=>({waves:plan.waves.map(locateWave),actions:plan.actions.map(action=>
+          action.kind==='start-cue'?{...action,plan:locatePlan(action.plan)}:action)});
+        const {waves,actions}=locatePlan(playback);
         if(kind==='bgm'&&!waves[0].streaming)throw new RepositoryError('Embedded BGM is not supported',422);
         if(kind==='bgm'&&waves[0].startMs)throw new RepositoryError('Delayed streaming BGM is not supported',422);
         if(kind==='bgm'&&waves[0].automation?.length)throw new RepositoryError('AISAC streaming BGM is not supported',422);
         const selection=Object.entries(playback.selection).map(([key,value])=>key+':'+value).join(',');
         const wave=waves.length===1?waves[0]:{};
-        json(response,200,{...cue,...wave,...(kind==='se'?{waves,actions:playback.actions,selection}:{})},method==='HEAD');return;
+        json(response,200,{...cue,...wave,...(kind==='se'?{waves,actions,selection}:{})},method==='HEAD');return;
       }catch(error){if(error instanceof RepositoryError)throw error;throw new RepositoryError((error as Error).message,422);}
     }
     if (method === 'POST') {
