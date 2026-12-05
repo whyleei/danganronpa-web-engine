@@ -68,6 +68,7 @@ export const NATIVE_SCOUT_ALARM_CUE=168;
 export const NATIVE_AUTHORED_WAIT_CUE=1168;
 export function nativeScoutEnemy(type:number){return type===9||type===35;}
 export const NATIVE_JUMP_ENEMY_TYPE=16;
+export const NATIVE_RAMPAGE_ENEMY_TYPE=20;
 export const NATIVE_JUMP_ATTACK_MODEL=265;
 export const NATIVE_JUMP_ATTACK_CUES=[81,101,192,193,50002,50017,50018,50019,50022,50024,50027] as const;
 export const NATIVE_JUMP_CHAIN_EFFECT=49;
@@ -172,6 +173,7 @@ class PlacedEnemyController {
  private readonly attack?:EnemyAttack;
  private readonly grenades?:GrenadeOwner;
  private readonly kind:PlacedEnemyKind;
+ private readonly rampage:boolean;
  private shieldAttached=false;
  private shieldInitialized=false;
  private readonly sequencePool?:SequenceActorPool;
@@ -196,7 +198,7 @@ class PlacedEnemyController {
  private damageNotice:{heading:number;idle:boolean;remaining:number}|null=null;
  private throwingGrenade=false;
  private readonly shockAssets?:ShockAssets;
- private shockVisuals?:{primary?:NativeEmitterHandle;attached?:NativeEmitterHandle;voice?:{stop():void};child?:{actor:NativePoolActor;generation:number};};
+ private shockVisuals?:{pendingEmitter?:number;primary?:NativeEmitterHandle;attached?:NativeEmitterHandle;voice?:{stop():void};child?:{actor:NativePoolActor;generation:number};};
  private readonly approachRadius:number;
  private readonly targetRadius:number;
  private readonly weakPointDamage:number;
@@ -235,12 +237,13 @@ class PlacedEnemyController {
  private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean}|null=null;
  readonly releaseActor:()=>void;
  constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack,shockAssets?:ShockAssets,grenades?:GrenadeOwner,rescue?:RescueAssets,
-  sequencePool?:SequenceActorPool,kind:PlacedEnemyKind=0,startScoutAlarm?:ScoutAlarm){
+  sequencePool?:SequenceActorPool,kind:PlacedEnemyKind=0,startScoutAlarm?:ScoutAlarm,rampage=false){
   this.actor=actor;
   this.grenades=grenades;
   this.rescue=rescue;
   this.sequencePool=sequencePool;
   this.kind=kind;
+  this.rampage=rampage;
   this.startScoutAlarm=startScoutAlarm;
   this.queue={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),
    variables:new Int16Array(actor.work.buffer,actor.work.byteOffset+236,8)};
@@ -269,7 +272,7 @@ class PlacedEnemyController {
  placeHeading(heading:number){this.heading=this.smoothedHeading=heading;}
  get targetingPlayer(){return this.state===3;}
  get targetDisabled(){return this.rescueRetired||!!this.rescue&&this.actor.workView.getInt16(190,true)===29;}
- private motionClip(semantic:number){return nativeEnemyMotionClip(this.rescue?.kind??this.kind,semantic,!this.shieldAttached);}
+ private motionClip(semantic:number){return nativeEnemyMotionClip(this.rampage?6:this.rescue?.kind??this.kind,semantic,!this.shieldAttached);}
  assignTarget(actor:NativePoolActor|null){
   this.assignedTarget=actor?{actor,generation:actor.allocationGeneration}:null;
  }
@@ -327,6 +330,7 @@ class PlacedEnemyController {
   if(!hit)return;
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.rescueRetired)return;
+  if(this.rampage)throw Error('Native067B60 class6 damage reaction unavailable');
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
   if(!hit.priority){this.pendingHit=null;return;}
   if(hit.selection===6){
@@ -531,6 +535,21 @@ class PlacedEnemyController {
   frame.pose.evaluate(model,frame.clock);
   frame.pose.bonePosition(model,0,this.bone,0);
   return [this.bone[0],this.bone[1],this.bone[2]];
+ }
+ /** B01E0/0410B0 starts action 49 with argument -1 on the existing controller. */
+ forceScriptShock(){
+  const work=this.actor.workView;
+  if(work.getInt16(80,true)<=0)return;
+  if(this.kind!==0||this.rescue||!this.shockAssets)throw Error('Native B01E0 scripted shock controller unavailable');
+  this.clearPrimaryActions();
+  this.hitReaction=true;
+  this.startSequence(classZeroShock);
+  this.sequence.variables[0]=-1;
+  this.actor.stageFlags&=~1;
+  work.setInt16(80,1,true);
+  work.setInt16(190,49,true);
+  // 067B60(49) overrides 039AC0's BPE 48 with BPE 49 for class 6.
+  this.shockVisuals={pendingEmitter:this.rampage?NATIVE_JUMP_CHAIN_EFFECT:NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0]};
  }
  private releaseShock(){
   const visuals=this.shockVisuals;
@@ -1486,6 +1505,13 @@ class PlacedEnemyController {
  update(frame:ClassZeroFrame){
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
+  if(this.rampage&&!(work.getInt16(190,true)===49&&this.hitReaction))
+   throw Error('Native067B60 class6 ordinary action unavailable');
+  const shock=this.shockVisuals;
+  if(shock?.pendingEmitter!==undefined){
+   shock.primary=this.shockAssets!.effect(shock.pendingEmitter,this.shockPosition(frame),model.heading);
+   delete shock.pendingEmitter;
+  }
   // 06AD90 broadcasts before the base controller update without requiring sight.
   if(this.scoutAlarm)for(const target of frame.controllers){
    if(target instanceof PlacedEnemyController&&target!==this)target.observeDecoy(actor,2,frame.collision,frame.actors,false);
@@ -1819,6 +1845,16 @@ export class NativePlacedEnemies<T> {
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   return controller instanceof PlacedEnemyController&&controller.targetingPlayer;
  }
+ /** B01E0 looks up the live POST_ENM controller, never a second actor. */
+ forceScriptShock(actor:NativeWorldActor,record:Uint8Array){
+  const actors=this.factory.pool.lifecycle;
+  if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||actor.eventPlacement!==record)
+   throw Error('Native B01E0 stale POST_ENM actor');
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  if(!controller)return;
+  if(!(controller instanceof PlacedEnemyController))throw Error('Native B01E0 enemy controller type unavailable');
+  controller.forceScriptShock();
+ }
  /** 0417B0 searches the canonical controller registry by source actor. */
  assignScriptTarget(source:NativeWorldActor,target:NativeWorldActor|null){
   const actors=this.factory.pool.lifecycle;
@@ -1888,7 +1924,8 @@ export class NativePlacedEnemies<T> {
    if(actor.flags&1)actor.flags|=0x810;
    if(actor.characterId>=126&&actor.characterId<=129)actor.flags|=0x10000;
   }
-  const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue,kind>=3?pool:undefined,kind,this.bindings.startScoutAlarm);
+  const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue,
+   kind>=3?pool:undefined,kind,this.bindings.startScoutAlarm,type===NATIVE_RAMPAGE_ENEMY_TYPE);
   body.flags&=~4;
   if(kind!==2&&!rescue)model.channels[1]=pool.allocateChannel();
   owners.controllers[slot]=controller;
@@ -2081,10 +2118,12 @@ export class NativePlacedEnemies<T> {
  private async prepareController(record:Uint8Array,id:number){
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
   const type=this.chars.getInt16(row+2,true),scout=nativeScoutEnemy(type),grenade=type===NATIVE_GRENADE_ENEMY_TYPE,jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
-  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE;
+  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
-   !rescue&&this.bindings.prepareDrops?.(record,scout?1:grenade?2:jump?3:shield?4:0),grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(jump),
+   !rescue&&!rampage&&this.bindings.prepareDrops?.(record,scout?1:grenade?2:jump?3:shield?4:0),
+   grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    ...(shield?NATIVE_GUARD_ATTACK_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
    rescue&&this.factory.pool.resources.ensureEventModel(NATIVE_RESCUE_HEALTH_MODEL),
@@ -2114,11 +2153,11 @@ export class NativePlacedEnemies<T> {
    },
   };
  }
- private async prepareShockAssets(jump:boolean){
+ private async prepareShockAssets(variantEffect:boolean){
   const {resources}=this.factory.pool;
   await resources.ensureEventModel(NATIVE_CLASS_ZERO_SHOCK_MODEL);
   const effects=[...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT];
-  if(jump)effects.push(NATIVE_JUMP_CHAIN_EFFECT);
+  if(variantEffect)effects.push(NATIVE_JUMP_CHAIN_EFFECT);
   for(const id of effects)if(!resources.effects.has(id))await resources.effect(id);
  }
 }

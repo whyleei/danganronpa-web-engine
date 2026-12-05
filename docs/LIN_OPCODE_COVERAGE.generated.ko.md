@@ -151,7 +151,7 @@
 |3a|29|58|unimplemented; 실행 정지|data/_scr/ha/e50_011_001.lin@30|
 |3b|4|8|unimplemented; 실행 정지|data/_scr/ha/e59_001_002.lin@164|
 |3c|14|28|unimplemented; 실행 정지|data/_scr/ha/e05_095_000.lin@55|
-|3d|17|34|unimplemented; 실행 정지|data/_scr/ha/e65_005_003.lin@2961|
+|3d|17|34|partial; Steam 17건의 지속 감전·입자·해제 Node 검증|data/_scr/ha/e65_005_003.lin@2961|
 |3e|2|4|unimplemented; 실행 정지|data/_scr/ha/e52_000_001.lin@3897|
 |3f|2|4|unimplemented; 실행 정지|data/_scr/ha/e50_010_001.lin@261|
 |40|65|130|unimplemented; 실행 정지|data/_scr/ha/e50_011_001.lin@812|

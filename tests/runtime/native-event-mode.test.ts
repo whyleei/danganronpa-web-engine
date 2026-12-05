@@ -753,7 +753,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const read=(path:string)=>reader.bytes(path);
   const [maps,events,characters,models,effects,tuning,params,kotodama]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
+  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,contexts}=fixture(1,0),game=b.game;
   let map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},available=new Set(reader.index.assets.map(a=>a.path));
@@ -939,6 +939,55 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    enemies.discard(b10);
    pool.lifecycle.clearPlayers();
    assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
+
+   for(const prepared of [false,true]){
+    const commands=new NativeContextCommands(contexts,tables,{work:game.work,flags:game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+     async path=>prepared?prepareEventArtifact(await read(path)):read(path),
+     {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+    commands.bindEnemyScriptShock((actor,record)=>enemies.forceScriptShock(actor,record));
+    for(const [name,event,count] of [['e65_005_003',881,6],['e71_007_004',956,7],['e82_009_005',1099,4]] as const){
+     if(!prepared&&event!==881||prepared&&event===881)continue;
+     const asset=tables.event(event);
+     map=new NativeMapCollision(await read('data/_map/'+asset.file.toLowerCase().replace(/_p0\.ev8$/,'.bnm')),1000);
+     const linBytes=await read('data/_scr/ha/'+name+'.lin'),lin=prepared?readPreparedLin(prepareLinArtifact(linBytes)):decodeLin(linBytes);
+     const instructions=decodeLinInstructions(lin).filter(o=>o.opcode===0x7030&&o.operands[1]===0x3d);
+     assert.equal(instructions.length,count);
+     b.world.flags=0x100000;
+     await commands.event(event);
+     const placementRows=new NativeEventFile(await read('data/_evt/'+asset.file)).placements();
+     const row=placementRows.find(p=>p.type==='character'&&p.group===2)!;
+     const id=tables.characterByName(row.name).id;
+     await preloader.prepare(id);
+     b.world.flags=0;
+     await commands.characters(event,2,0);
+     const group=pool.lifecycle.players.controllers.filter(c=>c!==null).map(c=>c.actor as NativePoolActor);
+     assert.equal(group.length,count);
+     for(const actor of group)assert.ok(actor.workView.getInt16(80,true)>1);
+     const vm=new LinMachine(lin,{work:game.work,flags:game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+     vm.enterBorrowed(instructions[0].offset);
+     for(const op of instructions){
+      assert.equal(vm.pc,op.offset);
+      assert.equal(vm.step().kind,'continue');
+     }
+     for(const actor of group){assert.equal(reaction(actor),49);assert.equal(actor.workView.getInt16(80,true),1);}
+     let peakParticles=0;
+     for(let tick=0;tick<240;tick++){
+      frame();particles.advanceEmitters(clock.integerDelta);particles.advanceParticles(clock.integerDelta,clock.normalizedDelta);
+      peakParticles=Math.max(peakParticles,particles.pools.particleCount);
+     }
+     assert.ok(particles.uses(resources.effects.get(49)!));
+     assert.ok(peakParticles>0);
+     for(const actor of group){
+      assert.equal(reaction(actor),49);assert.equal(actor.model!.channels[0]!.clip,51);
+      assert.equal(actor.workView.getInt16(80,true),1);enemies.discard(actor);
+     }
+     assert.equal(pool.lifecycle.size,0);
+     for(let tick=0;tick<240&&particles.uses(resources.effects.get(49)!);tick++){
+      particles.advanceEmitters(clock.integerDelta);particles.advanceParticles(clock.integerDelta,clock.normalizedDelta);
+     }
+     assert.equal(particles.uses(resources.effects.get(49)!),false);
+    }
+   }
   }finally{pool.lifecycle.clearPlayers();for(const effect of resources.effects.values())particles.retire(effect);resources.dispose();}
   assert.equal(particles.pools.emitterCount,0);
  }finally{await reader.close();}
