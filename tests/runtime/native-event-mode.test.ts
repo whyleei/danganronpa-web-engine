@@ -248,7 +248,7 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
  }finally{await reader.close();}
 });
 
-test('Steam 7030/14 repeatedly generates the real EVENT690 group through the common actor pool',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7030/14 generates real EVENT690/820 enemies and EVENT732 reload attaches both grenades',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
@@ -257,9 +257,9 @@ test('Steam 7030/14 repeatedly generates the real EVENT690 group through the com
    'data/_scr/ha/e60_004_002.lin',
   ].map(read));
   const tables=new NativeSceneTables(maps,events,characters,models);
-  const eventPath='data/_evt/'+tables.event(690).file,finitePath='data/_evt/'+tables.event(820).file;
-  const [ev,finiteEv,mapBytes,finiteMapBytes]=await Promise.all([
-   eventPath,finitePath,'data/_map/'+tables.map(20).file,'data/_map/'+tables.map(68).file,
+  const eventPath='data/_evt/'+tables.event(690).file,finitePath='data/_evt/'+tables.event(820).file,grenadePath='data/_evt/'+tables.event(732).file;
+  const [ev,finiteEv,grenadeEv,mapBytes,finiteMapBytes]=await Promise.all([
+   eventPath,finitePath,grenadePath,'data/_map/'+tables.map(20).file,'data/_map/'+tables.map(68).file,
   ].map(read));
   const available=new Set(reader.index.assets.map(a=>a.path));
   for(const prepared of [false,true]){
@@ -279,11 +279,12 @@ test('Steam 7030/14 repeatedly generates the real EVENT690 group through the com
     ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
     special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
    });
-   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+   const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals});
    const owners=pool.lifecycle.players,random=NativeRandom.seeded(19),oracle=NativeRandom.seeded(19);
    const generators=new NativeEnemyGenerators(g,random,pool.lifecycle,b.game.work,actor=>enemies.discard(actor));
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
-    async path=>{const source=path===eventPath?ev:finiteEv;assert.ok(path===eventPath||path===finitePath);return prepared?prepareEventArtifact(source):source;},
+    async path=>{const source=path===eventPath?ev:path===finitePath?finiteEv:grenadeEv;assert.ok(path===eventPath||path===finitePath||path===grenadePath);return prepared?prepareEventArtifact(source):source;},
     {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    commands.bindEnemyGenerators({owner:generators,prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preloader.prepare(id))});
    const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:commands});
@@ -356,6 +357,38 @@ test('Steam 7030/14 repeatedly generates the real EVENT690 group through the com
     assert.equal(random.index,oracle.index);
     enemies.discard(last);generators.advance(32);generators.advance(32);
     assert.equal(b.game.work[29],0);assert.equal(g.scriptFlags&0x200000,0);assert.equal(pool.lifecycle.size,0);
+
+    map=new NativeMapCollision(mapBytes,1000);
+    b.world.flags=0x100000;await commands.event(732);b.world.flags=0;
+    const grenadeResource=contexts.events.find(e=>e.id===732)!.resource as NativeEventDataResource;
+    const grenadeRow=grenadeResource.placements.find(p=>p.type==='character'&&p.group===2&&p.id===2)!;
+    assert.equal(tables.characterByName(grenadeRow.name).id,12);
+    const spawnGrenadeEnemy=await enemies.prepareGenerated(grenadeRow.data,grenadeRow.chunk,id=>preloader.prepare(id));
+    const readsAfterPrepare=reader.sources.length;
+    const grenadeEnemy=spawnGrenadeEnemy() as NativePoolActor;
+    assert.ok(grenadeEnemy);
+    assert.equal(grenadeEnemy.model!.channels[1],null);
+    const motions=new NativeModelMotion(),pose=new NativeModelPose(pool),held=()=>[...pool.lifecycle.ordered()].filter(a=>a.id===43) as NativePoolActor[];
+    const markers=new Set<number>();
+    for(let i=0;i<480&&held().length<2;i++){
+     const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+     enemies.updateControllers(0,tick,pose,motions);
+     for(const a of pool.lifecycle.ordered())motions.update(a.model as NativeActorModel,tick);
+     const channel=grenadeEnemy.model!.channels[0]!;
+     if(channel.flags&4&&channel.commands&0x0c000000)markers.add(channel.commands&0x0c000000);
+    }
+    assert.deepEqual([...markers],[0x0c000000]);
+    assert.equal(grenadeEnemy.workView.getInt16(190,true),55);
+    assert.deepEqual(held().map(a=>a.model!.i16(224)).sort((a,b)=>a-b),[29,45]);
+    for(const grenade of held()){
+     assert.equal(grenade.model!.parent,grenadeEnemy.model);
+     assert.equal(grenade.model!.motionSet!.banks[0]!.id,48);
+     const effect=[...pool.lifecycle.ordered()].find(a=>a.id===258&&a.model?.parent===grenade.model);
+     assert.ok(effect);
+    }
+    assert.equal(reader.sources.length,readsAfterPrepare);
+    enemies.discard(grenadeEnemy);
+    assert.equal(pool.lifecycle.placedCount,0);assert.equal(pool.lifecycle.size,0);
    }finally{generators.clear();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
   }
  }finally{await reader.close();}

@@ -66,8 +66,16 @@ function blendSurface(target:number,source:number,amount:number){
 /** 023060 takes the current body position through BC5E0/FAE80/F8D00.
  * MAPS blend colors and timing already live in the common map owner. */
 export function applyNativePlayerSurface(actor:NativePoolActor,globals:NativePlayerStartupGlobals,collision:NativeMapCollision|null,scratch:NativeFloorSample,delta:number){
- const {model,physics:body}=actor;
- if(!model)throw Error('Native023060 player model unavailable');
+ applyNativeActorSurface(actor,actor,globals,collision,scratch,delta);
+ for(const attachment of actor.attachments){
+  if(!attachment)continue;
+  if(!attachment.model)throw Error('Native023060 attachment model unavailable');
+  attachment.model.dword(140,actor.model!.u32(140));
+ }
+}
+export function applyNativeActorSurface(actor:NativePoolActor,source:NativePoolActor,globals:NativePlayerStartupGlobals,collision:NativeMapCollision|null,scratch:NativeFloorSample,delta:number){
+ const {model}=actor,body=source.physics;
+ if(!model)throw Error('Native023060 actor model unavailable');
  let surface=-1;
  if(body){
   if(!collision)throw Error('NativeBC5E0/FAE80 active map collision unavailable');
@@ -108,9 +116,4 @@ export function applyNativePlayerSurface(actor:NativePoolActor,globals:NativePla
  actor.word(1380,ticks);
  actor.view.setInt8(1383,prior);
  model.dword(140,published);
- for(const attachment of actor.attachments){
-  if(!attachment)continue;
-  if(!attachment.model)throw Error('Native023060 attachment model unavailable');
-  attachment.model.dword(140,published);
- }
 }

@@ -41,7 +41,7 @@ import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/nativ
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
-import {decodeNativePlacedCharacter,nativeClassZeroCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
+import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
 import {createPreparedLinLoader} from './formats/lin.js';
@@ -428,7 +428,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    writeFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),
   }));
   placedEnemies=new NativePlacedEnemies(playerCreation,{
-   placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
+   placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),surfaceGlobals:playerStartup,
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
    shock:shots?{...nativeEnemyShockTiming(combatParams,combatParamBase),cue:playPositionedEffect,
@@ -459,9 +459,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      for(const id of binding.game.recordEnemyDefeat(0,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))recordTrophy(id);
     },
    }:undefined,
-   playAttackCue(id){
-    // 041380 maps the class0 logical cue through PARAMS before BD420.
-    const resolved=nativeClassZeroCue(combatParams,combatParamBase,id);
+   playAttackCue(id,kind){
+    const resolved=nativePlacedEnemyCue(combatParams,combatParamBase,id,kind);
     if(resolved>=0)playEffect(resolved);
    },
    loadAi:async()=>{
