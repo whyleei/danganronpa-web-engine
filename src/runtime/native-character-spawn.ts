@@ -13,7 +13,7 @@ import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeWrapAngle,typ
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import {NativeAiSelection} from './ai-selection.ts';
-import {consumeNativeAiCommand,dispatchNativeAiAction,nativeAiActionCriterion,nativeAiWorkCondition,nativeClassZeroHitPriority,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
+import {consumeNativeAiCommand,dispatchNativeAiAction,nativeAiActionCriterion,nativeAiAngleWithin,nativeAiWorkCondition,nativeClassZeroHitPriority,nativeWaitSequence,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
 import type {NativeRandom} from './native-random.ts';
 import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
@@ -57,7 +57,7 @@ type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
 type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];propagateShock:(actor:NativePoolActor,direct:boolean)=>void;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
-type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
+type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 export const NATIVE_CLASS_ZERO_SHOCK_MODEL=301;
 export const NATIVE_CLASS_ZERO_SHOCK_EFFECTS=[48,134] as const;
@@ -78,6 +78,8 @@ export function nativeEnemyShockTiming(params:DataView,base:number){
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
 const wait3Loop=new Int32Array([31,0,0,1,11,0,75,0]);
 const classZeroFallback=new Int32Array([29,0,0,1,8,0,75]); // 02A300 sequence 1
+const classZeroWaitVariants=new Map([[1,nativeWaitSequence(0)],[2,nativeWaitSequence(0)],
+ [3,nativeWaitSequence(1)],[4,nativeWaitSequence(2)],[5,nativeWaitSequence(3)]]);
 const classZeroTimedIdle=new Int32Array([29,0,0,1,11,0,75]); // 02A450 sequence 9
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
@@ -124,6 +126,7 @@ class PlacedEnemyController {
  private readonly weakPointDamage:number;
  private readonly defeatExperience:number;
  private readonly queue:NativeAiQueueState;
+ private firstAiSelection=true; // 03E790 writes 0x0100 at controller +4752.
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
  private swinging=false;
@@ -632,23 +635,29 @@ class PlacedEnemyController {
     condition:(id,operand)=>{
      switch(id){
       case 0:case 5:return false; // 003E13 jumps directly to the next row.
+      case 1:return ai.levelSetting()===1&&ai.maximumHealth()>1;
       case 2:return playerState!==1&&!!(player.stageFlags&1)&&player.characterId===5;
+      case 3:return ai.levelSetting()===ai.maximumHealth();
       case 4:return playerState>=9&&playerState<=11;
       case 6:return playerState===1&&ai.levelSetting()===0;
       case 7:return true; // 03E790 initializes +1689 to 1. 039480 returns before any scan.
       case 9:return frontAngle>f(.61086529)&&frontAngle<f(2.0943952);
       case 10:return frontAngle<f(-.61086529)&&frontAngle>f(-2.0943952);
-      case 13:return backAngle<=f(-1.2217305);
-      case 14:return backAngle>=f(1.2217305);
+      case 11:return this.firstAiSelection;
+      case 12:return nativeAiAngleWithin(backAngle,1.2217306,-1.2217306);
+      case 13:return nativeAiAngleWithin(backAngle,Math.PI,-1.2217306);
+      case 14:return nativeAiAngleWithin(backAngle,1.2217306,Math.PI);
       default:return nativeAiWorkCondition(this.queue.variables,id,operand);
      }
     },criterion:id=>nativeAiActionCriterion(id,ownCommand)
    },action=>dispatchNativeAiAction(this.queue,action.id,action.argument,0,ai.random.inclusive));
+   this.firstAiSelection=false; // 03CF60 clears controller +4753 after 003C90.
   }
   consumeNativeAiCommand(this.queue,command=>this.startTargetAction(command,frame));
  }
  private startTargetAction(command:NativeAiCommand,frame:ClassZeroFrame){
-  if(command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 class0 target action unavailable: '+command.command);
+  const wait=classZeroWaitVariants.get(command.command);
+  if(!wait&&command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 class0 target action unavailable: '+command.command);
   const model=this.actor.model!,target=this.target!.model!,work=this.actor.workView;
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
@@ -657,6 +666,11 @@ class PlacedEnemyController {
    // 03CF00 still dispatches action 0 when selection only writes AI work.
    // 039AC0's default task runs 02A300(1) before the next selection.
    this.startSequence(classZeroFallback);
+   return;
+  }
+  if(wait){
+   // 039AC0(1–5) selects 02A400 variants 0–3 and waits on the same motion channel.
+   this.startSequence(wait);
    return;
   }
   if(command.command===12){
@@ -733,7 +747,7 @@ class PlacedEnemyController {
    this.hitReaction=true;this.startSequence(classZeroShockRecovery);
   }else if(command===67&&work.getInt16(80,true)<=0){this.startFall();return;}
   else if(command===67&&!this.sequence.words){command=0;work.setInt16(190,0,true);}
-  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==49&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==49&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));

@@ -33,6 +33,13 @@ export function nativeAiActionCriterion(id:number,command:number):boolean|undefi
  const required=criterionCommand.get(id);
  return required===undefined?undefined:command===required;
 }
+/** 003BA0 compares the directed distances from the first bound, inclusive. */
+export function nativeAiAngleWithin(angle:number,start:number,end:number){
+ const f=Math.fround,pi=f(Math.PI);
+ const forward=(angle:number)=>angle<0?f(f(angle+pi)+pi):angle;
+ const compared=nativeAngleDifference(start,angle),span=nativeAngleDifference(start,end);
+ return forward(compared)<=forward(span);
+}
 function valid(s:NativeAiQueueState){if(!Number.isInteger(s.count)||s.count<0||s.count>64||!Number.isInteger(s.readIndex)||s.readIndex<0||s.readIndex>64||s.commands.length!==64||s.arguments.length!==64||s.extras.length!==64||s.history.length!==8||s.variables.length!==8)throw new Error('Explicit native AI queue/history state required');}
 const commandMap=new Map([[0,0],[1,2],[2,3],[3,48],[5,32],[6,31],[8,8],[9,9],[10,9],[12,65],[13,66],[14,11],[15,12],[16,13],[17,14],[19,16],[20,17],[21,18],[22,63],[23,19],[24,21],[25,20],[26,1],[27,53]]);
 export function dispatchNativeAiAction(s:NativeAiQueueState,action:number,argument:number,extra:number,randomInclusive:(min:number,max:number)=>number){

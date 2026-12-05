@@ -1,10 +1,20 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiSequenceState,type NativeAiMotionActor} from '../../src/runtime/native-ai-sequence.ts';
-import {nativeWaitSequence} from '../../src/runtime/native-enemy-ai.ts';
+import {nativeAiAngleWithin,nativeWaitSequence} from '../../src/runtime/native-enemy-ai.ts';
 import type {NativeMotionChannel} from '../../src/runtime/native-motion.ts';
 const channel=():NativeMotionChannel=>({speed:32,flags:0,clip:0,previousClip:0,remainingTicks:5,durationTicks:32,keyIndex:1,commands:0,frame:2,previousFrame:1,interpolation:1,directoryFlags:0,mergeThreshold:0,mergeLimit:0});
 const actor=():NativeAiMotionActor=>({modelFlags:0,channels:[channel()],hasClip:clip=>clip<200,linked:[null,null]});
 const state=(words:Int32Array):NativeAiSequenceState=>({words,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers:new Float32Array(8),timerIndex:0,variables:new Int16Array(8),propagateMotion:true});
+test('Steam target-relative arcs cross the rear seam with native float boundaries',()=>{
+ const rear=1.2217306;
+ for(const heading of [rear,-rear,Math.PI,-Math.PI])assert.equal(nativeAiAngleWithin(heading,rear,-rear),true);
+ assert.equal(nativeAiAngleWithin(0,rear,-rear),false);
+ assert.equal(nativeAiAngleWithin(Math.PI,Math.PI,-rear),true);
+ assert.equal(nativeAiAngleWithin(Math.PI,rear,Math.PI),true);
+ assert.equal(nativeAiAngleWithin(-Math.PI,rear,Math.PI),false); // Native rounded subtraction crosses the end by one ULP.
+ assert.equal(nativeAiAngleWithin(-2,Math.PI,-rear),true);
+ assert.equal(nativeAiAngleWithin(2,Math.PI,-rear),false);
+});
 test('semantic motion uses class aliases, first duplicate and common fallback; explicit missing clips stay missing',()=>{
  assert.equal(nativeEnemyMotionClip(0,40),36);assert.equal(nativeEnemyMotionClip(23,41),37);assert.equal(nativeEnemyMotionClip(3,40),21);
  assert.equal(nativeEnemyMotionClip(14,17),160);assert.equal(nativeEnemyMotionClip(19,17),17);

@@ -570,7 +570,7 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
    loadAi:async()=>{
     const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
-    return {selection:new NativeAiSelection(choices,characters,actions),random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0};
+    return {selection:new NativeAiSelection(choices,characters,actions),random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3};
    },
   });
   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
