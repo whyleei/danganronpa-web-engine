@@ -17,7 +17,7 @@ import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/na
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {NATIVE_PLAYER_HIT_EFFECT} from '../src/runtime/native-player-update.ts';
-import {nativeClassZeroCue} from '../src/runtime/native-character-spawn.ts';
+import {nativeClassZeroCue,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_SHOCK_CONDUCTION_CUE} from '../src/runtime/native-character-spawn.ts';
 import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NativeDialogueMovie,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
@@ -104,8 +104,8 @@ try{
   add('data/_ptcl/'+recipe.file,{format:'bin'});
   for(const name of recipe.names)texture(name);
  }
- for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_PLAYER_HIT_EFFECT])effect(id);
- for(const id of [0,2,4,5,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_PLAYER_HIT_EFFECT])effect(id);
+ for(const id of [0,2,4,5,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
@@ -126,6 +126,7 @@ try{
    texture(localized&&assetPath('data/_tex_pc/'+variant)?variant:name);
   }
  }
+ model(NATIVE_CLASS_ZERO_SHOCK_MODEL);
  const plannedMotions=new Set<number>();
  const typedResources=new NativeCharacterPreloader(characters,{
   motions:plannedMotions,

@@ -9,7 +9,7 @@ import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
-import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
+import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
@@ -192,6 +192,80 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
     for(const task of resource.runtime.tasks.filter(task=>task.type===38))assert.ok(task.actors?.every(actor=>actor===null));
    }finally{await contexts.pop();}
   }
+ }finally{await reader.close();}
+});
+
+test('Steam EVENT634 class0 shock owns the effects and model through delayed damage and recovery',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [maps,events,characters,models,effects,tuning,params,kotodama]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),game=fixture(1,0).b.game;
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},available=new Set(reader.index.assets.map(a=>a.path));
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player release')});
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,state);
+  const unexpected=()=>assert.fail('Unexpected player callback'),factory=new NativePlayerCreation(characters,pool,placement,{
+   ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
+   special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
+  });
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+  const poses=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
+  const cues:number[]=[],impacts:number[]=[];
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   impact:(_position,selection)=>impacts.push(selection),shock:{...timing,cue:id=>cues.push(id),
+    effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
+  });
+  try{
+   await preloader.prepare(tables.characterByName(row.name).id);
+   const enemy=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   assert.ok(enemy?.model);
+   const hp=()=>enemy.workView.getInt16(80,true),action=()=>enemy.workView.getInt16(190,true),initial=hp();
+   const data=new NativeKotodamaReset(kotodama);data.reset(game);
+   const strength=data.damage(game,2),damage=Math.trunc(strength*enemy.workView.getInt16(214,true)/100);
+   assert.ok(damage>=initial&&initial>0);
+   // The actual hit is lethal at the original HP. Add health here to test
+   // the full living recovery, then restore the authored HP for defeat.
+   const before=initial+damage;
+   enemy.workView.setInt16(80,before,true);
+   const hit=()=>{const p=[...enemy.model!.position] as [number,number,number];return enemies.offerStandardHit(enemy,p,p,0,strength,false,2);};
+   assert.equal(hit(),true);
+   enemies.updateControllers(2,clock,poses,motion);
+   assert.equal(action(),92);assert.equal(enemy.model.channels[0]!.clip,51);
+   assert.equal(enemy.stageFlags&1,1);assert.equal(hp(),before);
+   const antenna=pool.actors.find(actor=>pool.lifecycle.owns(actor)&&actor.id===301)!;
+   assert.equal(antenna.model!.parent,enemy.model);assert.equal(antenna.model!.i16(224),0);
+   assert.equal(antenna.model!.u32(248)&0x40000000,0x40000000);
+   for(const id of [48,134])assert.ok(particles.uses(resources.effects.get(id)!));
+   assert.deepEqual(cues,[1106]);assert.deepEqual(impacts,[2]);
+   const frame=()=>{
+    enemies.updateControllers(0,clock,poses,motion);
+    for(const actor of pool.actors)if(pool.lifecycle.owns(actor)&&actor.model){motion.update(actor.model,clock);actor.model.flags&=~0x1000;}
+    enemies.updateControllers(2,clock,poses,motion);
+   };
+   for(let i=0;i<2*timing.duration;i++){frame();assert.equal(action(),92);assert.equal(pool.lifecycle.owns(antenna),true);}
+   assert.equal(hp(),before-damage);
+   frame();assert.equal(pool.lifecycle.owns(antenna),false);
+   frame();assert.equal(action(),67);assert.equal(enemy.model.channels[0]!.clip,52);assert.equal(enemy.stageFlags&1,0);
+   for(let i=0;i<120&&action()===67;i++)frame();
+   assert.notEqual(action(),67);assert.equal(pool.lifecycle.owns(enemy),true);
+   assert.equal(hp(),initial);
+   assert.equal(hit(),true);enemies.updateControllers(2,clock,poses,motion);
+   assert.equal(action(),92);assert.ok(pool.actors.some(actor=>pool.lifecycle.owns(actor)&&actor.id===301));
+   frame();assert.equal(hp(),0);assert.equal(action(),92);
+   for(let i=1;i<2*timing.duration+4&&action()!==25;i++)frame();
+   assert.equal(action(),25);
+   assert.ok(!pool.actors.some(actor=>pool.lifecycle.owns(actor)&&actor.id===301));
+   enemies.discard(enemy);
+   assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
+  }finally{pool.lifecycle.clearPlayers();for(const effect of resources.effects.values())particles.retire(effect);resources.dispose();}
+  assert.equal(particles.pools.emitterCount,0);
  }finally{await reader.close();}
 });
 

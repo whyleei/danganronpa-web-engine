@@ -39,7 +39,7 @@ import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/nativ
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
-import {decodeNativePlacedCharacter,nativeClassZeroCue,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
+import {decodeNativePlacedCharacter,nativeClassZeroCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from './runtime/native-character-spawn.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
 import {createPreparedLinLoader} from './formats/lin.js';
 import {LinMachine} from './runtime/lin-machine.js';
@@ -408,6 +408,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
+   shock:shots?{...nativeEnemyShockTiming(combatParams,combatParamBase),cue:playPositionedEffect,
+    effect:(id,position,heading)=>{
+     const effect=characterResources.effects.get(id);
+     if(!effect)throw Error('Native 03CD50 shock effect unavailable: '+id);
+     return particleRuntime.start(effect,[...position],heading);
+    },
+   }:undefined,
    weakShot:shots?{show:()=>gameUi.showWeakShot(),charge:()=>{binding.game.bytes[13]=Number(!(binding.game.work[22]&4));},spark:position=>shots.weakImpact(position)}:undefined,
    defeat:shots?{
     effect:(position,selection)=>shots.defeatImpact(position,selection),
