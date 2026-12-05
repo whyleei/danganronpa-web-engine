@@ -1,4 +1,5 @@
-import type {LinInstruction} from '../formats/lin.ts';
+import {decodeLinInstructionAt,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
+import type {NativeFlashTable} from './native-flash-table.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {nativeFlashResourcePath,type NativeUiGeometry,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
 import {initializeNativeResultFlash,initializeNativeResultRoseCutIn,nativeResultFlashRecipe,nativeResultRoseCutInFile,type NativeResultFlashLayer} from './native-result-flash.ts';
@@ -24,6 +25,7 @@ type ControllerChoiceBindings={
 type CutInBindings={
  interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;
  deviceMode?:()=>number;controllerChoice?:ControllerChoiceBindings;takeFinisherInput?:()=>boolean;
+ resultBonus?:{confirm:()=>boolean;clearActiveLine:()=>void};
 };
 type PuzzleBindings={
  focus:(actor:NativePoolActor)=>()=>void;resetView:()=>void;
@@ -45,6 +47,9 @@ export const NATIVE_CONTROLLER_CHOICE_CUES=[5,1204] as const;
 export const NATIVE_LIN_FINISHER_PAK='act_bb_todome.pak';
 export const NATIVE_PUZZLE_CLEAR_CUE=1031,NATIVE_PUZZLE_CLEAR_FLASH_CUE=30;
 const CONTROLLER_CHOICE_SLOT=4;
+const RESULT_BONUS_SLOT=4,RESULT_BONUS_MOVIE=1019;
+const resultBonusEffects=['alpha_add_kirari_ef_s_000','alpha_add_kirari_ef_s_001','alpha_add_kirari_ef_s_002',
+ 'alpha_add_kirari_ef_s000_002','alpha_add_kirari_ef_s000_003'];
 const controllerFiles=['controller_break_1_2_7','controller_break_3_4','controller_break_5_6','controller_break_8'] as const;
 const sharedControllerClips=['i_beta_pink_000','i_text_tx_000','i_naname_000','i_beta_black','i_beta_pnk','i_not_break_0_4_nomal',
  'i_break_0_4_nomal','alpha_add_target_pink','alpha_add_break_0_4_ef','alpha_add_not_break_0_4_ef'] as const;
@@ -136,7 +141,7 @@ export class NativeLinFlashTable{
   if(id===1000)return 'pzl_clr.pak';
   if(id===1001)return 'kids_cutin.pak';
   if(id===1018)return 'result_mousou.pak';
-  if(id===1019)return 'result_bonus_window.pak';
+  if(id===RESULT_BONUS_MOVIE)return 'result_bonus_window.pak';
   const controller=controllerMovie(id);if(controller)return controller+'.pak';
   const rose=nativeResultRoseCutInFile(id);if(rose)return rose;
   const help=nativeScriptHelpFile(id);if(help)return help;
@@ -161,9 +166,10 @@ export class NativeLinFlash<T>{
  private readonly modalTask=new NativeTaskStack(14,null);
  private puzzleBindings?:PuzzleBindings;
  private puzzle?:PuzzleTask;
- private puzzlePumped=false;
+ private modalCompletionPumped=false;
  private puzzleRevision=0;
  private finisher?:Finisher<T>;
+ private resultBonus?:{sourceText:string;slot?:FlashSlot<T>};
  private controllerLocked=false;
  private controllerHudHidden=false;
  private controllerOwnsSlot=false;
@@ -265,8 +271,9 @@ export class NativeLinFlash<T>{
  /** A5580 starts the shared A8D00 load. The actor waits for A86D0 to publish it. */
  prepareDoorCutIn(){this.begin(0,1000);}
  get doorCutInPending(){return this.globals.readDword(BASE,true)>0;}
- execute(command:LinInstruction){
+ execute(command:LinInstruction,machine?:{file:LinFile}){
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x3c)return this.executeControllerChoice(command);
+  if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x35)return this.executeResultBonus(command,machine?.file);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x43)return this.executeFinisher(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x47)return this.executeResultGroup(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x39){
@@ -314,12 +321,88 @@ export class NativeLinFlash<T>{
   record.seekLabel(this.table.label(mode));
   return {yield:false};
  }
- get blocksDispatch(){return this.modalTask.count>0||this.puzzlePumped;}
+ get blocksDispatch(){return this.modalTask.count>0||this.modalCompletionPumped;}
  get finisherVisible(){return !!this.finisher?.visible;}
  private modalOnce(action:()=>void):NativeTaskCallback<null>{return phase=>{
   if(phase===1){action();this.modalTask.pop();}
   return 0;
  };}
+ /** B3230 consumes the 7001 within the argument block and installs the
+  * AE1A0 → AEA70 → AEB10 → AEB40 → AC4F0 callbacks on the LIN task stack. */
+ private executeResultBonus(command:LinInstruction,file:LinFile|undefined){
+  const g=this.globals,b=this.cutIn,slot=RESULT_BONUS_SLOT,at=BASE+16*slot;
+  const bindings=b?.resultBonus;
+  if(!file||!b||!bindings)throw Error('Native B3230 result bonus LIN or input owner unavailable');
+  if(this.blocksDispatch)return {yield:true,nextOffset:command.offset};
+  if(!this.slots[slot]&&(g.readDword(at,true)||g.readDword(at+4,true)))
+   throw Error('Native AE1A0 result bonus conflicts with Flash slot 4');
+  const {jump,label}=readLinArgumentBlock(file,command);
+  let sourceText:string|null|undefined;
+  for(let next=jump.nextOffset;next<label.offset;){
+   const row=decodeLinInstructionAt(file,next);
+   if(row.opcode===0x7001){sourceText=file.texts[row.operands[0]*256+row.operands[1]];break;}
+   next=row.nextOffset;
+  }
+  if(typeof sourceText!=='string')throw Error('Native B3230 result bonus message unavailable');
+  const state:NonNullable<NativeLinFlash<T>['resultBonus']>={sourceText};
+  this.resultBonus=state;
+  g.word(0x767098,0);g.word(0x76709b,0);g.dword(0x769af0,0);
+  bindings.clearActiveLine();
+  const record=()=>{
+   const resource=state.slot?.resource;
+   if(!resource)throw Error('Native result bonus Flash resource unavailable');
+   return resource;
+  };
+  const stopped=()=>!record().bytes[4]||!!record().bytes[6];
+  const pop=()=>this.modalTask.pop();
+  this.modalTask.push(phase=>{
+   if(phase===0)g.byte(at+12,5);
+   else if(phase===1){
+    if(!g.readByte(at+12)){this.resultBonus=undefined;pop();}
+    else this.advanceFlash();
+   }
+   return 0;
+  });
+  this.modalTask.push(phase=>{
+   if(phase===0)record().seekLabel(this.table.label(11));
+   else if(phase===1&&stopped())pop();
+   else if(phase===2){
+    record().bytes[4]=0;record().visible(false);g.dword(0x76075c,g.readDword(0x76075c)&~8);
+   }
+   return 0;
+  });
+  this.modalTask.push(phase=>{
+   if(phase===1&&bindings.confirm()){pop();b.playCue(2);}
+   return 0;
+  });
+  this.modalTask.push(phase=>{
+   if(phase===0){
+    g.dword(0x76075c,g.readDword(0x76075c)|8);
+    record().v.setUint32(288,4105,true);record().seekLabel(this.table.label(1));
+   }else if(phase===1&&stopped()){record().seekLabel(this.table.label(6));pop();}
+   return 0;
+  });
+  this.modalTask.push(phase=>{
+   if(phase===0){this.begin(slot,RESULT_BONUS_MOVIE);state.slot=this.slots[slot];}
+   else if(phase===1){
+    if(this.slots[slot]?.resource)pop();
+    else this.advanceFlash();
+   }else{
+    const r=record(),texture=r.textureSlot(0);
+    for(const name of resultBonusEffects){r.texture(name,texture);r.uv(name,128,0);}
+    r.texture('i_bonus',r.textureSlot(1));
+   }
+   return 0;
+  });
+  return {yield:true,nextOffset:label.nextOffset};
+ }
+ /** A3A80 draws the message at FlashTexUV row 173 when its clip is active. */
+ resultBonusText(flash:NativeFlashTable){
+  if(!this.resultBonus||!(this.globals.readDword(0x76075c)&8))return [];
+  const anchor=flash.textAnchor(173),p=this.slots[RESULT_BONUS_SLOT]?.resource?.clipPosition(anchor.name);
+  if(!p)return [];
+  return [{sourceText:this.resultBonus.sourceText,x:0,y:Math.trunc(p[1]),baseRule:anchor.rule,bucket:4106,centerLines:960,lineGap:30}];
+ }
  /** A2080 installs the puzzle sequence on the common LIN modal stack.
   * Its POST_OBJ handle is borrowed and checked again when motion ends. */
  beginPuzzleClear(actor:NativePoolActor,mode:0|1){
@@ -544,6 +627,8 @@ export class NativeLinFlash<T>{
   if(this.finisher?.visible)return this.finisher.record;
   if(this.controllerOwnsSlot)return this.slots[CONTROLLER_CHOICE_SLOT]?.resource;
   if(this.puzzle?.slot!==undefined)return this.slots[this.puzzle.slot]?.resource;
+  const bonusSlot=this.resultBonus?.slot;
+  if(bonusSlot&&this.slots[RESULT_BONUS_SLOT]===bonusSlot)return bonusSlot.resource;
  }
  advanceModalEventUi(){
   const record=this.modalEventResource();
@@ -556,7 +641,13 @@ export class NativeLinFlash<T>{
  }
  private clearModal(){
   this.modalTask.reset();
-  this.puzzlePumped=false;
+  this.modalCompletionPumped=false;
+  if(this.resultBonus){
+   const slot=this.resultBonus.slot;
+   this.resultBonus=undefined;
+   if(slot&&this.slots[RESULT_BONUS_SLOT]===slot)this.release(RESULT_BONUS_SLOT);
+   this.globals.dword(0x76075c,this.globals.readDword(0x76075c)&~8);
+  }
   const puzzle=this.puzzle;this.puzzle=undefined;
   if(puzzle){
    if(puzzle.slot!==undefined)this.release(puzzle.slot);
@@ -637,8 +728,8 @@ export class NativeLinFlash<T>{
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
-  this.puzzlePumped=!!this.puzzle;
-  try{this.advanceFlash();this.modalTask.pump();}
+  this.modalCompletionPumped=!!(this.puzzle||this.resultBonus);
+  try{if(!this.resultBonus)this.advanceFlash();this.modalTask.pump();}
   catch(error){this.clearModal();throw error;}
  }
  private advanceFlash(){

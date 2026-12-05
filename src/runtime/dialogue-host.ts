@@ -199,5 +199,7 @@ export class DialogueHost implements LinHost {
   return {hold:false};
  }
  private clearLine(){this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.cursor=0;this.accumulated=0;}
+ /** B3230 replaces the active text buffer while keeping the message window lease. */
+ clearActiveLine(){this.active=false;this.waiting=false;this.revealing=false;this.waitTicks=0;this.clearLine();this.revision++;}
  reset(){this.visible=false;this.speakerId=-1;this.speakerActive=false;this.clearLine();this.revealing=false;this.active=false;this.waiting=false;this.openingTicks=0;this.waitTicks=0;this.clearOneShots();this.revision++;}
 }

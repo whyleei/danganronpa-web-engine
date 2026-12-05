@@ -531,6 +531,15 @@ try{
     const path=nativeFlashResourcePath(NATIVE_LIN_FINISHER_PAK,28,3);
     add(path,{format:'bin'});await flashAudio(path);
    }
+   if(opcode===0x7030&&word(p)===0x35){
+    const file=flash.file(1019),localized=nativeFlashResourcePath(file,28,3);
+    const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
+    add(path,{format:'bin'});await flashAudio(path);
+    add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+    add('data/_dat/FlashTexUV64.bnd',{format:'bin'});
+    add('data/_font/ha/FontNormal.table',{format:'bin'});
+    add('data/_font/ha/FontNormal.btx',{format:'png'});
+   }
    if(opcode===0x7030&&word(p)===0x2b){
     const eventId=word(p,2),group=word(p,4);
     await event(eventId);

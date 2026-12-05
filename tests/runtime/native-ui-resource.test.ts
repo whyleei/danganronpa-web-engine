@@ -643,6 +643,82 @@ test('Steam 7006 result rose cut-ins bind both original atlases and play their o
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
 });
+test('Steam 7030/35 runs the authored bonus messages, input wait and Flash slot release',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const path='data/_flash/ha/result_bonus_window.pak';
+  const [lin,params,flashTable,rules,normalFont,movie]=await Promise.all([
+   'data/_scr/ha/e00_000_102.lin','data/_dat/params64.bnd','data/_dat/FlashTexUV64.bnd','data/_dat/Font_Rule64.bnd',
+   'data/_font/ha/FontNormal.table',path,
+  ].map(p=>reader.bytes(p)));
+  const tables=new NativeFlashTable(flashTable),fonts=new Map([[0,new NativeBitmapFont(normalFont,3072,1536)]]);
+  const fontRules=new NativeFontRules(rules);
+  const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  let decoded=0,advance=false,delayLoad=false,cleared=0,unblock:(()=>void)|undefined;
+  const cues:number[]=[];
+  const {owner,freed}=backend({load:async file=>{
+   assert.equal(file,path);
+   if(delayLoad)await new Promise<void>(resolve=>{unblock=resolve;});
+   return movie;
+  },texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async file=>file===path,{
+   interruptWorldCamera:()=>assert.fail('Unexpected camera change'),pauseOneShot:()=>assert.fail('Unexpected voice pause'),
+   playCue:id=>cues.push(id),resultBonus:{confirm:()=>advance,clearActiveLine:()=>{cleared++;}},
+  });
+  const prepared=readPreparedLin(prepareLinArtifact(lin));
+  const tick=(event=false)=>{
+   flash.advance();
+   if(event){flash.advanceModalEventUi();return flash.modalEventWork();}
+   return owner.advanceDisplayPass(0).concat(owner.advanceDisplayPass(1));
+  };
+  const commands=decodeLinInstructions(prepared).filter(c=>c.opcode===0x7030&&c.operands[1]===0x35);
+  assert.equal(commands.length,25);
+  try{
+   for(const [index,c] of commands.entries()){
+    const file=index===0?decodeLin(lin):prepared,{jump,label}=readLinArgumentBlock(file,c);
+    const text=decodeLinInstructionAt(file,jump.nextOffset).operands;
+    const machine=new LinMachine(file,{work:new Int32Array(48),flags:new Uint32Array(64),host:{execute:(c,m)=>flash.execute(c,m)}});
+    machine.enterBorrowed(c.offset);
+    g.word(0x767098,64);
+    assert.equal(machine.step().kind,'yield');assert.equal(machine.pc,label.nextOffset);
+    assert.equal(g.readWord(0x767098),0);assert.equal(cleared,index+1);assert.ok(flash.blocksDispatch);
+    advance=true;tick(index!==0);advance=false;await settleIo();
+    let work:ReturnType<NativeLinFlash<number>['resultBonusText']>[number]|undefined;
+    let quads=0;
+    for(let i=0;i<180&&!work;i++){
+     quads+=tick(index!==0).filter(q=>q.bucket===4105&&q.texture).length;
+     [work]=flash.resultBonusText(tables);
+    }
+    assert.ok(quads>0&&work&&flash.blocksDispatch);
+    assert.equal(work.sourceText,file.texts[text[0]*256+text[1]]);assert.equal(work.baseRule,60);
+    const layout=layoutNativeDialogue(work.sourceText,fontRules,fonts,work);
+    assert.ok(layout.glyphs.length>0&&layout.glyphs[0].y>=work.y);
+    const record=owner.get(g.readDword(0x76a0fc));
+    assert.equal(record.names.get('i_bonus')?.v.getInt16(16,true),record.textureSlot(1));
+    const effect=record.names.get('alpha_add_kirari_ef_s_000');
+    assert.equal(effect?.v.getInt16(16,true),record.textureSlot(0));
+    assert.equal(effect?.v.getUint16(28,true),128);
+    for(let i=0;i<8;i++)tick(index!==0);
+    assert.equal(cues.length,index);assert.ok(flash.blocksDispatch);
+    advance=true;tick(index!==0);advance=false;
+    assert.equal(cues.at(-1),2);assert.equal(cues.length,index+1);
+    assert.ok(flash.blocksDispatch);
+    for(let i=0;i<180&&flash.blocksDispatch;i++)tick(index!==0);
+    assert.ok(!flash.blocksDispatch);assert.equal(g.readDword(0x76075c)&8,0);
+    assert.equal(g.readDword(0x76a0fc),0);assert.equal(owner.textures.size,0);
+   }
+   delayLoad=true;
+   assert.ok(flash.execute(commands[0],{file:prepared})?.yield);
+   tick();await settleIo();assert.ok(unblock);
+   flash.clear();unblock();await settleIo();
+   assert.ok(!flash.blocksDispatch);assert.equal(owner.textures.size,0);
+   assert.equal(freed.length,decoded);
+  }finally{flash.clear();owner.dispose();}
+ }finally{await reader.close();}
+});
 test('Steam 7006 runs the five original help movies and the device-specific instruction sheet',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

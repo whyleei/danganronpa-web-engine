@@ -216,7 +216,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let previousControllerControl=0;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
    interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode,
-   takeFinisherInput,
+   takeFinisherInput,resultBonus:takeDialogueInput?{
+    confirm:()=>takeDialogueInput().advance,clearActiveLine:()=>dialogue.clearActiveLine(),
+   }:undefined,
    controllerChoice:takeControllerChoiceInput?{
     input:takeControllerChoiceInput,
     hud:visible=>gameUi.showWorldCameraHud(visible),
@@ -861,7 +863,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
       playerStartup.readByte(0x2fcf68)?linCutIn.eventWork().concat(linFlash.modalEventWork()):[],showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
-    additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
+    additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText(),linFlash.resultBonusText(flashTable)),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
      const realWork=[...geometry,...glyphs].filter(({texture})=>texture!==null);
@@ -936,7 +938,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
-    additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
+    additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{
     const visible=!playerStartup.readWord(0x767098)&&!playerStartup.readByte(0x76a193)&&
@@ -1009,7 +1011,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     throw Error('Native 09F570/41 ordinary checkpoint owner unavailable');
    return modeQueue.restartScriptCheckpoint(()=>modeCall(0xa3130));
   };
-  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
+  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
