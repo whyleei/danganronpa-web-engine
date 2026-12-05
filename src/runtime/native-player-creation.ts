@@ -57,11 +57,26 @@ export class NativePlayerCreation<T> {
  private motionBank(id:number,r:(offset:number)=>number){const bits=this.bindings.work22();return id>=1&&id<=3?(bits&1?5:bits&2?8:1):r(26);}
  /** 024C10 through 023DE0, 024F60 and 022C80 on the same player slot. */
  replacePlayerForm(actor:NativePoolActor,id:number,bodies:readonly NativeFloorBody[]=[]){
-  if(this.pool.lifecycle.players.player!==actor||actor.stateId!==1||!actor.model||!actor.physics)
+  if(this.pool.lifecycle.players.player!==actor||actor.stateId!==1)
    throw Error('Native 024C10 common player unavailable');
+  this.replaceCharacterParts(actor,id,false,bodies);
+ }
+ /** 024630 and 063900 replace the same first chaser kept by the party. */
+ replaceChaserForm(actor:NativePoolActor,id:number,bodies:readonly NativeFloorBody[]=[]){
+  if(this.pool.lifecycle.players.chasers[0]!==actor||actor.stateId!==2)
+   throw Error('Native 024630 common chaser unavailable');
+  this.replaceCharacterParts(actor,id,true,bodies);
+  actor.flags|=2;
+  const work=actor.workView;
+  work.setUint16(116,0,true);work.setUint32(112,work.getUint32(112,true)&~0x2c,true);
+  actor.word(38,actor.u16(36));actor.word(36,0);
+ }
+ private replaceCharacterParts(actor:NativePoolActor,id:number,chaser:boolean,bodies:readonly NativeFloorBody[]){
+  if(!actor.model||!actor.physics)throw Error('Native 023DE0 actor parts unavailable');
   const epoch=this.epoch,generation=actor.allocationGeneration,checkLive=()=>this.live(epoch,actor,generation);
   checkLive();
-  const row=this.row(id),r=(o:number)=>this.characters.getInt16(row+o,true),bank=this.motionBank(id,r);
+  const row=this.row(id),r=(o:number)=>this.characters.getInt16(row+o,true);
+  const bank=chaser&&id>=1&&id<=3?(this.bindings.work22()&1?7:6):this.motionBank(id,r);
   for(const at of [0,4,6,10,12,16,18,20]){
    const modelId=r(at);
    if(modelId&&!((this.pool.resources.models.get(modelId)?.flags??0)&2))
@@ -89,13 +104,12 @@ export class NativePlayerCreation<T> {
     if(!m)throw Error('Native 057880 hidden accessory missing');
     m.float(120,0);m.float(124,0);
    }
-   const model=actor.model!;
-   model.channels[1]=this.pool.allocateChannel();requestNativeActorMotion(actor,1,1);
+   if(!chaser){actor.model!.channels[1]=this.pool.allocateChannel();requestNativeActorMotion(actor,1,1);}
   }
   const work=actor.workView;
   for(const [from,to]of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])work.setUint32(to,this.characters.getUint32(row+from,true),true);
   work.setFloat32(68,heading,true);work.setFloat32(72,heading,true);
-  this.stage('024C10-form-published',actor);
+  this.stage(chaser?'024630-form-published':'024C10-form-published',actor);
  }
  /** 024A10 awaits actual060180 completion before publishing state1. Normal
   * LIN requests opt into rollback, while direct prefix probes can inspect it. */

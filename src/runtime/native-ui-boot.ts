@@ -560,7 +560,7 @@ export class NativeGameUi<T>{
  showWeakShot(){if(this.globals.readByte(0x2fcf68)&&this.handles[5]>=1)this.r(this.handles[5]).seekLabel('fl_in');}
  /** D1B50 cues the resident level root when rank advances. */
  showLevelUp(){if(this.ready)this.r(view(this.level).getInt32(8,true)).seekLabel('fl_in');}
- private showGameplayOverlay(visible=true){
+ showGameplayOverlay(visible=true){
   const g=this.globals,overlay=g.readDword(0x76a0fc,true);
   if(overlay>0){g.byte(0x76a105,Number(visible));this.r(overlay).visible(visible);}
  }
@@ -578,7 +578,7 @@ export class NativeGameUi<T>{
  /** D2A60 state 0 advances the selected HUD label before BE520 updates
   * the regular player health presentation. Active alternate modes have
   * their own timing and task owners. */
- advancePlayerHud(params:Uint8Array,selectedEnemy:boolean){
+ advancePlayerHud(params:Uint8Array,selectedEnemy:boolean,skillValues?:Uint8Array){
   this.requireReady();
   const g=this.globals,h=this.health,r=this.r(this.handles[0]),selection=g.readWord(0x7b9372);
   const label=(record:typeof r)=>new TextDecoder().decode(record.bytes.subarray(144,208)).split('\0',1)[0];
@@ -604,20 +604,78 @@ export class NativeGameUi<T>{
   }
   const mode=h.v.getInt32(60,true);
   if(!h.bytes[72])throw Error('Native CF460 deferred HUD initialization owner unavailable');
-  if(mode!==0&&mode!==2)throw Error('Native D0C40 HUD animation mode unavailable: '+mode);
-  if(mode===0&&h.bytes[73])h.initializePlayerHealth(params,!!g.readByte(0x786609));
+  if(mode<0||mode>7||mode===1)throw Error('Native D0C40 HUD animation mode unavailable: '+mode);
+  if(mode===0&&h.bytes[73])h.initializePlayerHealth(params,!!g.readByte(0x786609),skillValues);
+  if(mode===3||mode===4||mode===6||mode===7){
+   if(h.bytes[73]){
+    const entry=mode===3?'fl_komaru_change_jeno':mode===4?'fl_jeno_in':mode===6?'fl_jeno_out':'fl_jeno_change_komaru';
+    for(const at of [24,28,40])this.r(h.v.getInt32(at,true)).seekLabel(entry);
+    h.v.setUint16(73,0,true);
+   }
+   if((mode===4||mode===6)&&!h.bytes[74])h.bytes[74]=1;
+   if((mode===3||mode===4)&&h.bytes[74])h.v.setInt32(60,5,true);
+   if(mode===7&&h.bytes[74])h.v.setInt32(60,2,true);
+  }
   h.refreshPlayerHealth(!!g.readByte(0x786609));
-  h.refreshBattery(params);
-  if(mode===0){
+  h.refreshBattery(params,skillValues,{charge:g.readWord(0x7b93d0,true),progress:g.readFloat(0x7b93d4)});
+  if(mode===0||mode===4){
    for(const at of [32,36]){const record=this.r(h.v.getInt32(at,true));record.v.setFloat32(68,h.scaleX,true);record.v.setFloat32(72,h.scaleY,true);}
-   if(h.bytes[74])h.v.setInt32(60,2,true);
+   if(mode===0&&h.bytes[74])h.v.setInt32(60,2,true);
   }
   this.setSmallHud(!!g.readByte(0x786609));
   if(this.jeno[53]&&this.jeno[52]&&done(this.r(view(this.jeno).getInt32(16,true))))
-   throw Error('Native CE380 companion HUD completion owner unavailable');
+   {this.updateAlternateGaugeVisibility();this.jeno[52]=0;}
  }
- /** BE560 normal hero startup. Later Jeno animation branches remain gated
-  * at their actual call sites rather than receiving fabricated completion. */
- setSmallHud(small:boolean){this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68))return;const previous=g.readByte(0x786609);g.byte(0x786609,Number(small));if(g.readByte(0x786608))return;if(small)throw Error('Native CDF70 alternate HUD owner unavailable');if(g.readByte(0x78660b)){this.setHealthMode(1);return;}if(g.readByte(0x78661e))throw Error('Native BE560 Jeno exit owner unavailable');this.r(this.handles[3]).visible(true);if(this.jeno[53])throw Error('Native CDA10 Jeno reentry animation owner unavailable');if(previous!==1){this.setHealthMode(0);const r=this.r(this.handles[0]),label=new TextDecoder().decode(r.bytes.subarray(144,208)).split('\0')[0];if(label!=='fl_out'){this.trace.push('BE560');return;}}else this.setHealthMode(7);this.r(this.handles[0]).seekLabel('fl_in');this.r(this.handles[4]).seekLabel('fl_in');this.trace.push('BE560');}
+ private alternateRecord(index:number){return this.r(view(this.jeno).getInt32(16+4*index,true));}
+ /** CDAA0 updates six scissors across both base, reveal and sparkle layers. */
+ private updateAlternateGaugeVisibility(){
+  const state=view(this.jeno),record=this.alternateRecord(0),charge=state.getInt32(40,true),capacity=state.getInt32(48,true);
+  for(let i=0;i<6;i++)for(let layer=0;layer<6;layer++)record.visibleName(JENO_NAMES[6*layer+i],i<capacity&&(layer<2||i<charge));
+ }
+ private enterAlternateHud(){
+  if(this.jeno[53])return;
+  const g=this.globals,state=view(this.jeno),gauge=this.alternateRecord(1),progress=g.readWord(0x7b93da,true);
+  const segment=Math.trunc(progress/20),capacity=3+((g.readByte(0x7b93e0)<<24)>>24);
+  state.setInt32(40,g.readWord(0x7b93d8,true),true);state.setInt32(44,segment,true);state.setInt32(48,capacity,true);
+  gauge.seekLabel('fl_in');
+  for(let i=0;i<5;i++){
+   const lit=progress>0&&i<=segment,level=lit?255:76;
+   gauge.color(JENO_NAMES[36+i],level,level,lit?0:76);gauge.color(JENO_NAMES[41+i],level,level,level);
+  }
+  this.alternateRecord(0).seekLabel(capacity%2?'fl_in_odd':'fl_in_even');
+  this.updateAlternateGaugeVisibility();this.jeno[53]=1;
+ }
+ private leaveAlternateHud(force:boolean){
+  if(!this.jeno[53])return;
+  if(force){for(let i=0;i<3;i++)this.alternateRecord(i).seekLabel('fl_stop');}
+  else{
+   const state=view(this.jeno),capacity=state.getInt32(48,true);
+   this.alternateRecord(1).seekLabel(state.getInt32(40,true)===capacity?'fl_max_out':'fl_out');
+   this.alternateRecord(0).seekLabel(capacity%2?'fl_out_odd':'fl_out_even');
+   // CDA10 asks for fl_out even though the installed blood movie only has numbered variants.
+   this.alternateRecord(2).seekLabel('fl_out','retain-frame');
+  }
+  this.jeno[53]=0;
+ }
+ /** BE560 uses the existing weapon, health and Jeno LLFS roots. */
+ setSmallHud(small:boolean){
+  this.requireReady();const g=this.globals;if(!g.readByte(0x2fcf68)||this.handles[0]<1)return;
+  const previous=g.readByte(0x786609),forced=!!g.readByte(0x78661e);
+  g.byte(0x786609,Number(small));if(g.readByte(0x786608))return;
+  const weapon=this.r(this.handles[0]),number=this.r(this.handles[4]);
+  if(small){
+   if(forced){this.r(this.handles[3]).visible(false);this.leaveAlternateHud(true);this.setHealthMode(6);return;}
+   this.enterAlternateHud();this.setHealthMode(previous?4:3);
+   weapon.seekLabel(previous?'fl_stop':'fl_out');number.seekLabel(previous?'fl_stop':'fl_out');return;
+  }
+  if(g.readByte(0x78660b)){this.setHealthMode(1);return;}
+  if(forced){weapon.seekLabel('fl_out');number.seekLabel('fl_out');this.r(this.handles[3]).visible(false);this.leaveAlternateHud(true);this.setHealthMode(1);return;}
+  this.r(this.handles[3]).visible(true);this.leaveAlternateHud(false);
+  if(previous!==1){
+   this.setHealthMode(0);const label=new TextDecoder().decode(weapon.bytes.subarray(144,208)).split('\0')[0];
+   if(label!=='fl_out'){this.trace.push('BE560');return;}
+  }else this.setHealthMode(7);
+  weapon.seekLabel('fl_in');number.seekLabel('fl_in');this.trace.push('BE560');
+ }
  dispose(){if(this.closed)return;this.releaseHelp();this.releaseChoice();this.closed=true;this.ready=false;this.health.dispose();for(const id of this.owned)this.ui.release(id);this.owned=[];this.handles.fill(-1);this.jenoUv=null;this.monokumaUv=null;this.buttonUv=null;}
 }

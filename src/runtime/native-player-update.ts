@@ -36,6 +36,8 @@ export type NativePlayerUpdateOwners={
  motion:NativeModelMotion;
  collision:()=>NativeMapCollision|null;
  batterySkillRows?:()=>Uint8Array|undefined;
+ playerForm?:{request:(actor:NativePoolActor)=>boolean;begin:(actor:NativePoolActor)=>void};
+ updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
@@ -317,6 +319,7 @@ export class NativePlayerUpdate{
   else if(state===12)this.holdAim(actor,clock);
   else if(state===13)this.lowerAim(actor,clock);
   else if(state===14)this.fireAim(actor,clock);
+  else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -901,10 +904,10 @@ export class NativePlayerUpdate{
   * outside walking are checked before dispatch to their eventual owners. */
  private walk(actor:NativePoolActor,hero:boolean,clock:NativeWorldClock){
   const owners=this.owners,model=actor.model,body=actor.physics,g=this.g,w=actor.workView;
-  if(!hero||!owners||!model||!body)throw Error('Native0516D0 ordinary player movement owner required');
+  if(!owners||!model||!body)throw Error('Native0516D0 ordinary player movement owner required');
   const worldFlags=g.readDword(0x7ebba0),buttons=g.readWord(0x80352c),pressed=g.readWord(0x80352e);
   if(!(worldFlags&0x800)){
-   if(!(this.game.work[22]&2)){
+   if(hero&&!(this.game.work[22]&2)){
     const selected=this.updateIdleWeaponSelection(actor,worldFlags,clock.integerDelta,owners);
     if(selected!==-1){g.word(0x7b9372,selected);w.setUint32(100,w.getUint32(100,true)&~0x20000000,true);}
    }
@@ -913,11 +916,12 @@ export class NativePlayerUpdate{
     g.dword(0x2e4504,1);return;
    }
    if(!(worldFlags&0x18800000)){
-    if(!(this.game.work[22]&2)){
+    if(hero&&!(this.game.work[22]&2)){
      if(buttons&g.readWord(0x7b92c4)){this.enterAim(actor,true);return;}
      if(pressed&g.readWord(0x7b92e0)){this.requestWeaponMenu(actor,owners);return;}
     }
-    if(([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
+    if(this.tryPlayerForm(actor,worldFlags,pressed,owners))return;
+    if(hero&&([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
      throw Error('Native0518D2 evasive movement owner unavailable');
    }
   }
@@ -1005,8 +1009,7 @@ export class NativePlayerUpdate{
   }
 
   if(this.checkInteraction(actor,flags,owners)){g.dword(0x2e4504,1);return;}
-  if(!hero)throw Error('Native04FAA0 alternate player controls unavailable');
-  const actionLock=this.game.work[22]&2;
+  const actionLock=!hero||!!(this.game.work[22]&2);
   if(!actionLock){
    const selected=this.updateIdleWeaponSelection(actor,flags,delta,owners);
    if(selected!==-1){
@@ -1025,13 +1028,20 @@ export class NativePlayerUpdate{
     if(!(flags&0x800)&&(g.readWord(0x80352c)&g.readWord(0x7b92c4))){this.enterAim(actor,false);return;}
     if(pressed&g.readWord(0x7b92e0)){this.requestWeaponMenu(actor,owners);return;}
    }
-   if(controlsEnabled&&!(g.readDword(0x7b9360)&4)&&g.readWord(0x7b9366)&&
-      (pressed&g.readWord(0x7b92d4)))throw Error('Native04FAA0/050003 alternate mode control owner unavailable');
+   if(controlsEnabled&&this.tryPlayerForm(actor,flags,pressed,owners))return;
    w.setUint32(100,w.getUint32(100,true)|0x100,true);
    if(controlsEnabled&&(pressed&g.readWord(0x7b92d0)))this.activateInteraction(actor,owners);
   }
   g.dword(0x2e4504,1);
   this.trace.push('04FAA0-idle-return');
+ }
+ private tryPlayerForm(actor:NativePoolActor,flags:number,pressed:number,owners:NativePlayerUpdateOwners){
+  const g=this.g;
+  if(flags&0x18800000||g.readDword(0x7b9360)&4||!g.readWord(0x7b9366)||!(pressed&g.readWord(0x7b92d4)))return false;
+  if(!owners.playerForm)throw Error('Native 050003 player form owner unavailable');
+  owners.playerForm.request(actor);
+  g.dword(0x2e4504,1);
+  return true;
  }
  private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){
   const flags=player.workView.getUint32(100,true);
@@ -1190,12 +1200,29 @@ export class NativePlayerUpdate{
     throw Error('Native0590C0/BD5A0 weapon loop audio stop owner unavailable');
    owners.playAimCue(93);this.releaseAlternateAimSound(actor);
   }
-  if(!hero)throw Error('Native0590C0 alternate charge update owner unavailable');
+  if(!hero&&[0,2,15,18].includes(movementState)&&(g.readWord(0x80352c)&g.readWord(0x7b92f0))&&!(g.readDword(0x7ebba0)&0x18800000))
+   throw Error('Native 0597D1 alternate power-up input unavailable');
   const v=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(v.getBigUint64(24,true));
   w.setInt16(152,32*Math.trunc(f(f(f(v.getInt32(base+112,true))/1000)*60)),true);
   if(movementState!==16){w.setInt16(154,0,true);w.setUint32(156,0,true);}
   if(w.getBigUint64(208,true))throw Error('Native0590C0 charge effect actor release owner unavailable');
-  if(w.getUint32(220,true)||w.getUint32(224,true))throw Error('Native0590C0/06AF10 particle release owner unavailable');
+  if(w.getUint32(224,true))throw Error('Native0590C0/06AF10 secondary particle release owner unavailable');
+  if(!hero){
+   if(!owners.updateAlternateAura)throw Error('Native 059B93 alternate aura owner unavailable');
+   let flags=w.getUint32(232,true);
+   if([3,4,5,6,9,10,20,21].includes(movementState))flags&=~1;
+   else{
+    flags|=1;
+    const commands=actor.model?.channels[0]?.commands??0;
+    if((flags&2)&&commands&0x4000000)flags&=~2;
+    else if(!(flags&2)&&commands&0x8000000)flags|=2;
+   }
+   w.setUint32(232,flags,true);
+   owners.updateAlternateAura(actor,flags===3?64:0,movementState!==16);
+  }else if(w.getUint32(220,true)){
+   if(!owners.updateAlternateAura)throw Error('Native0590C0/06AF10 particle release owner unavailable');
+   owners.updateAlternateAura(actor,0,false);
+  }
   if(!owners.updateWeaponCounter)throw Error('Native0590C0/BF5C0 weapon counter owner unavailable');
   if(selection>=this.game.stock.length)throw Error('NativeBF5C0 weapon selection outside stock');
   owners.updateWeaponCounter(this.game.work[22]&4?-2:this.game.stock[selection],selection);

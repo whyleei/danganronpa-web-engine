@@ -21,6 +21,10 @@ import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
+import {NativePlayerFormChange,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
+import type {NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
+import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
+import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
 import {NativeActorLifecycle} from '../../src/runtime/native-scene-lifecycle.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeCameraInput} from '../../src/runtime/native-camera-input.ts';
@@ -2623,13 +2627,14 @@ test('Steam archive commands prepare the common marker and honor their independe
  }finally{await reader.close();}
 });
 
-test('Steam player shape replacement shares the actor slot and rebinds real CHARACTER64 parts and motion',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam form movies replace real player and companion parts at the native cut-in boundary',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects]=await Promise.all(
-   ['maps','event','character','pchr','ptcl'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const [maps,events,characters,models,effects,params,flash]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','params','FlashTexUV'].map(name=>read(`data/_dat/${name}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0);
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const point=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
   const config={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
@@ -2638,29 +2643,85 @@ test('Steam player shape replacement shares the actor slot and rebinds real CHAR
    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
   const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,config);
-  const callback=()=>assert.fail('Unexpected actor tick during the focused shape swap');
+  const callback=(actor:NativeWorldActor,clock:NativeWorldClock)=>{
+   assert.ok(actor instanceof NativePoolActor);playerUpdate.update(actor,clock);
+  };
   const factory=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>0,initialPosition:()=>point.position,
-   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:callback,enterState1:()=>{},
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:()=>assert.fail('Unexpected special character'),
+   enterState1:actor=>actor.workView.setInt32(248,-1,true),
    motionBanks:(actor,bank)=>{bindNativePlayerMotionBanks(pool,actor,characters,bank);},camera:()=>{},update:callback});
+  const movieSources=new Map(await Promise.all(NATIVE_FORM_MOVIES.map(async file=>{
+   const path=nativeUiResourcePath(file,27,3);return [path,await read(path)] as const;
+  })));
+  const ui=new NativeUiResources({textureLifetime:'managed',worldFlags:()=>b.world.flags,allocationPolicy:()=>({heapTag:29,forcePool:false}),resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+   load:path=>movieSources.has(path)?Promise.resolve(movieSources.get(path)!):reader.bytes(path,{maxBytes:64*1024*1024}),occupied:()=>false,releaseTexture:()=>{},
+   texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {...t,resource:t};},timelineAudio:()=>{}});
+  const hud=new NativeGameUi(ui,b.game,globals,new NativeFlashTable(flash),()=>2);
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},cues:number[]=[],music:number[]=[],overlay:boolean[]=[];
+  const auraChanges:number[]=[];
+  const switchAt:number[]=[];
+  const change=new NativePlayerFormChange({globals,ui,random:NativeRandom.seeded(0),prepare:async()=>{},clearAimUi:()=>{},
+   setOverlayVisible:visible=>overlay.push(visible),play:id=>cues.push(id),changeMusic:id=>music.push(id),updateCamera:()=>{},
+   swap(actor,id){
+    switchAt.push(actor.workView.getInt32(92,true));
+    const surface=actor.model!.u32(140),marker=actor.u32(1376);
+    factory.replacePlayerForm(actor,id,[actor.physics!]);b.game.nativeBoot.playerModelId=id;
+    assert.equal(actor.model!.u32(140),surface);assert.equal(actor.u32(1376),marker);
+    const chaser=actors.players.chasers[0] as NativePoolActor;
+    factory.replaceChaserForm(chaser,id===5?1:4);b.game.chaserSlots[0]=chaser.characterId;
+    hud.setSmallHud(id===5);
+   }});
+  const playerUpdate=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(0),undefined,{
+   actors,motion:new NativeModelMotion(),collision:()=>map,playerForm:change,
+   updateWeaponCounter:(count,selection)=>hud.updateCounter(count,selection),interactionPrompt:()=>{},readWeaponSelection:()=>({shortcut:0,takeWheel:()=>0}),
+   updateAlternateAura:(_,effect)=>auraChanges.push(effect),playIdleVoice:id=>cues.push(id),
+  });
   try{
    await preloader.prepare(1);
    b.game.nativeBoot.playerModelId=1;
+   initializeNativeUiStaticState(globals);await hud.prepare();hud.initializeKotodama(0);
+   hud.health.initializePlayerHealth(params,false);hud.health.v.setInt32(60,2,true);
    const actor:NativePoolActor=(await factory.createPlayer(b.game))!;
    const oldModel=actor.model!,oldBody=actor.physics!,serial=actor.serial,generation=actor.allocationGeneration;
    placement.heading(actor,.75);oldModel.dword(140,0x123456);
    actor.dword(1376,0x345678);actor.workView.setUint32(100,0x40,true);
    assert.throws(()=>factory.replacePlayerForm(actor,5),/not resident/);
    assert.equal(actor.model,oldModel);assert.equal(actor.physics,oldBody);
-   await preloader.prepare(5);
+   await preloader.prepare(5);await preloader.prepare(4);
+   const partner=factory.createResidentCharacter(4)!;actors.players.chasers[0]=partner;partner.stateId=2;
+   const follow=partner.followHistory=new Float32Array(18);
    const busy=pool.bodyBusy.slice(),modelsBefore=pool.modelBusy.filter(Boolean).length;
    pool.bodyBusy.fill(1);
    assert.throws(()=>factory.replacePlayerForm(actor,5),/body allocation failed/);
    assert.equal(pool.modelBusy.filter(Boolean).length,modelsBefore);assert.equal(actor.model,oldModel);
    pool.bodyBusy.set(busy);
+   globals.word(0x7b93d0,3);globals.word(0x7b93d8,2);globals.word(0x7b93da,40);
+   globals.word(0x7b92d4,0x10);b.game.chaserSlots[0]=4;
+   const baseTextures=ui.textures.size;
    for(const id of [5,1]){
     const retiredModel:NativeActorModel=actor.model!,retiredBody:NativeActorBody=actor.physics!;
     const retiredKids=actor.attachments.filter(a=>a!==null).map(a=>[a,a.allocationGeneration] as const);
-    factory.replacePlayerForm(actor,id,[retiredBody]);
+    const oldCharacter=actor.characterId;
+    globals.word(0x80352e,0x10);callback(actor,clock);globals.word(0x80352e,0);
+    assert.equal(actor.u16(36),19);callback(actor,clock);
+    assert.equal(change.background()[0].bucket,4102);
+    assert.equal(globals.readWord(0x802be8),2);assert.equal(b.world.flags&0x4000,0x4000);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    let frames=0,submitted=0,played=false;
+    while(actor.u16(36)===19&&frames++<90){
+     change.advancePresentation(actor,clock);
+     const resource=ui.trace.filter(entry=>NATIVE_FORM_MOVIES.some(file=>file===entry.file)).at(-1);
+     const record=resource&&ui.records[resource.id];
+     if(actor.workView.getInt16(112,true)===3&&actor.characterId===oldCharacter)assert.ok(actor.workView.getInt32(92,true)<640);
+     hud.advancePlayerHud(params,false);
+     const geometry=ui.advanceDisplayPass(0).concat(ui.advanceDisplayPass(1));
+     if(record){played ||= !!record.bytes[4];submitted+=geometry.filter(work=>record.textures.includes(work.texture!)).length;}
+    }
+    assert.ok(played&&submitted>0);assert.ok(frames<90);assert.equal(change.background().length,0);
+    assert.equal(ui.textures.size,baseTextures);assert.equal(actor.u16(36),0);
+    assert.equal(globals.readWord(0x802be8),0);assert.equal(b.world.flags&0x4000,0);
+    assert.equal(actors.players.chasers[0],partner);assert.equal(partner.followHistory,follow);
+    assert.equal(partner.characterId,id===5?1:4);assert.equal(globals.readByte(0x786609),Number(id===5));
     assert.equal(actors.players.player,actor);assert.equal(actor.characterId,id);assert.equal(actor.stateId,1);
     assert.equal(actor.serial,serial);assert.equal(actor.allocationGeneration,generation);assert.equal(actor.update,callback);
     assert.notEqual(actor.model,retiredModel);assert.notEqual(actor.physics,retiredBody);
@@ -2670,14 +2731,36 @@ test('Steam player shape replacement shares the actor slot and rebinds real CHAR
     assert.deepEqual([...actor.model!.position],[...actor.physics!.position]);assert.ok(actor.model!.position.every(Number.isFinite));
     assert.equal(actor.model!.heading,.75);assert.equal(actor.physics!.maxDrop,2);
     assert.equal(actor.physics!.ignoreMask,0x0d000000);assert.ok(actor.physics!.flags&0x8000);
-    assert.equal(actor.model!.u32(140),0x123456);assert.equal(actor.u32(1376),0x345678);assert.equal(actor.workView.getUint32(100,true),0x40);
+    assert.ok(actor.workView.getUint32(100,true)&0x40);
     assert.ok(actor.model!.motionSet?.banks[0]);assert.equal(actor.model!.channels[1]?.clip,id===1?1:undefined);
     for(const child of actor.attachments)if(child)assert.equal(child.model!.parent,actor.model);
-    const pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    const pose=new NativeModelPose(pool);
     pose.evaluate(actor.model!,clock);
     assert.ok(pose.bonePoint(actor.model!,0,[0,0,0]).every(Number.isFinite));
+    callback(actor,clock);assert.equal(actor.u16(36),0);
+    if(id===5){
+     globals.float(0x803520,128);globals.float(0x80351c,0);
+     callback(actor,clock);assert.equal(actor.u16(36),2);
+     callback(actor,clock);assert.ok(actor.physics!.pendingMovement.some(n=>n!==0));
+     globals.float(0x803520,0);placement.heading(actor,.75);
+    }
    }
+   assert.deepEqual(switchAt,[640,640]);assert.deepEqual(music,[5,1]);assert.deepEqual(overlay,[false,true,false,true]);
+   assert.ok(cues[0]>=868&&cues[0]<=872);assert.deepEqual(cues.slice(1),[41,831,42]);
+   assert.ok(auraChanges.includes(64));
+   // CE520 also tears down a published handle before phase 2 starts its movie.
+   b.world.flags=0x100;globals.word(0x802be8,0x20);
+   assert.equal(change.request(actor),true);change.begin(actor);
+   await new Promise<void>(resolve=>setImmediate(resolve));
+   assert.ok(ui.textures.size>baseTextures);
+   change.cancel(actor);
+   assert.equal(ui.textures.size,baseTextures);assert.equal(globals.readWord(0x802be8),0x20);
+   assert.equal(b.world.flags,0x100);assert.equal(globals.readWord(0x317d90),0);
+   assert.equal(actor.characterId,1);assert.deepEqual(switchAt,[640,640]);
   }finally{
+   change.cancel();hud.dispose();ui.dispose();
+   for(const chaser of actors.players.chasers)if(chaser)factory.releaseAttachments(chaser as NativePoolActor);
+   actors.players.chasers.fill(null);
    const player=actors.players.player as NativePoolActor|null;
    if(player){factory.releaseAttachments(player);actors.players.player=null;}
    actors.releaseAll();resources.dispose();

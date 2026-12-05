@@ -142,6 +142,16 @@ export class NativeUiResource<T> {
   dword(this.v,4,257);dword(this.v,12,1);this.bytes.fill(0,144,208);this.bytes.set(new TextEncoder().encode(label).subarray(0,64),144);
   // 0803D0 restarts playback at the current cursor if 07EB20 finds no label.
   if(at<0)return;
+  this.replayToFrame(at);
+ }
+ /** 0802C0 republishes placement at a numeric frame and preserves its label. */
+ seekFrame(frame:number){
+  this.live();
+  if(!Number.isInteger(frame)||frame<0||!this.movie.frames.length||this.v.getUint16(54,true))throw Error('Native 0802C0 frame unavailable');
+  dword(this.v,4,257);dword(this.v,12,1);
+  if(frame!==this.v.getUint32(128,true))this.replayToFrame(Math.min(frame,this.movie.frames.length-1));
+ }
+ private replayToFrame(at:number){
   for(let i=0;i<this.rectangles.length;i+=148){this.rectangles[i]=0;word(view(this.rectangles),i+4,-1);}for(let i=0;i<this.movie.clips.length;i++){const r=this.clip(i),v=view(r);word(v,0,0);word(v,16,-1);dword(v,40,v.getUint32(32,true));dword(v,36,0);r.fill(0,120,184);const shapes=this.childShapes.get(i);if(shapes)for(let j=0;j<shapes.length;j+=148){shapes[j]=0;word(view(shapes),j+4,-1);}}
   for(let i=0;i<at;i++)for(const tag of this.movie.frames[i].tags)if(tag.id===26||tag.id===28){this.replayTag(tag);}this.setMainFrame(at);if(this.v.getFloat32(140,true)<1)dword(this.v,136,1056964608);
  }

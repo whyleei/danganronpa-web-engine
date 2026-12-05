@@ -386,8 +386,11 @@ export async function prepareSteamGame(canvas,controller,notify){
      if(g.readDword(at)||g.readDword(at+4))unavailable('0323E0 active aiming registry owner');
     }
     session.placedEnemies.updateControllers(1,clock,poses,session.motionOwner);
-    if(players.player&&(g.readDword(0x317db8)||g.readDword(0x317dbc)||
-      [176,180,216,220].some(at=>players.player.workView.getUint32(at,true))))unavailable('058100 active player effect owner');
+    if(players.player){
+     const auraHandled=session.moveAlternateAura(players.player);
+     if(g.readDword(0x317db8)||g.readDword(0x317dbc)||[176,180,216].some(at=>players.player.workView.getUint32(at,true))||
+       (!auraHandled&&players.player.workView.getUint32(220,true)))unavailable('058100 active player effect owner');
+    }
     session.pickups.finish();
     session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
     if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
@@ -406,7 +409,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    }
    let work=[];
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
-    if(g.readWord(0x317d90))unavailable('057880 alternate player presentation');
+    session.playerForm.advancePresentation(players.player,clock);
     if(g.aimingWeapon&&!(binding.world.flags&0x10)){
      const {packets,beam}=session.aiming.preparePresentation(players.player,poses,currentSolver(),world.collisionBodies,clock,pendingCamera);
      work=packets;
@@ -419,7 +422,7 @@ export async function prepareSteamGame(canvas,controller,notify){
        g.readWord(0x80352e)&g.readWord(0x7b92e4))unavailable('058770 interactive menu entry');
     }
     if(g.readDword(0x786968)||g.readDword(0x78696c))unavailable('F16D0 active game menu owner');
-    session.gameUi.advancePlayerHud(session.params,!!players.controllers[players.selectedController]);
+    session.advancePlayerHud(!!players.controllers[players.selectedController]);
    }
    if(g.readDword(0x313cd0))unavailable('031B90 active transition effect');
    if(g.readDword(0x317950)||g.readDword(0x317954))unavailable('04B250 active phase5 task owner');
@@ -441,7 +444,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     const second=session.uiResources.advanceDisplayPass(1);
     work=work.concat(first,second);
    }
-   session.stagePlayUi(clock.integerDelta,work);
+   session.stagePlayUi(clock.integerDelta,work.concat(session.playerForm.background()));
    phase5Count++;
    return;
   }
@@ -527,12 +530,13 @@ export async function prepareSteamGame(canvas,controller,notify){
    const cameraShortcut=input.worldCameraShortcut&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
    const cameraCancel=input.worldCameraCancel&&(binding.world.flags&0x10000000)?0x40:0;
    const weaponMenuEdge=input.weaponMenuPressed&&binding.modeState.submode===0?g.readWord(0x7b92e0):0;
+   const formEdge=input.formPressed&&input.enabled&&binding.modeState.submode===0?g.readWord(0x7b92d4):0;
    const weaponMenuCancel=weaponMenu&&input.weaponMenuCancel?0x40:0;
    // 116460 includes VK_END/D-pad down in the shared held-button sample.
    const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
    g.word(0x80352c,actionMask|aimMask|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|input.dpad);
-   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|
+   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|
     (input.firePressed?fireMask:0)|input.dpadPressed);
   },
   canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),

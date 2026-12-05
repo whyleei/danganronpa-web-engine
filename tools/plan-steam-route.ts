@@ -5,6 +5,7 @@ import {NativeEventFile,NativeItemTable,NativeSceneTables,type NativeItemRecipe}
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
+import {NATIVE_FORM_CUES,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../src/runtime/native-player-form-change.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
@@ -148,6 +149,16 @@ try{
   },
   effect:async id=>{effect(id);},
  },preloadState);
+ for(const file of NATIVE_FORM_MOVIES){
+  const path=nativeFlashResourcePath(file,27,3);
+  add(path,{format:'bin'});await flashAudio(path);
+ }
+ for(const id of NATIVE_FORM_CUES)await cue(resolveNativeSe(sound,id),true);
+ for(const id of [859,860])await cue(resolveNativeSe(sound,id),true);
+ await cue(resolveNativeBgm(sound,9));
+ effect(NATIVE_FORM_EFFECT);
+ for(const id of [1,4,5])await typedResources.prepare(id);
+ for(const bank of [5,7,8])await typedResources.prepareMotionSet(bank);
  async function map(id:number){
   if(seenMaps.has(id))return;
   seenMaps.add(id);

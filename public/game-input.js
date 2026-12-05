@@ -7,14 +7,14 @@ export function createGameInput(canvas){
  const actionCodes=new Set(['KeyE','Space','Enter','NumpadEnter']);
  let axis=[0,0],action=false,padDown=false,lastDevice='keyboard',weaponWheel=0,menuUpHeld=false,menuDownHeld=false,menuLeftHeld=false,menuRightHeld=false;
  let aimHeld=false,aimEdge=false,fireHeld=false,fireEdge=false,lookX=0,lookY=0,previousMouse=null,worldCameraFallback=false;
- let dpadHeld=0,weaponMenuHeld=false,menuCancelHeld=false,padFireHeld=false;
+ let dpadHeld=0,weaponMenuHeld=false,menuCancelHeld=false,padFireHeld=false,padFormHeld=false;
  function listen(target,event,handler,options){if(!target)return;target.addEventListener(event,handler,options);listeners.push(()=>target.removeEventListener(event,handler,options));}
  const editable=target=>target instanceof HTMLElement&&!!target.closest('input,textarea,select,[contenteditable]');
- const down=e=>{if(editable(e.target)||e.target instanceof HTMLButtonElement&&['Space','Enter','NumpadEnter'].includes(e.code))return;if(weaponCodes.has(e.code)||actionCodes.has(e.code)||['KeyW','KeyA','KeyS','KeyD','KeyQ','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','ShiftLeft','ShiftRight','End','Escape','KeyX','F1'].includes(e.code)){e.preventDefault();lastDevice='keyboard';if(actionCodes.has(e.code)&&!e.repeat)action=true;keys.add(e.code);if(!e.repeat)taps.add(e.code);}};
+ const down=e=>{if(editable(e.target)||e.target instanceof HTMLButtonElement&&['Space','Enter','NumpadEnter'].includes(e.code))return;if(weaponCodes.has(e.code)||actionCodes.has(e.code)||['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyR','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','ShiftLeft','ShiftRight','End','Escape','KeyX','F1'].includes(e.code)){e.preventDefault();lastDevice='keyboard';if(actionCodes.has(e.code)&&!e.repeat)action=true;keys.add(e.code);if(!e.repeat)taps.add(e.code);}};
  const up=e=>keys.delete(e.code);listen(document,'keydown',down);listen(document,'keyup',up);
  listen(canvas,'wheel',e=>{if(e.deltaY){e.preventDefault();weaponWheel=Math.sign(-e.deltaY);lastDevice='keyboard';}},{passive:false});
  function clearStick(){axis=[0,0];if(knob)knob.style.transform='translate(0,0)';}
- function reset(){keys.clear();taps.clear();pointers.clear();clearStick();action=false;padDown=weaponMenuHeld=menuCancelHeld=padFireHeld=false;menuUpHeld=menuDownHeld=menuLeftHeld=menuRightHeld=false;weaponWheel=dpadHeld=0;aimHeld=aimEdge=fireHeld=fireEdge=worldCameraFallback=false;lookX=lookY=0;previousMouse=null;}
+ function reset(){keys.clear();taps.clear();pointers.clear();clearStick();action=false;padDown=weaponMenuHeld=menuCancelHeld=padFireHeld=padFormHeld=false;menuUpHeld=menuDownHeld=menuLeftHeld=menuRightHeld=false;weaponWheel=dpadHeld=0;aimHeld=aimEdge=fireHeld=fireEdge=worldCameraFallback=false;lookX=lookY=0;previousMouse=null;}
  function move(e){const r=stick.getBoundingClientRect(),radius=r.width*.35,x=(e.clientX-r.left-r.width/2)/radius,y=(r.top+r.height/2-e.clientY)/radius,length=Math.max(1,Math.hypot(x,y));axis=[x/length,y/length];if(knob)knob.style.transform=`translate(${axis[0]*radius}px,${-axis[1]*radius}px)`;}
  listen(stick,'pointerdown',e=>{if(pointers.has('stick'))return;pointers.set('stick',e.pointerId);lastDevice='touch';stick.setPointerCapture(e.pointerId);move(e);});listen(stick,'pointermove',e=>{if(pointers.get('stick')===e.pointerId)move(e);});
  for(const name of['pointerup','pointercancel','lostpointercapture'])listen(stick,name,e=>{if(pointers.get('stick')===e.pointerId){pointers.delete('stick');clearStick();}});
@@ -50,7 +50,7 @@ export function createGameInput(canvas){
    const choiceDirection=Number(taps.has('ArrowRight'))-Number(taps.has('ArrowLeft')),movieSkip=taps.has('Escape'),worldCameraShortcut=taps.has('KeyX');
    const upTap=taps.has('ArrowUp')||taps.has('KeyW'),downTap=taps.has('ArrowDown')||taps.has('KeyS');
    const leftTap=taps.has('ArrowLeft')||taps.has('KeyA'),rightTap=taps.has('ArrowRight')||taps.has('KeyD');
-   const weaponMenuKey=taps.has('KeyQ');
+   const weaponMenuKey=taps.has('KeyQ'),formKey=taps.has('KeyR');
    const menuArrows=weaponMenu?Number(held('ArrowUp'))*0x1000|Number(held('ArrowRight'))*0x2000|
     Number(held('ArrowDown'))*0x4000|Number(held('ArrowLeft'))*0x8000:0;
    worldCameraFallback=taps.has('F1');
@@ -60,6 +60,8 @@ export function createGameInput(canvas){
    menuCancelHeld=padCancel;
    const menuPad=!!pad?.buttons[2]?.pressed,weaponMenuPressed=weaponMenuKey||(menuPad&&!weaponMenuHeld);
    weaponMenuHeld=menuPad;
+   const padForm=!!pad?.buttons[3]?.pressed,formPressed=formKey||(padForm&&!padFormHeld);
+   padFormHeld=padForm;
    if(pad){const px=pad.axes[0]??0,py=-(pad.axes[1]??0);if(Math.hypot(px,py)>.15){x=px;y=py;lastDevice='gamepad';}if((padAction&&!padDown)||menuPad)lastDevice='gamepad';if(padAction&&!padDown&&!weaponMenu)action=true;running||=!!pad.buttons[1]?.pressed;}
    padDown=padAction;
    const padFire=!!pad?.buttons[7]?.pressed;
@@ -77,7 +79,7 @@ export function createGameInput(canvas){
     left:leftTap||menuLeft&&!menuLeftHeld,right:rightTap||menuRight&&!menuRightHeld,upHeld:menuUp,downHeld:menuDown};
    menuUpHeld=menuUp;menuDownHeld=menuDown;menuLeftHeld=menuLeft;menuRightHeld=menuRight;
    aimEdge=fireEdge=false;lookX=lookY=0;
-   return {x,y,cameraYaw:yaw,running,enabled,choiceDirection,movieSkip,aimHeld,fireHeld:fireHeld||padFire,firePressed,look,dpadDown,dpad,dpadPressed,weaponMenuPressed,weaponMenuCancel,worldCameraShortcut,worldCameraCancel,menu,menuCancel};
+   return {x,y,cameraYaw:yaw,running,enabled,choiceDirection,movieSkip,aimHeld,fireHeld:fireHeld||padFire,firePressed,look,dpadDown,dpad,dpadPressed,weaponMenuPressed,weaponMenuCancel,formPressed,worldCameraShortcut,worldCameraCancel,menu,menuCancel};
   },dispose(){reset();for(const remove of listeners.splice(0))remove();}
  };
 }
