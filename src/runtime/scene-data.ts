@@ -8,7 +8,14 @@ class Bytes {
  u16(o:number){this.need(o,2);return this.view.getUint16(o,true);} i16(o:number){this.need(o,2);return this.view.getInt16(o,true);}
  u32(o:number){this.need(o,4);return this.view.getUint32(o,true);}
  ptr(o:number){this.need(o,8);const p=this.view.getBigUint64(o,true);if(p>BigInt(this.data.length))throw new Error('Scene pointer outside source');return Number(p);}
- str(o:number,max=256){if(!o)return '';this.need(o,1);let end=o;while(end<this.data.length&&end-o<max&&this.data[end])end++;if(end===this.data.length||end-o===max)throw new Error('Unterminated scene name');return new TextDecoder('shift_jis',{fatal:true}).decode(this.data.subarray(o,end));}
+ nameBytes(o:number,max=256){
+  this.need(o,1);let end=o;
+  while(end<this.data.length&&end-o<max&&this.data[end])end++;
+  if(end===this.data.length||end-o===max)throw new Error('Unterminated scene name');
+  return this.data.subarray(o,end);
+ }
+ str(o:number,max=256,fatal=true){return o?new TextDecoder('shift_jis',{fatal}).decode(this.nameBytes(o,max)):'';}
+ matchesName(o:number,name:Uint8Array){return !!o&&this.nameBytes(o).length===name.length&&name.every((byte,index)=>this.data[o+index]===byte);}
 }
 export class NativeSceneTables {
  private maps:Bytes;private events:Bytes;private characters:Bytes;private models:Bytes;
@@ -36,7 +43,24 @@ export class NativeSceneTables {
  motionSet(id:number){const b=this.characters,at=this.recordMotionSet(id);return {body:this.motion(b.i16(at+2)),face:this.motion(b.i16(at+4)),hair:this.motion(b.i16(at+6)),accessories:[this.motion(b.i16(at+8)),this.motion(b.i16(at+10))]};}
  private recordMotionSet(id:number){const b=this.characters,base=b.ptr(40),count=b.u32(48);if(!Number.isInteger(id)||id<0||id>=count)throw Error('Invalid character motion set');b.need(base,count*24);return base+id*24;}
  motion(id:number){if(!id)return null;const b=this.models,base=b.ptr(40),count=b.u32(48);if(id<0||id>=count)throw new Error('Invalid motion bank');b.need(base,count*48);const file=b.str(b.ptr(base+id*48));if(!/^[a-z0-9_]+\.bnc$/i.test(file))throw new Error('Invalid motion resource');return {id,file};}
- objectMotion(p:Placement){if(p.type!=='object')throw new Error('Object motion requires POST_OBJ');const b=new Bytes(p.data),name=b.str(2600,32);if(!name)return null;const m=this.models,base=m.ptr(40),count=m.u32(48);m.need(base,count*48);for(let id=1;id<count;id++)if(m.str(m.ptr(base+id*48+16))===name)return this.motion(id);throw new Error('Object motion missing from PCHR64: '+name);}
+ /** 06EA50/0751D0 and 075070 compare the original C-string bytes. An
+  * unknown model returns null; an unknown optional bank leaves the model's default. */
+ objectModel(p:Placement){
+  if(p.type!=='object')throw Error('Object model requires POST_OBJ');
+  const name=new Bytes(p.data).nameBytes(2560,32),b=this.models;
+  if(!name.length)return null;
+  for(let id=1;id<b.u32(32);id++)if(b.matchesName(b.ptr(this.record(b,id,224)+152),name))return this.model(id);
+  return null;
+ }
+ objectMotion(p:Placement){
+  if(p.type!=='object')throw Error('Object motion requires POST_OBJ');
+  const name=new Bytes(p.data).nameBytes(2600,32),b=this.models;
+  if(!name.length)return null;
+  const base=b.ptr(40),count=b.u32(48);
+  b.need(base,count*48);
+  for(let id=1;id<count;id++)if(b.matchesName(b.ptr(base+id*48+16),name))return this.motion(id);
+  return null;
+ }
  model(id:number){const b=this.models,r=this.record(b,id,224),file=b.str(b.ptr(r));if(!/^[a-z0-9_]+\.bnc$/i.test(file))throw new Error('Invalid PCHR model');const textures=Array.from({length:10},(_,j)=>b.str(b.ptr(r+8+j*8)));return {id,file,textures};}
  /** 0751D0 returns zero after scanning the named PCHR64 rows. */
  modelIdByName(name:string){
@@ -154,6 +178,11 @@ export type EventCameraRecord={chunk:number;index:number;kind:'position'|'target
 export type EventPointRecord={chunk:number;index:number;group:number;id:number;data:Uint8Array};
 export type NativeEventPoint={group:number;id:number;kind:number;listFlag:number;origin:[number,number,number];destination:[number,number,number];spread:number};
 export type PreparedEventFile={chunks:EventChunk[];scripts:MScriptRecord[][];animations:SceneAnimationRecord[][];placements:Placement[];points:EventPointRecord[]};
+/** 04ECD0 compares signed frames and uses a signed 32-unit counter. */
+export function isNativeAnimationFrameRange(start:number,end:number){
+ return Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=-0x3ffffff&&
+   end>=start&&end<=0x3ffffff&&end-start<=0x3ffffff;
+}
 export class NativeEventFile {
  readonly chunks:EventChunk[]=[];private b?:Bytes;private prepared?:PreparedEventFile;
  private animations?:SceneAnimationRecord[][];
@@ -212,7 +241,7 @@ export class NativeEventFile {
     default:continue;
    }
    const records=this.records(c,sizes,destinations,length,160);total+=records.length;if(total>4096)throw new Error('EV animation record safety limit');
-   tracks.push(records.map((data,index)=>{const b=new Bytes(data),startFrame=b.view.getInt32(0,true),endFrame=b.view.getInt32(4,true);if(startFrame<0||endFrame<startFrame||endFrame>0x3ffffff)throw new Error('Invalid animation frame range');return {type:c.name as SceneAnimationType,chunk,index,startFrame,endFrame,group:b.u16(8),id:b.u16(10),name:b.str(16,64),data};}));
+   tracks.push(records.map((data,index)=>{const b=new Bytes(data),startFrame=b.view.getInt32(0,true),endFrame=b.view.getInt32(4,true);if(!isNativeAnimationFrameRange(startFrame,endFrame))throw new Error('Invalid animation frame range');return {type:c.name as SceneAnimationType,chunk,index,startFrame,endFrame,group:b.u16(8),id:b.u16(10),name:b.str(16,64),data};}));
   }return this.animations=tracks;
  }
  /** 072340 normalizes the editor's four PLIST parts into the 2568-byte
@@ -240,7 +269,8 @@ export class NativeEventFile {
    const {type,sizes,destinations,length}=contract;
    for(const [i,data]of this.records(c,sizes,destinations,length,127).entries()){
     const v=new DataView(data.buffer),position=[80,84,88].map(o=>v.getFloat32(o,true)) as [number,number,number];if(position.some(n=>!Number.isFinite(n)))throw new Error('Nonfinite EV8 position');
-    const name=new Bytes(data).str(2560,type==='tbx'?64:32);
+    // POST_OBJ lookup consumes raw bytes. This name is only display metadata.
+    const name=new Bytes(data).str(2560,type==='tbx'?64:32,type!=='object');
     const rotationDegrees=type==='object'||type==='particle'?v.getFloat32(92,true)*180/Math.PI:v.getInt16(type==='tbx'?2624:2592,true);
     out.push({chunk,index:i,type,group:v.getUint16(8,true),id:v.getUint16(10,true),name,position,rotationDegrees,data});
    }

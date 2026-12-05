@@ -166,6 +166,35 @@ test('canonical EV continues its timeline after 700F releases the current script
  session.stop();await contexts.pop();
 });
 
+test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model records',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [events,models,raw]=await Promise.all(['data/_dat/event64.bnd','data/_dat/pchr64.bnd','data/_evt/e03_014_000.ev8'].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(events,events,events,models);
+  let original:Uint8Array|undefined;
+  for(const source of [raw,prepareEventArtifact(raw)]){
+   const {b,g,contexts}=fixture(1,0x100000),initialized:number[]=[];
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async()=>source,{create:()=>assert.fail('Unexpected character creation'),tag:()=>{}},null);
+   commands.bindObjectResources({models:new Map(),motions:new Map(),model:async id=>{initialized.push(id);},motion:async()=>assert.fail('Unexpected bank')});
+   try{
+    await commands.event(296);
+    const resource=contexts.events.find(event=>event.id===296)!.resource as NativeEventDataResource;
+    const row=resource.placements.find(p=>p.type==='object'&&p.group===11)!;
+    const name=row.data.slice(2560,2592);
+    const end=name.indexOf(0);
+    assert.throws(()=>new TextDecoder('shift_jis',{fatal:true}).decode(name.subarray(0,end)));
+    if(original)assert.deepEqual(name,original);
+    original=name;
+    assert.equal(tables.objectModel(row),null);
+    await commands.preloadObjects(296,0);
+    assert.deepEqual(initialized,[503,504,505,424]);
+    for(const task of resource.runtime.tasks.filter(task=>task.type===38))assert.ok(task.actors?.every(actor=>actor===null));
+   }finally{await contexts.pop();}
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

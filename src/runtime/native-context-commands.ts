@@ -277,7 +277,9 @@ export class NativeContextCommands {
     if(placement.data!==task.records[i]||placement.type!=='object')throw Error('Native POST_OBJ placement record mismatch');
     if(!placement.data[2560])continue;
     if(!task.active)throw Error('Native object task disposed during preparation');
-    const model=this.tables.modelByName(placement.name),motion=this.tables.objectMotion(placement);
+    const model=this.tables.objectModel(placement);
+    if(!model)continue;
+    const motion=this.tables.objectMotion(placement);
     yield {task,index:i,placement,model,motion};
    }
   }

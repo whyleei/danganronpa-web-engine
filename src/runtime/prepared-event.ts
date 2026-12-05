@@ -1,4 +1,4 @@
-import {NativeEventFile,type EventChunk,type EventPointRecord,type MScriptRecord,type Placement,type PreparedEventFile,type SceneAnimationRecord} from './scene-data.ts';
+import {NativeEventFile,isNativeAnimationFrameRange,type EventChunk,type EventPointRecord,type MScriptRecord,type Placement,type PreparedEventFile,type SceneAnimationRecord} from './scene-data.ts';
 import {decodeRectVolumes,type RectVolume} from './world-interaction.ts';
 
 const MAGIC=0x32564550; // PEV2: POST_ENM command bytes start at 2602.
@@ -77,10 +77,13 @@ export function readPreparedEvent(bytes:Uint8Array):PreparedEvent{
   }));
   const animationSizes=new Map([['OBJTYP_EVCAMPOS',2564],['OBJTYP_EVCAMTRG',2564],['OBJTYP_DSOCHR',2704],['OBJTYP_DSOMAP',116],['OBJTYP_EVTMDL',2668],['OBJTYP_EVTSE',2736],['OBJTYP_EVTCOLOR',132],['OBJTYP_EVTPTC',2668]]);
   const animations=list(metadata.animations,256).map(t=>list(t,160).map(v=>{
-    if(!record(v)||!window(v)||typeof v.name!=='string'||typeof v.type!=='string'||++animationCount>4096)throw invalid();
+    if(!record(v)||typeof v.startFrame!=='number'||typeof v.endFrame!=='number'||!isNativeAnimationFrameRange(v.startFrame,v.endFrame)||
+       typeof v.name!=='string'||typeof v.type!=='string'||++animationCount>4096)throw invalid();
     const length=animationSizes.get(v.type);
     if(!length)throw invalid();
-    return unpack<SceneAnimationRecord>(v,length,v.type);
+    const animation=unpack<SceneAnimationRecord>(v,length,v.type),data=new DataView(animation.data.buffer,animation.data.byteOffset,length);
+    if(data.getInt32(0,true)!==animation.startFrame||data.getInt32(4,true)!==animation.endFrame)throw invalid();
+    return animation;
   }));
   const represented=new Set(animations.map(track=>track[0]?.chunk));
   const stale=chunks.find((chunk,i)=>['OBJTYP_EVTSE','OBJTYP_EVTCOLOR','OBJTYP_EVTPTC'].includes(chunk.name)&&!represented.has(i));

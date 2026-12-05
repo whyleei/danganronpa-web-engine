@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
 import {bindNativeEventModelAttachment,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
 import {sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
@@ -15,6 +16,31 @@ import {NativeMapCollision,type NativeFloorSample} from '../../src/runtime/nativ
 import type {NativeEventTask} from '../../src/runtime/native-event-tasks.ts';
 import {NativeMotionBank,type NativeMotionChannel} from '../../src/runtime/native-motion.ts';
 import {NativeSceneTables,type EventCameraRecord,type SceneAnimationRecord} from '../../src/runtime/scene-data.ts';
+
+test('Steam EV596 consumes negative EVTMDL windows as separate terminal samples',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const raw=await reader.bytes('data/_evt/e17_012_000.ev8');
+  for(const source of [raw,prepareEventArtifact(raw)]){
+   const resource=new NativeEventDataResource(596,1,source,null,new NativeEventScriptRegistry());
+   await resource.prepare();
+   try{
+    const track=resource.animations.find(rows=>rows[0]?.chunk===11)!;
+    assert.deepEqual(track.map(row=>[row.startFrame,row.endFrame]),[[-5894,-5799],[-5662,-5567],[0,0],[887,982]]);
+    const samples:number[][]=[],ended:number[]=[];
+    const timeline=new NativeEventTimeline(resource.file,{
+     dialogueBusy:()=>false,script:()=>{},animation:(row,sample)=>{
+      if(row.chunk===11&&!sample.setup)samples.push([row.index,sample.flags,sample.durationTicks,sample.elapsedTicks]);
+     },animationEnd:row=>{if(row.chunk===11)ended.push(row.index);},
+    });
+    timeline.start(32,0);
+    for(let frame=1;frame<=3;frame++)timeline.update(32,frame);
+    assert.deepEqual(samples,[[0,82,3040,188641],[1,18,3040,181250],[2,18,0,99],[3,10,3040,32]]);
+    assert.deepEqual(ended,[0,1,2]);
+   }finally{await resource.dispose();}
+  }
+ }finally{await reader.close();}
+});
 test('native curve distinguishes constant, normalized two-point and stored cubic coefficients',()=>{
  const b=new Uint8Array(1028),v=new DataView(b.buffer);v.setInt16(128,1,true);[3,4,5].forEach((n,i)=>v.setFloat32(132+128*i,n,true));assert.deepEqual(sampleNativeEventCurve(b,0,3,.7),[3,4,5]);
  v.setInt16(128,2,true);v.setFloat32(0,.25,true);v.setFloat32(4,.75,true);v.setFloat32(136,7,true);assert.equal(sampleNativeEventCurve(b,0,3,.5)[0],5,'native two-point path uses normalized time directly');

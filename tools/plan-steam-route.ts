@@ -181,7 +181,9 @@ try{
   for(const placement of ev.placements()){
    if(placement.type==='tbx'?!placement.data[2592]:!placement.name)continue;
    if(placement.type==='object'){
-    const modelId=tables.modelByName(placement.name).id;
+    const recipe=tables.objectModel(placement);
+    if(!recipe)continue;
+    const modelId=recipe.id;
     model(modelId);
     const impact=nativeBreakableImpact(modelId);
     if(impact){
