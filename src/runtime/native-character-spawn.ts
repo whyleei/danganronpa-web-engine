@@ -1,5 +1,5 @@
 import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
-import {NativePoolActor} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorPool} from './native-actor-pool.ts';
 import type {NativePlayerCreation} from './native-player-creation.ts';
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
@@ -59,11 +59,16 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:0|2)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:0|2)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'launch'|'drop'|'release'|'reserveNext'|'selfBlast'>;
 export const NATIVE_GRENADE_ENEMY_TYPE=11;
+export const NATIVE_JUMP_ENEMY_TYPE=16;
+export const NATIVE_JUMP_ATTACK_MODEL=265;
+export const NATIVE_JUMP_ATTACK_CUES=[81,101,192,193,50002,50017,50018,50019,50022,50024,50027] as const;
+type PlacedEnemyKind=0|2|3;
+type SequenceActorPool=Pick<NativeActorPool<unknown>,'allocate'|'lifecycle'>;
 export const NATIVE_RESCUE_HEALTH_MODEL=329;
 export const NATIVE_RESCUE_HIT_EFFECT=105;
 export const NATIVE_RESCUE_HIT_CUES=[101,892] as const;
@@ -98,6 +103,13 @@ const grenadeDeath=[63,66].map(semantic=>Int32Array.of(28,semantic,0,0,11,0,64,5
 const authoredLanding=Int32Array.of(52,29,77,0,1,8,1,49,29,78,0,0,11,0,75);
 const classZeroTimedIdle=new Int32Array([29,0,0,1,11,0,75]); // 02A450 sequence 9
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
+const classThreeSwipe=Int32Array.of(25,4,50002,28,17,0,0,11,0,75); // 039AC0(11) -> 02A300(39)
+const classThreeSwing=Int32Array.of(24,192,34,0,0,28,110,0,0,8,21,44,0,11,0,28,111,0,1,8,4,47,28,23,0,0,
+ 24,193,61,NATIVE_JUMP_ATTACK_MODEL,0,0,0,62,0,0,0,11,0,45,75); // 069990 -> 029200(8)
+const classThreeWait=Int32Array.of(29,40,0,1,11,0,75); // 069990 -> 02A400(2)
+const classThreeGuard=Int32Array.of(28,109,0,0,11,0,75); // 039AC0(53) -> 02A400(20)
+const authoredLeap=Int32Array.of(54,34,0,0,56,28,85,0,0,53,44,0,8,0,11,0,28,86,0,1,50,52,8,1,49,57,
+ 28,87,0,0,45,11,0,75); // 039AC0(62,2) -> 02A400(16)
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
 const classZeroFalls=[new Int32Array([28,62,0,0,11,0,75]),new Int32Array([28,65,0,0,11,0,75])];
 const classZeroDeath=new Int32Array([28,63,0,0,11,0,75]);
@@ -112,7 +124,7 @@ const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 /** 041380 resolves logical voice/cue IDs through the controller's PARAMS block. */
-export function nativePlacedEnemyCue(params:DataView,base:number,id:number,kind:0|2){return id>=50000?params.getInt32(base+1344+124*kind+4*(id-50000),true):id;}
+export function nativePlacedEnemyCue(params:DataView,base:number,id:number,kind:PlacedEnemyKind){return id>=50000?params.getInt32(base+1344+124*kind+4*(id-50000),true):id;}
 export function nativeClassZeroCue(params:DataView,base:number,id:number){return nativePlacedEnemyCue(params,base,id,0);}
 
 /** Supported placed controllers use the same actor work, body and motion channels. */
@@ -143,7 +155,13 @@ class PlacedEnemyController {
  private readonly aiOwner?:ClassZeroAi;
  private readonly attack?:EnemyAttack;
  private readonly grenades?:GrenadeOwner;
- private readonly kind:0|2;
+ private readonly kind:PlacedEnemyKind;
+ private readonly sequencePool?:SequenceActorPool;
+ private readonly sequenceModels=new Map<number,{actor:NativePoolActor;generation:number}>();
+ private actionImpulse:{x:number;y:number;lift:number;active:boolean;direct:boolean}|null=null;
+ private trackingPoint:Position|null=null;
+ private moveFacing=false;
+ private passThrough=false;
  private readonly rescue?:RescueAssets;
  private rescueStarted=false;
  private rescueRetired=false;
@@ -176,6 +194,7 @@ class PlacedEnemyController {
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
  private swinging=false;
+ private attackDamage=0;
  private readonly cueSlots=new Int32Array(8).fill(-1);
  private readonly attackEnds=new Float32Array(6);
  private removalDelay=30;
@@ -191,11 +210,13 @@ class PlacedEnemyController {
  private deathTimeout=0;
  private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean}|null=null;
  readonly releaseActor:()=>void;
- constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack,shockAssets?:ShockAssets,grenades?:GrenadeOwner,rescue?:RescueAssets){
+ constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack,shockAssets?:ShockAssets,grenades?:GrenadeOwner,rescue?:RescueAssets,
+  sequencePool?:SequenceActorPool){
   this.actor=actor;
   this.grenades=grenades;
   this.rescue=rescue;
-  this.kind=grenades?2:0;
+  this.sequencePool=sequencePool;
+  this.kind=sequencePool?3:grenades?2:0;
   this.queue={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),
    variables:new Int16Array(actor.work.buffer,actor.work.byteOffset+236,8)};
   this.releaseActor=releaseActor;
@@ -300,8 +321,13 @@ class PlacedEnemyController {
    return;
   }
   const command=work.getInt16(190,true),ai=this.aiOwner;
+  if(this.kind===3&&hit.selection===9)throw Error('Native069990 class3 chain shock task unavailable');
   if(hit.selection===2||hit.selection===9){
    this.startShock(frame,hit,damage);
+   return;
+  }
+  if(this.kind===3&&hit.selection===0&&!hit.powered){
+   this.applyClassThreeBullet(frame,hit,damage,weak);
    return;
   }
   // The class2 slot +288 tail calls +272 (0656F0), while +296
@@ -356,6 +382,23 @@ class PlacedEnemyController {
   }
   else if(hit.selection!==7&&!this.hitEffectCooldown){frame.impact!(hit.origin,hit.selection);this.hitEffectCooldown=4;}
   if(!hit.powered)this.restoreDefaultTarget(frame.player);
+ }
+ /** 069830 uses +40(2) for layered recoil and +256/037630 for a full flinch. */
+ private applyClassThreeBullet(frame:ClassZeroFrame,hit:StandardHit,damage:number,weak:boolean){
+  const {actor,attack,aiOwner}=this,model=actor.model!,action=actor.workView.getUint16(190,true);
+  if(!aiOwner||!attack||!(weak?frame.weakShot:frame.impact))throw Error('Native069830 class3 bullet reaction owner unavailable');
+  this.hitFromBehind=Math.abs(nativeAngleDifference(model.heading,hit.bearing))>=f(Math.PI/2);
+  this.hitSelection=hit.selection;this.weakDefeat=weak;
+  if(weak)frame.weakShot!.show();
+  const roll=aiOwner.random.inclusive(0,100);
+  const layered=!weak&&(action===23||([2,4,7,8,9,10,18,19,53].includes(action)?roll>=10:action===12&&roll>=30));
+  if(layered)this.startLayeredFlinch(frame);
+  else this.startFlinch();
+  this.pendingHit=null;
+  this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
+  frame.notifyHit(actor,hit.bearing,this.noticeRadius);
+  if(weak){attack.playCue(101);frame.weakShot!.charge();}
+  else if(!this.hitEffectCooldown){frame.impact!(hit.origin,0);this.hitEffectCooldown=4;}
  }
  /** 03CD50 queues action 92 followed by 67. 0295F0 and 2DEF00
   * attach both emitters and the temporary model to the shared pose. */
@@ -416,11 +459,96 @@ class PlacedEnemyController {
  }
  private clearPrimaryActions(){
   this.releaseShock();
+  this.clearSequenceAction();
   this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=false;this.grenadeReserveTicks=-1;
   this.queue.readIndex=this.queue.count=0;
   this.hitReaction=false;
   this.launch=null;
+ }
+ private clearSequenceAction(){
+  this.actionImpulse=null;this.trackingPoint=null;this.moveFacing=false;this.passThrough=false;
+  for(const {actor,generation} of this.sequenceModels.values()){
+   const lifecycle=this.sequencePool!.lifecycle;
+   if(!lifecycle.owns(actor)||actor.allocationGeneration!==generation)continue;
+   actor.model!.parent=null;actor.model!.word(224,-1);
+   lifecycle.release(actor);
+  }
+  this.sequenceModels.clear();
+ }
+ private startActionImpulse(horizontal:number,lift:number){
+  const heading=this.actor.model!.heading;
+  this.actionImpulse={x:f(f(Math.cos(heading))*horizontal),y:f(f(Math.sin(heading))*horizontal),lift,active:false,direct:false};
+ }
+ private advanceSequenceAction(frame:ClassZeroFrame){
+  const {model,physics:body,workView:work}=this.actor;
+  const impulse=this.actionImpulse;
+  if(this.passThrough)body!.flags|=0x80;
+  if(this.trackingPoint){
+   const point=this.liveTarget?.model?.position??this.trackingPoint;
+   const heading=point[0]===model!.position[0]&&point[1]===model!.position[1]?work.getFloat32(72,true):nativeBearing([...model!.position],[...point]);
+   if(this.moveFacing)this.stepApproach({goal:[...point]},frame,false,heading);
+   else this.turnToward(heading,frame.clock.normalizedDelta);
+  }
+  if(!impulse?.active)return;
+  const [x,y]=model!.position,ground=frame.collision.sampleFloor(x,y,body!.groundHeight,0,false,this.floor).height;
+  const dx=f(impulse.x*frame.clock.normalizedDelta),dy=f(impulse.y*frame.clock.normalizedDelta);
+  const direct=ground===frame.collision.noFloor||impulse.direct||!!(body!.flags&0x80);
+  const destination=direct?body!.position:body!.pendingMovement;
+  if(direct){model!.position[0]=f(x+dx);model!.position[1]=f(y+dy);}
+  destination[0]=f(destination[0]+dx);destination[1]=f(destination[1]+dy);
+  if(ground!==frame.collision.noFloor)body!.groundHeight=ground;
+  if(impulse.lift){body!.verticalVelocity=impulse.lift;impulse.lift=0;}
+  else if(ground!==frame.collision.noFloor){
+   if(body!.contactFlags&1){impulse.x=f(impulse.x*f(.6));impulse.y=f(impulse.y*f(.6));}
+   if(body!.contactFlags&0x30){impulse.x=f(impulse.x*f(1.07));impulse.y=f(impulse.y*f(1.07));}
+  }
+ }
+ private sequenceActionBackend(frame:ClassZeroFrame):Partial<NativeAiSequenceBackend>{
+  return {
+   moveFacing:mode=>{if(mode!==0)throw Error('Native02BCA0 unrecovered sequence locomotion mode '+mode);this.moveFacing=true;},
+   trackTarget:(source,mode)=>{
+    if(source!==0||mode!==0)throw Error('Native02BAB0 unrecovered sequence target variant');
+    const target=this.liveTarget??frame.player;
+    if(target?.model)this.trackingPoint=[...target.model.position];
+   },
+   playCue:id=>{
+    if(!this.attack)throw Error('Native041380 AI cue owner unavailable');
+    this.attack.playCue(id);
+   },
+   setImpulse:index=>{
+    if(index!==0||!this.actionImpulse)throw Error('Native02A9D0 production impulse vector unavailable');
+    this.actionImpulse.active=true;
+   },
+   clearImpulse:()=>{if(this.actionImpulse){this.actionImpulse.active=false;this.actionImpulse.lift=0;}},
+   ascending:()=>this.actor.physics!.verticalVelocity>0,
+   noFloor:()=>{const [x,y]=this.actor.model!.position;return frame.collision.sampleFloor(x,y,this.actor.physics!.groundHeight,0,false,this.floor).height===frame.collision.noFloor;},
+   setBodyPassThrough:value=>{this.passThrough=value;},
+   setDirectImpulse:value=>{
+    if(!this.actionImpulse)throw Error('Native02BF80 AI impulse owner unavailable');
+    this.actionImpulse.direct=value;
+   },
+   attachModel:(id,slot,bank,bone)=>{
+    const pool=this.sequencePool;
+    if(!pool||slot<0||slot>=4||bank!==0||bone<0)throw Error('Native02BCE0 unrecovered sequence model variant');
+    if(this.sequenceModels.has(slot))return;
+    const actor=pool.allocate(id,8);
+    if(!actor)return; // BA520 can exhaust the actor pool.
+    const model=actor.model!;
+    model.parent=this.actor.model;model.word(224,bone);model.position.fill(0);
+    model.dword(248,model.u32(248)|0x40000000);
+    this.sequenceModels.set(slot,{actor,generation:actor.allocationGeneration});
+   },
+   animateModel:(clip,slot,reuse)=>{
+    const lease=this.sequenceModels.get(slot),actor=lease?.actor;
+    if(!actor||actor.allocationGeneration!==lease.generation||!actor.serial)return;
+    const model=actor.model;
+    if(!model||clip<0||!frame.motion.findClip(model,clip))return;
+    const channel=model.channels[0]!;
+    if(!reuse||channel.clip!==clip)requestNativeActorMotion(actor,clip);
+    if(!reuse)channel.flags|=0x20;
+   },
+  };
  }
  private startSequence(words:Int32Array){
   this.sequence.words=words;
@@ -586,6 +714,7 @@ class PlacedEnemyController {
    else if(type===2||type===3)commands.push({command:type+31,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===4)commands.push({command:72,argument:arg,extra:0});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
+   else if(type===22&&arg===2&&this.kind===3)commands.push({command:62,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===23)commands.push({command:59,argument:arg,extra:0});
    else if(type===24)commands.push({command:68,argument:arg,extra:0});
    else if(type===25||type===28)commands.push({command:type===25?74:77,argument:arg,extra:view.getInt16(at+4,true)});
@@ -608,6 +737,7 @@ class PlacedEnemyController {
   this.waitTicks=null;
   this.scriptPoint=null;
   this.sequence.words=null;
+  this.clearSequenceAction();
   this.hitReaction=false;
   this.cueSlots.fill(-1);
   actor.stageFlags&=~1;
@@ -640,6 +770,7 @@ class PlacedEnemyController {
     channels:m.channels.filter(c=>c!==null),hasClip:id=>!!frame.motion.findClip(m,id),linked:[null,null]
    });
    const ready=updateNativeAiSequence(state,{
+    ...this.sequenceActionBackend(frame),
     motion:request=>requestNativeAiMotion(bind(model),request,semantic=>nativeEnemyMotionClip(this.motionKind,semantic)),
     motionFlags:channel=>{
      const c=model.channels[channel];
@@ -792,6 +923,14 @@ class PlacedEnemyController {
    work.setInt16(190,77,true);
    return true;
   }
+  this.clearSequenceAction();
+  if(cmd?.command===62){
+   if(cmd.argument!==2)throw Error('Native039AC0 leap variant unavailable');
+   this.startActionImpulse(f(cmd.extra/1000),0);
+   this.startSequence(authoredLeap);
+   work.setInt16(190,62,true);
+   return true;
+  }
   if(!cmd){
    state.words=classZeroFallback;
    state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
@@ -866,6 +1005,7 @@ class PlacedEnemyController {
    const channel=model.channels[0],attack=this.attack;
    if(!channel||this.swinging&&!attack)throw Error('Native02A300 class0 sequence owner unavailable');
    const complete=updateNativeAiSequence(this.sequence,{
+    ...this.sequenceActionBackend(frame),
     motion:request=>this.targetMotion(frame,request.semantic,request.loop,request.reuse),
     motionFlags:()=>channel.flags,
     setCue:(slot,cue)=>{if(slot<0||slot>=this.cueSlots.length)throw Error('Native02BEC0 cue slot outside controller');this.cueSlots[slot]=cue;}
@@ -975,8 +1115,11 @@ class PlacedEnemyController {
    }
   }
   const wait=classZeroWaitVariants.get(command.command);
-  if(!wait&&command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 class0 target action unavailable: '+command.command);
+  const classThreeIdle=this.kind===3&&[4,5,102,104,105].includes(command.command);
+  const classThreeAction=this.kind===3&&(command.command===11||command.command===53);
+  if(!wait&&!classThreeIdle&&!classThreeAction&&command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 target action unavailable: '+command.command);
   const model=this.actor.model!,target=this.liveTarget!.model!,work=this.actor.workView;
+  this.clearSequenceAction();
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   work.setInt16(190,command.command,true);
@@ -986,17 +1129,34 @@ class PlacedEnemyController {
    this.startSequence(classZeroFallback);
    return;
   }
+  if(classThreeIdle){
+   if(!this.attack)throw Error('Native069990 class3 cue owner unavailable');
+   this.startSequence(classThreeWait);
+   this.attack.playCue(50027);
+   return;
+  }
   if(wait){
    // 039AC0(1–5) selects 02A400 variants 0–3 and waits on the same motion channel.
    this.startSequence(wait);
    return;
   }
-  if(command.command===12){
+  if(command.command===12||command.command===11){
    if(!this.attack)throw Error('Native039AC0 attack tuning owner unavailable');
-   this.startSequence(classZeroSwing);
+   const swipe=command.command===11;
+   this.startSequence(swipe?classThreeSwipe:this.kind===3?classThreeSwing:classZeroSwing);
+   if(this.kind===3)this.attackDamage=work.getInt16(swipe?200:202,true);
+   if(this.kind===3&&!swipe){
+    this.sequence.variables[0]=30;
+    this.startActionImpulse(f(.165),f(.047));
+   }
    this.cueSlots.fill(-1);
    this.swinging=true;
    this.attack.playCue(50027);
+   return;
+  }
+  if(command.command===53){
+   this.startSequence(classThreeGuard);
+   this.sequence.variables[0]=command.argument;
    return;
   }
   if(command.command===18){
@@ -1044,15 +1204,15 @@ class PlacedEnemyController {
   model.heading=body.heading=next;
   return turn;
  }
- private stepApproach(action:NonNullable<PlacedEnemyController['approach']>,frame:ClassZeroFrame){
+ private stepApproach(action:{goal:Position},frame:ClassZeroFrame,running=true,goal=nativeBearing([...this.actor.model!.position],[...action.goal])){
   const {model,physics:body,workView:work}=this.actor;
   if(!model||!body)throw Error('Native02AA70 detached approach actor');
-  const turn=this.turnToward(nativeBearing([...model.position],[...action.goal]),frame.clock.normalizedDelta),next=model.heading;
+  const turn=this.turnToward(goal,frame.clock.normalizedDelta),next=model.heading;
   // 02AE01 → 023970 → 0239D0 consumes this actor's CHARACTER tuning
   // and accumulates input displacement before the common body solve.
   // Both actions select sequence 23 while alert. Opcode 21/1 selects
   // the running acceleration and speed through 02BCA0/02BEB0.
-  const acceleration=Math.min(1,work.getFloat32(56,true)),gaitSpeed=work.getFloat32(60,true);
+  const acceleration=Math.min(1,work.getFloat32(running?56:48,true)),gaitSpeed=work.getFloat32(running?60:52,true);
   const angularScale=f(f(Math.PI-Math.abs(turn))/f(Math.PI));
   const goalSpeed=f(f(f(f(f(gaitSpeed/60)/60)/60)*1000)*acceleration);
   const previous=work.getFloat32(40,true),speed=f(previous+f(f(goalSpeed-previous)*angularScale));
@@ -1139,7 +1299,8 @@ class PlacedEnemyController {
   }else if(command===67&&work.getInt16(80,true)<=0){this.startFall();return;}
   else if(command===67&&!this.sequence.words){command=0;work.setInt16(190,0,true);}
   const grenadeAction=this.grenades&&(command===55||command===11||command===13);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
+  const classThreeAction=this.kind===3&&[11,53,62,102,104,105].includes(command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -1166,6 +1327,7 @@ class PlacedEnemyController {
    if(floor.height!==frame.collision.noFloor)body.groundHeight=floor.height;
   }
   body.ignoreMask|=0x1000000;
+  this.advanceSequenceAction(frame);
   if(command===47&&this.launch?.active)this.advanceLaunch(frame);
   // 02AA70 consumes the damage queued by phase 4c on the preceding sample.
   if(this.pendingDamage>0){
@@ -1223,19 +1385,20 @@ class PlacedEnemyController {
   frame.pose.bonePosition(model,attack.boneB,this.attackEnds,3);
   const p=this.attackEnds,a:[number,number,number]=[p[0],p[1],p[2]],b:[number,number,number]=[p[3],p[4],p[5]];
   const radius=attack.radii[markers&0x200000?0:markers&0x400000?1:2];
+  const damage=this.kind===3?this.attackDamage:this.actor.workView.getInt16(202,true);
   for(const {actor:target,impact} of nativeCapsuleContacts(frame.pool,this.actor,a,b,radius,2049,0,32)){
    impact.forEach((value,i)=>target.float(40+4*i,value));
    if(target.stageFlags&1)continue;
    if(!(target.flags&1)){
     const controller=frame.controllers.find(c=>c?.actor===target);
     if(controller&&!(controller instanceof PlacedEnemyController))throw Error('Native03FF60 enemy melee reaction owner unavailable');
-    controller?.offerEnemyMelee([...model.position],impact,this.actor.workView.getInt16(202,true));
+    controller?.offerEnemyMelee([...model.position],impact,damage);
     break;
    }
    if(target!==frame.player)throw Error('Native035A00 alternate player attack reaction unavailable');
    if(target.stageFlags&8)continue;
    target.stageFlags|=8;
-   target.word(1368,this.actor.workView.getInt16(202,true));
+   target.word(1368,damage);
    target.word(1370,7);
    target.bytes[1372]=0;
    target.hitSource={actor:this.actor,generation:this.actor.allocationGeneration};
@@ -1294,7 +1457,7 @@ class PlacedEnemyController {
  }
  private effectBone=0;
  setEffectBone(value:number){this.effectBone=value;}
- dispose(){this.grenades?.release();this.releaseShock();this.releaseRescueHealth();this.deathSmoke?.stop();this.deathSequenceEffect?.stop();this.profile.length=0;this.target=null;this.assignedTarget=undefined;this.commands=null;this.sequence.words=null;this.approach=null;this.facingTarget=null;}
+ dispose(){this.grenades?.release();this.releaseShock();this.releaseRescueHealth();this.clearSequenceAction();this.deathSmoke?.stop();this.deathSequenceEffect?.stop();this.profile.length=0;this.target=null;this.assignedTarget=undefined;this.commands=null;this.sequence.words=null;this.approach=null;this.facingTarget=null;}
 }
 
 type PlacedEnemyBindings={
@@ -1305,13 +1468,13 @@ type PlacedEnemyBindings={
  enemyEffect?:ClassZeroFrame['enemyEffect'];
  projectileRandom?:NativeRandom;
  loadAi?:()=>Promise<ClassZeroAi>;
- playAttackCue?:(id:number,kind:0|2,position:WorldPoint)=>void;
+ playAttackCue?:(id:number,kind:PlacedEnemyKind,position:WorldPoint)=>void;
  rescueImpact?:(position:Position)=>void;
  playRescueVoice?:(id:number,position:WorldPoint)=>RescueVoice;
  shock?:EnemyShock;
  impact?:ClassZeroFrame['impact'];
  weakShot?:ClassZeroFrame['weakShot'];
- prepareDrops?:(record:Uint8Array,kind:0|2)=>Promise<void>;
+ prepareDrops?:(record:Uint8Array,kind:PlacedEnemyKind)=>Promise<void>;
  defeat?:ClassZeroFrame['defeat'];
 };
 /** Normal 0247F0 / 03E160 placement over the same pool used by 7026. */
@@ -1422,7 +1585,7 @@ export class NativePlacedEnemies<T> {
   if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
-  const type=this.chars.getInt16(row+2,true),kind=type===NATIVE_GRENADE_ENEMY_TYPE?2:0,rescueKind=nativeRescueKind(type);
+  const type=this.chars.getInt16(row+2,true),kind=type===NATIVE_GRENADE_ENEMY_TYPE?2:type===NATIVE_JUMP_ENEMY_TYPE?3:0,rescueKind=nativeRescueKind(type);
   const grenades=kind===2?new NativeEnemyGrenades(actor,this.projectiles!):undefined;
   const slot=owners.controllers.indexOf(null);
   if(slot===-1)throw Error('Native03E160 null controller after 03F350 capacity limit');
@@ -1476,9 +1639,9 @@ export class NativePlacedEnemies<T> {
    if(actor.flags&1)actor.flags|=0x810;
    if(actor.characterId>=126&&actor.characterId<=129)actor.flags|=0x10000;
   }
-  const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue);
+  const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue,kind===3?pool:undefined);
   body.flags&=~4;
-  if(kind===0&&!rescue)model.channels[1]=pool.allocateChannel();
+  if(kind!==2&&!rescue)model.channels[1]=pool.allocateChannel();
   owners.controllers[slot]=controller;
   owners.controllerCount++;
 
@@ -1661,11 +1824,12 @@ export class NativePlacedEnemies<T> {
  }
  private async prepareController(record:Uint8Array,id:number){
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
-  const type=this.chars.getInt16(row+2,true),grenade=type===NATIVE_GRENADE_ENEMY_TYPE,rescue=nativeRescueKind(type)!==null;
-  if(type!==6&&!grenade&&!rescue)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  const type=this.chars.getInt16(row+2,true),grenade=type===NATIVE_GRENADE_ENEMY_TYPE,jump=type===NATIVE_JUMP_ENEMY_TYPE,rescue=nativeRescueKind(type)!==null;
+  if(type!==6&&!grenade&&!jump&&!rescue)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
-   !rescue&&this.bindings.prepareDrops?.(record,grenade?2:0),grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(),
+   !rescue&&this.bindings.prepareDrops?.(record,grenade?2:jump?3:0),grenade&&this.prepareGrenadeAssets(),!rescue&&this.bindings.shock&&this.prepareShockAssets(),
+   jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    rescue&&this.factory.pool.resources.ensureEventModel(NATIVE_RESCUE_HEALTH_MODEL),
    rescue&&this.bindings.rescueImpact&&!this.factory.pool.resources.effects.has(NATIVE_RESCUE_HIT_EFFECT)&&this.factory.pool.resources.effect(NATIVE_RESCUE_HIT_EFFECT)]);
   return {row,tuning,ai};

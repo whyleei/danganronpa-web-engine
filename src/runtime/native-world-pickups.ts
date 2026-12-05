@@ -46,10 +46,10 @@ type Lease={actor:NativePoolActor;generation:number;item:NativeItemRecipe};
 const f=Math.fround;
 const rareDropGroups=[13,14,15] as const;
 /** Default rows from 2E2E20/2E2E60, with POST_ENM overrides. */
-export function nativeEnemyDropGroups(record:Uint8Array,kind:0|2){
+export function nativeEnemyDropGroups(record:Uint8Array,kind:0|2|3){
  if(record.length<3152)throw Error('Native 038B30 POST_ENM3152 required');
  const data=new DataView(record.buffer,record.byteOffset,record.byteLength),first=data.getInt16(2596,true);
- const defaultRow=kind===2?4:2;
+ const defaultRow=2+kind;
  return first===1?null:[first||defaultRow,data.getInt16(2598,true)||defaultRow] as const;
 }
 export function nativeEnemyDropDependencies(table:NativeItemTable,groups:readonly [number,number]){

@@ -44,7 +44,18 @@ export function requestNativeAiMotion(actor:NativeAiMotionActor,request:NativeAi
 }
 
 export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:number;delay:number;initialDelay:number;timers:Float32Array;timerIndex:number;variables:Int16Array;propagateMotion:boolean};
-export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;setImpulse?:(vector:number)=>void;enableBounce?:()=>void;landed?:()=>boolean;refreshGround?:()=>void;startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void};
+export type NativeAiSequenceBackend={
+ motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;
+ setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;
+ moveFacing?:(mode:number)=>void;
+ trackTarget?:(source:number,mode:number)=>void;
+ setImpulse?:(vector:number)=>void;clearImpulse?:()=>void;ascending?:()=>boolean;enableBounce?:()=>void;
+ landed?:()=>boolean;noFloor?:()=>boolean;refreshGround?:()=>void;
+ setBodyPassThrough?:(value:boolean)=>void;setDirectImpulse?:(value:boolean)=>void;
+ startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void;
+ attachModel?:(id:number,slot:number,bank:number,bone:number)=>void;
+ animateModel?:(clip:number,slot:number,reuse:boolean)=>void;
+};
 /** Recovered02BFE0 clock, motion opcodes26..31, waits8..11, yield2 and
  * terminators0/75. This executes native command WORDS, separately from LIN.
  * Unrecovered movement/attack opcodes stop before consumption. No chase AI,
@@ -64,16 +75,25 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===8||op===9){let delay=op===8?word(pc+1):variable(pc+1);if(delay>0)delay=(2*delay)|0;s.delay=s.initialDelay=delay;s.pc+=2;s.lastOpcode=op;return false;}
   if(op===10){if(!Number.isInteger(s.timerIndex)||s.timerIndex<0||s.timerIndex>=8)throw new Error('Native AI timer index invalid');if(s.timers[s.timerIndex]>0){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===11){const flags=backend.motionFlags(word(pc+1));if(!Number.isInteger(flags))throw new Error('Native AI motion flags missing');if(!(flags&0x801)&&((flags&0x20)||!(flags&2))){s.lastOpcode=op;return false;}s.pc+=2;continue;}
+  if(op===21){if(!backend.moveFacing)throw Error('Native02BCA0 AI facing movement owner unavailable');backend.moveFacing(word(pc+1));s.pc+=2;continue;}
   if(op===24){if(!backend.playCue)throw Error('Native 041380 AI audio owner unavailable');backend.playCue(word(pc+1));s.pc+=2;continue;}
   if(op===25){if(!backend.setCue)throw Error('Native02BEC0 AI cue owner unavailable');backend.setCue(word(pc+1),word(pc+2));s.pc+=3;continue;}
   if(op>=26&&op<=31){const semantic=op===28||op===29?word(pc+1):variable(pc+1),part=word(pc+2),flags=word(pc+3);
    backend.motion({semantic,channel:part,loop:!!(flags&1),reuse:!!(op&1),mergeAllowed:!(flags&2),propagate:s.propagateMotion});s.pc+=4;continue;
   }
+  if(op===34){if(!backend.trackTarget)throw Error('Native02BAB0 AI tracking owner unavailable');backend.trackTarget(word(pc+1),word(pc+2));s.pc+=3;continue;}
   if(op===44){if(!backend.setImpulse)throw Error('Native 02A9D0 AI impulse owner unavailable');backend.setImpulse(word(pc+1));s.pc+=2;continue;}
+  if(op===45){if(!backend.clearImpulse)throw Error('Native02AA60 AI impulse owner unavailable');backend.clearImpulse();s.pc++;continue;}
+  if(op===47){if(!backend.ascending)throw Error('Native02BFE0 AI vertical velocity owner unavailable');if(backend.ascending()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===49){if(!backend.landed)throw Error('Native 02BFE0 AI landing owner unavailable');if(!backend.landed()){s.lastOpcode=op;return false;}s.pc++;continue;}
+  if(op===50){if(!backend.noFloor)throw Error('Native02BFE0 AI floor probe unavailable');if(backend.noFloor()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===51){if(!backend.enableBounce)throw Error('Native 02BF30 AI bounce owner unavailable');backend.enableBounce();s.pc++;continue;}
   if(op===52){if(!backend.refreshGround)throw Error('Native02C89A AI ground owner unavailable');backend.refreshGround();s.pc++;continue;}
+  if(op===53||op===54){if(!backend.setBodyPassThrough)throw Error('Native02BFE0 AI body owner unavailable');backend.setBodyPassThrough(op===54);s.pc++;continue;}
+  if(op===56||op===57){if(!backend.setDirectImpulse)throw Error('Native02BF80/02BF90 AI impulse mode unavailable');backend.setDirectImpulse(op===56);s.pc++;continue;}
   if(op===59){if(!backend.startEffect)throw Error('Native02BAD0 AI effect owner unavailable');backend.startEffect(word(pc+1),word(pc+2),word(pc+3));s.pc+=4;continue;}
+  if(op===61){if(!backend.attachModel)throw Error('Native02BCE0 AI model owner unavailable');backend.attachModel(word(pc+1),word(pc+2),word(pc+3),word(pc+4));s.pc+=5;continue;}
+  if(op===62){if(!backend.animateModel)throw Error('Native02BE10 AI model motion owner unavailable');backend.animateModel(word(pc+1),word(pc+2),word(pc+3)===1);s.pc+=4;continue;}
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }
