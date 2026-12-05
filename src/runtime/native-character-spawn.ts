@@ -677,6 +677,18 @@ export class NativePlacedEnemies<T> {
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
   controller.offerStandardHit(source,origin,region,damage,powered);
  }
+ /** 040340/0A1EE0 reads the same signed work words the controller updates. */
+ conditionPercent(actor:NativeWorldActor,record:Uint8Array,secondary:boolean){
+  const actors=this.factory.pool.lifecycle;
+  if(!(actor instanceof NativePoolActor))throw Error('Native 0A1EE0 requires a pooled enemy actor');
+  if(actor.i16(0)<=0||!actors.owns(actor))return 0;
+  if(actor.eventPlacement!==record)throw Error('Native 0A1EE0 stale POST_ENM actor');
+  if(!actors.players.controllers.some(c=>c?.actor===actor))return 0;
+  const field=secondary?84:80;
+  const current=actor.workView.getInt16(field,true),maximum=actor.workView.getInt16(field+2,true);
+  if(!maximum)throw Error('Native 0A1EE0 enemy condition divisor is zero');
+  return Math.trunc(100*current/maximum);
+ }
  private initialize(actor:NativePoolActor,row:number,tuning:DataView,position:Position,heading:number,ai?:ClassZeroAi){
   const {pool}=this.factory,actors=pool.lifecycle,owners=actors.players,body=actor.physics,model=actor.model;
   if(!body||!model)throw Error('Native03E160 actor body/model unavailable');

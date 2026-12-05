@@ -8,7 +8,9 @@ import {nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
-import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
+import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
@@ -131,6 +133,81 @@ test('canonical EV continues its timeline after 700F releases the current script
  assert.deepEqual(contexts.coordinates,[0,0,201]);
  session.update(32,18);assert.equal(session.machine?.pending?.kind,'boundary');
  session.stop();await contexts.pop();
+});
+
+test('Steam 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,events,chars,models,effects,tuning,enemyLin,objectLin]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),
+   'data/_scr/ha/e50_010_001.lin','data/_scr/ha/e77_000_004.lin',
+  ].map(path=>reader.bytes(path)));
+  const tables=new NativeSceneTables(maps,events,chars,models);
+  const enemyFile=decodeLin(enemyLin),objectFile=decodeLin(objectLin);
+  const health=decodeLinInstructionAt(enemyFile,2136),place=decodeLinInstructionAt(objectFile,780);
+  const hide=decodeLinInstructionAt(objectFile,2560),show=decodeLinInstructionAt(objectFile,2613);
+  assert.deepEqual([health.opcode,place.opcode,hide.opcode,show.opcode],[0x704b,0x701d,0x7042,0x7042]);
+  const {b,g,contexts}=fixture(1,0);
+  const paths=new Set(reader.index.assets.map(a=>a.path));
+  const read=(name:string)=>reader.bytes(name);
+  const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const unexpected=()=>assert.fail('Unexpected player dependency');
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:unexpected});
+  let map=new NativeMapCollision(await read('data/_map/'+tables.map(41).file),1000);
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preload=new NativeCharacterPreloader(chars,resources,state);
+  const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+   preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true});
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>/\.ev8$/i.test(path)?prepareEventArtifact(await read(path)):read(path),
+   {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+  commands.bindEnemyCondition((actor,record,alternate)=>enemies.conditionPercent(actor,record,alternate));
+  commands.bindObjectResources(resources);
+  commands.bindObjectPlacement({create:(record,model,motion)=>placement.createObject(pool,record,model,motion),release:actor=>pool.lifecycle.release(actor),motion:unexpected});
+  try{
+   b.world.flags=0x100000;
+   await commands.event(654);
+   assert.throws(()=>commands.execute(health),/POST_ENM actor unavailable/);
+   await preload.prepare(6);
+   b.world.flags=0;
+   await commands.characters(654,2,1);
+   const enemy=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+   assert.equal(enemy.characterId,6);
+   const maximum=enemy.workView.getInt16(82,true);
+   assert.ok(maximum>1);
+   assert.deepEqual(commands.execute(health),{yield:false});
+   assert.equal(b.game.work[6],Math.trunc(100*enemy.workView.getInt16(80,true)/maximum));
+   enemy.workView.setInt16(80,maximum-1,true);
+   assert.deepEqual(commands.execute(health),{yield:false});
+   assert.equal(b.game.work[6],Math.trunc(100*(maximum-1)/maximum));
+   pool.lifecycle.releaseController(0);
+   commands.execute(health);assert.equal(b.game.work[6],0);
+
+   map=new NativeMapCollision(await read('data/_map/'+tables.map(114).file),1000);
+   b.world.flags=0x100000;
+   await commands.event(992);
+   assert.throws(()=>commands.execute(hide),/missing or stale/);
+   await commands.prepassHandlers.get(0x701d)!(place);
+   b.world.flags=0;
+   commands.execute(place);await commands.settled();assert.deepEqual(commands.execute(place),{yield:false});
+   const event=contexts.events.find(e=>e.id===992)!.resource as NativeEventDataResource;
+   const tower=event.runtime.tasks.find(t=>t.type===38&&t.group===9)!.actors?.[0] as NativePoolActor;
+   assert.ok(pool.lifecycle.owns(tower));
+   const model=tower.model!,originalStage=tower.stageFlags&~2,originalFlags=model.flags&~1;
+   assert.deepEqual(commands.execute(hide),{yield:false});
+   assert.equal(tower.stageFlags,originalStage|2);assert.equal(model.flags,originalFlags|1);
+   assert.deepEqual(commands.execute(show),{yield:false});
+   assert.equal(tower.stageFlags,originalStage);assert.equal(model.flags,originalFlags);
+   pool.lifecycle.release(tower);
+   assert.throws(()=>commands.execute(show),/missing or stale/);
+  }finally{
+   for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
+   for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+   await contexts.pop();resources.dispose();
+  }
+ }finally{await reader.close();}
 });
 
 test('EVTSE resolves both name columns, starts once and stops the marked cue at the row boundary',()=>{

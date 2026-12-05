@@ -61,6 +61,17 @@ export class NativeEventTasks {
   }
   // 04BBDD virtual8 is confirmed09B7B0 for these four vtables.
  }
+ /** 06C240 selects the first matching POST_ENM task and one record within it. */
+ placedEnemy(eventId:number,group:number,id:number){
+  const task=this.tasks.find(t=>t.active&&t.type===33&&(eventId<=0||t.eventId===eventId)&&(group<=0||t.group===group));
+  if(!task||id<=0)return;
+  const count=task.records.length<<24>>24;
+  for(let i=0;i<count;i++){
+   const record=task.records[i];
+   if((record[10]|record[11]<<8)!==id)continue;
+   return {record,actor:task.actors?.[i]??null};
+  }
+ }
  /** 06C180 searches the first active type 30 owner for the requested group. */
  point(eventId:number,group:number,id:number):NativeEventPoint|null{
   const task=this.tasks.find(t=>t.active&&t.type===30&&t.eventId===eventId&&t.group===group);

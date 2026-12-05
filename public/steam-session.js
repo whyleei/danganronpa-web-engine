@@ -407,6 +407,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    collision:()=>publisher.active?.collision??null,current:()=>!controller.signal.aborted
   });
+  commands.bindEnemyCondition((actor,record,secondary)=>placedEnemies.conditionPercent(actor,record,secondary));
   const oldModePhase6=[],modeStages=[];
   if(!diagnostic){
    // Steam .data initializers for the BE790 HUD label selection.

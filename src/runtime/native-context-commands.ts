@@ -22,6 +22,7 @@ export class NativeContextCommands {
  private itemTable?:NativeItemTable;
  private itemTableJob?:Promise<NativeItemTable>;
  private itemGrant?:(kind:number,amount:number)=>void;
+ private enemyCondition?:(actor:NativeWorldActor,record:Uint8Array,secondary:boolean)=>number;
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
@@ -37,6 +38,7 @@ export class NativeContextCommands {
  }
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
+ bindEnemyCondition(read:NonNullable<NativeContextCommands['enemyCondition']>){if(this.enemyCondition)throw Error('Native enemy condition owner already bound');this.enemyCondition=read;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
@@ -449,6 +451,24 @@ export class NativeContextCommands {
    const p=c.operands,actor=this.objectActor(word(p),word(p,2),word(p,4));
    if(!(actor instanceof NativePoolActor))throw Error('Native A0610 POST_OBJ actor missing or stale');
    actor.dword(60,word(p,6));
+   return {yield:false};
+  }
+  if(c.opcode===0x7042){
+   const p=c.operands,actor=this.objectActor(word(p),p[2],p[3]);
+   if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native BC6D0 POST_OBJ model missing or stale');
+   const hidden=p[4]===0,model=actor.model;
+   actor.stageFlags=(actor.stageFlags&~2)|(hidden?2:0);
+   model.flags=(model.flags&~1)|Number(hidden);
+   if(model.shadow)model.shadow.flags=(model.shadow.flags&~1)|Number(hidden);
+   return {yield:false};
+  }
+  if(c.opcode===0x704b){
+   const p=c.operands,eventId=word(p),index=p[4];
+   if(!this.enemyCondition||index>=this.scan.work.length)throw Error('Native 0A1EE0 enemy condition or work owner unavailable');
+   const resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
+   const placed=resource instanceof NativeEventDataResource?resource.runtime.placedEnemy(eventId,p[2],p[3]):undefined;
+   if(!placed?.actor)throw Error('Native 0A1EE0 POST_ENM actor unavailable');
+   this.scan.work[index]=this.enemyCondition(placed.actor,placed.record,p[5]!==0);
    return {yield:false};
   }
   if(c.opcode===0x7031){
