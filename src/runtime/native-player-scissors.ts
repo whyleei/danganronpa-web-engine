@@ -27,6 +27,7 @@ const chargeModel=286,chargedTrails=[297,284,285],chargeColors=[0xff502050,0xff4
 export const NATIVE_SCISSOR_MODELS=[...trails.flat(),dodgeModel,chargeModel,...chargedTrails];
 export const NATIVE_SCISSOR_EFFECT=122;
 export const NATIVE_CHARGED_SCISSOR_EFFECT=123;
+export const NATIVE_SCISSOR_CHARGE_AURAS=[130,131,132] as const;
 export const NATIVE_SCISSOR_CUES=[...new Set([...voices.flat(),...swings.flat(),...impacts,
  115,116,117,130,131,132,133,134,135,136,832,844,845,846])].filter(id=>id>=0);
 
@@ -36,6 +37,7 @@ type ScissorBindings={
  hit:(target:NativePoolActor,source:WorldPoint,impact:WorldPoint,damage:number,kind:15|16)=>boolean;
  collision:()=>NativeMapCollision|null;
  effect:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;
+ retainLock:(target:NativePoolActor)=>boolean;
 };
 
 /** 054C90 borrows the canonical player and motion channel. Only its temporary
@@ -53,6 +55,7 @@ export class NativePlayerScissors<T>{
  private readonly floor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private active?:{player:NativePoolActor;generation:number;state:15|16|18;trails:ActorLease[];target?:ActorLease;emitter?:NativeEmitterHandle};
  private chargeVisual?:{player:NativePoolActor;lease:ActorLease};
+ private locked?:{player:NativePoolActor;generation:number;target:ActorLease};
  constructor(pool:NativeActorPool<T>,g:NativePlayerStartupGlobals,params:Uint8Array,characters:Uint8Array,motion:NativeModelMotion,
   random:NativeRandom,bindings:ScissorBindings){
   this.pool=pool;this.g=g;this.motion=motion;this.random=random;this.bindings=bindings;
@@ -91,10 +94,86 @@ export class NativePlayerScissors<T>{
   if(this.chargeVisual?.player!==player)return;
   this.releaseTrail(this.chargeVisual.lease);this.chargeVisual=undefined;
  }
- release(player:NativePoolActor){this.releaseAction(player);this.releaseCharge(player);}
+ release(player:NativePoolActor){this.releaseAction(player);this.releaseCharge(player);this.setLock(player,undefined);}
  private clearContacts(){for(const controller of this.pool.lifecycle.players.controllers)if(controller)controller.actor.stageFlags&=~8;}
+
+ private setLock(player:NativePoolActor,target:ActorLease|undefined){
+  this.locked=target?{player,generation:player.allocationGeneration,target}:undefined;
+  player.workView.setUint8(148,0);
+ }
+ lockTarget(player:NativePoolActor){
+  const lock=this.locked;
+  if(lock&&lock.player===player&&lock.generation===player.allocationGeneration&&this.owns(lock.target))return lock.target.actor;
+  return null;
+ }
+ private lockHeld(offset:number){
+  return !(this.g.readDword(0x7ebba0)&0x18800000)&&!!(this.g.readWord(offset)&this.g.readWord(0x7b92f8));
+ }
+ /** 0591A4 holds the current lease, reacquires an invalid controller, and
+  * releases a target outside the retention radius or on input release. */
+ maintainLock(player:NativePoolActor){
+  if(!this.locked)return;
+  if(!this.lockHeld(0x80352c)){this.setLock(player,undefined);return;}
+  const target=this.lockTarget(player);
+  if(!target||!this.bindings.retainLock(target)){
+   this.acquireLock(player);return;
+  }
+  if(target.characterId!==81){
+   const a=player.model!.position,b=target.model!.position;
+   const dx=f(a[0]-b[0]),dy=f(a[1]-b[1]),range=f(f(this.param(60))/100);
+   if(f(f(dx*dx)+f(dy*dy))>f(range*range))this.setLock(player,undefined);
+  }
+ }
+ requestLock(player:NativePoolActor){
+  if(!this.lockHeld(0x80352e))return false;
+  this.acquireLock(player);return true;
+ }
+ private acquireLock(player:NativePoolActor){
+  if(this.g.readDword(0x7ebbc4)&4){
+   const directed=nativeControllerCameraActor(this.pool.lifecycle.players);
+   this.setLock(player,directed instanceof NativePoolActor&&directed.id===118&&directed.workView.getUint8(72)===1?
+    {actor:directed,generation:directed.allocationGeneration}:undefined);
+   return;
+  }
+  this.setLock(player,this.findTarget(player,player.model!.position,this.g.readFloat(0x2e4408),52));
+ }
+ /** 05BA77–05BC3F consumes one directional deflection until look returns
+  * to neutral. The view and weapon share the same updated actor lease. */
+ cycleLock(player:NativePoolActor,origin:WorldPoint,right:boolean){
+  const active=this.lockTarget(player);
+  if(!active)return;
+  const target=this.findTarget(player,origin,this.g.readFloat(0x2e4408),52,-3.1241393,f(Math.PI),active,right?-1:1);
+  if(target)this.setLock(player,target);
+ }
+ private findTarget(player:NativePoolActor,origin:WorldPoint,heading:number,rangeField:number,lower=f(-3.1241393),upper=f(Math.PI),
+  excluded?:NativePoolActor,direction?:-1|1){
+  const actors=this.pool.lifecycle,radius=f(this.param(rangeField)*f(.01));
+  let best=Infinity,result:ActorLease|undefined;
+  for(const controller of actors.players.controllers){
+   const target=controller?.actor;
+   if(!(target instanceof NativePoolActor)||target===excluded||!target.model||!target.workView.getInt16(80,true)||!(target.flags&4)||(target.flags&16))continue;
+   const dx=f(target.model.position[0]-origin[0]),dy=f(target.model.position[1]-origin[1]),squared=f(f(dx*dx)+f(dy*dy));
+   if(squared>=f(radius*radius))continue;
+   const bearing=nativeBearing([...origin],[...target.model.position]);
+   if(!nativeAiAngleWithin(heading,nativeWrapAngle(f(bearing+lower)),nativeWrapAngle(f(bearing+upper))))continue;
+   const distance=f(Math.sqrt(squared));
+   let rank=distance;
+   if(direction){
+    const angle=nativeWrapAngle(f(bearing-heading)),directed=f(angle*direction);
+    rank=directed<0?f(directed+f(2*Math.PI)):directed;
+   }
+   if(rank>=best)continue;
+   const collision=this.bindings.collision();
+   if(!collision)throw Error('Native 027C90 scissor target collision owner unavailable');
+   if(!nativeEnemyTargetReachable(player,target,collision,()=>actors.ordered(),this.floor,distance,origin))continue;
+   best=rank;result={actor:target,generation:target.allocationGeneration};
+  }
+  return result;
+ }
  private facingTarget(player:NativePoolActor){
-  const g=this.g,actors=this.pool.lifecycle,players=actors.players,model=player.model!;
+  const g=this.g,players=this.pool.lifecycle.players,model=player.model!;
+  const locked=this.lockTarget(player);
+  if(locked)return {actor:locked,generation:locked.allocationGeneration};
   if(g.readDword(0x7ebbc4)&4){
    const aim=nativeControllerCameraActor(players);
    return aim instanceof NativePoolActor?{actor:aim,generation:aim.allocationGeneration}:undefined;
@@ -107,22 +186,7 @@ export class NativePlayerScissors<T>{
    player.physics!.heading=model.heading=heading;
    const work=player.workView;work.setFloat32(68,heading,true);work.setFloat32(72,heading,true);
   }
-  const radius=f(this.param(40)*f(.01));
-  let nearest=f(radius*radius),result:ActorLease|undefined;
-  for(const controller of players.controllers){
-   const target=controller?.actor;
-   if(!(target instanceof NativePoolActor)||!target.model||!target.workView.getInt16(80,true)||!(target.flags&4)||(target.flags&16))continue;
-   const dx=f(target.model.position[0]-model.position[0]),dy=f(target.model.position[1]-model.position[1]);
-   const distance=f(f(dx*dx)+f(dy*dy));
-   if(distance>=nearest)continue;
-   const angle=nativeBearing([...model.position],[...target.model.position]);
-   if(!nativeAiAngleWithin(model.heading,nativeWrapAngle(f(angle+lower)),nativeWrapAngle(f(angle+upper))))continue;
-   const collision=this.bindings.collision();
-   if(!collision)throw Error('Native 027C90 scissor target collision owner unavailable');
-   if(!nativeEnemyTargetReachable(player,target,collision,()=>actors.ordered(),this.floor,f(Math.sqrt(distance))))continue;
-   nearest=distance;result={actor:target,generation:target.allocationGeneration};
-  }
-  return result;
+  return this.findTarget(player,model.position,model.heading,40,lower,upper);
  }
  private allocateTrail(player:NativePoolActor,id:number,stop:boolean,speed?:number){
   const actor=this.pool.allocate(id,9);
@@ -161,8 +225,9 @@ export class NativePlayerScissors<T>{
   if(!this.held()||![0,2,15,18].includes(state)){
    work.setInt16(152,32*Math.trunc(f(f(f(this.param(112))/1000)*60)),true);
    if(state!==16){work.setInt16(154,0,true);work.setFloat32(156,0,true);}
-   this.releaseCharge(player);return;
+   this.releaseCharge(player);return state!==16;
   }
+  let replaceAura=false;
   const warmup=work.getInt16(152,true)-clock.integerDelta;
   work.setInt16(152,Math.max(0,warmup),true);
   if(warmup<0){
@@ -173,7 +238,7 @@ export class NativePlayerScissors<T>{
     let progress=f(work.getFloat32(156,true)+gain);
     if(progress>=threshold){
      this.bindings.positioned(131+stage,[...player.model!.position]);
-     work.setInt16(154,++stage,true);progress=f(progress-threshold);
+     work.setInt16(154,++stage,true);progress=f(progress-threshold);replaceAura=true;
     }
     work.setFloat32(156,progress,true);
    }
@@ -183,8 +248,10 @@ export class NativePlayerScissors<T>{
    const model=this.chargeVisual.lease.actor.model!;
    model.dword(140,chargeColors[work.getInt16(154,true)]);model.dword(248,model.u32(248)|0x400000);
   }
+  return replaceAura;
  }
  update(player:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock){
+  this.requestLock(player);
   const {g,pool}=this,model=player.model!,work=player.workView,channel=model.channels[0]!;
   const grade=this.tier(0x7b93dc),combo=work.getInt16(124,true),clip=clips[grade]?.[combo];
   if(clip===undefined)throw Error('Native 054C90 scissor combo tier unavailable');
@@ -255,6 +322,7 @@ export class NativePlayerScissors<T>{
 
  /** 055850 executes the completed charge stage on the same motion channel. */
  chargedAttack(player:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock){
+  this.requestLock(player);
   const work=player.workView,model=player.model!,channel=model.channels[0]!;
   const stage=work.getInt16(154,true),clip=119+stage,trailId=chargedTrails[stage-1];
   if(trailId===undefined)throw Error('Native 055850 invalid completed charge stage');

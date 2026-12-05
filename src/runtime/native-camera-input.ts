@@ -1,5 +1,10 @@
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 export type NativeCameraMouse={frame:number;sampledFrame:number;x:number;y:number;width:number;height:number;sensitivity:number;captured:boolean};
+/** 115B50 with Web Gamepad axes normalized to the controller's center/range. */
+export function nativeCameraStick(x:number,y:number){
+ const f=Math.fround,length=f(f(Math.sqrt(f(f(x*x)+f(y*y))))*128);
+ return length<60?{angle:0,magnitude:0}:{angle:f(Math.atan2(y,x)),magnitude:Math.min(128,f(f(f(length-60)*128)/68))};
+}
 /** 115C20. Platform mouse record is supplied by the input owner. Controller
  * types return without changing the existing shared analog fields. A new
  * mouse frame requires the real recenter adapter (116FF0's browser equivalent). */

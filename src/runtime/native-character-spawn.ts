@@ -331,6 +331,12 @@ class PlacedEnemyController {
   this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:selection===16,selection};
   return first;
  }
+ /** 038A60 subtracts queued damage before judging a held lock. The shared
+  * virtual 608 rejects the two retired actions. Class 4 also rejects 47. */
+ scissorLockLive(){
+  const work=this.actor.workView,action=work.getInt16(190,true);
+  return work.getInt16(80,true)>this.pendingDamage&&action!==28&&action!==29&&!(this.kind===4&&action===47);
+ }
  private restoreDefaultTarget(player:NativePoolActor|null){
   if(this.assignedTarget===undefined)return;
   this.assignedTarget=undefined;
@@ -1836,6 +1842,11 @@ export class NativePlacedEnemies<T> {
   if(!controller)return false;
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FF60 enemy controller unavailable');
   return controller.offerScissorHit(source,origin,damage,selection);
+ }
+ scissorLockLive(actor:NativePoolActor){
+  const actors=this.factory.pool.lifecycle;
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  return controller instanceof PlacedEnemyController&&actors.owns(actor)&&controller.scissorLockLive();
  }
  /** 0401E0/040160/040250. The supported class 0 controllers register as
   * enabled at 03E790 and remain counted until removed from the live pool. */

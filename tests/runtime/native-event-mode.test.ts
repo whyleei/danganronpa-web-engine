@@ -22,15 +22,15 @@ import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativePlayerFormChange,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
-import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
+import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
 import type {NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
 import {NativeActorLifecycle} from '../../src/runtime/native-scene-lifecycle.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
-import {NativeCameraInput} from '../../src/runtime/native-camera-input.ts';
-import {nativeCameraMatrices} from '../../src/runtime/native-camera.ts';
-import {NativePlayerCamera} from '../../src/runtime/native-player-camera.ts';
+import {NativeCameraInput,nativeCameraStick} from '../../src/runtime/native-camera-input.ts';
+import {decodeNativeCameraParameters,nativeCameraMatrices,nativeCameraParameterIndex} from '../../src/runtime/native-camera.ts';
+import {initializeNativeCameraStaticState,NativePlayerCamera} from '../../src/runtime/native-player-camera.ts';
 import {NativeMapPublisher} from '../../src/runtime/native-map-publish.ts';
 import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
 import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
@@ -2664,6 +2664,7 @@ test('Steam form movies replace real player and companion parts at the native cu
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const scissors=new NativePlayerScissors(pool,globals,params,characters,motion,NativeRandom.seeded(0),{
    cue:id=>attackCues.push(id),positioned:id=>attackCues.push(id),collision:()=>map,
+   retainLock:a=>enemies.scissorLockLive(a),
    hit:(...args)=>{hitKinds.push(args[4]);return enemies.offerScissorHit(...args);},
    effect:(id,position,heading)=>{effectsPlayed.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
   });
@@ -2709,7 +2710,7 @@ test('Steam form movies replace real player and companion parts at the native cu
    assert.equal(actor.model,oldModel);assert.equal(actor.physics,oldBody);
    await preloader.prepare(5);await preloader.prepare(4);
    for(const id of NATIVE_SCISSOR_MODELS)await resources.ensureEventModel(id);
-   for(const id of [NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT]){
+   for(const id of [NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,...NATIVE_SCISSOR_CHARGE_AURAS]){
     if(!resources.effects.has(id))await resources.effect(id);
     particles.prepare(resources.effects.get(id)!);
    }
@@ -2772,6 +2773,37 @@ test('Steam form movies replace real player and companion parts at the native cu
      await preloader.prepare(tables.characterByName(point.name).id);
      const enemy=await enemies.create(point.data,point.chunk) as NativePoolActor;
      const enemyHp=enemy.workView.getInt16(80,true);
+     const other=await enemies.create(point.data,point.chunk) as NativePoolActor;
+     const cameraInput=new NativeCameraInput(globals,()=>1,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
+     const camera=new NativePlayerCamera(globals,actors.players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>1,cameraInput);
+     const tuning=decodeNativeCameraParameters(params,nativeCameraParameterIndex(5));
+     [tuning.pitchDegrees,tuning.distance,tuning.lateralOffset,tuning.heightOffset,tuning.inputSpeed,tuning.minPitchDegrees,tuning.maxPitchDegrees,tuning.zoom]
+      .forEach((value,i)=>globals.float(0x7ebbd0+4*i,value));
+     globals.cameraActor=actor;globals.float(0x802ca4,1);
+     initializeNativeCameraStaticState(globals);
+     camera.bindScissorCamera(scissors,params);
+     camera.initialize(0);
+     const [x,y,z]=actor.model!.position;
+     placement.place(enemy,[x+.3,y,z],0);placement.place(other,[x+.25,y+.4,z],0);
+     globals.word(0x7b92f8,1);globals.word(0x80352c,1);globals.word(0x80352e,1);
+     callback(actor,clock);globals.word(0x80352e,0);
+     assert.equal(scissors.lockTarget(actor),enemy);assert.equal(globals.readDword(0x2e4504),14);
+     const beforeLook=[globals.readFloat(0x802cd0),globals.readFloat(0x802cd4)];
+     camera.update();
+     assert.equal(camera.trace.at(-1),'0583C0-05B9C0');
+     assert.ok(Math.abs(camera.state.goal[6]-Math.atan2(enemy.model!.position[1]-beforeLook[1],enemy.model!.position[0]-beforeLook[0]))<1e-5);
+     // Give the leftward selection probe an explicit view origin near the CPK actors.
+     camera.state.current.set([x,y,z]);
+     assert.equal(nativeCameraStick(59/128,0).magnitude,0);
+     const look=nativeCameraStick(1,0);
+     globals.float(0x803524,look.angle);globals.float(0x803528,look.magnitude);
+     camera.update();assert.equal(scissors.lockTarget(actor),other);
+     assert.equal(actor.workView.getUint8(148)&1,1);
+     camera.update();assert.equal(scissors.lockTarget(actor),other);
+     globals.float(0x803528,0);camera.update();assert.equal(actor.workView.getUint8(148)&1,0);
+     enemies.discard(other);callback(actor,clock);assert.equal(scissors.lockTarget(actor),enemy);
+     globals.word(0x80352c,0);callback(actor,clock);
+     assert.equal(scissors.lockTarget(actor),null);assert.equal(globals.readDword(0x2e4504),1);
      placement.place(enemy,[actor.model!.position[0]+15,actor.model!.position[1],actor.model!.position[2]],0);
      const characterTable=new DataView(characters.buffer,characters.byteOffset,characters.byteLength),row=Number(characterTable.getBigUint64(24,true))+72*actor.characterId;
      const boneA=characterTable.getInt16(row+28,true),boneB=characterTable.getInt16(row+30,true);
@@ -2862,6 +2894,7 @@ test('Steam form movies replace real player and companion parts at the native cu
      assert.equal(visual.model!.parent,actor.model);assert.equal(visual.model!.u32(140),0xff185060);
      assert.ok([131,132,133].every(id=>attackCues.includes(id)));
      assert.equal(actor.u16(36),0);
+     assert.ok(NATIVE_SCISSOR_CHARGE_AURAS.every(effect=>auraChanges.includes(effect)));
      chargeFrames(false);assert.equal(actor.u16(36),16);assert.equal(actors.owns(visual),false);
      chargeFrames(false);assert.equal(actor.model!.channels[0]!.clip,122);
      assert.ok([...actors.ordered()].some(a=>a.id===285));

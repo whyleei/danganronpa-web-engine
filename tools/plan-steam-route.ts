@@ -6,7 +6,7 @@ import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/ru
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {NATIVE_FORM_CUES,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../src/runtime/native-player-form-change.ts';
-import {NATIVE_SCISSOR_CUES,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../src/runtime/native-player-scissors.ts';
+import {NATIVE_SCISSOR_CUES,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_MODELS} from '../src/runtime/native-player-scissors.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
@@ -162,6 +162,7 @@ try{
  for(const id of NATIVE_SCISSOR_CUES)await cue(resolveNativeSe(sound,id),true);
  effect(NATIVE_SCISSOR_EFFECT);
  effect(NATIVE_CHARGED_SCISSOR_EFFECT);
+ for(const id of NATIVE_SCISSOR_CHARGE_AURAS)effect(id);
  for(const id of [1,4,5])await typedResources.prepare(id);
  for(const bank of [5,7,8])await typedResources.prepareMotionSet(bank);
  async function map(id:number){

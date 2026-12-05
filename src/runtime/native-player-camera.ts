@@ -1,5 +1,7 @@
 import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
+import type {NativePlayerScissors} from './native-player-scissors.ts';
+import type {WorldPoint} from './native-world-state.ts';
 import type {LinInstruction} from '../formats/lin.ts';
 import {NativePoolActor} from './native-actor-pool.ts';import type {NativePlayerOwners} from './native-scene-lifecycle.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';import {collectNativeCameraCandidates,type NativeWorldActor} from './native-world-state.ts';import type {NativeMapCollision} from './native-map-collision.ts';import {NativeCameraWorldCollision} from './native-camera-collision.ts';import {advanceNativeCamera,nativeCameraResetInputs,nativeDegreesToRadians,normalizeNativeCameraAngle,nativeFreeCameraTarget,publishNativeCameraFrame,publishNativeCameraLook,setNativeCameraGoal,type NativeCameraState,type NativeCameraParameters} from './native-camera.ts';
 const f=Math.fround;
@@ -29,6 +31,7 @@ export class NativePlayerCamera{
  readonly globals:NativePlayerStartupGlobals;readonly players:NativePlayerOwners;readonly state:NativeCameraState;readonly trace:string[]=[];initializations=0;updates=0;
  private readonly hitJoint=new Float32Array(3);
  private traversalTuning?:DataView;
+ private scissorCamera?:{lock:Pick<NativePlayerScissors<unknown>,'lockTarget'|'cycleLock'>;height:number;targetHeight:number};
  private dampForMovement(actor:NativePoolActor){
   const g=this.globals,sine=f(Math.sin(normalizeNativeCameraAngle(f(g.readFloat(0x80351c)-f(Math.PI/2)))));
   const yawScale=sine<0?f(f(sine*sine)*f(.06)):f(sine*f(.115));
@@ -42,6 +45,10 @@ export class NativePlayerCamera{
  bindTraversalTuning(params:Uint8Array){
   const view=new DataView(params.buffer,params.byteOffset,params.length),base=Number(view.getBigUint64(24,true));
   this.traversalTuning=new DataView(params.buffer,params.byteOffset+base+572,40);
+ }
+ bindScissorCamera(lock:Pick<NativePlayerScissors<unknown>,'lockTarget'|'cycleLock'>,params:Uint8Array){
+  const view=new DataView(params.buffer,params.byteOffset,params.length),base=Number(view.getBigUint64(24,true));
+  this.scissorCamera={lock,height:f(f(view.getInt32(base+568,true))/100),targetHeight:f(f(view.getInt32(base+464,true))/100)};
  }
  /** 09F570 case 70. Both camera updates read this same settings byte. */
  executeSetting(command:LinInstruction){
@@ -67,7 +74,38 @@ export class NativePlayerCamera{
    this.state.skipFirstCollision=true;this.state.skipSecondCollision=true;
    this.resolveCamera();this.updates++;this.trace.push('0583C0-fall');return;
   }
-  if(mode!==1&&mode!==15)throw Error('Native0583C0 camera mode owner unavailable: '+mode);const actor=g.cameraActor;if(!actor)throw Error('Native05A870 camera actor unavailable');g.byte(0x317d93,0);const active=this.controllerCamera();if(active){let directed=false;if(this.device()===2){if(g.readByte(0x7b931a)){let mouseMoved=false;if(!(this.world()&0x18800000)){this.input.poll();mouseMoved=g.readFloat(0x803528)!==0;}if(mouseMoved){g.word(0x317e10,60);g.byte(0x317d93,1);}else{const old=g.readWord(0x317e10,true),timer=old>0?old-1:old;if(old>0)g.word(0x317e10,timer);if(timer!==0)g.byte(0x317d93,1);else directed=true;}}}else if(this.world()&0x18800000)directed=true;else{this.input.poll();directed=g.readFloat(0x803528)===0;}if(directed)throw Error('Native057620 controller-directed camera owner unavailable');}const selected=this.selectedActor();if(selected){g.byte(0x78661f,1);this.freeCamera(selected);this.updates++;this.trace.push('0583C0-selected-controller');return;}const override=g.cameraOverride;g.cameraOverride=null;if(override&&override(actor))return;g.byte(0x78661f,1);g.byte(0x2e4498,1);g.byte(0x2e449c,0);this.freeCamera(actor);this.updates++;this.trace.push('0583C0-05A870-05BF00');}
+  if(mode===14&&!(g.readDword(0x7ebbc4)&4)){this.lockedScissorCamera();return;}
+  if(mode!==1&&mode!==14&&mode!==15)throw Error('Native0583C0 camera mode owner unavailable: '+mode);const actor=g.cameraActor;if(!actor)throw Error('Native05A870 camera actor unavailable');g.byte(0x317d93,0);const active=this.controllerCamera();if(active){let directed=false;if(this.device()===2){if(g.readByte(0x7b931a)){let mouseMoved=false;if(!(this.world()&0x18800000)){this.input.poll();mouseMoved=g.readFloat(0x803528)!==0;}if(mouseMoved){g.word(0x317e10,60);g.byte(0x317d93,1);}else{const old=g.readWord(0x317e10,true),timer=old>0?old-1:old;if(old>0)g.word(0x317e10,timer);if(timer!==0)g.byte(0x317d93,1);else directed=true;}}}else if(this.world()&0x18800000)directed=true;else{this.input.poll();directed=g.readFloat(0x803528)===0;}if(directed)throw Error('Native057620 controller-directed camera owner unavailable');}const selected=this.selectedActor();if(selected){g.byte(0x78661f,1);this.freeCamera(selected);this.updates++;this.trace.push('0583C0-selected-controller');return;}const override=g.cameraOverride;g.cameraOverride=null;if(override&&override(actor))return;g.byte(0x78661f,1);g.byte(0x2e4498,1);g.byte(0x2e449c,0);this.freeCamera(actor);this.updates++;this.trace.push('0583C0-05A870-05BF00');}
+ /** 05B9C0 projects the live target from the previous published look point.
+  * The usual collision and smoothing pass still builds the new frame. */
+ private lockedScissorCamera(){
+  const g=this.globals,actor=g.cameraActor,owner=this.scissorCamera;
+  if(!(actor instanceof NativePoolActor)||!actor.model||!owner)throw Error('Native05B9C0 scissor camera owner unavailable');
+  let target=owner.lock.lockTarget(actor);
+  if(!target){this.freeCamera(actor);this.updates++;return;}
+  const work=actor.workView;
+  const blocked=!!(this.world()&0x18800000);
+  if(!blocked)this.input.poll();
+  if(blocked||g.readFloat(0x803528)===0)work.setUint8(148,work.getUint8(148)&~1);
+  else if(!(work.getUint8(148)&1)){
+   const look=g.readFloat(0x803524),halfPi=f(Math.PI/2),right=look< -halfPi||look>=halfPi;
+   const origin:WorldPoint=right?[g.readFloat(0x802cd0),g.readFloat(0x802cd4),g.readFloat(0x802cd8)]:
+    [this.state.current[0],this.state.current[1],this.state.current[2]];
+   owner.lock.cycleLock(actor,origin,right);
+   target=owner.lock.lockTarget(actor)!;work.setUint8(148,work.getUint8(148)|1);
+  }
+  const p=this.parameters(),position=actor.model.position,point=target.model!.position;
+  const offset=f(this.state.current[6]-f(Math.PI/2));
+  // The Steam 041D00 query at 05BD80 returns zero.
+  g.float(0x2e44e0,f(position[0]+f(f(Math.cos(offset))*p.lateralOffset)));
+  g.float(0x2e44e4,f(position[1]+f(f(Math.sin(offset))*p.lateralOffset)));
+  g.float(0x2e44e8,f(position[2]+f(owner.height+p.heightOffset)));
+  const dx=f(point[0]-g.readFloat(0x802cd0)),dy=f(point[1]-g.readFloat(0x802cd4)),dz=f(f(point[2]+owner.targetHeight)-g.readFloat(0x802cd8));
+  g.float(0x2e44ec,f(Math.atan2(dy,dx)));g.float(0x2e44f0,f(Math.atan2(dz,f(Math.sqrt(f(f(dx*dx)+f(dy*dy)))))));
+  g.float(0x2e44f4,p.distance);g.float(0x2e44f8,p.zoom);
+  this.state.skipFirstCollision=false;this.state.skipSecondCollision=false;
+  this.resolveCamera();this.updates++;this.trace.push('0583C0-05B9C0');
+ }
  private freeCamera(actor:NativeWorldActor){if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native05BF00 common actor/model required');const g=this.globals,flags=this.world(),p=this.parameters(),blocked=!!(flags&0x18800000);if(!(g.readDword(0x802be8)&2)){if(actor.u16(36)===26){g.dword(0x2e44ec,g.readDword(0x317d94));g.float(0x2e4490,1);this.goal();this.state.resetCount=2;this.copyDesiredToCurrent();}else{if(!blocked)this.input.poll();if(!blocked&&g.readFloat(0x803528)!==0){const angle=g.readFloat(0x803524),speed=f(f(g.readFloat(0x803528)*f(.0078125))*p.inputSpeed),modifier=actor.flags&1?actor.workView.getFloat32(88,true):1,dt=g.readFloat(0x802ca4),yawDelta=nativeDegreesToRadians(f(f(f(f(f(Math.cos(angle))*speed)*modifier)*g.readFloat(0x7b9304))*dt)),pitchDelta=nativeDegreesToRadians(f(f(f(f(f(Math.sin(angle))*speed)*modifier)*g.readFloat(0x7b9308))*dt));g.float(0x2e44ec,normalizeNativeCameraAngle(f(g.readFloat(0x2e44ec)-yawDelta)));const pitch=normalizeNativeCameraAngle(f(pitchDelta+g.readFloat(0x2e44f0)));g.float(0x2e44f0,Math.min(nativeDegreesToRadians(p.maxPitchDegrees),Math.max(nativeDegreesToRadians(p.minPitchDegrees),pitch)));g.dword(0x2e4490,1053609165);}else if(!blocked&&(g.readWord(0x80352e)&g.readWord(0x7b92dc))){g.float(0x2e44ec,actor.model.heading);g.float(0x2e4490,1);g.float(0x2e44f0,nativeDegreesToRadians(p.pitchDegrees));this.goal();this.state.resetCount=2;this.copyDesiredToCurrent();}else if(g.readByte(0x317d93))g.byte(0x317d93,0);else if(g.readByte(0x7b931a)&&!blocked&&g.readFloat(0x803520)!==0&&!(g.readWord(0x7b92dc)&g.readWord(0x80352c)))this.dampForMovement(actor);}}
   const target=nativeFreeCameraTarget(actor.model.position,this.state.goal[6],p);target.forEach((n,i)=>g.float(0x2e44e0+4*i,n));g.byte(0x2e4498,0);g.byte(0x2e449c,0);g.float(0x2e44f4,p.distance);g.float(0x2e44f8,p.zoom);this.resolveCamera();}
  /** ACC00 switches to a view offset from the puzzle object's heading. */

@@ -11,6 +11,7 @@ import {writeBnbTransform} from './runtime/bnb-map.js';
 import {scriptName} from './runtime/script-host.js';
 import {nativeTriggerContains} from './runtime/world-interaction.js';
 import {nativeCameraMatrices,nativeViewShake} from './runtime/native-camera.js';
+import {nativeCameraStick} from './runtime/native-camera-input.js';
 import {nativeModelLight} from './runtime/native-map-publish.js';
 import {RenderIndependentClock} from './runtime/native-clock.js';
 import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/presentation-interpolation.js';
@@ -526,7 +527,12 @@ export async function prepareSteamGame(canvas,controller,notify){
    const actionMask=inputEdge&&binding.modeState.submode===0?g.readWord(0x7b92d0):0;
    const form=binding.game.nativeBoot.playerModelId,armed=!(binding.game.work[22]&2);
    const combatEnabled=input.enabled&&binding.modeState.submode===0&&(armed||form===5);
-   const aimMask=combatEnabled&&armed&&input.aimHeld?g.readWord(0x7b92c4):0;
+   if(combatEnabled&&form===5&&session.gameInput.device==='gamepad'&&input.stickLook){
+    const stick=nativeCameraStick(...input.stickLook);
+    g.float(0x803524,stick.angle);g.float(0x803528,stick.magnitude);pointer.sampledFrame=pointer.frame;
+   }
+   const aimMask=combatEnabled?(form===5?g.readWord(0x7b92f8):g.readWord(0x7b92c4)):0;
+   const lockEdge=input.aimPressed&&form===5?aimMask:0;
    const fireMask=combatEnabled?g.readWord(0x7b92c8):0;
    const cameraShortcut=input.worldCameraShortcut&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
    const cameraCancel=input.worldCameraCancel&&(binding.world.flags&0x10000000)?0x40:0;
@@ -536,9 +542,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    const weaponMenuCancel=weaponMenu&&input.weaponMenuCancel?0x40:0;
    // 116460 includes VK_END/D-pad down in the shared held-button sample.
    const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
-   g.word(0x80352c,actionMask|aimMask|cameraShortcut|(input.fireHeld?fireMask:0)|
+   g.word(0x80352c,actionMask|(input.aimHeld?aimMask:0)|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|input.dpad);
-   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|
+   g.word(0x80352e,actionMask|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|
     (input.firePressed?fireMask:0)|input.dpadPressed);
   },
   canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),

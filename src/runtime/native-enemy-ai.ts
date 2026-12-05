@@ -45,8 +45,8 @@ export function nativeAiAngleWithin(angle:number,start:number,end:number){
 }
 /** 040460 → 027C90 uses the candidate as the excluded body in the probe. */
 export function nativeEnemyTargetReachable(actor:NativeWorldActor,target:NativeWorldActor,collision:NativeMapCollision,
- actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,distance:number){
- const from=actor.model!.position,to=target.model!.position,point:WorldPoint=[0,0,0];
+ actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,distance:number,from=actor.model!.position){
+ const to=target.model!.position,point:WorldPoint=[0,0,0];
  return nativeFloorSegmentDistance(from,to,{height:from[2],step:.5,ignoreMask:0x8800000,start:Math.fround(.6),below:3,above:2},collision.noFloor,
   (x,y,z,mask)=>collision.sampleFloor(x,y,z,mask,false,sample).height,(x,y,z)=>{
    point[0]=x;point[1]=y;point[2]=z;
