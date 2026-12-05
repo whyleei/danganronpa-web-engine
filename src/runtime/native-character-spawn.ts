@@ -168,6 +168,7 @@ class PlacedEnemyController {
  private repeats=0;
  private waitTicks:number|null=null;
  private scriptPoint:{position:Position;action:33|34|72}|null=null;
+ private patrolBoundary:{center:Position;radius:number}|null=null;
  private state=1;
  private target:NativePoolActor|null=null;
  private targetGeneration=0;
@@ -972,6 +973,7 @@ class PlacedEnemyController {
    else if(type===25||type===28)commands.push({command:type===25?74:77,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===27&&this.rescue)commands.push({command:20,argument:arg,extra:0});
    else if(type===29)next=arg; // 03840B updates the selector while loading the current section.
+   else if(type===30)commands.push({command:82,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type!==0&&type!==18)commands.push({command:-1,argument:type,extra:0});
   }
   work.setInt32(280,next,true);
@@ -1253,6 +1255,12 @@ class PlacedEnemyController {
    return false;
   }
   if(cmd?.command===68){this.placeOnScriptPoint(cmd.argument);return false;}
+  if(cmd?.command===82){
+   // 039AC0(82) sets the authored center and radius without changing action +190.
+   this.clearSequenceAction();
+   this.patrolBoundary={center:this.readScriptPoint(cmd.extra),radius:f(cmd.argument/1000)};
+   return false;
+  }
   if(cmd?.command===74){this.cautiousSight=true;return false;}
   if(cmd?.command===77){
    this.startSequence(authoredLanding);
@@ -1877,6 +1885,17 @@ class PlacedEnemyController {
    frame.pose.bonePosition(model,this.effectBone,this.bone,0);
   }
   if(this.actor.workView.getInt16(80,true)<=0&&command!==15&&command!==25&&command!==26&&command!==28&&command!==29&&command!==47&&command!==49&&command!==67&&command!==92)throw Error('Native0369E0 external enemy death source unavailable');
+  // 03D880 → virtual 616 / 039360 contributes XY correction to the next body solve.
+  const boundary=this.patrolBoundary;
+  if(boundary){
+   const dx=f(boundary.center[0]-model.position[0]),dy=f(boundary.center[1]-model.position[1]);
+   const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+   if(distance>boundary.radius){
+    const direction=f(Math.atan2(dy,dx)),excess=f(boundary.radius-distance),pending=this.actor.physics!.pendingMovement;
+    pending[0]=f(pending[0]-f(f(Math.cos(direction))*excess));
+    pending[1]=f(pending[1]-f(f(Math.sin(direction))*excess));
+   }
+  }
   applyNativeActorMotion(this.actor,frame.clock.floatingDelta);
   if(!this.rescue&&this.actor.workView.getInt16(190,true)===29){
    if(this.removalDelay>0)this.removalDelay--;

@@ -2634,6 +2634,28 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
      const npc=owners.controllers[0]!.actor as NativePoolActor;
      assert.equal(npc.characterId,characterId);
      assert.equal(checkNpc().pc,skipped);
+     if(characterId===93){
+      const record=npc.eventPlacement!,row=new DataView(record.buffer,record.byteOffset,record.byteLength);
+      assert.deepEqual([2602,2604,2606].map(at=>row.getInt16(at,true)),[30,12000,2]);
+      const center:WorldPoint=[120,124,128].map(at=>row.getFloat32(at,true)) as WorldPoint;
+      const body=npc.physics!,model=npc.model!;
+      placement.place(npc,center,0);
+      enemies.updateControllers(0,{...clock},pose,motion);
+      assert.equal(npc.workView.getInt16(190,true),0);
+      enemies.updateControllers(0,{...clock},pose,motion);
+      assert.equal(npc.workView.getInt16(190,true),34);
+      for(const [offset,expected] of [[11,0],[12,0],[15,-3]]){
+       placement.place(npc,[center[0]+offset,center[1],center[2]],0);
+       body.pendingMovement.fill(0);
+       const sample={...clock};
+       enemies.updateControllers(1,sample,pose,motion);
+       assert.equal(body.pendingMovement[0],0);
+       enemies.updateControllers(2,sample,pose,motion);
+       assert.ok(Math.abs(body.pendingMovement[0]-expected)<1e-5);
+       assert.ok(Math.abs(body.pendingMovement[1])<1e-5);
+       assert.equal(model.position[0],Math.fround(center[0]+offset));
+      }
+     }
      const hit:WorldPoint=[...npc.model!.position],origin:WorldPoint=[hit[0]+1,hit[1],hit[2]];
      if(characterId===123)assert.ok(enemies.offerStandardHit(npc,origin,hit,0,10000,false,1));
      else owners.controllers[0].offerEnemyMelee(origin,hit,10000); // NPCs 12/77 reject gun damage in ENEMY64.
