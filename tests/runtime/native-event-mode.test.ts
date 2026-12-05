@@ -26,7 +26,7 @@ import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
 import {nativeAiTargetVisible} from '../../src/runtime/native-enemy-ai.ts';
-import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
+import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
@@ -248,7 +248,7 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
  }finally{await reader.close();}
 });
 
-test('Steam 7030/14 generates enemies and class2 runs EVENT732/765 reload, landing and projectile damage',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after real 7030/14 generation',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
@@ -281,13 +281,19 @@ test('Steam 7030/14 generates enemies and class2 runs EVENT732/765 reload, landi
     special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
    });
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const combat=new DataView(params.buffer,params.byteOffset,params.byteLength),combatBase=Number(combat.getBigUint64(24,true));
    const attackRandom=NativeRandom.seeded(0),sfx:number[]=[],bursts:WorldPoint[]=[];
+   const reactions:number[]=[],experience:Array<[number,boolean]>=[],defeats:Array<[NativePoolActor,number]>=[];
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals,
     projectileRandom:attackRandom,
-    grenadeEffects:{sound:id=>sfx.push(id),explode:(position,heading)=>{
+    grenadeEffects:{enemyDamage:combat.getInt32(combatBase+1288,true),sound:id=>sfx.push(id),explode:(position,heading)=>{
      bursts.push(position);particles.start(resources.effects.get(150)!,position,heading);
-    },hitOther:unexpected},
+    }},
+    enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+    impact:(_position,selection)=>reactions.push(selection),weakShot:{show:()=>reactions.push(100),charge:()=>reactions.push(101),spark:unexpected},
+    defeat:{effect:unexpected,drop:(actor,weak,kind)=>{assert.ok(nativeEnemyDropGroups(actor.eventPlacement!,kind));assert.equal(weak,true);},
+     experience:(amount,weak)=>experience.push([amount,weak]),record:(actor,kind)=>defeats.push([actor,kind])},
     loadAi:async()=>({selection:new NativeAiSelection(aiChoices,aiCharacters,aiActions),random:attackRandom,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
     playAttackCue:id=>sfx.push(id),
    });
@@ -449,6 +455,7 @@ test('Steam 7030/14 generates enemies and class2 runs EVENT732/765 reload, landi
     assert.ok(particles.uses(resources.effects.get(150)!));
     assert.equal(pool.lifecycle.owns(thrown),false);
     assert.equal(player.u16(1370),8);
+    assert.equal(player.hitSource,null,'a released thrower must not survive as a damage source');
     assert.ok(player.u16(1368)>0);
     const maximum=nativeMaximumHealth(params,b.game),playerCues:number[]=[],counterUpdates:number[]=[];
     b.game.changePlayerHealth(maximum,maximum);
@@ -458,6 +465,44 @@ test('Steam 7030/14 generates enemies and class2 runs EVENT732/765 reload, landi
     assert.equal(b.game.playerHealth,Math.max(0,maximum-player.u16(1368)));
     assert.deepEqual(playerCues,[786]);assert.equal(counterUpdates.length,1);
     owners.player=null;factory.releaseAttachments(player);pool.lifecycle.release(player);
+    assert.equal(pool.lifecycle.size,0);
+
+    const victim=spawnGrenadeEnemy() as NativePoolActor;
+    // The real front weak-point arc and health come from EVENT732's ENEMY64 row.
+    placement.heading(victim,0);victim.workView.setFloat32(68,0,true);
+    const [vx,vy,vz]=victim.model!.position;
+    const hp=()=>victim.workView.getInt16(80,true),action=()=>victim.workView.getInt16(190,true);
+    const damageClock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    assert.ok(enemies.offerStandardHit(victim,[vx+2,vy,vz],[vx+.5,vy,vz],0,20,false));
+    enemies.updateControllers(2,damageClock,pose,motions);
+    assert.equal(action(),23);assert.ok([54,55].includes(victim.model!.channels[0]!.clip));
+    tickProjectile();assert.equal(hp(),280);assert.equal(reactions.at(-1),0);
+    assert.ok(enemies.offerStandardHit(victim,[vx+2,vy,vz],[vx+.5,vy,vz],2,20,false));
+    enemies.updateControllers(2,damageClock,pose,motions);
+    assert.deepEqual(reactions.slice(-2),[100,101]);
+    let blastTarget:NativePoolActor|undefined;
+    const sawDeathEffects=new Set<number>();
+    for(let i=0;i<600&&pool.lifecycle.owns(victim);i++){
+     if(!blastTarget&&action()===15){
+      const targetRow=grenadeResource.placements.find(p=>p.type==='character'&&p.group===2&&p.id===4)!;
+      blastTarget=await enemies.create(targetRow.data,targetRow.chunk) as NativePoolActor;
+      placement.place(blastTarget,[vx+1,vy,vz],0);
+      placement.heading(blastTarget,Math.fround(Math.PI));
+      blastTarget.workView.setFloat32(68,Math.fround(Math.PI),true);
+      const targets=refreshNativeActorBounds(blastTarget,{shapes:()=>[],volumes:()=>({count:0,ends:new Float32Array(blastTarget!.bytes.buffer,256,6),radii:new Float32Array(blastTarget!.bytes.buffer,72,1)}),evaluatePose:unexpected,bonePosition:unexpected});
+      blastTarget.bytes[68]=targets!.count;
+     }
+     tickProjectile();enemies.updateControllers(2,damageClock,pose,motions);
+     if(blastTarget&&pool.lifecycle.owns(blastTarget)&&blastTarget.workView.getInt16(190,true)===47){
+      assert.ok(blastTarget.stageFlags&1);assert.ok(sfx.includes(50025));enemies.discard(blastTarget);
+     }
+     for(const id of [30,23])if(particles.uses(resources.effects.get(id)!))sawDeathEffects.add(id);
+    }
+    assert.ok(blastTarget);assert.equal(pool.lifecycle.owns(blastTarget),false);
+    assert.deepEqual([...sawDeathEffects],[30,23]);
+    assert.ok(sfx.includes(162));assert.deepEqual(experience,[[200,true]]);
+    assert.deepEqual(defeats,[[victim,2]]);
+    assert.equal(pool.lifecycle.owns(victim),false);
     assert.equal(pool.lifecycle.size,0);
 
     map=new NativeMapCollision(landingMapBytes,1000);
@@ -1705,7 +1750,7 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
 
     const dropItems=await commands.prepareItems();
     const enemyRow=new NativeEventFile(extra).placements().find(p=>p.type==='character'&&p.name)!;
-    const groups=nativeClassZeroDropGroups(enemyRow.data)!;
+    const groups=nativeEnemyDropGroups(enemyRow.data,0)!;
     assert.deepEqual(groups,[2,2]);
     assert.deepEqual(nativeEnemyDropDependencies(dropItems,groups).map(item=>item.id),[1,88,90]);
     const dropRandom=NativeRandom.seeded(0),drops=rollNativeEnemyDrops(dropItems,groups,false,0,dropRandom);
@@ -1717,7 +1762,7 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     assert.deepEqual(rollNativeEnemyDrops(dropItems,[2,10],false,0,NativeRandom.seeded(0)).map(i=>i.id),[88,16]);
     const sourceActor=pool.allocate(413)!;
     const localEnemy=new NativeEventFile(raw).placements().find(p=>p.type==='character'&&p.name)!;
-    assert.equal(nativeClassZeroDropGroups(localEnemy.data),null);
+    assert.equal(nativeEnemyDropGroups(localEnemy.data,0),null);
     placement.place(sourceActor,localEnemy.position,2);
     pool.lifecycle.players.player=null;
     const drop=pickups.drop(drops[0],sourceActor,1,dropRandom)!;

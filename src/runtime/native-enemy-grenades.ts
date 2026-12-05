@@ -14,11 +14,13 @@ export const NATIVE_ENEMY_GRENADE_MODELS=[43,258] as const;
 export const NATIVE_ENEMY_GRENADE_MOTION=48;
 export const NATIVE_ENEMY_GRENADE_EXPLOSION=150;
 export const NATIVE_ENEMY_GRENADE_CUES=[179,180] as const;
+export const NATIVE_GRENADE_DEATH_EFFECTS=[30,23] as const;
 const f=Math.fround,mul=(a:number,b:number)=>f(f(a)*f(b)),add=(a:number,b:number)=>f(f(a)+f(b)),sub=(a:number,b:number)=>f(f(a)-f(b)),div=(a:number,b:number)=>f(f(a)/f(b));
 type ActorRef={actor:NativePoolActor;generation:number};
 type GrenadeFlight={lateral:number;forward:number;lift:number;spinX:number;spinY:number;damage:number;ticks:number};
-type EnemyGrenade={body:ActorRef;effect:ActorRef|null;holder:ActorRef|null;flight:GrenadeFlight|null};
-export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;hitOther:(actor:NativePoolActor,origin:WorldPoint,impact:WorldPoint)=>void};
+type EnemyGrenade={body:ActorRef;effect:ActorRef|null;thrower:ActorRef;holder:ActorRef|null;flight:GrenadeFlight|null};
+export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;enemyDamage:number};
+type GrenadeContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean)=>void;
 
 /** 030F30 and 031610 own the same projectile before and after 031120 detaches it. */
 export class NativeEnemyProjectilePool<T>{
@@ -30,12 +32,14 @@ export class NativeEnemyProjectilePool<T>{
  private readonly globals:NativePlayerStartupGlobals;
  private readonly effects?:NativeGrenadeEffects;
  private readonly random?:NativeRandom;
- constructor(pool:NativeActorPool<T>,placement:NativeActorPlacement,globals:NativePlayerStartupGlobals,effects?:NativeGrenadeEffects,random?:NativeRandom){
+ private readonly enemyContact: GrenadeContact;
+ constructor(pool:NativeActorPool<T>,placement:NativeActorPlacement,globals:NativePlayerStartupGlobals,enemyContact:GrenadeContact,effects?:NativeGrenadeEffects,random?:NativeRandom){
   this.pool=pool;
   this.placement=placement;
   this.globals=globals;
   this.effects=effects;
   this.random=random;
+  this.enemyContact=enemyContact;
  }
  live(ref:ActorRef){return ref.actor.allocationGeneration===ref.generation&&this.pool.lifecycle.owns(ref.actor);}
  private initialize(actor:NativePoolActor,parent:NativePoolActor,bone:number,heading:number){
@@ -67,8 +71,9 @@ export class NativeEnemyProjectilePool<T>{
    body.physics!.ignoreMask&=~0x1000000;
    effect=pool.allocate(NATIVE_ENEMY_GRENADE_MODELS[1],8);
    if(effect)this.initialize(effect,body,0,heading);
+   const thrower={actor:owner,generation:owner.allocationGeneration};
    const entry={body:{actor:body,generation:body.allocationGeneration},effect:effect?{actor:effect,generation:effect.allocationGeneration}:null,
-    holder:{actor:owner,generation:owner.allocationGeneration},flight:null};
+    thrower,holder:thrower,flight:null};
    this.entries[index]=entry;
    this.next=(index+1)%this.entries.length;
    return entry;
@@ -125,18 +130,30 @@ export class NativeEnemyProjectilePool<T>{
  }
  private explode(entry:EnemyGrenade){
   const grenade=entry.body.actor,model=grenade.model!,origin:WorldPoint=[...model.position];
-  for(const {actor,impact} of nativeCapsuleContacts(this.pool.actors,grenade,origin,origin,3,2049,0,0)){
-   if(actor.stageFlags&1)continue;
-   if(actor.flags&1){
-    origin.forEach((value,index)=>actor.float(40+4*index,value));
-    actor.stageFlags|=8;actor.word(1368,entry.flight!.damage);actor.word(1370,8);actor.bytes[1372]=1;
-    actor.hitSource=null;
-    actor.word(38,actor.u16(36));actor.word(36,1);
-   }else this.effects!.hitOther(actor,origin,impact);
-  }
+  this.applyBlast(grenade,3,2049,entry.flight!.damage,true,entry.thrower);
   this.effects!.explode(origin,model.heading);
   this.effects!.sound(180,origin);
   this.release(entry);
+ }
+ /** 064A50(4) uses 03FC20, while 02F5F0 offers a forced-priority hit. */
+ applyBlast(source:NativePoolActor,radius:number,mask:number,damage:number,forced:boolean,thrower?:ActorRef){
+  const origin:WorldPoint=[...source.model!.position];
+  for(const {actor,impact,region} of nativeCapsuleContacts(this.pool.actors,source,origin,origin,radius,mask,forced?0:8,0)){
+   if(actor.stageFlags&1)continue;
+   if(!forced&&(actor.flags&0x804)&&!(actor.flags&0x20)){
+    this.enemyContact(actor,origin,region,false);
+    continue;
+   }
+   if(actor.flags&1||!forced&&actor.flags8&8){
+    origin.forEach((value,index)=>actor.float(40+4*index,value));
+    actor.stageFlags|=8;actor.word(1368,damage);actor.word(1370,8);actor.bytes[1372]=1;
+    actor.hitSource=thrower&&actor.flags&1&&this.live(thrower)?thrower:null;
+    actor.word(38,actor.u16(36));actor.word(36,1);
+   }else if(forced){
+    impact.forEach((value,index)=>actor.float(40+4*index,value));
+    if((actor.flags&0x804)&&!(actor.flags&0x20))this.enemyContact(actor,origin,region,true);
+   }
+  }
  }
  advance(map:NativeMapCollision|null,clock:NativeWorldClock){
   for(const entry of this.entries){
@@ -185,6 +202,7 @@ export class NativeEnemyGrenades<T>{
   return entry;
  }
  has(hand:0|1){return this.current(hand)!==null;}
+ selfBlast(damage:number){this.pool.applyBlast(this.owner,5,2181,damage,false);this.release();}
  reserveNext(){this.pool.reserveNext();}
  attach(hand:0|1){if(!this.current(hand))this.held[hand]=this.pool.attach(this.owner,hand);}
  launch(hand:0|1,origin:WorldPoint,target:WorldPoint,heading:number,paired:boolean,damage:number,random:NativeRandom){

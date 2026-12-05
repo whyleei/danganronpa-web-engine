@@ -20,8 +20,8 @@ import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {NATIVE_PLAYER_HIT_EFFECT,NATIVE_PLAYER_SHOCK_CUES} from '../src/runtime/native-player-update.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
-import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION} from '../src/runtime/native-enemy-grenades.ts';
-import {nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
+import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
+import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NativeDialogueMovie,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
@@ -223,15 +223,16 @@ try{
      for(const id of NATIVE_ENEMY_GRENADE_MODELS)model(id);
      characterFile(tables.motion(NATIVE_ENEMY_GRENADE_MOTION)!.file);
      effect(NATIVE_ENEMY_GRENADE_EXPLOSION);
-     const cues=[...NATIVE_ENEMY_GRENADE_CUES,...[50002,50003,50004,50027].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,2))];
+     for(const id of NATIVE_GRENADE_DEATH_EFFECTS)effect(id);
+     const cues=[162,...NATIVE_ENEMY_GRENADE_CUES,...[50002,50003,50004,50017,50018,50019,50024,50025,50027,50028].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,2))];
      for(const cueId of cues){
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Grenade enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
      }
     }
-    if(placement.type==='character'&&enemyType===6){
+    if(placement.type==='character'&&(enemyType===6||enemyType===NATIVE_GRENADE_ENEMY_TYPE)){
      add('data/_dat/skill64.bnd',{format:'bin'});
-     const groups=nativeClassZeroDropGroups(placement.data);
+     const groups=nativeEnemyDropGroups(placement.data,enemyType===6?0:2);
      if(groups){
       itemTable??=new NativeItemTable(await readTable('item'));
       for(const item of nativeEnemyDropDependencies(itemTable,groups))await planPickup(item);

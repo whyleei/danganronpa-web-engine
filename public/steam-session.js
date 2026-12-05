@@ -31,7 +31,7 @@ import {bindNativePlayerMotionBanks,requestNativeActorMotion} from './runtime/na
 import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
 import {NativePlayerAiming} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
-import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,nativePickupSupported,prepareNativePickup,rollNativeEnemyDrops} from './runtime/native-world-pickups.js';
+import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,nativePickupSupported,prepareNativePickup,rollNativeEnemyDrops} from './runtime/native-world-pickups.js';
 import {NativePointDrops} from './runtime/native-point-drops.js';
 import {NativeWorldCamera} from './runtime/native-world-camera.js';
 import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
@@ -187,9 +187,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(input&&nativePickupSupported(item.kind))await preparePickupNotice();
    if(pickupUsesSkills(item.kind))await prepareSkills();
   };
-  const prepareDrops=async record=>{
+  const prepareDrops=async (record,kind)=>{
    await prepareSkills();
-   const groups=nativeClassZeroDropGroups(record);
+   const groups=nativeEnemyDropGroups(record,kind);
    if(!groups)return;
    dropTable=await commands.prepareItems();
    for(const item of nativeEnemyDropDependencies(dropTable,groups))if(item.modelId>0)await preparePickup(item);
@@ -432,13 +432,18 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),surfaceGlobals:playerStartup,
    projectileRandom:globals.random,
    grenadeEffects:{
+    enemyDamage:combatParams.getInt32(combatParamBase+1288,true),
     sound:playPositionedEffect,
     explode:(position,heading)=>{
      const effect=characterResources.effects.get(NATIVE_ENEMY_GRENADE_EXPLOSION);
      if(!effect)throw Error('Native02FB2A grenade explosion resource unavailable');
      particleRuntime.start(effect,position,heading);
     },
-    hitOther:()=>{throw Error('Native02FA2F grenade hit on non-player controller unavailable');},
+   },
+   enemyEffect:(id,position,heading)=>{
+    const effect=characterResources.effects.get(id);
+    if(!effect)throw Error('Native0297C0 enemy effect resource unavailable: '+id);
+    return particleRuntime.start(effect,position,heading);
    },
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
@@ -453,9 +458,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    weakShot:shots?{show:()=>gameUi.showWeakShot(),charge:()=>{binding.game.bytes[13]=Number(!(binding.game.work[22]&4));},spark:position=>shots.weakImpact(position)}:undefined,
    defeat:shots?{
     effect:(position,selection)=>shots.defeatImpact(position,selection),
-    drop(actor,weak){
+    drop(actor,weak,kind){
      if(!dropTable||!skills)throw Error('Native 038B30 item or skill table unavailable');
-     const groups=nativeClassZeroDropGroups(actor.eventPlacement);
+     const groups=nativeEnemyDropGroups(actor.eventPlacement,kind);
      if(!groups)throw Error('Native 038B30 drop dispatcher received an excluded placement');
      const bonus=[15,16,17].reduce((sum,id)=>sum+skills.get(binding.game,id),0);
      const items=rollNativeEnemyDrops(dropTable,groups,weak,bonus,globals.random);
@@ -466,8 +471,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      for(const id of result.trophies)recordTrophy(id);
      if(result.advanced){gameUi.showLevelUp();playEffect(35);playEffect(790);}
     },
-    record(actor){
-     for(const id of binding.game.recordEnemyDefeat(0,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))recordTrophy(id);
+    record(actor,kind){
+     for(const id of binding.game.recordEnemyDefeat(kind,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))recordTrophy(id);
     },
    }:undefined,
    playAttackCue(id,kind,position){

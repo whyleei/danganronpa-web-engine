@@ -45,12 +45,12 @@ export async function prepareNativePickup<T>(resources:NativeCharacterResources<
 type Lease={actor:NativePoolActor;generation:number;item:NativeItemRecipe};
 const f=Math.fround;
 const rareDropGroups=[13,14,15] as const;
-/** Class 0 uses row 2 in both native defaults. The two authored overrides
- * are read from POST_ENM before the placement callback copies them to work. */
-export function nativeClassZeroDropGroups(record:Uint8Array){
+/** Default rows from 2E2E20/2E2E60, with POST_ENM overrides. */
+export function nativeEnemyDropGroups(record:Uint8Array,kind:0|2){
  if(record.length<3152)throw Error('Native 038B30 POST_ENM3152 required');
  const data=new DataView(record.buffer,record.byteOffset,record.byteLength),first=data.getInt16(2596,true);
- return first===1?null:[first||2,data.getInt16(2598,true)||2] as const;
+ const defaultRow=kind===2?4:2;
+ return first===1?null:[first||defaultRow,data.getInt16(2598,true)||defaultRow] as const;
 }
 export function nativeEnemyDropDependencies(table:NativeItemTable,groups:readonly [number,number]){
  const ids=new Set([...table.dropRow(0,groups[0]),...rareDropGroups.flatMap(id=>table.dropRow(0,id)),...table.dropRow(1,groups[1])]);

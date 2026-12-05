@@ -44,7 +44,7 @@ export function requestNativeAiMotion(actor:NativeAiMotionActor,request:NativeAi
 }
 
 export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:number;delay:number;initialDelay:number;timers:Float32Array;timerIndex:number;variables:Int16Array;propagateMotion:boolean};
-export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;setImpulse?:(vector:number)=>void;enableBounce?:()=>void;landed?:()=>boolean;refreshGround?:()=>void};
+export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;setImpulse?:(vector:number)=>void;enableBounce?:()=>void;landed?:()=>boolean;refreshGround?:()=>void;startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void};
 /** Recovered02BFE0 clock, motion opcodes26..31, waits8..11, yield2 and
  * terminators0/75. This executes native command WORDS, separately from LIN.
  * Unrecovered movement/attack opcodes stop before consumption. No chase AI,
@@ -73,6 +73,8 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===49){if(!backend.landed)throw Error('Native 02BFE0 AI landing owner unavailable');if(!backend.landed()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===51){if(!backend.enableBounce)throw Error('Native 02BF30 AI bounce owner unavailable');backend.enableBounce();s.pc++;continue;}
   if(op===52){if(!backend.refreshGround)throw Error('Native02C89A AI ground owner unavailable');backend.refreshGround();s.pc++;continue;}
+  if(op===59){if(!backend.startEffect)throw Error('Native02BAD0 AI effect owner unavailable');backend.startEffect(word(pc+1),word(pc+2),word(pc+3));s.pc+=4;continue;}
+  if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }
  throw new Error('Native AI sequence failed to yield within bounded source');
