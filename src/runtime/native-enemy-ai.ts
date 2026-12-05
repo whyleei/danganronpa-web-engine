@@ -43,6 +43,16 @@ export function nativeAiAngleWithin(angle:number,start:number,end:number){
  const compared=nativeAngleDifference(start,angle),span=nativeAngleDifference(start,end);
  return forward(compared)<=forward(span);
 }
+/** 040460 → 027C90 uses the candidate as the excluded body in the probe. */
+export function nativeEnemyTargetReachable(actor:NativeWorldActor,target:NativeWorldActor,collision:NativeMapCollision,
+ actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,distance:number){
+ const from=actor.model!.position,to=target.model!.position,point:WorldPoint=[0,0,0];
+ return nativeFloorSegmentDistance(from,to,{height:from[2],step:.5,ignoreMask:0x8800000,start:Math.fround(.6),below:3,above:2},collision.noFloor,
+  (x,y,z,mask)=>collision.sampleFloor(x,y,z,mask,false,sample).height,(x,y,z)=>{
+   point[0]=x;point[1]=y;point[2]=z;
+   return !!findNativeCameraWorldActor(actors(),target,point,0x180,0x2f,Math.fround(.4),true);
+  })===distance;
+}
 /** 039480 with ordinary/cautious tuning and 003C90's narrow scan. */
 export function nativeAiTargetVisible(actor:NativeWorldActor,heading:number,target:NativeWorldActor,collision:NativeMapCollision,
  actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,coneDegrees:number,rangeHundredths:number,cautious=false){

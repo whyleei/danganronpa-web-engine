@@ -26,6 +26,7 @@ export class NativeContextCommands {
  private itemGrant?:(kind:number,amount:number)=>void;
  private enemyCondition?:(actor:NativeWorldActor,record:Uint8Array,secondary:boolean)=>number;
  private enemyScriptSection?:(actor:NativeWorldActor,record:Uint8Array,section:number)=>void;
+ private enemyScriptTarget?:(source:NativeWorldActor,target:NativeWorldActor|null)=>void;
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
@@ -47,6 +48,7 @@ export class NativeContextCommands {
  bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
  bindEnemyCondition(read:NonNullable<NativeContextCommands['enemyCondition']>){if(this.enemyCondition)throw Error('Native enemy condition owner already bound');this.enemyCondition=read;}
  bindEnemyScriptSection(select:NonNullable<NativeContextCommands['enemyScriptSection']>){if(this.enemyScriptSection)throw Error('Native enemy script section owner already bound');this.enemyScriptSection=select;}
+ bindEnemyScriptTarget(assign:NonNullable<NativeContextCommands['enemyScriptTarget']>){if(this.enemyScriptTarget)throw Error('Native enemy script target owner already bound');this.enemyScriptTarget=assign;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
  bindEnemyGenerators(binding:NonNullable<NativeContextCommands['enemyGenerators']>){if(this.enemyGenerators)throw Error('Native B14F0 generator owner already bound');this.enemyGenerators=binding;}
@@ -571,6 +573,18 @@ export class NativeContextCommands {
    if(placed?.actor){
     if(!this.enemyScriptSection)throw Error('Native 0410B0 enemy script section owner unavailable');
     this.enemyScriptSection(placed.actor,placed.record,word(p,6));
+   }
+   return {yield:false};
+  }
+  if(c.opcode===0x7040){
+   const p=c.operands,eventId=word(p),event=this.contexts.events.find(e=>e.id===eventId);
+   if(!(event?.resource instanceof NativeEventDataResource)||(event.flags&255))throw Error('Native A0C10 POST_ENM resource unavailable');
+   const runtime=event.resource.runtime,source=runtime.placedEnemy(eventId,p[2],p[3]);
+   if(source?.actor&&(!(source.actor instanceof NativePoolActor)||source.actor.eventPlacement===source.record)){
+    if(!this.enemyScriptTarget)throw Error('Native0417B0 enemy target owner unavailable');
+    const target=runtime.placedEnemy(eventId,p[4],p[5]);
+    const actor=target?.actor;
+    this.enemyScriptTarget(source.actor,actor&&(!(actor instanceof NativePoolActor)||actor.eventPlacement===target.record)?actor:null);
    }
    return {yield:false};
   }

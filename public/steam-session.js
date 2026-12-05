@@ -489,6 +489,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   });
   commands.bindEnemyCondition((actor,record,secondary)=>placedEnemies.conditionPercent(actor,record,secondary));
   commands.bindEnemyScriptSection((actor,record,section)=>placedEnemies.selectScriptSection(actor,record,section));
+  commands.bindEnemyScriptTarget((source,target)=>placedEnemies.assignScriptTarget(source,target));
   enemyGenerators=new NativeEnemyGenerators(globals,globals.random,actors,binding.game.work,actor=>placedEnemies.discard(actor));
   commands.bindEnemyGenerators({owner:enemyGenerators,prepare:(record,chunk)=>placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id))});
   const oldModePhase6=[],modeStages=[];
