@@ -336,8 +336,8 @@ export class NativeGameUi<T>{
  }
  /** BE8E0(2) presents the pickup action using the common device atlas. */
  showPickupPrompt(){this.showInteractionPrompt(2);}
- /** BE8E0 actions 1, 2 and -1 share the existing action movie. */
- showInteractionPrompt(id:-1|1|2){
+ /** BE8E0 shares the existing action movie for use, pickup and flag triggers. */
+ showInteractionPrompt(id:-1|1|2|3){
   const g=this.globals;
   if(!g.readByte(0x2fcf68)||this.handles[2]<1||(g.readDword(0x7ebba0)&0x10000000))return;
   g.dword(0x30198c,id);

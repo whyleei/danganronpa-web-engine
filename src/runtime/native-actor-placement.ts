@@ -11,6 +11,66 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
 
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
+export const NATIVE_DETECT_REVEAL_CUE=656;
+export const NATIVE_FLAGGED_OBJECT_CUE=662;
+
+/** 044980 installs 0448C0 on the existing POST_OBJ actor. */
+export function bindNativeDetectObject(actor:NativeWorldActor,radius:number,flag:number,bindings:{
+ writeFlag:(id:number)=>void;play:(cue:number)=>void;observe:(decoy:NativePoolActor,radius:number)=>void;
+}){
+ if(!(actor instanceof NativePoolActor)||!actor.physics||!actor.model?.channels[0])
+  throw Error('Native 044980 detect object body or channel unavailable');
+ actor.physics.flags|=0x8000;
+ actor.flags8=0x8020;
+ actor.workView.setFloat32(0,radius,true);
+ actor.workView.setInt32(4,flag,true);
+ actor.update=()=>{
+  if(actor.flags8&0x20){
+   if(actor.u16(1370)!==6){actor.stateId=0;return;}
+   requestNativeActorMotion(actor,1);
+   actor.flags8&=~0x20;
+   actor.flags&=~0x1080;
+   if(actor.workView.getInt32(4,true)>0)bindings.writeFlag(actor.workView.getInt32(4,true));
+   bindings.play(NATIVE_DETECT_REVEAL_CUE);
+  }
+  const channel=actor.model!.channels[0]!;
+  if(channel.clip===1&&(channel.flags&1))requestNativeActorMotion(actor,2);
+  bindings.observe(actor,actor.workView.getFloat32(0,true));
+ };
+}
+
+/** A1D90 binds A6CF0 to a previously placed POST_OBJ. */
+export function bindNativeFlaggedObject(actor:NativeWorldActor,flag:number,bindings:{actors:NativeActorLifecycle;globals:NativePlayerStartupGlobals;
+ flagged:(id:number)=>boolean;writeFlag:(id:number)=>void;play:(cue:number)=>void;prompt:()=>void;
+}){
+ if(!(actor instanceof NativePoolActor)||!bindings.actors.owns(actor)||!actor.physics||!actor.model?.channels[0])
+  throw Error('Native A1D90 flagged object body or channel unavailable');
+ const source=actor.model,channel=source.channels[0]!,body=actor.physics,f=Math.fround;
+ body.flags|=0x10;
+ if(bindings.flagged(flag)){requestNativeActorMotion(actor,2);return;}
+ actor.dword(60,flag);
+ actor.update=()=>{
+  if(channel.clip===0){
+   const player=bindings.actors.players.player;
+   if(player instanceof NativePoolActor&&player.model){
+    const target=player.model,from=source.position,to=target.position;
+    const bearing=nativeBearing([...from],[...to]),heading=nativeWrapAngle(f(target.heading+f(Math.PI)));
+    const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]);
+    if(Math.abs(nativeAngleDifference(bearing,source.heading))<f(40*Math.PI/180)&&
+       Math.abs(nativeAngleDifference(heading,source.heading))<f(Math.PI/4)&&f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))<2.5){
+     const action=placementConfirm(player,heading,bindings.globals);
+     if(action==='confirm')bindings.writeFlag(actor.u32(60));
+     else if(action==='prompt')bindings.prompt();
+    }
+   }
+   if(bindings.flagged(actor.u32(60))){bindings.play(NATIVE_FLAGGED_OBJECT_CUE);requestNativeActorMotion(actor,1);}
+  }else if(channel.clip===1&&(channel.flags&9)){
+   requestNativeActorMotion(actor,2);
+   actor.update=null;
+   body.flags&=~0x10;
+  }
+ };
+}
 
 type MarkerBindings={actors:NativeActorLifecycle;globals:NativePlayerStartupGlobals;
  marker:(position:readonly[number,number,number])=>NativeEmitterHandle|undefined;prompt:()=>void};
@@ -85,20 +145,26 @@ function bindNativeMarkedObject(actor:NativeWorldActor,mode:number,id:number,bin
   }
   const player=actors.players.player,source=actor.model;
   if(!(player instanceof NativePoolActor)||!player.model||!source)return;
-  const target=player.model,work=player.workView,flags=work.getUint32(100,true),state=player.u16(36),world=globals.readDword(0x7ebba0);
-  const held=globals.readWord(0x80352c),pressed=globals.readWord(0x80352e),form=globals.readWord(0x7b9364);
-  const allowed=!(world&0x18800000);
-  if(!(flags&0x100)||state===15||state===16||world&0x10000000||((form<1||form>3)&&allowed&&(held&globals.readWord(0x7b92f8))))return;
+  const target=player.model;
   const dx=f(target.position[0]-source.position[0]),dy=f(target.position[1]-source.position[1]);
   if(f(f(dx*dx)+f(dy*dy))>2)return;
   const heading=nativeWrapAngle(f(target.heading+f(Math.PI))),bearing=nativeBearing([...source.position],[...target.position]);
   if(Math.abs(nativeAngleDifference(bearing,heading))>=f(Math.PI/6))return;
-  const angle=Math.trunc(f(f(heading*360)/f(2*Math.PI))),difference=nativeAngleDifference(target.heading,f(f(angle*f(2*Math.PI))/360));
-  if(difference>=f(-115*Math.PI/180)&&difference<=f(100*Math.PI/180))return;
-  work.setUint32(100,flags&0xff0e07ff,true);
-  if(allowed&&(pressed&globals.readWord(0x7b92d0))){if(!current||current())activate();}
-  else bindings.prompt();
+  const action=placementConfirm(player,heading,globals);
+  if(action==='confirm'){if(!current||current())activate();}
+  else if(action==='prompt')bindings.prompt();
  };
+}
+
+/** 05C890 consumes the shared player work bits before checking the input edge. */
+function placementConfirm(player:NativePoolActor,heading:number,globals:NativePlayerStartupGlobals){
+ const f=Math.fround,work=player.workView,flags=work.getUint32(100,true),state=player.u16(36),world=globals.readDword(0x7ebba0);
+ const held=globals.readWord(0x80352c),pressed=globals.readWord(0x80352e),form=globals.readWord(0x7b9364),allowed=!(world&0x18800000);
+ if(!(flags&0x100)||state===15||state===16||world&0x10000000||((form<1||form>3)&&allowed&&(held&globals.readWord(0x7b92f8))))return;
+ const angle=Math.trunc(f(f(heading*360)/f(2*Math.PI))),difference=nativeAngleDifference(player.model!.heading,f(f(angle*f(2*Math.PI))/360));
+ if(difference>=f(-115*Math.PI/180)&&difference<=f(100*Math.PI/180))return;
+ work.setUint32(100,flags&0xff0e07ff,true);
+ return allowed&&(pressed&globals.readWord(0x7b92d0))?'confirm':'prompt';
 }
 
 /** 0445E0/044250. The paired gate borrows the plate's callback lifetime. */

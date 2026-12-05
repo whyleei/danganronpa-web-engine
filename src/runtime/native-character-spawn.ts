@@ -204,6 +204,9 @@ class PlacedEnemyController {
  private landingQuietTicks=0;
  private readonly sightCone:number;
  private readonly sightRange:number;
+ private readonly sightNear:number;
+ private readonly alertSightRange:number;
+ private decoy:{actor:NativePoolActor;generation:number;position:Position;remaining:number;started:boolean}|null=null;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
  private swinging=false;
@@ -239,6 +242,8 @@ class PlacedEnemyController {
   this.shockAssets=shockAssets;
   this.sightCone=tuning.getInt16(18,true);
   this.sightRange=tuning.getInt16(22,true);
+  this.sightNear=tuning.getInt16(24,true);
+  this.alertSightRange=tuning.getInt16(26,true);
   this.approachRadius=f(tuning.getInt16(30,true)/105);
   this.targetRadius=f(tuning.getInt16(30,true)/100);
   this.weakPointDamage=tuning.getInt16(34,true);
@@ -535,6 +540,7 @@ class PlacedEnemyController {
   work.setInt16(190,23,true);
  }
  private clearPrimaryActions(){
+  if(this.decoy){this.decoy=null;this.state=1;this.useTarget(null);}
   this.releaseShock();
   this.clearSequenceAction();
   this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
@@ -854,6 +860,7 @@ class PlacedEnemyController {
  }
  private ai(frame:ClassZeroFrame){
   const state=this.sequence;
+  if(this.decoy){this.updateDecoy(frame);return;}
   if(this.state===3){this.updateTargetAction(frame);return;}
   if(this.damageNotice){this.updateDamageNotice(frame);return;}
   if(this.state!==1)throw Error('Native03CF60 class0 state unavailable: '+this.state);
@@ -909,6 +916,53 @@ class PlacedEnemyController {
   const ground=collision.sampleFloor(...model.position,0,false,this.floor).height;
   if(ground===collision.noFloor||model.position[2]>f(ground+f(.1)))return;
   this.damageNotice={heading,idle:false,remaining:1800};
+ }
+ /** 03FA10 dispatches sight first, then 035F30 arms or refreshes the diversion. */
+ observeDecoy(decoy:NativePoolActor,radius:number,collision:NativeMapCollision,actors:()=>Iterable<NativeWorldActor>){
+  const {actor}=this,work=actor.workView;
+  if(!this.aiOwner||this.sightWarmup||this.aiOwner.scanDisabled()||this.targetDisabled||work.getInt16(80,true)<=0)return;
+  const alerted=this.state===2||this.state===4,cautious=this.cautiousSight&&!alerted;
+  if(!nativeAiTargetVisible(actor,actor.model!.heading,decoy,collision,actors,this.floor,this.sightCone,
+   alerted?this.alertSightRange:this.sightRange,cautious,this.sightNear*(alerted?2:1)))return;
+  if(this.decoy){this.decoy.remaining=180;return;}
+  const command=work.getUint16(190,true);
+  if(this.state===3||[25,26,27,37,38,47,73].includes(command))return;
+  const position:Position=[...decoy.model!.position],[x,y]=actor.model!.position;
+  const dx=f(position[0]-x),dy=f(position[1]-y);
+  if(f(f(dx*dx)+f(dy*dy))<=f(radius*radius))return;
+  this.clearPrimaryActions();
+  this.sequence.words=null;
+  this.waitTicks=null;
+  this.scriptPoint=null;
+  this.damageNotice=null;
+  this.state=4;
+  this.useTarget(decoy);
+  this.decoy={actor:decoy,generation:decoy.allocationGeneration,position,remaining:180,started:false};
+  const near=1.5,outer=f(near*f(2.2));
+  this.approach={left:-1,repath:24,nearLeft:5400,nearSquared:f(near*near),outerSquared:f(outer*outer),
+   goal:position,gain:1,fast:true,lastX:x,lastY:y};
+  work.setInt16(190,73,true);
+ }
+ /** 038F60 services actions 73 and 6 until a visible decoy stops refreshing +4852. */
+ private updateDecoy(frame:ClassZeroFrame){
+  const decoy=this.decoy!,{actor}=this,work=actor.workView;
+  if(decoy.remaining<=0){
+   this.clearPrimaryActions();
+   this.state=2;
+   this.useTarget(frame.player);
+   this.damageNotice={heading:actor.model!.heading,idle:true,remaining:1800};
+   work.setInt16(190,32,true);
+   this.targetMotion(frame,1,false);
+   return;
+  }
+  decoy.remaining--;
+  if(this.approach){
+   if(!decoy.started){this.targetMotion(frame,16);decoy.started=true;}
+   if(this.liveTarget===decoy.actor&&decoy.actor.allocationGeneration===decoy.generation&&decoy.actor.model)
+    decoy.position=[...decoy.actor.model.position];
+   this.advanceApproach(frame,decoy.position);
+   if(!this.approach){work.setInt16(190,6,true);this.targetMotion(frame,46);}
+  }
  }
  private updateDamageNotice(frame:ClassZeroFrame){
   const notice=this.damageNotice!,actor=this.actor,model=actor.model!,work=actor.workView;
@@ -1141,27 +1195,7 @@ class PlacedEnemyController {
    if(squared!==0)this.turnToward(goal,frame.clock.normalizedDelta);
    return;
   }
-  if(this.approach){
-   const a=this.approach;
-   if(squared<a.nearSquared||(a.left<=0&&a.left!==-1)||squared<a.outerSquared&&a.nearLeft===0){this.approach=null;return;}
-   if(a.left>0)a.left--;
-   if(squared<a.outerSquared)a.nearLeft--;
-   // 0277E0 adjusts the planner gain using displacement of the same model.
-   const [x,y]=model.position,mx=f(x-a.lastX),my=f(y-a.lastY),moved=f(f(mx*mx)+f(my*my));
-   const scale=this.actor.characterId===48?.5:1;
-   const threshold=(n:number)=>{const step=f(scale*f(n));return f(step*step);};
-   if(moved<threshold(.022))a.gain=Math.min(f(3.8),f(a.gain+f(.075)));
-   else if(moved<threshold(.05))a.gain=Math.min(f(3.5),f(a.gain+f(.025)));
-   else a.gain=Math.max(1,f(a.gain*(moved<threshold(.1)?f(.95):.5)));
-   a.lastX=x;a.lastY=y;
-   if(a.repath<=0){
-    const planned=nativePlanEnemyPursuit(this.actor,[...target.position],a.gain,frame.collision,frame.actors,this.floor);
-    a.repath=Math.abs(planned.period)*(a.fast?1:2)*(this.actor.characterId===48?1:2);
-    a.goal=planned.goal;
-   }else a.repath--;
-   this.stepApproach(a,frame);
-   return;
-  }
+  if(this.approach){this.advanceApproach(frame,[...target.position]);return;}
   if(this.queue.readIndex>=this.queue.count){
    this.queue.readIndex=this.queue.count=0;
    const targetPosition:[number,number,number]=[...target.position],position:[number,number,number]=[...model.position];
@@ -1331,6 +1365,26 @@ class PlacedEnemyController {
   model.heading=body.heading=next;
   return turn;
  }
+ private advanceApproach(frame:ClassZeroFrame,target:Position){
+  const a=this.approach!,[x,y]=this.actor.model!.position,dx=f(target[0]-x),dy=f(target[1]-y);
+  const squared=f(f(dx*dx)+f(dy*dy));
+  if(squared<a.nearSquared||(a.left<=0&&a.left!==-1)||squared<a.outerSquared&&a.nearLeft===0){this.approach=null;return;}
+  if(a.left>0)a.left--;
+  if(squared<a.outerSquared)a.nearLeft--;
+  // 0277E0 adjusts the planner gain using displacement of the same model.
+  const mx=f(x-a.lastX),my=f(y-a.lastY),moved=f(f(mx*mx)+f(my*my)),scale=this.actor.characterId===48?.5:1;
+  const threshold=(n:number)=>{const step=f(scale*f(n));return f(step*step);};
+  if(moved<threshold(.022))a.gain=Math.min(f(3.8),f(a.gain+f(.075)));
+  else if(moved<threshold(.05))a.gain=Math.min(f(3.5),f(a.gain+f(.025)));
+  else a.gain=Math.max(1,f(a.gain*(moved<threshold(.1)?f(.95):.5)));
+  a.lastX=x;a.lastY=y;
+  if(a.repath<=0){
+   const planned=nativePlanEnemyPursuit(this.actor,[...target],a.gain,frame.collision,frame.actors,this.floor);
+   a.repath=Math.abs(planned.period)*(a.fast?1:2)*(this.actor.characterId===48?1:2);
+   a.goal=planned.goal;
+  }else a.repath--;
+  this.stepApproach(a,frame);
+ }
  private stepApproach(action:{goal:Position},frame:ClassZeroFrame,running=true,goal=nativeBearing([...this.actor.model!.position],[...action.goal])){
   const {model,physics:body,workView:work}=this.actor;
   if(!model||!body)throw Error('Native02AA70 detached approach actor');
@@ -1434,7 +1488,8 @@ class PlacedEnemyController {
   const grenadeAction=this.grenades&&(command===55||command===11||command===13);
   const classThreeAction=this.kind===3&&[11,53,62,102,104,105].includes(command);
   const shieldAction=this.kind===4&&[10,11,13,20,65,66].includes(command);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
+  const decoyAction=this.decoy&&(command===6||command===73);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -1792,6 +1847,13 @@ export class NativePlacedEnemies<T> {
   // update belongs to phase 4, independently of this actor callback.
   bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
   actors.registerPlacedActor(actor);
+ }
+ observeDecoy(decoy:NativePoolActor,radius:number){
+  const actors=this.factory.pool.lifecycle,collision=this.bindings.collision();
+  if(!collision||!actors.owns(decoy))throw Error('Native 03FA10 decoy world owner unavailable');
+  const ordered=()=>actors.ordered();
+  for(const controller of actors.players.controllers)
+   if(controller instanceof PlacedEnemyController)controller.observeDecoy(decoy,radius,collision,ordered);
  }
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
   if(phase===0&&this.rescueVoiceCooldown)this.rescueVoiceCooldown--;
