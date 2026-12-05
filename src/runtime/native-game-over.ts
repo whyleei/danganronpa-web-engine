@@ -1,4 +1,5 @@
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
+import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
@@ -75,7 +76,22 @@ export class NativeGameOver {
   if(g.readDword(0x7ebbc4)&4)throw Error('Native04B410 special controller presentation unavailable');
   const ref=withoutAttacker||player.view.getUint8(1372)?null:player.hitSource;
   const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&this.actors.owns(ref.actor)?ref.actor:null;
-  this.captured=nativeGameOverPresentation(this.characters,attacker?.characterId??null,player.u16(1370));
+  this.schedule(nativeGameOverPresentation(this.characters,attacker?.characterId??null,player.u16(1370)));
+ }
+ /** 09F8CC: a scripted failure has no damage source or player argument.
+  * It clears the current fade and map status before scheduling 04B410 and A3130. */
+ executeScript(command:LinInstruction){
+  if(command.opcode!==0x7030||command.operands[0]!==0||command.operands[1]!==0x15)return;
+  const g=this.globals;
+  if(!this.stack&&(g.readDword(0x7ebbc4)&4))throw Error('Native04B410 special controller presentation unavailable');
+  if(this.fade.worldFlags&0xc00000)startFadeFromColor(this.fade,0,0,this.palette);
+  g.dword(0x7ebbc0,0);
+  if(!this.stack)this.schedule(nativeGameOverPresentation(this.characters,null,0));
+  return {yield:true,teardown:true as const};
+ }
+ private schedule(presentation:Presentation){
+  const g=this.globals;
+  this.captured=presentation;
   if((g.readDword(0x76075c)&0x60000)===0x20000){
    this.clearOneShots();g.dword(0x76075c,g.readDword(0x76075c)&~0x20000);
    g.dword(0x7b975c,0);g.dword(0x767298,0);

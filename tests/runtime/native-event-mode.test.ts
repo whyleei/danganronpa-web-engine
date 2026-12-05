@@ -38,6 +38,8 @@ import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
+import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
+import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
@@ -61,6 +63,48 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
+
+test('Steam 7030/15 clears the old fade and transfers a timer failure from the shared LIN context to Continue',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [source,characters,params,sound]=await Promise.all([
+   'data/_scr/ha/e53_001_001.lin','data/_dat/character64.bnd','data/_dat/params64.bnd','data/_dat/sound64.bnd',
+  ].map(path=>reader.bytes(path)));
+  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+   const {b,g,h,contexts}=fixture(1,0,{},async()=>source),{pool,players}=createNativePlayerFixture();
+   await contexts.pop();h.commit([53,1,1],file);contexts.attachCurrent(file);
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const unexpected=()=>{throw Error('Unexpected asset IO in scripted failure test');};
+   const ui=new NativeUiResources<never>({worldFlags:()=>b.world.flags,resolve:unexpected,load:unexpected,texture:unexpected,releaseTexture:unexpected,occupied:()=>false});
+   const cleanup=new NativeModeCleanup(b.memory,sound,contexts,ui,pool,new NativeBpeRuntime<never>(NativeRandom.seeded(0)).pools,()=>false);
+   let menus=0,clearCount=0;
+   cleanup.clearScriptUi=()=>{assert.equal(h.depth,8);clearCount++;};
+   const gameOver=new NativeGameOver(globals,pool.lifecycle,characters,b.fade,readFadePalette(params),unexpected,
+    {menu:{prepare:()=>{menus++;},open:()=>false,advance:()=>undefined,dispose:()=>{}},enter:()=>{},leave:()=>{},select:unexpected});
+   const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
+    execute:c=>gameOver.executeScript(c),teardown:()=>cleanup.call(0xa3130),
+   }},h,async()=>source);
+   try{
+    const failure=decodeLinInstructionAt(file,309);
+    assert.deepEqual([...failure.operands],[0,0x15,0,0,0,0,0,0]);
+    session.machine.enterBorrowed(failure.offset);
+    b.world.flags=0x800008;b.fade.progress=4096;globals.dword(0x7ebbc0,3);
+    const health=b.game.playerHealth;
+    assert.equal(players.player,null);
+    assert.deepEqual(session.update(32),{kind:'teardown',offset:309});
+    assert.equal(b.world.flags,8);assert.equal(b.fade.progress,0);assert.equal(globals.readDword(0x7ebbc0),0);
+    assert.deepEqual(gameOver.presentation,{variant:-1,characterType:-1,cues:[-1,-1]});
+    await session.settled();assert.equal(h.depth,8);assert.equal(session.phase,'returned');assert.equal(clearCount,1);
+    assert.equal(b.game.playerHealth,health);assert.equal(session.update(32),undefined);
+    for(let frame=0;frame<33;frame++){
+     gameOver.advance(32);
+     if(b.world.flags&0x400000)advanceFade(b.fade,32);
+    }
+    assert.equal(menus,1);assert.equal(gameOver.continuing,true);assert.ok(globals.readWord(0x802be8)&2);
+   }finally{gameOver.dispose();ui.dispose();}
+  }
+ }finally{await reader.close();}
+});
 
 test('Steam 7030/3A executes the actual rule blocks and clears activation on an owned LIN load',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
