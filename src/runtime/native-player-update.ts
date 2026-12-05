@@ -13,6 +13,9 @@ import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
 const f=Math.fround;
+const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
+const weaponShortcutMasks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000] as const;
+const weaponDirectionPriority=[7,1,5,3,0,4,6,2] as const;
 export const NATIVE_PLAYER_HIT_EFFECT=9;
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
@@ -34,7 +37,7 @@ export type NativePlayerUpdateOwners={
  updateWeaponCounter?:(count:number,selection:number)=>void;
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
  previewWeaponSelection?:(selection:number)=>void;
- playWeaponSelectionCue?:()=>void;
+ playWeaponSelectionCue?:(cue:number)=>void;
  interactionPrompt?:(id:-1|1)=>void;
  activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
  activatePickup?:(player:NativePoolActor)=>void;
@@ -372,7 +375,7 @@ export class NativePlayerUpdate{
      owners.playAimCue(0);
     }
    }else if((edge&g.readWord(0x7b92e0))&&!(this.game.work[22]&2)){
-    throw Error('Native054480/0589F0 reload owner unavailable');
+    throw Error('Native054480/0589F0 weapon menu task unavailable');
    }
   }
   this.aimLocomotion(actor,clock,owners,!!(flags&0x18800000));
@@ -543,7 +546,7 @@ export class NativePlayerUpdate{
    if(!(worldFlags&0x18800000)){
     if(!(this.game.work[22]&2)){
      if(buttons&g.readWord(0x7b92c4)){this.enterAim(actor,true);return;}
-     if(pressed&g.readWord(0x7b92e0))throw Error('Native0516D0 reload unavailable while moving');
+     if(pressed&g.readWord(0x7b92e0))throw Error('Native0516D0 weapon menu task unavailable while moving');
     }
     if(([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
      throw Error('Native0518D2 evasive movement owner unavailable');
@@ -670,7 +673,7 @@ export class NativePlayerUpdate{
   }else{
    if(!actionLock&&controlsEnabled){
     if(!(flags&0x800)&&(g.readWord(0x80352c)&g.readWord(0x7b92c4))){this.enterAim(actor,false);return;}
-    if(pressed&g.readWord(0x7b92e0))throw Error('Native04FAA0 reload owner unavailable');
+    if(pressed&g.readWord(0x7b92e0))throw Error('Native04FAA0 weapon menu task unavailable');
    }
    if(controlsEnabled&&!(g.readDword(0x7b9360)&4)&&g.readWord(0x7b9366)&&
       (pressed&g.readWord(0x7b92d4)))throw Error('Native04FAA0/050003 alternate mode control owner unavailable');
@@ -723,14 +726,19 @@ export class NativePlayerUpdate{
   owners.activateWorldCamera(candidate.actor,true);
   return true;
  }
- /** 05F400(1), the original world-input lock branch. Retains d-pad
-  * release history and gates touch/active selection at their real owners. */
+ /** 05F400(1) handles direct shortcuts and signed wheel deltas on the
+  * current player. The modal variant has its own task callbacks. */
  private updateIdleWeaponSelection(actor:NativePoolActor,flags:number,delta:number,owners:NativePlayerUpdateOwners){
   const w=actor.workView,g=this.g;
   this.trace.push('05F400');
   if(actor.work[169]>=10)throw Error('Native05F400/116240 touch selection owner unavailable');
   const locked=!!(flags&0x18800000);
-  let held=g.readWord(0x80352c),selection=-1,shortcut=0;
+  let held=g.readWord(0x80352c),selection=-1;
+  const available=(slot:number)=>!!(this.game.work[22]&4)||this.game.stock[slot]!==-1;
+  const play=(cue:number)=>{
+   if(!owners.playWeaponSelectionCue)throw Error('Native05F400/BD290 weapon selection cue unavailable');
+   owners.playWeaponSelectionCue(cue);
+  };
   const pressed=g.readWord(0x80352e)&0xf000;
   for(const mask of [0x1000,0x4000,0x8000,0x2000])if((w.getUint16(160,true)&mask)&&(locked||!(held&mask))){
    const slot=actor.work[168];
@@ -742,44 +750,69 @@ export class NativePlayerUpdate{
   if(!locked){
    if(!owners.readWeaponSelection)throw Error('Native05F400/115FF0 active weapon selection input owner unavailable');
    const input=owners.readWeaponSelection();
-   shortcut=input.shortcut;
+   let shortcut=input.shortcut;
    if(!Number.isInteger(shortcut)||shortcut<0||shortcut>8)throw Error('Native115FF0 shortcut outside input range');
-   if(!shortcut&&input.takeWheel())throw Error('Native05F400/05D770 weapon wheel selection owner unavailable');
-   if(held&0xf000)throw Error('Native05F400 simultaneous d-pad selection owner unavailable');
+   if(!shortcut){
+    const wheel=input.takeWheel();
+    if(wheel){
+     // 1132C0 consumes the signed sample. 05D770 reverses the shortcut table
+     // from the last selected slot+1 before moving one available slot.
+     held&=0x2fff;
+     const previous=g.readDword(0x2e5530);
+     let index=Math.max(0,weaponShortcutSlots.findIndex(slot=>slot+1===previous));
+     for(let i=0;i<weaponShortcutSlots.length;i++){
+      index=(index+(wheel<0?1:weaponShortcutSlots.length-1))%weaponShortcutSlots.length;
+      if(available(weaponShortcutSlots[index])){
+       shortcut=index+1;
+       break;
+      }
+     }
+    }
+   }
    if(shortcut){
     g.word(0x317e14,0);g.word(0x317e18,0);
-    const masks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000];
-    const slots=[0,3,4,2,6,1,7,5];
-    held|=masks[shortcut-1];
+    held|=weaponShortcutMasks[shortcut-1];
     g.word(0x80352c,held);
-    selection=slots[shortcut-1];
    }
   }
   const directions=held&0xf000;
   const history=g.readWord(0x317e14)|g.readWord(0x317e18);
   if(pressed){g.word(0x317e14,0);g.word(0x317e18,0);}
-  if(directions&&history&&!(directions&(directions-1))&&(history&(history-1))&&!(pressed&directions))
-   g.word(0x80352c,(held&0xfff)|history);
-  if(w.getUint16(164,true)||w.getUint16(166,true))throw Error('Native05F400/05E390 weapon selection history owner unavailable');
-  if(selection>=0&&((this.game.work[22]&4)||this.game.stock[selection]!==-1)){
-   if(actor.work[169]!==selection+1){
-    if(!owners.playWeaponSelectionCue)throw Error('Native05F400/BD290 weapon selection cue unavailable');
-    owners.playWeaponSelectionCue();
+  if(locked||!directions){
+   const a=w.getUint16(164,true),b=w.getUint16(166,true),mask=a|b;
+   const released=weaponShortcutMasks.findIndex(item=>item===mask);
+   if(released>=0&&available(weaponShortcutSlots[released])){
+    selection=weaponShortcutSlots[released];
+    play(62+selection);
    }
-   if(!owners.previewWeaponSelection)throw Error('Native05F400/C07B0 weapon selection presentation unavailable');
-   owners.previewWeaponSelection(selection);
-   actor.work[169]=selection+1;
-   g.dword(0x2e5530,selection+1);
+   actor.work[169]=0;actor.work[168]=0;
+   w.setUint16(162,0,true);w.setUint16(164,0,true);w.setUint16(166,0,true);
   }else{
-   if(selection>=0&&actor.work[169]&&actor.work[169]!==selection+1)
-    throw Error('Native05F400/05FFE0 weapon selection voice owner unavailable');
-   actor.work[169]=0;
-   selection=-1;
+   const last=164+2*(actor.work[168]^1);
+   if(w.getUint16(last,true)){
+    w.setUint16(162,w.getUint16(162,true)+delta,true);
+    if(w.getUint16(162,true)>480){w.setUint16(last,0,true);w.setUint16(162,0,true);}
+   }
+   const effective=!(directions&(directions-1))&&(history&(history-1))&&!(pressed&directions)?history:directions;
+   const shortcut=weaponDirectionPriority.find(i=>(effective&weaponShortcutMasks[i])===weaponShortcutMasks[i]);
+   if(shortcut!==undefined){
+    const slot=weaponShortcutSlots[shortcut],previous=actor.work[169];
+    if(available(slot)){
+     if(previous!==slot+1)play(61);
+     if(!owners.previewWeaponSelection)throw Error('Native05F400/C07B0 weapon selection presentation unavailable');
+     owners.previewWeaponSelection(slot);
+     actor.work[169]=slot+1;g.dword(0x2e5530,slot+1);
+     selection=slot;
+    }else{
+     if(previous&&previous!==slot+1)play(62+g.readWord(0x7b9372));
+     actor.work[169]=0;
+    }
+   }
   }
   g.word(0x80352c,held);
   if(pressed){g.word(0x317e14,0);g.word(0x317e18,0);}
   else{g.word(0x317e18,g.readWord(0x317e14));g.word(0x317e14,directions);}
-  this.trace.push(locked?'05F400-input-locked-return':'05F400-keyboard-return');
+  this.trace.push(locked?'05F400-input-locked-return':'05F400-input-return');
   return selection;
  }
  private finishUpdate(actor:NativePoolActor,movementState:number,hero:boolean,owners:NativePlayerUpdateOwners){

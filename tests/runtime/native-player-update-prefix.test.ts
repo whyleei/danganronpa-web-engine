@@ -456,6 +456,41 @@ test('05F400 uses an available keyboard shortcut, updates the canonical selectio
  assert.deepEqual(calls,['cue','preview:3','count:5:3']);
 });
 
+test('05F400 wheel wraps in shortcut order, skips locked stock and reads once per unlocked tick',async()=>{
+ const x=await setup(),{actor,g,game}=x;
+ const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
+ const selections:number[]=[],cues:number[]=[];
+ let wheel=-1,reads=0;
+ const update=new NativePlayerUpdate(g,game,x.params,x.rng,undefined,{
+  actors:x.pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+  readWeaponSelection:()=>({shortcut:0,takeWheel:()=>{reads++;const value=wheel;wheel=0;return value;}}),
+  previewWeaponSelection:id=>selections.push(id),playWeaponSelectionCue:id=>cues.push(id),updateWeaponCounter:()=>{},
+ });
+ x.players.player=actor;actor.workView.setInt32(248,-1,true);
+ game.stock.fill(-1);game.stock[0]=-2;game.stock[1]=3;game.stock[5]=2;
+ const step=(held=0,pressed=0)=>{g.word(0x80352c,held);g.word(0x80352e,pressed);update.update(actor,tick);};
+ g.dword(0x7ebba0,0x800000);step();assert.equal(reads,0);
+ g.dword(0x7ebba0,0);step();assert.equal(reads,1);
+ assert.equal(g.readWord(0x7b9372),1);assert.equal(g.readWord(0x80352c)&0xf000,0xc000);
+ wheel=-1;step();
+ assert.equal(g.readWord(0x7b9372),5);
+ wheel=-1;step();
+ assert.equal(g.readWord(0x7b9372),0);
+ wheel=1;step();
+ assert.equal(g.readWord(0x7b9372),5);
+ step();assert.equal(g.readWord(0x7b9372),5);
+ assert.deepEqual(selections,[1,5,0,5]);assert.equal(reads,5);
+ assert.deepEqual(cues,[61,61,61,61,67]);
+ step(0xc000,0xc000);assert.equal(g.readWord(0x7b9372),1);
+ step(0xc000);
+ step(0x8000);assert.equal(g.readWord(0x7b9372),1);
+ step();assert.equal(g.readWord(0x7b9372),1);
+ assert.deepEqual(cues.slice(-2),[61,63]);
+ assert.equal(actor.workView.getUint16(162,true),0);
+ assert.equal(actor.workView.getUint16(164,true),0);
+ assert.equal(actor.workView.getUint16(166,true),0);
+});
+
 test('BC7A0 consumes the last evaluated key across a pending request on the same body and channel',async()=>{
  const {actor,pool}=await setup(),model=actor.model!,body=actor.physics!,channel=model.channels[0]!;
  assert.equal(applyNativeActorMotion(actor,32),0);
