@@ -41,7 +41,7 @@ import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/nativ
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
-import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE} from './runtime/native-character-spawn.js';
+import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE,NATIVE_SCOUT_ALARM_CUE} from './runtime/native-character-spawn.js';
 import {NATIVE_ENEMY_GRENADE_EXPLOSION} from './runtime/native-enemy-grenades.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
@@ -448,6 +448,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection,damaging)=>shots.enemyImpact(position,selection,damaging):undefined,
    rescueImpact:shots?position=>shots.rescueImpact(position):undefined,
+   startScoutAlarm(position){
+    if(!sound)throw Error('Native06A900 positional sound owner unavailable');
+    const initial=mix(position()),handle=sound.startEffect(NATIVE_SCOUT_ALARM_CUE,initial.volume,{pan:initial.pan,mix:()=>mix(position())});
+    void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+    return handle;
+   },
    playRescueVoice(id,position){
     if(!sound)throw Error('Native042A90 sound owner unavailable');
     const initial=mix(position),handle=sound.startEffect(id,initial.volume,{pan:initial.pan,mix:()=>mix(position)});

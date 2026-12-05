@@ -1292,20 +1292,20 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
  }finally{await reader.close();}
 });
 
-test('Steam 703D decoys and 7030/3E combat conditions use the canonical POST_ENM state',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM controller',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
   const [maps,events,chars,models,effects,tuning,choice,aiChar,action,lin,combatLin]=await Promise.all([
    ...['maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),
-   ...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),'data/_scr/ha/e60_002_002.lin','data/_scr/ha/e99_000_001.lin',
+   ...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),'data/_scr/ha/e60_002_002.lin','data/_scr/ha/e52_000_001.lin',
   ].map(read));
   const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
-  const [decoyMap,combatMap]=await Promise.all([66,25].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
+  const [decoyMap,combatMap]=await Promise.all([66,17].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   for(const prepared of [false,true]){
    let map=decoyMap;
-   const {b,g,contexts}=fixture(1,0x100000),cues:number[]=[];
+   const {b,g,contexts}=fixture(1,0x100000),cues:number[]=[],attackCues:number[]=[];
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
    const unexpected=()=>assert.fail('Unexpected player callback');
@@ -1316,15 +1316,18 @@ test('Steam 703D decoys and 7030/3E combat conditions use the canonical POST_ENM
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    let scanDisabled=false;
+   let alarms=0,stops=0;
+   let soundPosition:(()=>WorldPoint)|undefined;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
-    playAttackCue:()=>{},loadAi:async()=>({selection:new NativeAiSelection(choice,aiChar,action),random:NativeRandom.seeded(19),
+    startScoutAlarm:position=>{alarms++;soundPosition=position;return {stop:()=>{stops++;soundPosition=undefined;}};},
+    playAttackCue:id=>attackCues.push(id),loadAi:async()=>({selection:new NativeAiSelection(choice,aiChar,action),random:NativeRandom.seeded(19),
      difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>{const source=await read(path);return prepared?prepareEventArtifact(source):source;},
     {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    const actors=pool.lifecycle;
-   let sampledCombatPhase:3|undefined;
-   commands.bindEnemyCombatState((actor,record)=>sampledCombatPhase===3||enemies.inScriptCombat(actor,record));
+   commands.bindEnemyScriptSection((actor,record,section)=>enemies.selectScriptSection(actor,record,section));
+   commands.bindEnemyCombatState((actor,record)=>enemies.inScriptCombat(actor,record));
    commands.bindObjectResources(resources);
    commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),motion:unexpected});
    commands.bindDetectPlacement((actor,radius,flag)=>bindNativeDetectObject(actor,radius,flag,{
@@ -1383,24 +1386,56 @@ test('Steam 703D decoys and 7030/3E combat conditions use the canonical POST_ENM
     enemies.discard(enemy);
     map=combatMap;
     b.world.flags=0x100000;
-    await commands.event(4);await preloader.prepare(6);
+    await commands.event(690);
+    await Promise.all([1,44,48].map(id=>preloader.prepare(id)));
     b.world.flags=0;
     const combatFile=prepared?readPreparedLin(prepareLinArtifact(combatLin)):decodeLin(combatLin);
-    const combatBranch=()=>{
+    const branch=(pc:number)=>{
      const combat=new LinMachine(combatFile,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
-     combat.enterBorrowed(99);assert.equal(combat.step().kind,'continue');return combat.pc;
+     combat.enterBorrowed(pc);assert.equal(combat.step().kind,'continue');return combat.pc;
     };
-    assert.equal(combatBranch(),160); // A valid EV with no live controller follows the jump.
-    await commands.characters(4,6,1);
-    assert.equal(combatBranch(),160);
-    const combatActor=actors.players.controllers[0]!.actor as NativePoolActor;
-    // Supply the comparator sample here. EVENT749 above exercises the same
-    // getter on a controller that actually enters phase 3 via action 60.
-    sampledCombatPhase=3;
-    assert.equal(combatBranch(),113);
-    sampledCombatPhase=undefined;
-    enemies.discard(combatActor);
-    assert.equal(combatBranch(),160);
+    assert.equal(branch(3897),3976); // A valid EV with no live controller follows the jump.
+    await commands.characters(690,15,2);
+    const guard=actors.players.controllers[0]!.actor as NativePoolActor,guardModel=guard.model!;
+    enemies.updateControllers(0,{...clock},pose,motion);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(guard.workView.getInt16(190,true),109);
+    const guardChannel=guardModel.channels[0]!;
+    assert.equal(guardChannel.clip,154);assert.ok(motion.findClip(guardModel,154));
+    // Supply the native slot-5 key to exercise the cue handoff independently of this clip's authored key set.
+    guardChannel.flags|=4;guardChannel.commands=0x2000;
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.ok(attackCues.includes(1168));
+    guardChannel.flags&=~4;guardChannel.commands=0;
+    await commands.characters(690,15,1);
+    const scout=actors.players.controllers[1]!.actor as NativePoolActor;
+    const player=(await factory.createCharacter(1))!;actors.players.player=player;
+    const siren=scout.attachments[1]!,sirenChannel=siren.model!.channels[0]!;
+    assert.equal(scout.characterId,44);assert.equal(siren.id,39);assert.equal(sirenChannel.clip,0);
+    assert.equal(branch(3897),3976);
+    branch(2827); // Actual 703A selects this scout's attack section 1.
+    const [sx,sy,sz]=scout.model!.position;
+    placement.place(player,[sx+5,sy,sz],0);
+    enemies.updateControllers(0,clock,pose,motion);
+    assert.equal(scout.workView.getInt16(190,true),60);
+    assert.equal(guard.workView.getInt16(190,true),109);
+    assert.equal(branch(3897),3911);
+    assert.equal(sirenChannel.clip,1);assert.equal(alarms,1);
+    assert.ok(motion.findClip(siren.model!,1));
+    assert.deepEqual(soundPosition?.(),[...scout.model!.position]);
+    placement.place(guard,[sx-2.75,sy,sz],0);guard.physics!.contactFlags|=1;
+    const floor=map.sampleFloor(...guard.model!.position,0,false,{height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0}).height;
+    assert.notEqual(floor,map.noFloor);
+    placement.place(guard,[sx-2.75,sy,floor],0);guard.physics!.contactFlags|=1;
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(scout.workView.getInt16(190,true),10);
+    assert.equal(guard.workView.getInt16(190,true),73);
+    assert.equal(alarms,1);
+    enemies.discard(scout);
+    assert.equal(branch(3897),3976);
+    assert.equal(actors.owns(siren),false);assert.equal(stops,1);
+    assert.equal(soundPosition,undefined);
+    actors.players.player=null;factory.releaseAttachments(player);actors.release(player);
    }finally{
     for(const [slot,controller] of actors.players.controllers.entries())if(controller)actors.releaseController(slot);
     for(const actor of actors.ordered())actors.release(actor);

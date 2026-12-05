@@ -21,6 +21,7 @@ import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,
 import {NATIVE_PLAYER_HIT_EFFECT,NATIVE_PLAYER_SHOCK_CUES} from '../src/runtime/native-player-update.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
+import {nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NativeDialogueMovie,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
@@ -175,7 +176,7 @@ try{
   for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
- let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false;
+ let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false,scoutAssetsPlanned=false,authoredWaitPlanned=false;
  async function event(id:number){
   if(followedEvents.has(id))return;
   followedEvents.add(id);
@@ -218,7 +219,24 @@ try{
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
     motionFiles(tables.motions(character.id));
     const enemyType=characterRows.getInt16(characterRowsStart+72*character.id+2,true);
-    const shield=nativeShieldEnemy(enemyType);
+    const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType);
+    if(placement.type==='character'&&!authoredWaitPlanned){
+     const row=new DataView(placement.data.buffer,placement.data.byteOffset,placement.data.byteLength);
+     for(let i=0;i<64;i++)if(row.getInt16(2602+8*i,true)===10){
+      authoredWaitPlanned=true;
+      try{await cue(resolveNativeSe(sound,NATIVE_AUTHORED_WAIT_CUE),true);}
+      catch(error){deferred.add('Authored enemy cue '+NATIVE_AUTHORED_WAIT_CUE+': '+(error instanceof Error?error.message:String(error)));}
+      break;
+     }
+    }
+    if(placement.type==='character'&&scout&&!scoutAssetsPlanned){
+     scoutAssetsPlanned=true;
+     const cues=[NATIVE_SCOUT_ALARM_CUE,...[50002,50003,50004,50017,50018,50019,50022,50024,50025,50027,50028].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,1))];
+     for(const id of cues){
+      try{if(id>=0)await cue(resolveNativeSe(sound,id),true);}
+      catch(error){deferred.add('Scout enemy cue '+id+': '+(error instanceof Error?error.message:String(error)));}
+     }
+    }
     if(placement.type==='character'&&nativeRescueKind(enemyType)!==null&&!rescueAssetsPlanned){
      rescueAssetsPlanned=true;
      model(NATIVE_RESCUE_HEALTH_MODEL);
@@ -259,9 +277,9 @@ try{
       catch(error){deferred.add('Shield enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
      }
     }
-    if(placement.type==='character'&&(enemyType===6||enemyType===NATIVE_GRENADE_ENEMY_TYPE||enemyType===NATIVE_JUMP_ENEMY_TYPE||shield)){
+    if(placement.type==='character'&&(enemyType===6||scout||enemyType===NATIVE_GRENADE_ENEMY_TYPE||enemyType===NATIVE_JUMP_ENEMY_TYPE||shield)){
      add('data/_dat/skill64.bnd',{format:'bin'});
-     const groups=nativeEnemyDropGroups(placement.data,shield?4:enemyType===6?0:enemyType===NATIVE_GRENADE_ENEMY_TYPE?2:3);
+     const groups=nativeEnemyDropGroups(placement.data,shield?4:scout?1:enemyType===6?0:enemyType===NATIVE_GRENADE_ENEMY_TYPE?2:3);
      if(groups){
       itemTable??=new NativeItemTable(await readTable('item'));
       for(const item of nativeEnemyDropDependencies(itemTable,groups))await planPickup(item);
