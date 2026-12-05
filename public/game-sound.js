@@ -31,7 +31,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   signal.throwIfAborted();await unlock();signal.throwIfAborted();
   const cue=await (kind==='se'?resolveEffect(fields,signal):resolve(kind,fields,signal));
   if(cue.silent)return;
-  const waves=cue.waves??[cue];
+  const waves=cue.waves??[cue],actions=cue.actions??[];
   const decoding=new Map();
   const buffers=await Promise.all(waves.map(wave=>{
    const key=JSON.stringify([wave.sourcePath??cue.awbPath,wave.waveId]);
@@ -41,15 +41,16 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   signal.throwIfAborted();if(disposed)throw new Error('Audio disposed');
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null;
-   const sources=new Map(),ended=new Set(),record={cancel,oneShot,kind,pausePlayback,resumePlayback};
-   let elapsed=0,playbackStart=null,started=false;
+   const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set();
+   const record={cancel,stop:()=>finish(),started:false,acbPath:cue.acbPath,cueId:cue.cueId,oneShot,kind,pausePlayback,resumePlayback};
+   let elapsed=0,playbackStart=null;
    function clearSources(){
-    for(const source of sources.values()){
+    for(const source of [...sources.values(),...timers.values()]){
      source.onended=null;
      try{source.stop();}catch{}
      source.disconnect();
     }
-    sources.clear();
+    sources.clear();timers.clear();
    }
    function finish(error){
     if(!voices.delete(record))return;
@@ -63,6 +64,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
     if(playbackStart===null)return;
     elapsed+=context.currentTime-playbackStart;
     playbackStart=null;clearSources();
+   }
+   function completeIfReady(){
+    if(ended.size===buffers.length&&acted.size===actions.length)finish();
+   }
+   function runAction(index,action){
+    acted.add(index);
+    // 7101 scope 0 selects the target ACB and cue among already started instances.
+    for(const other of voices)if(other.started&&other.acbPath===cue.acbPath&&other.cueId===action.cueId)other.stop();
+    completeIfReady();
    }
    function resumePlayback(){
     if(playbackStart!==null||!voices.has(record))return;
@@ -85,12 +95,25 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
       source.onended=()=>{
        if(sources.get(i)!==source)return;
        sources.delete(i);source.disconnect();ended.add(i);
-       if(ended.size===buffers.length)finish();
+       completeIfReady();
       };
       source.start(now+Math.max(0,delay-elapsed),offset);
      }
-     if(ended.size===buffers.length){finish();return;}
-     if(!started){started=true;onPlaying?.();}
+     for(const [i,action] of actions.entries()){
+      if(acted.has(i))continue;
+      if(action.kind!=='stop-cue')throw Error('Unsupported ACB playback action');
+      const remaining=action.startMs/1000-elapsed;
+      if(remaining<=0){runAction(i,action);if(!voices.has(record))return;continue;}
+      // A silent scheduled source uses the same AudioContext clock as the notes.
+      const timer=context.createConstantSource();timer.offset.value=0;timer.connect(gain);timers.set(i,timer);
+      timer.onended=()=>{
+       if(timers.get(i)!==timer)return;
+       timers.delete(i);timer.disconnect();runAction(i,action);
+      };
+      timer.start(now);timer.stop(now+remaining);
+     }
+     completeIfReady();
+     if(voices.has(record)&&!record.started){record.started=true;onPlaying?.();}
     }catch(error){finish(error);}
    }
    function applyMix(level,balance){

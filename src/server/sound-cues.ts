@@ -30,16 +30,18 @@ export function resolveNativeSe(sound:Buffer,id:number,locale='jp'):NativeSoundC
 function number(row:UtfRow,key:string,fallback?:number){const n=row[key];if(n===null||n===undefined){if(fallback!==undefined)return fallback;throw new Error('Missing ACB '+key);}if(typeof n!=='number'||!Number.isInteger(n)||n<0||n>0xffffffff)throw new Error('Invalid ACB '+key);return n;}
 function binary(row:UtfRow,key:string){const b=row[key];if(!Buffer.isBuffer(b))throw new Error('Missing ACB binary '+key);return b;}
 export type AcbSelection=Readonly<Record<string,number>>;
-export type AcbPlayback={waves:AcbWave[];selection:AcbSelection};
+export type AcbStopAction={kind:'stop-cue';cueId:number;startMs:number};
+export type AcbPlayback={waves:AcbWave[];actions:AcbStopAction[];selection:AcbSelection};
 /** Resolves parallel and delayed notes, plus weighted random (including no repeat).
- * Action tracks and AISAC still need playback owners. */
+ * Native 7101 actions can stop active instances of another cue in the same bank. */
 export class AcbWaveResolver {
  private header:UtfRow;private tables=new Map<string,UtfRow[]>();private cues=new Map<number,UtfRow>();
  constructor(acb:Buffer){if(acb.length>32*1024*1024)throw new Error('ACB byte limit');const header=parseUtf(acb);if(header.rows.length!==1)throw new Error('Invalid ACB header row count');this.header=header.rows[0];for(const row of this.table('CueTable')){const id=number(row,'CueId');if(this.cues.has(id))throw new Error('Duplicate ACB cue ID');this.cues.set(id,row);}}
  private table(name:string):UtfRow[]{if(!this.tables.has(name)){const data=this.header[name];if(!Buffer.isBuffer(data)||!data.length)throw new Error('Missing ACB table '+name);this.tables.set(name,parseUtf(data).rows);}return this.tables.get(name)!;}
  private row(name:string,index:number){integer(index,'ACB record');const row=this.table(name)[index];if(!row)throw new Error('ACB '+name+' index outside table');return row;}
  resolve(cueId:number):AcbWave{
-  const {waves}=this.resolvePlayback(cueId);
+  const {waves,actions}=this.resolvePlayback(cueId);
+  if(actions.length)throw new Error('ACB cue needs an action playback owner');
   if(waves.length!==1)throw new Error('ACB cue requires multiple simultaneous waves');
   return waves[0];
  }
@@ -54,16 +56,56 @@ export class AcbWaveResolver {
   const cue=this.cues.get(cueId);
   if(!cue)throw new Error('ACB cue ID missing');
   if(number(cue,'NumAisacControlMaps',0))throw new Error('ACB dynamic cue controls not supported');
-  const path=new Set<string>(),selection:Record<string,number>={...previous},waves:AcbWave[]=[];
+  const path=new Set<string>(),selection:Record<string,number>={...previous},waves:AcbWave[]=[],actions:AcbStopAction[]=[];
   let remaining=1024;
-  const parameters=(row:UtfRow,table:string,commands:AcbWave['parameterCommands'])=>{
+  const checkAisac=(row:UtfRow)=>{
+   if(number(row,'GlobalAisacNumRefs',0)||(Buffer.isBuffer(row.LocalAisacs)&&row.LocalAisacs.length))
+    throw new Error('ACB AISAC graph not supported');
+  };
+  const parameters=(row:UtfRow,table:string,commands:AcbWave['parameterCommands'],allowActions=false)=>{
    const i=number(row,'CommandIndex',65535);
    if(i!==65535&&Buffer.isBuffer(this.header[table])){
     const data=binary(this.row(table,i),'Command');
     if(data.length)commands.push({table,index:i,hex:data.toString('hex')});
    }
-   if(number(row,'NumActionTracks',0)||number(row,'GlobalAisacNumRefs',0)||(Buffer.isBuffer(row.LocalAisacs)&&row.LocalAisacs.length))
-    throw new Error('ACB action/AISAC graph not supported');
+   checkAisac(row);
+   if(!allowActions&&number(row,'NumActionTracks',0))throw new Error('ACB action owner not supported');
+  };
+  function* eventCommands(data:Buffer){
+   for(let at=0;at<data.length;){
+    if(--remaining<0)throw new Error('ACB event command limit');
+    if(at+3>data.length)throw new Error('Truncated ACB event command');
+    const code=data.readUInt16BE(at),length=data[at+2];at+=3;
+    if(at+length>data.length)throw new Error('ACB event command outside data');
+    if(code===0&&length===0){
+     if(data.subarray(at).some(n=>n!==0))throw new Error('ACB event data after terminator');
+     break;
+    }
+    yield {code,length,at};at+=length;
+   }
+  }
+  const stopActions=(sequence:UtfRow,startMs:number)=>{
+   const count=number(sequence,'NumActionTracks',0);
+   if(!count)return;
+   const base=number(sequence,'ActionTrackStartIndex');
+   if(count>32)throw new Error('ACB action track limit');
+   for(let index=0;index<count;index++){
+    const track=this.row('ActionTrackTable',base+index);
+    checkAisac(track);
+    const target=number(track,'TargetId');
+    if(number(track,'TargetType')!==1||number(track,'Scope')!==0||number(track,'EventIndex')!==65535||
+     number(track,'TargetTrackNo')!==65535||track.TargetName!==''||!this.header.Name||track.TargetAcbName!==this.header.Name||!this.cues.has(target))
+     throw new Error('ACB action target not supported');
+    const data=binary(this.row('TrackEventTable',number(track,'CommandIndex')),'Command');
+    let time=startMs,stops=0,waiting=false;
+    for(const {code,length,at} of eventCommands(data)){
+     if(code===2001&&length===4){time=integer(time+data.readUInt32BE(at),'ACB action time');waiting=true;continue;}
+     if(code!==7101||length!==0)throw new Error('ACB action command not supported: '+code);
+     if(actions.length>=32)throw new Error('ACB action command limit');
+     actions.push({kind:'stop-cue',cueId:target,startMs:time});stops++;waiting=false;
+    }
+    if(!stops||waiting)throw new Error('ACB action needs a terminal stop command');
+   }
   };
   const choices=(row:UtfRow,key:string,count:number)=>{
    if(!count||count>256)throw new Error('ACB reference count outside supported range');
@@ -109,8 +151,10 @@ export class AcbWaveResolver {
     }else if(type===3){
      const sequence=this.row('SequenceTable',index),ids=binary(sequence,'TrackIndex'),count=number(sequence,'NumTracks'),next=[...commands];
      if(ids.length!==2*count||number(sequence,'PlaybackRatio',100)!==100)throw new Error('ACB track layout or playback ratio not supported');
-     parameters(sequence,'SeqCommandTable',next);
-     for(const i of choices(sequence,key,count)){
+     parameters(sequence,'SeqCommandTable',next,true);
+     stopActions(sequence,startMs);
+     if(!count&&!number(sequence,'NumActionTracks',0))throw new Error('ACB sequence has no tracks');
+     for(const i of count?choices(sequence,key,count):[]){
       const track=this.row('TrackTable',ids.readUInt16BE(2*i)),trackCommands=[...next];
       parameters(track,'TrackCommandTable',trackCommands);
       if((typeof track.TargetAcbName==='string'&&track.TargetAcbName)||number(track,'TargetType',0))
@@ -118,16 +162,7 @@ export class AcbWaveResolver {
       const event=this.row(Buffer.isBuffer(this.header.TrackEventTable)?'TrackEventTable':'TrackCommandTable',number(track,'EventIndex'));
       const data=binary(event,'Command');
       let notes=0,trackMs=startMs,waiting=false;
-      for(let at=0;at<data.length;){
-       if(--remaining<0)throw new Error('ACB event command limit');
-       if(at+3>data.length)throw new Error('Truncated ACB event command');
-       const code=data.readUInt16BE(at),length=data[at+2];
-       at+=3;
-       if(at+length>data.length)throw new Error('ACB event command outside data');
-       if(code===0&&length===0){
-        if(data.subarray(at).some(n=>n!==0))throw new Error('ACB event data after terminator');
-        break;
-       }
+      for(const {code,length,at} of eventCommands(data)){
        if(length!==4)throw new Error('ACB timed/unknown event command not supported');
        if(code===2001){
         // Steam 195301 reads a big-endian interval and subtracts it from the track's time budget.
@@ -139,7 +174,6 @@ export class AcbWaveResolver {
         notes++;
         waiting=false;
        }else throw new Error('ACB timed/unknown event command not supported');
-       at+=length;
       }
       if(!notes)throw new Error('ACB event has no playable reference');
       if(waiting)throw new Error('ACB trailing track wait not supported');
@@ -148,7 +182,7 @@ export class AcbWaveResolver {
    }finally{path.delete(key);}
   };
   reference(number(cue,'ReferenceType'),number(cue,'ReferenceIndex'),[],0);
-  return {waves,selection};
+  return {waves,actions,selection};
  }
  private wave(waveformIndex:number,cue:UtfRow,commands:AcbWave['parameterCommands'],startMs:number):AcbWave{
   const wave=this.row('WaveformTable',waveformIndex),streaming=number(wave,'Streaming',0);if(streaming>1)throw new Error('ACB prefetched hybrid wave not supported');

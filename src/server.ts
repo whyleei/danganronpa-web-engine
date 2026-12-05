@@ -123,7 +123,7 @@ export async function createAssetServer(config: Config, datasetId: string, optio
         if(saved.length>2048||saved&&!/^[23]_\d{1,5}:\d{1,3}(,[23]_\d{1,5}:\d{1,3}){0,63}$/.test(saved))
           throw new RepositoryError('Invalid sound selection history',400);
         const prior=Object.fromEntries(saved?saved.split(',').map(entry=>{const [key,value]=entry.split(':');return [key,Number(value)];}):[]);
-        const playback=kind==='se'?resolver.resolvePlayback(cue.cueId,prior):{waves:[resolver.resolve(cue.cueId)],selection:{}};
+        const playback=kind==='se'?resolver.resolvePlayback(cue.cueId,prior):{waves:[resolver.resolve(cue.cueId)],actions:[],selection:{}};
         const waves=playback.waves.map(wave=>{
           const sourcePath=wave.streaming?cue.awbPath:cue.acbPath;
           const asset=repository.index.assets.find(a=>a.path===sourcePath);
@@ -134,7 +134,7 @@ export async function createAssetServer(config: Config, datasetId: string, optio
         if(kind==='bgm'&&waves[0].startMs)throw new RepositoryError('Delayed streaming BGM is not supported',422);
         const selection=Object.entries(playback.selection).map(([key,value])=>key+':'+value).join(',');
         const wave=waves.length===1?waves[0]:{};
-        json(response,200,{...cue,...wave,...(kind==='se'?{waves,selection}:{})},method==='HEAD');return;
+        json(response,200,{...cue,...wave,...(kind==='se'?{waves,actions:playback.actions,selection}:{})},method==='HEAD');return;
       }catch(error){if(error instanceof RepositoryError)throw error;throw new RepositoryError((error as Error).message,422);}
     }
     if (method === 'POST') {

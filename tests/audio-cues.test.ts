@@ -1,5 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {resolveNativeVoice,resolveNativeBgm,resolveAcbWave,AcbWaveResolver} from '../src/server/sound-cues.ts';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../tools/local-cpk-reader.ts';
+import {resolveNativeVoice,resolveNativeBgm,resolveNativeSe,resolveAcbWave,AcbWaveResolver} from '../src/server/sound-cues.ts';
 
 /** Independent minimal UTF serializer: all values are explicit row values. */
 function utf(name:string,rows:Record<string,number|string|Buffer>[]):Buffer{
@@ -68,4 +70,18 @@ test('ACB mixes simultaneous notes and preserves weighted no-repeat selection pe
  assert.deepEqual(first.selection,{'3_0':0});
  assert.deepEqual(resolver.resolvePlayback(30,{},()=>.80).selection,{'3_0':1});
  assert.deepEqual(resolver.candidateWaves(30).map(w=>w.waveId),[97,98,97]);
+});
+test('Steam gate SE 661 resolves its wave and the scoped 7101 cue stop',{skip:!existsSync('dataset.local.json')},async()=>{
+ const cpk=await localCpkReader();
+ try{
+  const sound=await cpk.bytes('data/_dat/sound64.bnd'),stop=resolveNativeSe(sound,661),target=resolveNativeSe(sound,660);
+  assert.equal(stop.acbPath,target.acbPath);
+  const resolver=new AcbWaveResolver(await cpk.bytes(stop.acbPath));
+  const {waves,actions}=resolver.resolvePlayback(stop.cueId);
+  assert.deepEqual(waves.map(w=>[w.waveId,w.startMs]),[[385,0]]);
+  assert.deepEqual(actions,[{kind:'stop-cue',cueId:target.cueId,startMs:50}]);
+  assert.equal(resolver.candidateWaves(stop.cueId)[0].waveId,385);
+  assert.throws(()=>resolver.resolve(stop.cueId),/action playback owner/);
+  assert.throws(()=>resolver.resolvePlayback(target.cueId),/AISAC graph/);
+ }finally{await cpk.close();}
 });

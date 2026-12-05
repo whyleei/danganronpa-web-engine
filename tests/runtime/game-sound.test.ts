@@ -50,6 +50,48 @@ test('a cut-in resumes ONESHOT waves at their offsets without restarting ordinar
  }finally{audio.dispose();}
 });
 
+test('a scheduled ACB stop survives a paused cue and stops only matching bank instances',async t=>{
+ const clock={now:2};
+ type Source={stopTime:number|undefined;onended:(()=>void)|null;connect:()=>void;disconnect:()=>void;start:()=>void;stop:(time?:number)=>void};
+ const notes:Source[]=[],timers:Source[]=[];
+ const source=()=>{const item:Source={stopTime:undefined,onended:null,connect(){},disconnect(){},start(){},stop(time=clock.now){item.stopTime=time;}};return item;};
+ class TestAudioContext {
+  get currentTime(){return clock.now;}
+  state='running';destination={};
+  async decodeAudioData(){return {duration:3};}
+  createGain(){return {gain:{value:0},connect(){},disconnect(){}};}
+  createBufferSource(){const item=source();notes.push(item);return item;}
+  createConstantSource(){const timer=Object.assign(source(),{offset:{value:0}});timers.push(timer);return timer;}
+  close(){return Promise.resolve();}
+ }
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:TestAudioContext,configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ t.mock.method(globalThis,'fetch',async (url:string)=>{
+  if(!url.startsWith('/api/sound'))return new Response(Uint8Array.of(1),{headers:{'content-length':'1'}});
+  const id=new URL(url,'http://localhost').searchParams.get('id');
+  const actions=id==='661'?[{kind:'stop-cue',cueId:860,startMs:50}]:[];
+  return Response.json({acbPath:id==='670'?'other-bank':'stage-bank',awbPath:'bank',cueId:id==='661'?861:860,waves:[{waveId:1}],actions});
+ });
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:async()=>'/asset'},new AbortController(),()=>{},createBgmVolume);
+ const started:Promise<void>[]=[];
+ try{
+  started.push(audio.effect(660),audio.effect(670));await settle();
+  started.push(audio.effect(661,100,{oneShot:true}));await settle();
+  assert.equal(timers[0].stopTime,2.05);
+  const cancelled=timers[0].onended!;
+  clock.now=2.02;audio.pauseOneShots(true);cancelled();
+  assert.equal(notes[0].stopTime,undefined);
+  clock.now=3;audio.pauseOneShots(false);
+  assert.ok(Math.abs(timers[1].stopTime!-3.03)<1e-9);
+  clock.now=3.03;timers[1].onended!();
+  assert.equal(notes[0].stopTime,3.03);assert.equal(notes[1].stopTime,undefined);
+  notes[1].onended!();notes[3].onended!();
+  await Promise.all(started);
+ }finally{audio.dispose();await Promise.allSettled(started);}
+});
+
 test('BGM cancels a pending Continue cue and changes gain on the next live stream',async t=>{
  let releaseUrl!:(url:string)=>void,seenUrl!:()=>void;
  const assetRequested=new Promise<void>(resolve=>{seenUrl=resolve;});
