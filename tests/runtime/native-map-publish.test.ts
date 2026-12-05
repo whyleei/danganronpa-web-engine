@@ -26,6 +26,50 @@ test('BAD40 ignores first16 markers, limits special markers and preserves raw co
 test('enabled audio and malformed native metadata never become a ready map',()=>{const {params,record,map,memory,source}=fixture(),p=new NativeMapPublisher(memory,params,{enabled:true});assert.throws(()=>p.publish(record,map),/audio preset owner/);assert.equal(p.active,null);source.writeBigUInt64LE(1099n,120);assert.throws(()=>decodeNativeMapMetadata(source),/outside/);});
 test('map audio preset receives source ID and zero-frame transition',()=>{const {params,record,map,memory}=fixture(),calls:unknown[]=[];new NativeMapPublisher(memory,params,{enabled:true,applyPreset:(...args)=>{calls.push(args);}}).publish(record,map);assert.deepEqual(calls,[[9,0]]);});
 
+test('Steam 7030/09 and /23 scale both lighting banks from the active MAPS64 row',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const bytes=(path:string)=>reader.bytes(path);
+  const [maps,params,...scripts]=await Promise.all(['data/_dat/maps64.bnd','data/_dat/params64.bnd',
+   'data/_scr/ha/e64_000_003.lin','data/_scr/ha/e65_001_003.lin'].map(bytes));
+  const table=new NativeMapTable(maps),memory=new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),v=new DataView(memory.buffer);
+  const publisher=new NativeMapPublisher(memory,params,{enabled:false}),at=(address:number)=>address-0x760750;
+  const packed=()=>[0x802d64,0x802d68,0x802d7c,0x802d78,0x802d48].map(address=>v.getUint32(at(address),true));
+  const scales=()=>Array.from({length:5},(_,i)=>v.getUint16(at(0x7ec252)+2*i,true));
+  for(const prepared of [false,true]){
+   const files=scripts.map(bytes=>prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes));
+   const [first,second]=files.map(file=>decodeLinInstructions(file));
+   for(const [commands,id] of [[first,86],[second,89]] as const){
+    const map=commands.find(c=>c.opcode===0x7021)!;
+    assert.deepEqual([...map.operands],[0,id,2]);
+    const record=table.record(id),source=await bytes('data/_map/'+record.geometry);
+    publisher.publish(record,{id,source,geometry:decodeBnmMap(source,true),collision:new NativeMapCollision(source,1000),textures:[]});
+    const execute=(offset:number)=>assert.deepEqual(publisher.executeLighting(commands.find(c=>c.offset===offset)!),{yield:false});
+    if(id===86){
+     v.setUint32(at(0x802d48),0xa5abcdef,true);
+     execute(809);
+     assert.deepEqual(packed(),[0x0000a3,0xffffff,0x1e000f,0xffffff,0xa5000c4c]);
+     assert.deepEqual(scales(),[255,255,255,255,255]);
+     execute(1651);
+     assert.deepEqual(packed(),[0x0000a3,0xffffff,0x020001,0x1c1a2c,0xa5000c4c]);
+     assert.deepEqual(scales(),[255,255,255,20,20]);
+     execute(809);
+     assert.deepEqual(packed(),[0x0000a3,0xffffff,0x1e000f,0xffffff,0xa5000c4c]);
+    }else{
+     execute(328);
+     assert.deepEqual(packed(),[0x151515,0x3f3f3f,0x030001,0x454242,0]);
+     execute(358);
+     assert.deepEqual(packed(),[0x151515,0x3f3f3f,0x0c0006,0x454242,0]);
+     assert.deepEqual(scales(),[33,33,100,33,100]);
+     assert.deepEqual(publisher.sampleLighting().alternate,{diffuse:[12/255,0,6/255],ambient:[69/255,66/255,66/255]});
+    }
+   }
+   publisher.clearForGroup();
+   assert.throws(()=>publisher.executeLighting(first.find(c=>c.offset===809)!),/environment unavailable/);
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam MAPS64 and all five 7044 commands publish fog for the shared PSM9 draw',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

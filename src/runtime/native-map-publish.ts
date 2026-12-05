@@ -50,6 +50,7 @@ export function decodeNativeMapMetadata(source:Uint8Array):NativeMapMetadata{
 export class NativeMapPublisher<T> {
  active:PreparedNativeMap<T>|null=null;activeMetadata:NativeMapMetadata|null=null;audioPresetId:number|undefined;heading=0;
  readonly memory:Uint8Array;private v:DataView;private params:DataView;private paramBase:number;private audio:NativeMapAudioOwner;private metadata=new WeakMap<PreparedNativeMap<T>,NativeMapMetadata>();
+ private mapEnvironment:DataView|null=null;
  constructor(memory:Uint8Array,params:Uint8Array,audio:NativeMapAudioOwner){if(memory.length<0x803dd0-BASE)throw Error('Native map publication storage missing');this.memory=memory;this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.params=new DataView(params.buffer,params.byteOffset,params.length);if(params.length<40)throw Error('Native map PARAMS missing');const p=this.params.getBigUint64(24,true);if(p>BigInt(params.length)||Number(p)+5600>params.length)throw Error('Native map PARAMS truncated');this.paramBase=Number(p);this.audio=audio;}
  private u32(a:number,n:number){this.v.setUint32(a-BASE,n,true);}private i32(a:number,n:number){this.v.setInt32(a-BASE,n,true);}private u16(a:number,n:number){this.v.setUint16(a-BASE,n,true);}private fl(a:number,n:number){this.v.setFloat32(a-BASE,n,true);}private word(a:number){return this.v.getUint32(a-BASE,true);}
  /** A13D0 sets the same packed fog registers used by MAPS64 and EVTCOLOR. */
@@ -59,6 +60,32 @@ export class NativeMapPublisher<T> {
   const r=Math.min(255,word(0)),g=Math.min(255,word(2)),b=Math.min(255,word(4)),a=Math.min(255,word(6));
   this.u32(0x802d48,(a<<24)|(r<<16)|(g<<8)|b);
   this.fl(0x802d4c,word(8)/100);this.fl(0x802d50,word(10)/100);
+  return {yield:false};
+ }
+ /** BB5F0 scales both light banks and fog from the current MAPS64 row.
+  * BB7D0 scales only the alternate light bank. Both preserve live alpha. */
+ executeLighting(c:LinInstruction){
+  if(c.opcode!==0x7030||c.operands[0]!==0)return;
+  const p=c.operands,selector=p[1];
+  if(selector!==9&&selector!==0x23)return;
+  const environment=this.mapEnvironment;
+  if(!environment)throw Error('Native BB5F0/BB7D0 active MAPS64 environment unavailable');
+  const ambient=p[2]*256+p[3],diffuse=p[4]*256+p[5],fog=p[6]*256+p[7];
+  const scale=(address:number,field:number,percent:number)=>{
+   const base=environment.getUint32(field,true);
+   let packed=this.word(address)&0xff000000;
+   for(const shift of [0,8,16])packed|=Math.min(255,Math.trunc((base>>>shift&255)*percent/100))<<shift;
+   this.u32(address,packed);
+  };
+  if(selector===9){
+   scale(0x802d48,48,fog);
+   scale(0x802d68,28,ambient);
+   scale(0x802d64,24,diffuse);
+   this.u16(0x7ec252,ambient);this.u16(0x7ec254,diffuse);this.u16(0x7ec256,fog);
+  }
+  scale(0x802d78,36,ambient);
+  scale(0x802d7c,32,diffuse);
+  this.u16(0x7ec258,ambient);this.u16(0x7ec25a,diffuse);
   return {yield:false};
  }
  /** 126080 converts the current registers into the map's shader constants. */
@@ -78,7 +105,7 @@ export class NativeMapPublisher<T> {
  }
  /** 1054C0 switches to the empty collision workspace before B64D0 frees maps. */
  clearForGroup(){
-  this.active=null;this.activeMetadata=null;this.audioPresetId=undefined;this.heading=0;
+  this.active=null;this.activeMetadata=null;this.mapEnvironment=null;this.audioPresetId=undefined;this.heading=0;
   this.u32(0x7ebbc0,0);
   this.u32(0x7ee7e0,0);
   for(const at of [0x802c88,0x802c8c,0x802c90,0x802c94,0x802c98])this.u32(at,0);
@@ -94,7 +121,7 @@ export class NativeMapPublisher<T> {
   cache.state.activeSlot=slot;
  }
  publish(record:NativeMapRecord,map:PreparedNativeMap<T>){if(record.id!==map.id)throw Error('Native map record/resource identity mismatch');if(map.collision.noFloor!==1000)throw Error('Native BB3C0 requires no-floor1000');if(this.audio.enabled&&!this.audio.applyPreset)throw Error('Native map audio preset owner unavailable');let metadata=this.metadata.get(map);if(!metadata){metadata=decodeNativeMapMetadata(map.source);this.metadata.set(map,metadata);}const r=new DataView(record.data.buffer,record.data.byteOffset,record.data.length);if(r.byteLength!==104)throw Error('Native MAPS record104 required');
-  this.active=map;this.activeMetadata=metadata;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(map.overlay?2:0));
+  this.active=map;this.activeMetadata=metadata;this.mapEnvironment=r;this.u32(0x7ebbc0,this.word(0x7ebbc0)|1|(map.overlay?2:0));
   [18,20,22].forEach((o,i)=>this.fl(0x802d58+4*i,f(f(r.getInt16(o,true))/100)));
   for(const [o,a]of [[24,0x802d64],[28,0x802d68],[32,0x802d7c],[36,0x802d78],[40,0x802d44],[48,0x802d48]])this.u32(a,r.getUint32(o,true));
   for(const [o,a]of [[52,0x802d4c],[56,0x802d50],[64,0x802cb4],[68,0x802cb8]])this.fl(a,f(f(r.getInt32(o,true))/100));
