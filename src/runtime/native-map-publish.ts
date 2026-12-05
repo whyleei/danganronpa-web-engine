@@ -62,15 +62,21 @@ export class NativeMapPublisher<T> {
   this.fl(0x802d4c,word(8)/100);this.fl(0x802d50,word(10)/100);
   return {yield:false};
  }
- /** BB5F0 scales both light banks and fog from the current MAPS64 row.
-  * BB7D0 scales only the alternate light bank. Both preserve live alpha. */
+ /** BB5F0/BB7D0 apply MAPS64 scales. 09FB1E writes the alternate RGB
+  * directly. Both paths update the same lighting registers and preserve alpha. */
  executeLighting(c:LinInstruction){
   if(c.opcode!==0x7030||c.operands[0]!==0)return;
-  const p=c.operands,selector=p[1];
+  const p=c.operands,selector=p[1],word=(at:number)=>p[at]*256+p[at+1];
+  if(selector===0x29||selector===0x2a){
+   const address=selector===0x29?0x802d78:0x802d7c;
+   const r=Math.min(255,word(2)),g=Math.min(255,word(4)),b=Math.min(255,word(6));
+   this.u32(address,(this.word(address)&0xff000000)|(r<<16)|(g<<8)|b);
+   return {yield:false};
+  }
   if(selector!==9&&selector!==0x23)return;
   const environment=this.mapEnvironment;
   if(!environment)throw Error('Native BB5F0/BB7D0 active MAPS64 environment unavailable');
-  const ambient=p[2]*256+p[3],diffuse=p[4]*256+p[5],fog=p[6]*256+p[7];
+  const ambient=word(2),diffuse=word(4),fog=word(6);
   const scale=(address:number,field:number,percent:number)=>{
    const base=environment.getUint32(field,true);
    let packed=this.word(address)&0xff000000;
