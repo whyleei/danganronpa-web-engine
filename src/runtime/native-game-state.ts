@@ -149,6 +149,15 @@ export class NativeGameState {
  setPlacementCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native placement coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3d2+i*2,id,true));}
  /** 09A3D0/09A1C0 copy data into existing storage; typed views stay valid. */
  snapshot(){this.checkpoint.set(this.bytes);}restore(){this.bytes.set(this.checkpoint);}
+ /** C4700 → 098EC0/09A150. 085C10 later copies the updated checkpoint. */
+ recordContinue(maximumHealth:number){
+  if(!Number.isInteger(maximumHealth)||maximumHealth<1||maximumHealth>32767)throw Error('Native 09A150 continue health is invalid');
+  const checkpoint=new DataView(this.checkpoint.buffer,this.checkpoint.byteOffset,this.checkpoint.byteLength);
+  const count=Math.min(99,this.view.getInt32(0x88,true)+1);
+  this.view.setInt32(0x88,count,true);checkpoint.setInt32(0x88,count,true);
+  this.view.setBigUint64(0x94,checkpoint.getBigUint64(0x94,true),true);
+  this.view.setInt16(14,maximumHealth,true);checkpoint.setInt16(14,maximumHealth,true);
+ }
  /** 09F570 reads the saved defeat list or publishes checkpoint/HP state. */
  executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number,machine?:Pick<LinMachine,'file'|'labelOffset'>){
   const p=command.operands;

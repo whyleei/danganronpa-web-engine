@@ -26,6 +26,7 @@ import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact} from '../src/runtime/native-actor-placement.ts';
+import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
@@ -57,6 +58,10 @@ try{
   for(const {path,options,references} of base.requests)add(path,options,references);
  }
  add('data/_flash/loading.pak',{format:'bin'});
+ for(const file of [NATIVE_CONTINUE_FILES.intro,NATIVE_CONTINUE_FILES.menu])
+  add(nativeFlashResourcePath(file,NATIVE_CONTINUE_FILES.kind,3),{format:'bin'});
+ add('data/_scr/ha/'+NATIVE_CONTINUE_FILES.script,{format:'lin'});
+ add(NATIVE_PICKUP_NOTICE_FILES.strings,{format:'bin'});
  const readTable=(name:string)=>{
   const path='data/_dat/'+name+'64.bnd';add(path,{format:'bin'});return reader.bytes(path);
  };
@@ -86,11 +91,12 @@ try{
   for(const name of recipe.names)texture(name);
  }
  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,NATIVE_PLAYER_HIT_EFFECT])effect(id);
- for(const id of [0,35,61,74,84,85,94,101,785,786,790,800,809,...[50003,50017,50018,50019,50022,50024,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [0,2,5,35,61,74,84,85,94,101,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50024,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
+ await cue(resolveNativeBgm(sound,63));
  const characterFile=(file:string)=>add('data/_chr/'+file,{format:'bin'});
  const motionFiles=(motion:ReturnType<NativeSceneTables['motionSet']>)=>{
   for(const bank of [motion.body,motion.face,motion.hair,...motion.accessories])if(bank)characterFile(bank.file);

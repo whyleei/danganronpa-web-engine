@@ -36,6 +36,7 @@ for(const name of ['native-event-runtime-mode','native-mode-cleanup','native-mod
 staticFiles.set('/native-dialogue-view.js',['native-dialogue-view.js','text/javascript; charset=utf-8']);
 runtimeFiles.set('/runtime/dialogue-panel.js','runtime/dialogue-panel.js');
 runtimeFiles.set('/runtime/native-game-over.js','runtime/native-game-over.js');
+runtimeFiles.set('/runtime/native-continue-menu.js','runtime/native-continue-menu.js');
 runtimeFiles.set('/runtime/prepared-event.js','runtime/prepared-event.js');
 staticFiles.set('/dialogue-panel.css',['dialogue-panel.css','text/css; charset=utf-8']);
 for(const name of ['game-input','game-sound','game-movie'])staticFiles.set(`/${name}.js`,[`${name}.js`,'text/javascript; charset=utf-8']);

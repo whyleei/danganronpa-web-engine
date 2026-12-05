@@ -1,8 +1,9 @@
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
-import {startFadeToColor,type FadeState} from './fade.ts';
+import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
 import {NativeTaskStack} from './native-task-stack.ts';
+import type {NativeContinueInput,NativeContinueMenu} from './native-continue-menu.ts';
 
 const cuePairs=[
  [1134,1135],[1136,1137],[1138,1139],[1140,1141],[1144,1145],[1146,1147],
@@ -11,6 +12,12 @@ const cuePairs=[
 ] as const;
 const variantByType=new Map([[16,6],[19,7],[38,7],[20,8],[72,9],[73,10],[74,11],[75,12],[76,13],[81,14]]);
 type Presentation={variant:number;characterType:number;cues:readonly [number,number]};
+type ContinueBindings={
+ menu:Pick<NativeContinueMenu<unknown>,'prepare'|'open'|'advance'|'dispose'>;
+ enter():void;
+ leave():void;
+ select(choice:number):void;
+};
 
 /** 04B410 selects the presentation from the attacker's CHARACTER64 row. */
 export function nativeGameOverPresentation(characters:Uint8Array,characterId:number|null,damageType:number):Presentation{
@@ -43,18 +50,24 @@ export class NativeGameOver {
  private captured?:Presentation;
  private blocked?:Error;
  private setPause=false;
+ private enteredContinue=false;
+ private clock=0;
+ private input:NativeContinueInput={};
  private readonly globals:NativePlayerStartupGlobals;
  private readonly actors:NativeActorLifecycle;
  private readonly characters:Uint8Array;
  private readonly fade:FadeState;
  private readonly palette:Uint32Array;
  private readonly clearOneShots:()=>void;
+ private readonly continueMode?:ContinueBindings;
  constructor(globals:NativePlayerStartupGlobals,actors:NativeActorLifecycle,characters:Uint8Array,
-  fade:FadeState,palette:Uint32Array,clearOneShots:()=>void){
+  fade:FadeState,palette:Uint32Array,clearOneShots:()=>void,continueMode?:ContinueBindings){
   this.globals=globals;this.actors=actors;this.characters=characters;
   this.fade=fade;this.palette=palette;this.clearOneShots=clearOneShots;
+  this.continueMode=continueMode;
  }
  get presentation(){return this.captured;}
+ get continuing(){return this.enteredContinue;}
  request(player:NativePoolActor,withoutAttacker=false){
   const g=this.globals;
   if(this.stack||(g.readDword(0x7ebba0)&0xc00000))return;
@@ -76,6 +89,31 @@ export class NativeGameOver {
    }else if(phase===1&&!(this.fade.worldFlags&0x400000)){
     queue.pop();
    }else if(phase===2){
+    if(this.captured!.variant<0&&this.continueMode){
+     const {menu}=this.continueMode;
+     this.enteredContinue=true;
+     this.continueMode.enter();
+     menu.prepare();
+     queue.push(continuePhase=>{
+      if(continuePhase===0){
+       if(!menu.open())return 1;
+       startFadeFromColor(this.fade,0,0,this.palette);
+      }else if(continuePhase===1){
+       const choice=menu.advance(this.clock,this.input);
+       if(choice!==undefined){
+        this.continueMode!.select(choice);
+        queue.push(fadePhase=>{
+         if(fadePhase===0)startFadeToColor(this.fade,10,0,this.palette);
+         else if(fadePhase===1&&!(this.fade.worldFlags&0x400000))queue.pop();
+         else if(fadePhase===2)this.dispose();
+         return 0;
+        });
+       }
+      }
+      return 0;
+     });
+     return 0;
+    }
     this.blocked=Error(this.captured!.variant<0?'Native04DC90/04E370 continue screen unavailable':
      'Native04DC90 death scene actor setup unavailable (variant '+this.captured!.variant+')');
     throw this.blocked;
@@ -84,9 +122,18 @@ export class NativeGameOver {
   });
   this.stack=queue;
  }
- advance(){if(this.blocked)throw this.blocked;this.stack?.pump();}
+ advance(delta=32,input:NativeContinueInput={}){
+  if(this.blocked)throw this.blocked;
+  this.clock=delta;this.input=input;
+  try{this.stack?.pump();}catch(error){this.blocked=error instanceof Error?error:Error(String(error));throw this.blocked;}
+ }
  dispose(){
   this.stack?.dispose();this.stack=undefined;this.captured=undefined;this.blocked=undefined;
+  if(this.enteredContinue){
+   this.enteredContinue=false;
+   this.continueMode!.menu.dispose();
+   this.continueMode!.leave();
+  }
   if(this.setPause){
    this.setPause=false;
    this.globals.word(0x802be8,this.globals.readWord(0x802be8)&~2);

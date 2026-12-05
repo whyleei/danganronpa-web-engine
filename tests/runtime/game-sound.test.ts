@@ -46,3 +46,26 @@ test('a cut-in resumes ONESHOT waves at their offsets without restarting ordinar
   await Promise.all([dialogue,other]);
  }finally{audio.dispose();}
 });
+
+test('a BGM stop invalidates a pending Continue cue before it can attach a media element',async t=>{
+ let releaseUrl!:(url:string)=>void,seenUrl!:()=>void;
+ const assetRequested=new Promise<void>(resolve=>{seenUrl=resolve;});
+ const url=new Promise<string>(resolve=>{releaseUrl=resolve;});
+ let elements=0;
+ t.mock.method(globalThis,'fetch',async()=>Response.json({awbPath:'bank',waveId:63}));
+ for(const [name,value] of [['AudioContext',class {state='running';close(){return Promise.resolve();}}],
+  ['Audio',class {constructor(){elements++;}}]] as const){
+  const saved=Object.getOwnPropertyDescriptor(globalThis,name);
+  Object.defineProperty(globalThis,name,{value,configurable:true});
+  t.after(()=>{if(saved)Object.defineProperty(globalThis,name,saved);else Reflect.deleteProperty(globalThis,name);});
+ }
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:()=>{seenUrl();return url;}},new AbortController(),()=>{});
+ try{
+  const unsettled=audio.playBgm(63,100,45);
+  await assetRequested;
+  await audio.stopBgm(16);
+  releaseUrl('/cue');await unsettled;
+  assert.equal(elements,0);assert.equal(audio.playing(),false);
+ }finally{audio.dispose();}
+});

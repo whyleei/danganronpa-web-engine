@@ -24,6 +24,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 export async function prepareSteamGame(canvas,controller,notify){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
+ let menuInput={};
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
   takeDialogueInput:()=>{
@@ -365,6 +366,13 @@ export async function prepareSteamGame(canvas,controller,notify){
   }
   if(phase===5){
    if(binding.world.flags&0x200000)return;
+   if(session.gameOver.continuing){
+    session.gameOver.advance(clock.integerDelta,{...menuInput,confirm:inputEdge});
+    inputEdge=false;
+    session.stagePlayUi(clock.integerDelta,session.continueMenu.displayWork(),true);
+    phase5Count++;
+    return;
+   }
    let work=[];
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
     if(g.readWord(0x317d90))unavailable('057880 alternate player presentation');
@@ -382,7 +390,12 @@ export async function prepareSteamGame(canvas,controller,notify){
    }
    if(g.readDword(0x313cd0))unavailable('031B90 active transition effect');
    if(g.readDword(0x317950)||g.readDword(0x317954))unavailable('04B250 active phase5 task owner');
-   session.gameOver.advance();
+   session.gameOver.advance(clock.integerDelta);
+   if(session.gameOver.continuing){
+    session.stagePlayUi(clock.integerDelta,session.continueMenu.displayWork(),true);
+    phase5Count++;
+    return;
+   }
    mapCache.update();
    if(binding.world.flags&0x20000000)unavailable('086180 event LIN fallback');
    if(session.dialogue.active)unavailable('A3A80 normal mode dialogue glyph owner');
@@ -423,6 +436,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.float(0x803528,0);
    inputSamples++;
    inputEdge=session.gameInput.takeAction();
+   menuInput=input.menu;
    choiceDirection=input.choiceDirection;
    movieSkip=input.movieSkip;
    const {x,y}=input,magnitude=Math.min(1,Math.hypot(x,y));
@@ -498,7 +512,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(loading)session.stageLoadingUi(sample.integerDelta);
    for(const [model,view] of characterViews)
     if(!actorPool.modelBusy[model.poolIndex]||view.generation!==model.allocationGeneration)releaseCharacter(model,view);
-   const drawWorld=!loading&&!(binding.world.flags&0x10000);
+   const drawWorld=!loading&&!session.gameOver.continuing&&!(binding.world.flags&0x10000);
    const map=session.publisher.active,mode=binding.modeState.mode,submode=binding.modeState.submode;
    const mapFlags=g.readByte(0x7ebbc0);
    const continuous=displayState&&displayState.map===map&&displayState.mode===mode&&displayState.submode===submode&&displayState.drawWorld===drawWorld&&!modeQueue.pending;
@@ -521,7 +535,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    bindParticleTextures(sprites);
    displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
-    fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:screenEffects.bands()};
+    fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
    for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);
    for(const id of displayTextures)if(!textures.has(id))renderer.unpinTexture(id);

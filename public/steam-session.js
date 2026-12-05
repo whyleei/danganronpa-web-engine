@@ -19,6 +19,7 @@ import {NativePlayerChasers} from './runtime/native-player-chasers.js';
 import {NativePlayerStateExit} from './runtime/native-player-state-exit.js';
 import {NativePlayerUpdate,NATIVE_PLAYER_HIT_EFFECT} from './runtime/native-player-update.js';
 import {NativeGameOver} from './runtime/native-game-over.js';
+import {NativeContinueMenu,NATIVE_CONTINUE_FILES,selectNativeContinueAdvice} from './runtime/native-continue-menu.js';
 import {createGameInput} from './game-input.js';
 import {createGameSound} from './game-sound.js';
 import {NativeEventSoundTable,nativeEventSoundMix} from './runtime/native-event-sound.js';
@@ -300,7 +301,61 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   };
   // 104C00 / 1054C0 initialize the shared world shake oscillator.
   playerStartup.float(0x802d20,1);
-  gameOver=new NativeGameOver(playerStartup,actors,characters,binding.fade,readFadePalette(params),()=>dialogue.clearOneShots());
+  let retryCheckpoint=false,continueWorldBits=0,continueActors=[],continueBackground=0;
+  const checkpoint=new DataView(binding.game.checkpoint.buffer,binding.game.checkpoint.byteOffset,binding.game.checkpoint.length);
+  const continueMenu=input?new NativeContinueMenu(uiResources,{
+   async advice(){
+    const file=await loadLin(NATIVE_CONTINUE_FILES.script);
+    const selected=selectNativeContinueAdvice(file,scan);
+    if(checkpoint.getUint32(0x94,true)&7)await prepareSkills();
+    if(selected)return selected;
+    const fallback=new NativeLocalizedTextTable(await bytes(noticeFiles.strings)).read(371,3);
+    if(!fallback)throw Error('Native C45F0 fallback continue advice unavailable');
+    return fallback;
+   },
+   device:deviceMode,buttonUv:()=>{
+    const uv=new DataView(gameUi.buttonUv.buffer,gameUi.buttonUv.byteOffset,gameUi.buttonUv.length);
+    return [uv.getUint16(96,true),uv.getUint16(98,true)];
+   },
+   hasChapterSave:()=>!!playerStartup.readByte(0x7eaac4),
+   cue:playEffect,cursorCue:confirm=>playEffect(confirm?2:5),
+   music:()=>{void sound.playBgm(63,100,45).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});},
+  }):null;
+  gameOver=new NativeGameOver(playerStartup,actors,characters,binding.fade,readFadePalette(params),()=>dialogue.clearOneShots(),continueMenu?{
+   menu:continueMenu,
+   enter(){
+    const mask=0x20004010;
+    continueWorldBits=mask&~binding.world.flags;
+    binding.world.flags=(binding.world.flags|mask)>>>0;
+    playerStartup.byte(0x76727e,0);
+    continueBackground=playerStartup.readDword(0x802d44);
+    playerStartup.dword(0x802d44,combatParams.getUint32(combatParamBase+812,true));
+    continueActors=Array.from(actors.ordered(),actor=>({actor,generation:actor.allocationGeneration,flags:actor.stageFlags}));
+    for(const {actor} of continueActors)actor.stageFlags|=2;
+    shots.clear();
+    sound.pauseExistingEffects();
+    for(let i=0;i<6;i++)playerStartup.float(0x802cc4+i*4,Math.fround(combatParams.getInt32(combatParamBase+700+4*i,true)*Math.fround(.01))+(i===2||i===5?500:0));
+    playEffect(1118);
+   },
+   leave(){
+    for(const {actor,generation,flags} of continueActors)
+     if(actors.owns(actor)&&actor.allocationGeneration===generation)actor.stageFlags=flags;
+    continueActors=[];
+    playerStartup.dword(0x802d44,continueBackground);
+    binding.world.flags=(binding.world.flags&~continueWorldBits)>>>0;continueWorldBits=0;
+   },
+   select(choice){
+    if(choice!==0)throw Error('Native C4700 continue menu option '+choice+' owner unavailable');
+    if(modeQueue.pending||mapTransition.isWaiting||![0x3cc,0x3ce,0x3d0].some(at=>checkpoint.getInt16(at,true)))
+     throw Error('Native C4700 checkpoint restart entry unavailable');
+    const hp=nativeMaximumHealth(params,{bytes:binding.game.checkpoint},skillRows)<<16>>16;
+    binding.game.recordContinue(hp);
+    playEffect(1126);
+    binding.world.flags=(binding.world.flags|0x440)>>>0;
+    retryCheckpoint=true;
+    modeQueue.request(1,0,164);
+   },
+  }:undefined);
   const playerHitEffect=()=>{
    const resource=characterResources.effects.get(NATIVE_PLAYER_HIT_EFFECT);
    if(!resource)throw Error('Native06AFE0 player hit effect is not prepared');
@@ -473,10 +528,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
-   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12]});
+   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,55]});
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash())),
-    additionalText:sample=>oneShotText().concat(sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash())),
+    additionalText:sample=>sample.continueScreen?continueMenu.text:oneShotText().concat(sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{
     const visible=!playerStartup.readWord(0x767098)&&!playerStartup.readByte(0x76a193)&&
@@ -492,6 +547,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
     stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm}});
   function modeCall(address,...args){
+   if(address===0xbcf40){
+    if(sound)void sound.stopBgm(args[0]);
+    else cleanup.stopBgm(args[0]);
+    return;
+   }
    if(address===0x12a200){
     if(!args[1]){screenEffects.transition(args[0],false);return;}
     const preparing=screenEffects.ensurePrepared();
@@ -543,7 +603,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   async function prepareReturnedPlay(){
    const preserving=!!(modeQueue.flags&0x400);
-   if((!preserving&&!mapTransition.isWaiting)||binding.world.flags&0x40)throw Error('Native 085C10 alternate play initialization unavailable');
+   if(retryCheckpoint){
+    if(preserving||!(binding.world.flags&0x40))throw Error('Native 085C10 checkpoint queue invalid');
+    binding.game.restore();
+    playerStartup.dword(0x76a198,0);
+   }else if((!preserving&&!mapTransition.isWaiting)||binding.world.flags&0x40)throw Error('Native 085C10 alternate play initialization unavailable');
    const entryFlags=playerStartup.readDword(0x7ebba4);
    const savedIds=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,entryFlags);
    if(!binding.game.scriptCoordinates.some(Boolean))throw Error('Native 085C70 fallback boot dispatch unavailable during event return');
@@ -551,7 +615,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    controller.signal.throwIfAborted();
    await contexts.pushOwned(savedIds);
    const mapId=nativeInitialMapId(contexts.file,scan);
-   if(!preserving&&mapId!==queuedGroupMap)throw Error('Native A4300 queued map differs from startup LIN map');
+   if(!preserving&&!retryCheckpoint&&mapId!==queuedGroupMap)throw Error('Native A4300 queued map differs from startup LIN map');
    await prepass.run();
    if(!preserving){
     await mapCache.bootstrap(mapId);
@@ -570,7 +634,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     const group=!(modeQueue.flags&0x400);
     if(group){
      const slot=mapCache.state.activeSlot,entry=mapCache.buffers[slot];
-     if(!mapTransition.isWaiting||!entry||entry.id!==queuedGroupMap)throw Error('Native 0863E0 queued map is not prepared');
+     if(!entry||!retryCheckpoint&&(!mapTransition.isWaiting||entry.id!==queuedGroupMap))throw Error('Native 0863E0 queued map is not prepared');
      activation.activate(entry.id,entry.value,slot);
      binding.world.flags=(binding.world.flags&~0x40)>>>0;
     }
@@ -578,7 +642,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(players.controllerCount||players.controllers.some(Boolean))throw Error('Native 040CB0 live controller reset unavailable');
     players.selectedController=-1;
     playerStartup.float(0x803524,0);playerStartup.float(0x803528,0);
-    if(group){mapTransition.modeCommitted();queuedGroupMap=undefined;}
+    if(group&&!retryCheckpoint){mapTransition.modeCommitted();queuedGroupMap=undefined;}
+    retryCheckpoint=false;
     modeStages.push({stage:group?'0863E0-BB310-group-active':'0863E0-return-initialized',depth:host.depth,map:publisher.active?.id});
     return;
    }
@@ -596,12 +661,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let eventPose;
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
   const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:(mode,submode)=>{if(mode===1&&submode===0){installedMode=undefined;return playPhase;}if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');installedMode=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m)}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null},dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:dialoguePlayback.advanceUiPlayback,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advancePointDrops,scriptUiPending:()=>portraits.pending,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous});modeStages.push({stage:'086C40-owner-created',depth:host.depth});return phase=>installedMode.phase(phase);},backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{for(const a of actors.ordered())actors.release(a);},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
-  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled()]);
+  settle=()=>Promise.allSettled([modeQueue.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled(),continueMenu?.settled()]);
   const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),missing('BDC80'));
   session=makePlaySession();
 
   return {
-   gl,renderer,gameInput,motionOwner,pickups,gameOver,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
+   gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:()=>sound?.updateEffectMix(),
    advanceScriptUi,advancePointDrops,advancePlayTimer:delta=>gameplay.update(delta,session.machine),
@@ -612,8 +677,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     }else if(ticks>=0)playerStartup.dword(0x313be8,Math.min(4096,ticks+8*delta));
     stageDraw(renderer.prepareUiWork([],uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1)),id=>id));
    },
-   stagePlayUi(delta,geometry){
-    const receipt=submitOneShot({delta,geometry}).submit();
+   stagePlayUi(delta,geometry,continueScreen=false){
+    const receipt=submitOneShot({delta,geometry,continueScreen}).submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;
    },
    oneShotStatus(){

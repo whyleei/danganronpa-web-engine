@@ -200,12 +200,19 @@ export class NativeUiResource<T> {
   const push=(shape:DataView,clip?:DataView)=>{
    const mul=(a:number,b:number)=>Math.trunc(a*b/255);
    const tint=Array.from({length:4},(_,i)=>clip?mul(shape.getUint8(12+i),clip.getUint8(44+i)):shape.getUint8(12+i));
+   // 080CC0/082250 subtract negative additions from modulation. The
+   // positive RGB amounts become a second 0789A0 packet at order + 1.
+   const add=Array.from({length:4},(_,i)=>shape.getInt32(16+i*4,true)+(clip?.getInt32(48+i*4,true)??0));
+   const clamp=(n:number)=>Math.min(255,Math.max(0,n));
+   for(let i=0;i<4;i++)tint[i]=clamp(tint[i]+Math.min(0,add[i]));
    if(!tint[3])return;
-   if([16,20,24,28].some(at=>shape.getInt32(at,true))||
-      clip&&([48,52,56,60].some(at=>clip.getInt32(at,true))||
-        clip.getUint16(4,true)||clip.getUint8(3)!==1||
-        clip.getUint32(188,true)!==65537000||clip.getUint32(192,true)!==65537000))throw Error('Native UI crop, additive color or blend branch unavailable');
-   if(clip)for(let i=0;i<3;i++)tint[i]=mul(tint[i],clip.getUint8(196+i));
+   if(clip&&(clip.getUint16(4,true)||clip.getUint8(3)!==1||
+        clip.getUint32(188,true)!==65537000||clip.getUint32(192,true)!==65537000))throw Error('Native UI crop or blend branch unavailable');
+   const extra=add.slice(0,3).map(clamp);
+   if(clip)for(let i=0;i<3;i++){
+    const override=clip.getUint8(196+i);
+    tint[i]=mul(tint[i],override);extra[i]=mul(extra[i],override);
+   }
    const override=clip?.getInt16(18,true)??-1;
    const binding=shape.getInt16(6,true),slot=override<0?this.textureSlot(binding):override,texture=textures.get(slot);
    if(!texture||texture.references<1)throw Error('Native UI packet texture is not owned');
@@ -236,8 +243,10 @@ export class NativeUiResource<T> {
    const {width,height}=texture,u=source.x/width,v=source.y/height,
     u1=(source.x+source.width)/width,v1=(source.y+source.height)/height;
    const depth=clip?clip.getUint16(16,true):shape.getUint16(4,true);
-   out.push({texture,bucket:this.v.getInt16(288,true)||4103,order:this.v.getInt16(56,true)+2*depth,
-    positions,uvs:[u,v,u1,v,u,v1,u1,v1],color:tint.map(n=>n/255)});
+   const work={texture,bucket:this.v.getInt16(288,true)||4103,order:this.v.getInt16(56,true)+2*depth,
+    positions,uvs:[u,v,u1,v,u,v1,u1,v1],color:tint.map(n=>n/255)};
+   out.push(work);
+   if(extra.some(Boolean))out.push({...work,order:work.order+1,color:[...extra,tint[3]].map(n=>n/255)});
    if(out.length>256)throw Error('Native UI quad work capacity exceeded');
   };
   const rectangles=(shapes:Uint8Array,clip?:DataView)=>{

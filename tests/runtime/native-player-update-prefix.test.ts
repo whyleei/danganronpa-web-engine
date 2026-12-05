@@ -14,6 +14,8 @@ import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
 import {NativeGameOver,nativeGameOverPresentation} from '../../src/runtime/native-game-over.ts';
+import {NativeContinueMenu,selectNativeContinueAdvice,type NativeContinueInput} from '../../src/runtime/native-continue-menu.ts';
+import {decodeLin,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {advanceFade,readFadePalette,type FadeState} from '../../src/runtime/fade.ts';
 import {applyNativeActorMotion} from '../../src/runtime/native-player-post-motion.ts';
 import {requestNativeActorMotion} from '../../src/runtime/native-player-motion-request.ts';
@@ -62,6 +64,69 @@ test('04B410 queues one native game-over fade and releases only its pause bit', 
   assert.deepEqual(gameOver.presentation,{variant:-1,characterType:-1,cues:[-1,-1]});
   gameOver.dispose();
  }finally{await reader.close();}
+});
+
+test('04E370 runs the Steam Continue PAKs, observes input and releases the pause after retry fade',{skip:!existsSync('dataset.local.json')},async()=>{
+ const x=await setup(),reader=await localCpkReader(),released:object[]=[];
+ const fade:FadeState={worldFlags:0,color:0,rate:0,progress:0,direction:0};
+ let pendingMenuLoad:Promise<void>|undefined;
+ const ui=new NativeUiResources({worldFlags:()=>fade.worldFlags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+  async load(path){if(path.endsWith('/continue_menu.pak'))await pendingMenuLoad;return reader.bytes(path);},
+  texture:async bytes=>{const texture=decodeNativeUiTexture(bytes);return {width:texture.width,height:texture.height,resource:texture};},
+  releaseTexture:resource=>released.push(resource),occupied:()=>false});
+ try{
+  const [characters,params,lin,button]=await Promise.all([
+   'data/_dat/character64.bnd','data/_dat/params64.bnd','data/_scr/ha/e00_000_100.lin','data/_flash/bt_ico_uv_pc.bnu',
+  ].map(path=>reader.bytes(path)));
+  const palette=readFadePalette(params),boot=createNativePlayerFixture();
+  const advice=(file:ReturnType<typeof decodeLin>)=>selectNativeContinueAdvice(file,{
+   work:boot.game.work,flags:boot.game.flags,nativeGlobals:{random:NativeRandom.seeded(5),platformQuery:()=>0,
+    scriptFlags:0,textSpeed:1,textDelay:0,resourceLoaded:1,scanLimit:8,world:{flags:0},platform787024:{flags:0},platform786FC8:{flags:0}},
+  });
+  const logicalAdvice=advice(decodeLin(lin));assert.ok(logicalAdvice);
+  assert.equal(advice(readPreparedLin(prepareLinArtifact(lin))),logicalAdvice);
+  const cues:number[]=[],cursor:boolean[]=[],chosen:number[]=[];
+  let enters=0,leaves=0,music=0,maxQuads=0,text=false,extraColor=false;
+  const menu=new NativeContinueMenu(ui,{advice:async()=>logicalAdvice,device:()=>0,buttonUv:()=>[button.readUInt16LE(96),button.readUInt16LE(98)],
+   hasChapterSave:()=>false,cue:id=>cues.push(id),cursorCue:confirm=>cursor.push(confirm),music:()=>{music++;}});
+  x.players.player=x.actor;
+  x.game.setScriptCoordinates([40,1,0]);x.game.snapshot();
+  x.game.setScriptCoordinates([41,0,0]);x.game.nativeBoot.counter0=98;
+  const gameOver=new NativeGameOver(x.g,x.pool.lifecycle,characters,fade,palette,()=>{},
+   {menu,enter:()=>{enters++;},leave:()=>{leaves++;},select:choice=>{chosen.push(choice);x.game.recordContinue(3);}});
+  const pump=(input:NativeContinueInput={})=>{
+   gameOver.advance(32,input);
+   const work=menu.displayWork();
+   maxQuads=Math.max(maxQuads,work.length);
+   extraColor||=work.some((entry,i)=>i>0&&entry.positions===work[i-1].positions&&entry.order===work[i-1].order+1&&entry.color[2]===51/255);
+   text||=menu.text.some(line=>line.sourceText===logicalAdvice&&line.baseRule===55);
+   if(fade.worldFlags&0x400000)advanceFade(fade,32);
+  };
+  gameOver.request(x.actor,true);
+  for(let frame=0;frame<32;frame++)pump();
+  assert.equal(enters,1);assert.equal(menu.status?.stage,'loading');assert.equal(x.g.readWord(0x802be8)&2,2);
+  await menu.settled();
+  assert.equal(ui.textures.size,25);
+  pump({confirm:true});assert.equal(menu.status?.stage,'intro');assert.deepEqual(chosen,[]);
+  for(let frame=0;frame<120;frame++)pump();
+  assert.ok(maxQuads>0);assert.equal(text,true);assert.equal(extraColor,true);assert.deepEqual(cues,[1117,1125]);assert.equal(music,1);
+  pump({confirm:true});assert.equal(menu.status?.stage,'select');assert.deepEqual(chosen,[]);
+  for(let frame=0;frame<20;frame++)pump();
+  pump({down:true});assert.equal(menu.status?.selected,2);
+  pump({up:true});assert.equal(menu.status?.selected,0);
+  pump({confirm:true});assert.deepEqual(chosen,[0]);assert.equal(cursor.at(-1),true);
+  pump();assert.equal(fade.rate,10);
+  for(let frame=0;frame<12;frame++)pump();
+  assert.equal(leaves,1);assert.equal(ui.textures.size,0);assert.equal(released.length,25);assert.equal(x.g.readWord(0x802be8)&2,0);
+  x.game.restore();assert.deepEqual(x.game.scriptCoordinates,[40,1,0]);assert.equal(x.game.playerHealth,3);assert.equal(x.game.nativeBoot.counter0,99);
+
+  let unblock!:()=>void;
+  pendingMenuLoad=new Promise<void>(resolve=>{unblock=resolve;});
+  menu.prepare();
+  for(let turns=0;turns<100&&ui.textures.size===0;turns++)await new Promise(resolve=>setImmediate(resolve));
+  menu.dispose();unblock();await menu.settled();
+  assert.equal(ui.textures.size,0);assert.ok(ui.records.every(record=>record===null));
+ }finally{ui.dispose();await reader.close();}
 });
 
 test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes aim release over fire',async()=>{
