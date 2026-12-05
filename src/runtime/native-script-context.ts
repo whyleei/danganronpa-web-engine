@@ -50,6 +50,20 @@ export class NativeScriptContexts {
   this.frame().worldCallback=trigger;
   this.view.setInt32(this.at()+128,trigger.action,true);
  }
+ /** A6840 with a3=0. The NPC keeps a reference to the source context,
+  * and borrows a slot only when that context's VM can be interrupted. */
+ captureActorDialogue(offset:number){
+  const depth=this.host.depth,ownedDepth=this.ownerDepth(),owner=this.frame(ownedDepth);
+  const available=()=>this.frames[ownedDepth]===owner&&!owner.closing;
+  return {depth,offset,available,enter:()=>{
+   const current=this.host.depth,execution=this.execution;
+   if(!available()||!execution||this.ownerDepth()!==ownedDepth||execution.machine.file!==owner.file)return null;
+   if(execution.machine.pending&&execution.machine.pending.kind!=='boundary'||execution.host.suspended?.())return null;
+   const active=execution.machine.enterBorrowed(offset),slotDepth=this.host.depth,slot=this.frame();
+   this.globals.scriptFlags=(this.globals.scriptFlags|0x4000)>>>0;
+   return {depth:slotDepth,active:()=>this.frames[slotDepth]===slot&&active()};
+  }};
+ }
  /** A6840 borrows LIN and surrounds it with 2FE3A8/2FE3B8 control commands.
   * The wrappers use the same update path without extra file or EV owners. */
  callStoryObject(depth:number,offset:number,setControl:(paused:boolean)=>void){

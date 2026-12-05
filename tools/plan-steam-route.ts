@@ -83,6 +83,7 @@ try{
  };
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
+ add(NATIVE_DIALOGUE_FILES.names,{format:'bin'});
  const params=await readTable('params'),flash=new NativeLinFlashTable(params);
  let skillRewardTable:NativeSkillValues|undefined;
  const archiveCatalogs=new Map<string,Uint8Array>();
@@ -401,8 +402,8 @@ try{
      for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
     }
    }
-   if([0x7022,0x7028,0x702e,0x703e,0x7041,0x7045,0x704d].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
-   if(opcode===0x703e)model(NATIVE_ACTOR_USE_INDICATOR);
+   if([0x7022,0x7028,0x702d,0x702e,0x703e,0x7041,0x7045,0x704d].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if(opcode===0x702d||opcode===0x703e)model(NATIVE_ACTOR_USE_INDICATOR);
    if(opcode===0x704d){
     await cue(resolveNativeSe(sound,NATIVE_PUZZLE_CLEAR_CUE),true);
     if(p[4]===1){

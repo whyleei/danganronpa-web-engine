@@ -436,7 +436,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    }
    mapCache.update();
    if(binding.world.flags&0x20000000)unavailable('086180 event LIN fallback');
-   if(session.dialogue.active)unavailable('A3A80 normal mode dialogue glyph owner');
+   const glyphs=globals.textDelay===0&&session.dialogue.active&&!g.readByte(0x76a193)&&!g.readByte(0x76709a);
    if(globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-clock.integerDelta);
    const enabled=!(g.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
    g.byte(0x2fcf68,Number(enabled));
@@ -446,7 +446,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     const second=session.uiResources.advanceDisplayPass(1);
     work=work.concat(first,second);
    }
-   session.stagePlayUi(clock.integerDelta,work.concat(session.playerForm.background()));
+   session.stagePlayUi(clock.integerDelta,work.concat(session.playerForm.background()),false,glyphs);
    phase5Count++;
    return;
   }

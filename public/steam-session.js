@@ -6,7 +6,7 @@ import {NativeArchiveReader} from './runtime/native-archive-reader.js';
 import {NativePortraits} from './runtime/native-portrait.js';
 import {NativeLinPictures} from './runtime/native-lin-picture.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
-import {DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
+import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
@@ -28,7 +28,7 @@ import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToR
 import {NativeGameOver} from './runtime/native-game-over.js';
 import {NativeContinueMenu,NATIVE_CONTINUE_FILES,selectNativeContinueAdvice} from './runtime/native-continue-menu.js';
 import {NativeShop} from './runtime/native-shop.js';
-import {bindNativeShopActorUse} from './runtime/actor-use.js';
+import {bindNativeActorDialogue,bindNativeShopActorUse} from './runtime/actor-use.js';
 import {createGameInput} from './game-input.js';
 import {createGameSound} from './game-sound.js';
 import {NativeEventSoundTable,nativeEventSoundMix} from './runtime/native-event-sound.js';
@@ -743,10 +743,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },medals:()=>binding.game.medalBalance,soldOut:()=>binding.game.shopStock(kotodamaData),flash:flashTable,
    fade:binding.fade,palette:readFadePalette(params),
   });
-  commands.bindShopActorUse((actor,id)=>bindNativeShopActorUse(actor,id,{
-   pool:actorPool,placement,player:playerUpdate,start:shopId=>shop.start(shopId,true),
+  const actorUseBindings={
+   pool:actorPool,placement,player:playerUpdate,
    face:(actor,heading)=>placedEnemies.faceInteractiveActor(actor,heading),cue:playEffect,
-  }));
+  };
+  commands.bindShopActorUse((actor,id)=>bindNativeShopActorUse(actor,id,{...actorUseBindings,start:shopId=>shop.start(shopId,true)}));
+  commands.bindActorDialogue((actor,entry)=>bindNativeActorDialogue(actor,entry,actorUseBindings));
   function lockScriptPresentation(){
     const mask=0x8008010,original=binding.world.flags&mask;
     const controllerState=[0x3173d0,0x2e27f0].map(at=>playerStartup.readByte(at));
@@ -805,14 +807,19 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     };
    }
   });
-  let playChoicePumped=false;
+  let playDialoguePumped=false;
   const advanceScriptUi=delta=>{
-   playChoicePumped=binding.modeState.submode===0&&!!gameUi.choiceStatus&&gameUi.updateChoice(delta,takeDialogueInput?.()??{});
+   playDialoguePumped=false;
+   if(binding.modeState.submode===0&&!shop.running){
+    if(gameUi.choiceStatus)playDialoguePumped=gameUi.updateChoice(delta,takeDialogueInput?.()??{});
+    else if(dialogue.revealing||dialogue.waiting)
+     playDialoguePumped=dialogue.updateScript(delta,takeDialogueInput?.()??{},false).hold;
+   }
    advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);
    linCutIn.advance();countdown.advanceTasks();skillReward.advance();
    archiveReader.advance(takeArchiveInput??(()=>({confirm:false,cancel:false,direction:0})));
   };
-  const scriptUiPending=()=>shop.running||playChoicePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
+  const scriptUiPending=()=>shop.running||playDialoguePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
   const advanceEventUi=()=>{
    dialoguePlayback.advanceUiPlayback();
    if(playerStartup.readByte(0x2fcf68)){linCutIn.advanceEventUi();linFlash.advanceModalEventUi();}
@@ -844,9 +851,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    await gameUi.prepareChoice();
    let fontOwner;
    try{
-    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
+    speakerNames??=await bytes(NATIVE_DIALOGUE_FILES.names);
     fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12]:[]});
-   }catch(error){speakerNames=undefined;gameUi.releaseChoice();throw error;}
+   }catch(error){gameUi.releaseChoice();throw error;}
    const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     width:960,height:544,collectGeometry:consume=>{
      const showSkill=!(playerStartup.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
@@ -865,7 +872,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
       order:quad.order,glyphSlot:glyphs[0].texture.slot,glyphBucket:glyphs[0].bucket,submissionOwnerBound:true,gpuDraws:renderer.drawCount};
     }
    :undefined});
-   return {prepare,dispose(){speakerNames=undefined;try{gameUi.releaseChoice();}finally{fontOwner.dispose();}}};
+   return {prepare,dispose(){try{gameUi.releaseChoice();}finally{fontOwner.dispose();}}};
   };
   const dialogue=new DialogueHost({
    nativeGlobals:globals,windowState:binding.dialogueWindow,
@@ -914,7 +921,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   cleanup.releaseSongGauge=()=>linFlash.releaseSongGauge();
-  cleanup.clearScriptUi=()=>{shop.clear();linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();gameUi.resetChoice();playChoicePumped=false;dialogue.reset();pickupNotice?.clear();};
+  cleanup.clearScriptUi=()=>{shop.clear();linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();gameUi.resetChoice();playDialoguePumped=false;dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume));
@@ -926,6 +933,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55]});
+   speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
     additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
@@ -934,7 +942,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     const visible=!playerStartup.readWord(0x767098)&&!playerStartup.readByte(0x76a193)&&
      !playerStartup.readByte(0x76709a)&&!playerStartup.readByte(0x76709c);
     const notice=visible&&pickupNotice?.active?pickupNotice.sample(fontOwner.fonts,fontOwner.fontRules,pickupNoticeTexture):null;
-    return preparePlayUi({...sample,notice},null);
+    return preparePlayUi({...sample,notice},sample.glyphs?dialogue:null);
    };
   }
   function scriptPlayerControl(paused,changeHud){playerUpdate.setScriptControl(paused);if(changeHud)gameUi.showWorldCameraHud(!paused);}
@@ -1009,7 +1017,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      throw Error('Native ADF80 help slot already owned by 7006');
     if(c.opcode===0x7006&&c.operands[0]===4&&gameUi.helpStatus)
      throw Error('Native 09C410 flash slot already owned by help');
-    return shop.execute(c)??gameUi.executeChoice(c,m)??gameUi.executeHelp(c)??executeGameplay(c,m);
+    return shop.execute(c)??gameUi.executeChoice(c,m)??gameUi.executeHelp(c)??dialogue.execute(c,m)??executeGameplay(c,m);
    };
    return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended()||scriptUiPending(),execute,teardown:teardownLin}},host,loadLin);
   }
@@ -1098,8 +1106,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     }else if(ticks>=0)playerStartup.dword(0x313be8,Math.min(4096,ticks+8*delta));
     stageDraw(renderer.prepareUiWork([],uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1)),id=>id));
    },
-   stagePlayUi(delta,geometry,continueScreen=false){
-    const receipt=submitOneShot({delta,geometry,continueScreen}).submit();
+   stagePlayUi(delta,geometry,continueScreen=false,glyphs=false){
+    const prepared=submitOneShot({delta,geometry,continueScreen,glyphs});
+    if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
+    const receipt=prepared.submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;
    },
    advanceShop(delta){

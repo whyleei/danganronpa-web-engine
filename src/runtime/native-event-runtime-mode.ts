@@ -1,4 +1,4 @@
-import type {DialogueHost,DialogueInput} from './dialogue-host.ts';
+import {commitNativeDialogueCursor,type DialogueHost,type DialogueInput} from './dialogue-host.ts';
 import type {EventScriptAdapters} from './event-script-session.ts';
 import {EventScriptSession} from './event-script-session.ts';import {NativeTaskStack} from './native-task-stack.ts';import {loadNativeEventResource,type NativeEventDataResource} from './native-event-resource.ts';import type {NativeScriptContexts} from './native-script-context.ts';import type {NativeSceneTables,SceneAnimationRecord} from './scene-data.ts';import type {NativeGameState} from './native-game-state.ts';import type {LinHost,LinEvent} from './lin-machine.ts';
 import type {NativeEventSample} from './event-timeline.ts';
@@ -167,7 +167,7 @@ export class NativeEventRuntimeMode {
       !this.runtime.getUint8(0x76a193-0x760750)&&!this.runtime.getUint8(0x76709a-0x760750)
       ?this.dialogue:null;
     const prepared=this.uiSubmission?this.uiSubmission.prepare(sample,glyphs):this.prepareUiSubmission?.(sample,glyphs);
-    if(glyphs&&prepared)this.commitGlyphCursor(prepared.glyphCursor,sample.delta);
+    if(glyphs&&prepared)commitNativeDialogueCursor(this.runtime,prepared.glyphCursor,sample.delta);
     this.advanceUiPlaybackForSample(sample);
     if(prepared){
      const receipt=prepared.submit();
@@ -184,14 +184,6 @@ export class NativeEventRuntimeMode {
    case 6:return this.dispose();
    default:throw Error('Native event mode phase unavailable');
   }
- }
- /** AB9A0 copies B88B0's 1/16-pixel cursor and decrements the active hold. */
- private commitGlyphCursor(cursor:PreparedUiSubmission['glyphCursor'],delta:number){
-  if(!cursor||cursor.length!==2||!cursor.every(Number.isSafeInteger))throw Error('Native B88B0 glyph cursor unavailable');
-  this.runtime.setInt32(0x766bf8-0x760750,Math.trunc(cursor[0]/16),true);
-  this.runtime.setInt32(0x766bfc-0x760750,Math.trunc(cursor[1]/16),true);
-  const offset=0x76708c-0x760750,ticks=this.runtime.getInt32(offset,true);
-  if(ticks>0)this.runtime.setInt32(offset,Math.max(0,ticks-delta),true);
  }
  /** Recovered A3C37–A3C42 and selected 07D0F0/0847F0 playback. Diagnostics
   * can exercise these before presentation is available. One phase 3

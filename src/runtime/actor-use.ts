@@ -7,21 +7,31 @@ import {nativeAngleDifference,nativeWrapAngle} from './player-controller.ts';
 
 export const NATIVE_ACTOR_USE_INDICATOR=330;
 
-type ShopActorUseBindings<T>={
+type ActorUseBindings<T>={
  pool:NativeActorPool<T>;
  placement:Pick<NativeActorPlacement,'place'>;
  player:Pick<NativePlayerUpdate,'offerActorUse'|'releaseActorUse'|'setScriptControl'>;
- start:(id:number)=>ReturnType<NativeShop<unknown>['start']>;
  face:(actor:NativePoolActor,heading:number)=>void;
  cue:(id:number)=>void;
 };
+type ActorUseAction=
+ | {type:0;depth:number;offset:number;available:()=>boolean;enter:()=>{depth:number;active:()=>boolean}|null}
+ | {type:1;shopId:number;start:(id:number)=>ReturnType<NativeShop<unknown>['start']>};
 
 /** 045E00 uses the common callback's type 1 phases 0/4/5/6. The indicator
  * and +1384 lease follow the actual placed actor's lifetime. */
-export function bindNativeShopActorUse<T>(actor:NativePoolActor,shopId:number,b:ShopActorUseBindings<T>){
+export function bindNativeShopActorUse<T>(actor:NativePoolActor,shopId:number,b:ActorUseBindings<T>&{start:(id:number)=>ReturnType<NativeShop<unknown>['start']>}){
+ bindNativeActorUse(actor,{type:1,shopId,start:b.start},b);
+}
+
+export function bindNativeActorDialogue<T>(actor:NativePoolActor,dialogue:Omit<Extract<ActorUseAction,{type:0}>,'type'>,b:ActorUseBindings<T>){
+ bindNativeActorUse(actor,{type:0,...dialogue},b);
+}
+
+function bindNativeActorUse<T>(actor:NativePoolActor,action:ActorUseAction,b:ActorUseBindings<T>){
  const {pool,player}=b,actors=pool.lifecycle,{model,physics:body,workView:work}=actor;
  if(!model||!body||!actors.owns(actor)||actor.update||actor.disposePlacement)
-  throw Error('Native045E00 placed actor callback owner unavailable');
+  throw Error('Native045870 placed actor callback owner unavailable');
  const marker=pool.allocate(NATIVE_ACTOR_USE_INDICATOR,1),markerGeneration=marker?.allocationGeneration;
  const height=()=>Math.fround(Math.fround(body.height+body.position[2])+Math.fround(.1));
  if(marker){
@@ -30,11 +40,19 @@ export function bindNativeShopActorUse<T>(actor:NativePoolActor,shopId:number,b:
  }
  body.flags|=0x8000;
  work.setFloat32(108,model.heading,true);
- work.setInt32(116,0,true);work.setInt32(120,0,true);work.setInt32(124,shopId,true);
- work.setUint8(129,0);work.setUint8(130,1);
+ work.setInt32(116,action.type===0?action.depth:0,true);
+ work.setInt32(120,action.type===0?action.offset:0,true);
+ work.setInt32(124,action.type===1?action.shopId:0,true);
+ work.setUint8(129,0);work.setUint8(130,action.type);
  let activated:{player:NativePoolActor;generation:number}|undefined;
  const latch=(owner:NativePoolActor)=>{activated={player:owner,generation:owner.allocationGeneration};};
  let menu:ReturnType<NativeShop<unknown>['start']>|undefined;
+ let borrowed:(()=>boolean)|undefined;
+ const finishDialogue=()=>{
+  borrowed=undefined;activated=undefined;
+  actor.word(34,3840);work.setUint8(129,0);
+  player.setScriptControl(false,false);
+ };
  actor.disposePlacement=()=>{
   player.releaseActorUse(actor);
   menu?.cancel();
@@ -53,11 +71,15 @@ export function bindNativeShopActorUse<T>(actor:NativePoolActor,shopId:number,b:
     if(activated){
      const source=activated.player;
      if(actors.players.player===source&&source.allocationGeneration===activated.generation&&actors.owns(source)){
-      menu=b.start(work.getInt32(124,true));work.setUint8(129,4);b.cue(2);
+      if(action.type===0){work.setUint8(129,2);work.setInt8(131,15);}
+      else{menu=action.start(work.getInt32(124,true));work.setUint8(129,4);}
+      b.cue(2);
       return;
      }
      activated=undefined;
     }
+    const cooldown=actor.u16(34)<<16>>16;
+    if(cooldown>0){actor.word(34,cooldown-clock.integerDelta);return;}
     const source=actors.players.player;
     if(source instanceof NativePoolActor&&source.model&&nativeActorUseEligible([...source.model.position],source.model.heading,[...model.position])){
      if(player.offerActorUse(actor,latch))actor.stageFlags|=0x80;
@@ -67,6 +89,21 @@ export function bindNativeShopActorUse<T>(actor:NativePoolActor,shopId:number,b:
     }
     return;
    }
+   case 2:{
+    if(action.type!==0)throw Error('Native045870 NPC dialogue owner unavailable');
+    const before=work.getInt8(131);
+    if(before>=0)work.setInt8(131,before-1);
+    if(before>0)return;
+    if(!action.available()){finishDialogue();return;}
+    const slot=action.enter();
+    if(!slot)return;
+    borrowed=slot.active;work.setUint8(128,slot.depth);work.setUint8(129,3);
+    return;
+   }
+   case 3:
+    if(!borrowed)throw Error('Native045870 NPC dialogue lost its borrowed slot');
+    if(!borrowed())finishDialogue();
+    return;
    case 4:
     if(!menu)throw Error('Native086390 shop actor lost its task');
     if(!menu.running()){menu=undefined;work.setUint8(129,5);}

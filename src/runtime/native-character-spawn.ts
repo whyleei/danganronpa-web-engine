@@ -100,7 +100,9 @@ type SequenceActorPool=Pick<NativeActorPool<unknown>,'allocate'|'lifecycle'>;
 export const NATIVE_RESCUE_HEALTH_MODEL=329;
 export const NATIVE_RESCUE_HIT_EFFECT=105;
 export const NATIVE_RESCUE_HIT_CUES=[101,892] as const;
-export function nativeRescueKind(type:number){return type===0x5d?17:type===0x60?20:type===0x68?21:null;}
+export function nativeRescueKind(type:number){return type===0x5d?17:type===0x70?18:type===0x60?20:type===0x68?21:null;}
+// 0285C0 class 16 is remapped to 15 by 03DEA0 before construction.
+const nativePassiveNpc=(type:number)=>type===0x54||type===0x59;
 export const NATIVE_CLASS_ZERO_SHOCK_MODEL=301;
 export const NATIVE_CLASS_ZERO_SHOCK_EFFECTS=[48,134] as const;
 export const NATIVE_SHOCK_CONDUCTION_CUE=1106;
@@ -112,7 +114,7 @@ type EnemyShock=ReturnType<typeof nativeEnemyShockTiming>&{effect:(id:number,pos
  floorSparks?:(surface:ConductiveSurface,delta:number,emit:(position:WorldPoint)=>void)=>void};
 type ShockAssets=EnemyShock&{allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void};
 type RescueVoice={stop:()=>void;done:Promise<unknown>};
-type RescueAssets={kind:17|20|21;camera:()=>readonly[number,number];allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void;
+type RescueAssets={kind:17|18|20|21;camera:()=>readonly[number,number];allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void;
  voice:(position:WorldPoint)=>void;impact?:(position:Position)=>void};
 /** 040CB0 publishes the PARAMS64 block used by 03CD50 and 040910. */
 export function nativeEnemyShockTiming(params:DataView,base:number){
@@ -2445,7 +2447,7 @@ export class NativePlacedEnemies<T> {
   if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
-  const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:type===NATIVE_GRENADE_ENEMY_TYPE?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:type===84?15:0,rescueKind=nativeRescueKind(type);
+  const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:type===NATIVE_GRENADE_ENEMY_TYPE?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:nativePassiveNpc(type)?15:0,rescueKind=nativeRescueKind(type);
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE;
   const grenades=kind===2?new NativeEnemyGrenades(actor,this.projectiles!):undefined;
   const slot=owners.controllers.indexOf(null);
@@ -2697,12 +2699,12 @@ export class NativePlacedEnemies<T> {
  private async prepareController(record:Uint8Array,id:number){
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
   const type=this.chars.getInt16(row+2,true),scout=nativeScoutEnemy(type),grenade=type===NATIVE_GRENADE_ENEMY_TYPE,jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
-  const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,shopNpc=type===84;
-  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!shopNpc)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,passiveNpc=nativePassiveNpc(type);
+  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!passiveNpc)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
-   !rescue&&!shopNpc&&this.bindings.prepareDrops?.(record,rampage?6:scout?1:grenade?2:jump?3:shield?4:0),
-   grenade&&this.prepareGrenadeAssets(),!rescue&&!shopNpc&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
+   !rescue&&!passiveNpc&&this.bindings.prepareDrops?.(record,rampage?6:scout?1:grenade?2:jump?3:shield?4:0),
+   grenade&&this.prepareGrenadeAssets(),!rescue&&!passiveNpc&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_WAKE_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_SWING_MODEL),

@@ -56,7 +56,7 @@ import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mod
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
-import {bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
+import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
@@ -336,6 +336,140 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    pool.lifecycle.clearPlayers();assert.equal(pool.lifecycle.size,0);
    ui.dispose();while(h.depth<8)await contexts.pop();resources.dispose();
   }
+ }finally{await reader.close();}
+});
+
+test('Steam 702D borrows the actual NPC dialogue only after player confirmation and returns to its parent',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [source,params,maps,events,characters,models,effects,tuning]=await Promise.all([
+   'data/_scr/ha/e99_000_001.lin',...['params','maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),
+  ].map(read));
+  const file=readPreparedLin(prepareLinArtifact(source));
+  const {b,g,h,contexts}=fixture(1,0,{},async()=>source);
+  await contexts.pop();h.commit([99,0,1],file);contexts.attachCurrent(file);
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  let map=new NativeMapCollision(await read('data/_map/'+tables.map(25).file),1000);
+  const cpkPaths=new Set(reader.index.assets.map(entry=>entry.path));
+  const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>cpkPaths.has(path),()=>{});
+  const preloader=new NativeCharacterPreloader(characters,resources,state);
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const unexpected=()=>assert.fail('Unexpected player factory callback');
+  const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,
+   motionBanks:unexpected,camera:unexpected,update:unexpected});
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+  const prompts:number[]=[],cues:number[]=[],windows:boolean[]=[],speakers:number[]=[];
+  const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const playerUpdate=new NativePlayerUpdate(startup,b.game,params,NativeRandom.seeded(4),undefined,{actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>map,
+   interactionPrompt:id=>prompts.push(id),updateWeaponCounter:(_quantity,id)=>assert.equal(id,0)});
+  const preparedIds:number[]=[];
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>prepareEventArtifact(await read(path)),{
+    async create(record,chunk,current){
+     if(!(b.world.flags&0x100000))return enemies.create(record,chunk,current);
+     const name=new TextDecoder('shift_jis').decode(record.subarray(2560,2592)).split('\0')[0];
+     const id=tables.characterByName(name).id;
+     await preloader.prepare(id);preparedIds.push(id);return null;
+    },tag:tagNativePlacedActor,discard:actor=>enemies.discard(actor),
+   },null);
+  commands.bindObjectResources(resources);
+  commands.bindActorDialogue((actor,entry)=>bindNativeActorDialogue(actor,entry,{pool,placement,player:playerUpdate,
+   face:(a,heading)=>enemies.faceInteractiveActor(a,heading),cue:id=>cues.push(id)}));
+  const provision=decodeLinInstructionAt(file,1062),{jump,label}=readLinArgumentBlock(file,provision);
+  assert.equal(provision.opcode,0x702d);
+  b.world.flags=0x100000;
+  await commands.event(4);
+  await commands.prepassHandlers.get(0x702d)!(provision);
+  assert.deepEqual(preparedIds,[84]);assert.equal(pool.lifecycle.size,0);
+  assert.ok(resources.models.has(NATIVE_ACTOR_USE_INDICATOR));
+  b.world.flags=0;
+  const dialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow,onWindow:open=>windows.push(open),onSpeaker:id=>speakers.push(id)});
+  const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
+   execute:(c,m)=>c.offset===label.nextOffset?{yield:true,nextOffset:c.offset}:dialogue.execute(c,m)??commands.execute(c,m),
+  }},h,async()=>source);
+  session.machine.enterBorrowed(provision.offset); // Isolate the authored block within its real owner.
+  session.update(32);await commands.settled();session.update(32);
+  assert.equal(session.machine.pc,label.nextOffset);assert.deepEqual(windows,[]);
+  const parentDepth=h.depth,ev=contexts.events.find(e=>e.id===4)!.resource as NativeEventDataResource;
+  const npc=ev.runtime.placedEnemy(4,24,1)?.actor;
+  assert.ok(npc instanceof NativePoolActor&&npc.model);
+  const marker=[...pool.lifecycle.ordered()].find(a=>a.id===NATIVE_ACTOR_USE_INDICATOR)!;
+  assert.equal(npc.workView.getUint8(130),0);assert.equal(npc.workView.getUint32(120,true),jump.nextOffset);
+  await preloader.prepare(1);
+  const player=factory.createResidentCharacter(1)!;
+  pool.lifecycle.players.player=player;b.game.nativeBoot.playerModelId=1;b.game.work[22]=2;
+  player.workView.setInt32(248,-1,true);bindNativePlayerMotionBanks(pool,player,characters,1);
+  const [x,y,z]=npc.model.position,clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  placement.place(player,[x-1,y,z],0);placement.heading(player,0);
+  startup.word(0x7b92d0,1);playerUpdate.update(player,clock);npc.update!(npc,clock);
+  assert.deepEqual(prompts,[0]);assert.equal(h.depth,parentDepth);
+  startup.word(0x80352e,1);playerUpdate.update(player,clock);startup.word(0x80352e,0);
+  npc.update!(npc,clock);assert.deepEqual(cues,[2]);assert.equal(npc.workView.getUint8(129),2);
+  for(let i=0;i<15;i++){npc.update!(npc,clock);session.update(32);assert.equal(h.depth,parentDepth);}
+  npc.update!(npc,clock);
+  assert.equal(npc.workView.getUint8(129),3);assert.equal(h.depth,parentDepth-1);
+  assert.equal(contexts.execution?.machine,session.machine);assert.equal(contexts.events.find(e=>e.id===4)?.resource,ev);
+  assert.equal(g.scriptFlags&0x4000,0x4000);
+  const tick=(advance=false)=>{
+   npc.update!(npc,clock);
+   if(!dialogue.updateScript(clock.integerDelta,{advance}).hold)session.update(clock.integerDelta);
+   g.textDelay=Math.max(0,g.textDelay-clock.integerDelta);
+  };
+  for(let i=0;i<240&&!dialogue.canAdvance;i++)tick();
+  assert.ok(dialogue.canAdvance&&dialogue.text.length>0);
+  assert.equal(dialogue.sourceText,file.texts[12]);assert.deepEqual(windows,[true]);assert.deepEqual(speakers,[0]);
+  for(let i=0;i<16;i++)tick();
+  assert.equal(h.depth,parentDepth-1);assert.ok(dialogue.canAdvance);
+  tick(true);
+  for(let i=0;i<4;i++)tick();
+  assert.deepEqual(windows,[true,false]);assert.deepEqual(speakers,[0,-1]);
+  assert.equal(h.depth,parentDepth);assert.equal(session.machine.pc,label.nextOffset);assert.equal(g.scriptFlags&0x4000,0);
+  assert.equal(npc.workView.getUint8(129),0);assert.ok(npc.u16(34)>0);
+  const cooldown=npc.u16(34),lastPrompts=prompts.length;
+  tick();assert.equal(npc.u16(34),cooldown-32);assert.equal(prompts.length,lastPrompts);
+  enemies.discard(npc);assert.ok(!pool.lifecycle.owns(marker));
+  pool.lifecycle.clearPlayers();while(h.depth<8)await contexts.pop();
+
+  // Other authored NPC types share the same placement path. In EVENT803
+  // group 31 has a second record which must stay unallocated.
+  for(const [chapter,scene,mapId,eventId,group,pc,id] of [
+   [58,5,52,800,2,464,89],[59,0,54,803,31,2050,125],
+  ]){
+   const another=decodeLin(await read(`data/_scr/ha/e${chapter}_${String(scene).padStart(3,'0')}_002.lin`));
+   h.commit([chapter,scene,2],another);contexts.attachCurrent(another);
+   map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   const c=decodeLinInstructionAt(another,pc),end=readLinArgumentBlock(another,c).label.nextOffset;
+   b.world.flags=0x100000;preparedIds.length=0;
+   await commands.event(eventId);await commands.prepassHandlers.get(0x702d)!(c);
+   assert.deepEqual(preparedIds,[id]);assert.equal(pool.lifecycle.size,0);
+   b.world.flags=0;
+   const runner=new ScriptSession(another,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
+    execute:(command,m)=>command.offset===end?{yield:true,nextOffset:end}:commands.execute(command,m),
+   }},h,async()=>another);
+   runner.machine.enterBorrowed(pc);runner.update(32);await commands.settled();runner.update(32);
+   assert.equal(runner.phase,'running');assert.equal(runner.machine.pc,end);
+   const event=contexts.events.find(e=>e.id===eventId)!.resource as NativeEventDataResource;
+   const actor=event.runtime.placedEnemy(eventId,group,1)?.actor;
+   assert.ok(actor instanceof NativePoolActor&&actor.model);assert.equal(actor.characterId,id);
+   assert.ok(!event.runtime.placedEnemy(eventId,group,2)?.actor);
+   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool);
+   for(let i=0;i<3;i++){
+    enemies.updateControllers(0,clock,pose,motion);motion.update(actor.model,clock);
+    enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
+   }
+   assert.equal(actor.model.channels[0]?.resolvedClip?.id,0);
+   assert.equal(Boolean(actor.physics?.flags&&actor.physics.flags&0x40),id===125);
+   if(id===125)assert.equal(motion.findClip(actor.model,150),null);
+   enemies.discard(actor);assert.equal(pool.lifecycle.size,0);
+   while(h.depth<8)await contexts.pop();
+  }
+  resources.dispose();
  }finally{await reader.close();}
 });
 

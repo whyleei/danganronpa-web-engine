@@ -6,7 +6,15 @@ export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
 type Glyph={value:string;color:number|null};
 export type DialogueInput={forceReveal?:boolean;advance?:boolean;choiceDirection?:number};
-export type DialogueWindowState={open:boolean;openingTicks:number};
+ export type DialogueWindowState={open:boolean;openingTicks:number};
+/** AB9A0 stores B88B0's 1/16-pixel cursor and decrements the active hold. */
+export function commitNativeDialogueCursor(runtime:DataView,cursor:readonly [number,number]|undefined,delta:number){
+ if(!cursor||cursor.length!==2||!cursor.every(Number.isSafeInteger))throw Error('Native B88B0 glyph cursor unavailable');
+ runtime.setInt32(0x766bf8-0x760750,Math.trunc(cursor[0]/16),true);
+ runtime.setInt32(0x766bfc-0x760750,Math.trunc(cursor[1]/16),true);
+ const offset=0x76708c-0x760750,ticks=runtime.getInt32(offset,true);
+ if(ticks>0)runtime.setInt32(offset,Math.max(0,ticks-delta),true);
+}
 export type DialogueOneShot={serial:number;speakerId:number;textIndex:number;sourceText:string;text:string;lineCount:number;runs:DialogueRun[];voice:{speaker:number;bank:number;line:number;volume:number}|null;sound:{id:number;volume:number}|null;remainingTicks:number;opacity:number;voiceState:'none'|'pending'|'playing'|'ended'|'failed';started:boolean;slide:number;};
 export type DialogueOptions={
  /** Same scalar changed by701A/work3 and A5DC0. */
@@ -166,12 +174,12 @@ export class DialogueHost implements LinHost {
   return this.updateDialogue(nativeDelta,input,true);
  }
  /** LIN update (A3DB0). The native mode advances the opening timer in UI phase 5. */
- updateScript(nativeDelta:number,input:DialogueInput={}):{hold:boolean}{
-  return this.updateDialogue(nativeDelta,input,false);
+ updateScript(nativeDelta:number,input:DialogueInput={},advanceOneShot=true):{hold:boolean}{
+  return this.updateDialogue(nativeDelta,input,false,advanceOneShot);
  }
- private updateDialogue(nativeDelta:number,input:DialogueInput,advanceWindow:boolean):{hold:boolean}{
+ private updateDialogue(nativeDelta:number,input:DialogueInput,advanceWindow:boolean,advanceOneShot=true):{hold:boolean}{
   if(!Number.isInteger(nativeDelta)||nativeDelta<0||nativeDelta>192)throw new Error('Invalid dialogue delta');
-  if(!this.revealing)this.advanceOneShot(nativeDelta);
+  if(advanceOneShot&&!this.revealing)this.advanceOneShot(nativeDelta);
   if(advanceWindow&&this.openingTicks>0)this.openingTicks=Math.max(0,this.openingTicks-nativeDelta);
   if(this.revealing){
    if(!input.forceReveal){
