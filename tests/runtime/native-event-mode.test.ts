@@ -1538,6 +1538,98 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        selection.select=select;enemies.discard(charger);
        pool.lifecycle.players.player=null;factory.releaseAttachments(chargeTarget);pool.lifecycle.release(chargeTarget);
       }
+
+      for(const form of prepared?[1,5]:[1]){
+       await preloader.prepare(form);
+       const grappler=await enemies.create(record,row.chunk) as NativePoolActor;
+       const captive=factory.createResidentCharacter(form)!;
+       pool.lifecycle.players.player=captive;game.nativeBoot.playerModelId=form;
+       const characterRows=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
+       const alternateBank=characterRows.getInt16(Number(characterRows.getBigUint64(24,true))+72*form+26,true);
+       bindNativePlayerMotionBanks(pool,captive,characters,form===1?1:alternateBank);
+       captive.workView.setInt32(248,-1,true);
+       const [x0,y0,z0]=grappler.model!.position;
+       placement.place(captive,[x0+1.5,y0,z0],0);
+       const maxHp=nativeMaximumHealth(params,game),hpStart=prepared?maxHp:1;
+       game.changePlayerHealth(hpStart-game.playerHealth,maxHp);
+       const hitVoices:number[]=[],gameOvers:boolean[]=[],gauge:number[]=[];
+       const initialProgress=55,batteryFlags=globals.readByte(0x7b9360);
+       if(form===5){globals.word(0x7b93da,initialProgress);globals.byte(0x7b9360,batteryFlags|4);}
+       const captiveUpdate=new NativePlayerUpdate(globals,game,params,NativeRandom.seeded(0),undefined,{
+        actors:pool.lifecycle,motion,collision:()=>map,playHitVoice:id=>hitVoices.push(id),playFootstep:()=>{},updateWeaponCounter:()=>{},
+        updateAlternateAura:()=>{},alternateGauge:{gain:unexpected,recharge:unexpected,drain:progress=>gauge.push(progress)},
+        requestGameOver:(_actor,withoutAttacker)=>{if(!gameOvers.length)gameOvers.push(withoutAttacker);},
+       });
+       captiveUpdate.bindPose(poses);
+       for(const [address,value] of [[0x7ebbd4,2],[0x7ebbec,1],[0x802ca4,1]])globals.float(address,value);
+       initializeNativeCameraStaticState(globals);
+       const cameraInput=new NativeCameraInput(globals,()=>3,{frame:0,sampledFrame:0,x:0,y:0,width:1,height:1,sensitivity:5,captured:false},null);
+       const camera=new NativePlayerCamera(globals,pool.lifecycle.players,()=>b.world.flags,()=>pool.lifecycle.ordered(),()=>map,()=>1,cameraInput);
+       camera.initialize(0);
+       try{
+        let choose=true,cameraMode10=false,reach=false,captured=false,released=false,bites=0;
+        let prop:NativePoolActor|undefined;
+        const cueStart=rampageCues.length;
+        const hitPosition=new Float32Array(3);
+        selection.select=(_input,emit)=>{if(choose){emit?.({id:18,argument:0,stage:'choice'});choose=false;}return null;};
+        for(let i=0;i<840&&!(released&&captured&&captive.u16(36)===0);i++){
+         const sample={...clock};
+         if(captive.u16(36)===1){
+          const channel=captive.model!.channels[0]!;
+          if(channel.clip===181&&(channel.flags&4)&&(channel.commands&0x40000000))bites++;
+          captiveUpdate.update(captive,sample);
+          if(globals.readDword(0x2e4504)===10){
+           poses.evaluate(captive.model!,sample);camera.update(undefined,poses);
+           assert.equal(camera.trace.at(-1),'0583C0-05A6C0');
+           cameraMode10=true;
+          }
+         }
+         enemies.updateControllers(0,sample,poses,motion);
+         for(const a of pool.lifecycle.ordered())if(a instanceof NativePoolActor&&a.model){
+          a.model.flags&=~0x1000;motion.update(a.model,sample);
+         }
+         if(!captured&&reaction(grappler)===15&&(grappler.model!.channels[0]!.commands&0xe00000)){
+          reach=true;
+          assert.equal(grappler.model!.channels[0]!.clip,25);
+          poses.evaluate(grappler.model!,sample);poses.bonePosition(grappler.model!,55,hitPosition,0);
+          const gz=grappler.model!.position[2];
+          captive.bytes[68]=1;captive.float(72,.2);
+          hitPosition.forEach((n,axis)=>{captive.float(256+4*axis,n);captive.float(268+4*axis,n);});
+          placement.place(captive,[hitPosition[0],hitPosition[1],gz+.31],0);
+          enemies.updateControllers(1,sample,poses,motion);
+          assert.equal(captive.u16(36),0,'a vertical miss cannot consume the capture');
+          placement.place(captive,[hitPosition[0],hitPosition[1],gz],0);
+         }
+         enemies.updateControllers(1,sample,poses,motion);
+         if(!captured&&reaction(grappler)===22){
+          captured=true;
+          assert.equal(captive.hitSource?.actor,grappler);assert.equal(captive.u16(1370),11);
+          assert.equal(captive.u16(1368),0);assert.equal(game.playerHealth,hpStart);
+         }
+         prop??=pool.actors.find(a=>pool.lifecycle.owns(a)&&a.id===300&&a.model?.parent===grappler.model);
+         if(reaction(grappler)===58){
+          released=true;assert.equal(grappler.stageFlags&1,0);
+         }
+         enemies.updateControllers(2,sample,poses,motion);
+        }
+        assert.ok(reach&&captured&&prop&&released&&cameraMode10);
+        assert.equal(pool.lifecycle.owns(prop),false);
+        assert.ok([50027,81,261].every(id=>rampageCues.slice(cueStart).some(([played])=>played===id)));
+        assert.ok(bites>0);
+        assert.equal(game.playerHealth,form===1?Math.max(0,hpStart-bites):hpStart);
+        assert.deepEqual(gameOvers,form===1&&hpStart<=bites?[false]:[]);
+        assert.deepEqual(hitVoices,[form===1?785:829]);assert.equal(captive.u16(36),0);
+        if(form===5){
+         assert.equal(globals.readWord(0x7b93da,true),Math.max(0,initialProgress-10*bites));
+         assert.deepEqual(gauge,[initialProgress,...Array.from({length:bites},(_,i)=>Math.max(0,initialProgress-10*(i+1)))]);
+        }
+        assert.equal(captive.hitSource,null);
+       }finally{
+        selection.select=select;enemies.discard(grappler);
+        globals.byte(0x7b9360,batteryFlags);game.nativeBoot.playerModelId=1;
+        pool.lifecycle.players.player=null;factory.releaseAttachments(captive);pool.lifecycle.release(captive);
+       }
+      }
      }
      await commands.characters(event,2,0);
      const group=pool.lifecycle.players.controllers.filter(c=>c!==null).map(c=>c.actor as NativePoolActor);
@@ -3640,6 +3732,9 @@ test('Steam form movies replace real player and companion parts at the native cu
      assert.equal(actor.u16(36),0);assert.equal(actor.workView.getInt16(154,true),0);
      assert.equal(actors.size,onlyPlayerParts);assert.ok(attackCues.includes(136));
      assert.ok(effectsPlayed.includes(NATIVE_CHARGED_SCISSOR_EFFECT));
+     const bloodLabel=hudLabel(24);
+     hud.drainAlternateGauge(74);
+     assert.equal(hudLabel(20),'fl_down_004');assert.equal(hudLabel(24),bloodLabel);
      globals.byte(0x7b9360,0);
     }
    }

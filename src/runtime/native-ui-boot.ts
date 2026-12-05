@@ -697,6 +697,20 @@ export class NativeGameUi<T>{
   }
   this.alternateRecord(2).seekLabel(`fl_in_${random.inclusive(0,4)+1}`);
  }
+ /** CD8E0 updates the gauge after damage without the recharge sparkle. */
+ drainAlternateGauge(progress:number){
+  if(!this.ready)return;
+  const state=view(this.jeno),segment=Math.trunc(progress/20);
+  if(state.getInt32(44,true)===segment)return;
+  state.setInt32(44,segment,true);
+  if(segment<1||segment>4)return;
+  const gauge=this.alternateRecord(1);
+  gauge.seekLabel(segment===4?'fl_max_down':`fl_down_00${segment+1}`);
+  for(let i=0;i<5;i++){
+   const level=i<segment?255:76;
+   for(const slot of [36+i,41+i])gauge.color(JENO_NAMES[slot],level,level,i<segment?0:76);
+  }
+ }
  private enterAlternateHud(){
   if(this.jeno[53])return;
   const g=this.globals,state=view(this.jeno),gauge=this.alternateRecord(1),progress=g.readWord(0x7b93da,true);

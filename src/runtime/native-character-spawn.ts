@@ -85,7 +85,8 @@ export function nativeControlEnemyStyle(type:number){
 export const NATIVE_RAMPAGE_ENEMY_TYPE=20;
 export const NATIVE_RAMPAGE_WAKE_MODEL=276;
 export const NATIVE_RAMPAGE_SWING_MODEL=299;
-export const NATIVE_RAMPAGE_CUES=[81,101,257,258,264,50002,50022,50024,50025,50027,50028] as const;
+export const NATIVE_RAMPAGE_CAPTURE_MODEL=300;
+export const NATIVE_RAMPAGE_CUES=[81,101,257,258,261,264,829,50002,50006,50022,50024,50025,50027,50028] as const;
 export const NATIVE_JUMP_ATTACK_MODEL=265;
 export const NATIVE_JUMP_ATTACK_CUES=[81,101,192,193,50002,50017,50018,50019,50022,50024,50027] as const;
 export const NATIVE_JUMP_CHAIN_EFFECT=49;
@@ -139,6 +140,9 @@ const rampageChargeReady=Int32Array.of(24,264,29,23,0,1,34,0,0,18,9,0,75);
 const rampageStraightCharge=Int32Array.of(69,300,34,0,0,29,24,0,1,21,1,46,9,0,75);
 const rampageRecover=Int32Array.of(26,0,0,0,11,0,75);
 const rampageEvade=[152,151].map(semantic=>Int32Array.of(24,257,29,semantic,0,1,34,0,0,18,11,0,75));
+const rampageReach=Int32Array.of(25,4,50006,28,37,0,0,11,0,75);
+const rampageCapture=Int32Array.of(24,261,28,38,0,0,61,NATIVE_RAMPAGE_CAPTURE_MODEL,0,0,0,62,0,0,0,11,0,75);
+const rampageRelease=Int32Array.of(27,0,0,2,11,0,75);
 const rampageReactionActions=new Set([55,23,25,39,28,29,27,43,44,47,84,54,11,12,15,49]); // 211FA0
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
 const classThreeSwipe=Int32Array.of(25,4,50002,28,17,0,0,11,0,75); // 039AC0(11) -> 02A300(39)
@@ -208,6 +212,7 @@ class PlacedEnemyController {
  private readonly grenades?:GrenadeOwner;
  private readonly kind:PlacedEnemyKind;
  private readonly rampage:boolean;
+ private capture?:{victim:NativePoolActor;generation:number;pose:NativeModelPose;basis:Float32Array};
  private shieldAttached=false;
  private shieldInitialized=false;
  private readonly sequencePool?:SequenceActorPool;
@@ -759,6 +764,11 @@ class PlacedEnemyController {
  }
  private clearSequenceAction(){
   this.actionImpulse=null;this.trackingPoint=null;this.moveFacing=null;this.facingLocked=false;this.sequenceSpeed=1;this.passThrough=false;
+  const capture=this.capture;
+  if(capture){
+   if(this.actor.model)capture.pose.releaseJointBasis(this.actor.model,1,capture.basis);
+   this.capture=undefined;
+  }
   for(const slot of this.sequenceModels.keys())this.releaseSequenceModel(slot);
  }
  private releaseSequenceModel(slot:number){
@@ -1478,6 +1488,18 @@ class PlacedEnemyController {
  }
  private advanceTargetSequence(frame:ClassZeroFrame){
   if(this.grenadeAim!==null||!this.sequence.words)return false;
+  if(this.capture){
+   const {victim,generation,pose,basis}=this.capture;
+   if(victim.allocationGeneration!==generation||!victim.serial||!victim.model){
+    this.clearSequenceAction();this.sequence.words=null;
+    return true;
+   }
+   const model=this.actor.model!,from=model.position,to=victim.model.position;
+   const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]);
+   basis[13]=f(1.5-f(Math.sqrt(f(f(dx*dx)+f(dy*dy)))));
+   basis[14]=f(to[2]-from[2]);
+   pose.setJointBasis(model,1,basis); // 26690/107A30
+  }
   const channel=this.actor.model!.channels[0],attack=this.attack;
   if(!channel||this.swinging&&!attack)throw Error('Native02A300 class0 sequence owner unavailable');
   const complete=updateNativeAiSequence(this.sequence,{
@@ -1633,10 +1655,10 @@ class PlacedEnemyController {
   }
   const wait=classZeroWaitVariants.get(command.command);
   const classThreeIdle=(this.kind===3||this.rampage)&&[4,5,102,104,105].includes(command.command);
-  if(this.rampage&&[15,22,55,58].includes(command.command))
+  if(this.rampage&&[22,55].includes(command.command))
    throw Error('Native067B60 class6 attack unavailable: '+command.command);
   const classThreeAction=this.kind===3&&(command.command===11||command.command===53);
-  const rampageAttack=this.rampage&&[11,12,13,41,54,56,57].includes(command.command);
+  const rampageAttack=this.rampage&&[11,12,13,15,41,54,56,57,58].includes(command.command);
   if(this.kind===4&&command.command===14&&!this.shieldAttached)throw Error('Native039AC0 unshielded bind attack unavailable');
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command.command);
   const shieldAction=this.kind===4&&[11,13,14].includes(command.command);
@@ -1721,6 +1743,14 @@ class PlacedEnemyController {
    this.startSequence(rampageChargeReady);
    this.sequence.variables[0]=argument;
    this.attackKind=8;this.swinging=true;
+  }else if(command===15){
+   this.startSequence(rampageReach);
+   this.attackKind=11;
+   this.attackDamage=actor.workView.getInt16(208,true);this.swinging=true;
+   attack.playCue(50027);
+  }else if(command===58){
+   this.startSequence(rampageRelease);
+   this.sequence.variables[0]=39;
   }else if(command===41){
    this.startSequence(rampageRecover);
    this.sequence.variables[0]=30+argument;
@@ -2003,7 +2033,7 @@ class PlacedEnemyController {
   }
   let command=work.getInt16(190,true);
   if(command===29)return;
-  if(command===15||command===25||command===28){
+  if(command===15&&this.grenades||command===25||command===28){
    if(this.rescue)this.updateRescueHealth();
    this.advanceDeath(command,frame);this.updates++;return;
   }
@@ -2020,7 +2050,7 @@ class PlacedEnemyController {
   else if(command===67&&!this.sequence.words){command=0;work.setInt16(190,0,true);}
   const grenadeAction=this.grenades&&(command===55||command===11||command===13);
   const classThreeAction=this.kind===3&&[11,53,62,102,104,105].includes(command);
-  const rampageAction=this.rampage&&[11,12,13,41,54,55,56,57,102,104,105].includes(command);
+  const rampageAction=this.rampage&&[11,12,13,15,22,41,54,55,56,57,58,102,104,105].includes(command);
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
@@ -2127,8 +2157,24 @@ class PlacedEnemyController {
    if(target!==frame.player&&!frame.chasers.includes(target))throw Error('Native035A00 player-side reaction owner unavailable');
    if(this.attackKind===11&&(target.flags&2))continue;
    if(target.stageFlags&8)continue;
+   const capture=this.rampage&&this.attackKind===11;
+   if(capture){
+    const dz=f(target.model!.position[2]-model.position[2]);
+    if(dz<=f(-.3)||dz>=f(.3))continue; // 035A00 requires strictly within 0.3 m.
+    this.clearPrimaryActions();
+    this.capture={victim:target,generation:target.allocationGeneration,pose:frame.pose,
+     basis:Float32Array.of(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)};
+    const heading=nativeBearing([...model.position],[...target.model!.position]);
+    this.placeHeading(heading);
+    model.heading=this.actor.physics!.heading=heading;
+    this.actor.workView.setFloat32(68,heading,true);this.actor.workView.setFloat32(72,heading,true);
+    this.actor.workView.setInt16(190,22,true);
+    this.actor.stageFlags|=1;
+    this.startSequence(rampageCapture);
+    this.queue.count=1;this.queue.commands[0]=58;this.queue.arguments[0]=this.queue.extras[0]=0;
+   }
    target.stageFlags|=8;
-   target.word(1368,damage);
+   target.word(1368,capture?0:damage);
    target.word(1370,this.attackKind);
    target.bytes[1372]=0;
    target.hitSource={actor:this.actor,generation:this.actor.allocationGeneration};
@@ -2142,7 +2188,7 @@ class PlacedEnemyController {
   this.consumeStandardHit(frame);
   const model=this.actor.model!;
   const command=this.actor.workView.getInt16(190,true);
-  if(this.sequence.words&&(this.hitReaction||command===15||command===25||command===26||command===28||command===47)){
+  if(this.sequence.words&&(this.hitReaction||command===15&&this.grenades||command===25||command===26||command===28||command===47)){
    if(command===15&&this.deathSmoke)this.deathSmoke.move(this.reactionBone(frame,5));
    if(command===28&&this.deathTimeout>0)this.deathTimeout--;
    this.tickReaction(frame);
@@ -2648,6 +2694,7 @@ export class NativePlacedEnemies<T> {
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_WAKE_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_SWING_MODEL),
+   rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_CAPTURE_MODEL),
    ...(shield||this.bindings.beginControl&&(type===6||scout)?NATIVE_GUARD_ATTACK_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
    rescue&&this.factory.pool.resources.ensureEventModel(NATIVE_RESCUE_HEALTH_MODEL),
    rescue&&this.bindings.rescueImpact&&!this.factory.pool.resources.effects.has(NATIVE_RESCUE_HIT_EFFECT)&&this.factory.pool.resources.effect(NATIVE_RESCUE_HIT_EFFECT)]);

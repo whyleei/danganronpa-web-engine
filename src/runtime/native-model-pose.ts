@@ -195,6 +195,13 @@ export class NativeModelPose {
   joints[node].worldBasis=undefined;
   joints[node].basis=basis;
  }
+ /** 1076B0 releases the external basis owned by a completed action. */
+ releaseJointBasis(model:NativeActorModel,part:number,basis:Float32Array){
+  const {skeleton,joints}=this.state(model),joint=joints[skeleton.partNode(part)];
+  if(joint?.basis!==basis)return;
+  joint.basis=undefined;
+  this.bytes.setInt16(joint.offset,0,true);
+ }
  /** 1079A0 / 106810(-4) uses a borrowed world matrix for a detached part. */
  freezeJointFrom(model:NativeActorModel,part:number,source:NativeActorModel,sourcePart:number){
   const {skeleton,joints}=this.state(model),node=skeleton.partNode(part);

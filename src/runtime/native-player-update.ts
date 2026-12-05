@@ -41,7 +41,7 @@ export type NativePlayerUpdateOwners={
  batterySkillRows?:()=>Uint8Array|undefined;
  playerForm?:{request:(actor:NativePoolActor)=>boolean;begin:(actor:NativePoolActor)=>void};
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
- alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void};
+ alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void;drain?:(progress:number)=>void};
  scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'held'|'update'|'dodgePressed'|'dodge'|'advanceCharge'|'chargedAttack'|'releaseAction'|'maintainLock'|'requestLock'|'lockTarget'>;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
@@ -558,7 +558,8 @@ export class NativePlayerUpdate{
  private damageReaction(actor:NativePoolActor,hero:boolean,delta:number){
   const owners=this.owners,model=actor.model,pose=this.pose,work=actor.workView,body=actor.physics,g=this.g;
   const channel=model?.channels[0],type=actor.u16(1370);
-  if(!hero||![7,8,9,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
+  const capture=type===11;
+  if((!hero&&!capture)||![7,8,9,11,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
    throw Error('Native050220 player damage reaction owner unavailable');
   g.dword(0x2e4504,1);
   actor.stageFlags=(actor.stageFlags&0xfff6)|1;
@@ -571,6 +572,8 @@ export class NativePlayerUpdate{
    actor.word(34,960);actor.word(38,1);actor.word(36,0);actor.hitSource=null;
   };
   if(phase===1){
+   if(capture&&channel.clip===181&&(channel.flags&4)&&(channel.commands&0x40000000))
+    this.applyCaptureDamage(hero,1,work,owners);
    if(channel.commands&0x02000000)work.setUint32(100,work.getUint32(100,true)|0x80,true);
    if(work.getUint32(100,true)&0x80){
     const map=owners.collision(),[x,y,z]=model.position;
@@ -606,7 +609,17 @@ export class NativePlayerUpdate{
     if(!owners.requestGameOver)throw Error('Native050220/04B410 game-over task unavailable');
     owners.requestGameOver(actor,false);
    }
-   if(channel.clip===82||channel.clip===83){
+   if(channel.clip===181&&capture){
+    const elapsed=work.getInt32(92,true),total=work.getInt32(96,true);
+    if(elapsed===0){
+     g.dword(0x2e4518,g.readDword(0x802cd0));
+     g.dword(0x2e451c,g.readDword(0x802cd4));
+     g.dword(0x2e4520,g.readDword(0x802cd8));
+    }
+    g.dword(0x2e4504,10);g.dword(0x2e4510,elapsed);g.dword(0x2e4514,total);
+    work.setInt32(92,Math.min(elapsed+delta,total),true);
+    if(ended)recover();
+   }else if(channel.clip===82||channel.clip===83){
     const elapsed=work.getInt32(92,true),total=work.getInt32(96,true);
     publishCamera(11,elapsed,total);
     work.setInt32(92,Math.min(elapsed+delta,total),true);
@@ -654,23 +667,28 @@ export class NativePlayerUpdate{
    return;
   }
   if(phase!==0||g.readWord(0x7b9370,true)>0)throw Error('Native050220 alternate damage phase unavailable');
-  const amount=actor.u16(1368),fatal=amount>=this.game.playerHealth,knockdown=fatal||type!==7;
+  const amount=actor.u16(1368),fatal=amount>=this.game.playerHealth,knockdown=!capture&&(fatal||type!==7);
   const ref=actor.hitSource;
   const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&owners.actors.owns(ref.actor)?ref.actor.model:null;
   const origin:[number,number,number]=attacker?[...attacker.position]:[actor.f32(40),actor.f32(44),actor.f32(48)];
   const heading=nativeBearing([...model.position],origin);
   const bearing=nativeAngleDifference(model.heading,heading);
   const rear=bearing<f(-Math.PI/2)||bearing>=f(Math.PI/2);
-  const clipId=knockdown?(rear?82:83):(rear?64:65),clip=owners.motion.findClip(model,clipId);
+  const clipId=capture?181:knockdown?(rear?82:83):(rear?64:65),clip=owners.motion.findClip(model,clipId);
   if(!clip)throw Error('Native050220 hit reaction clip unavailable');
-  this.game.changePlayerHealth(-amount,nativeMaximumHealth(this.params,this.game));
+  if(capture){
+   this.applyCaptureDamage(hero,amount,work,owners);
+   actor.word(1368,1);
+   model.heading=body.heading=heading;
+   work.setInt32(92,0,true);work.setInt32(96,16*nativeMotionClipDurationFrames(clip),true);
+  }else this.game.changePlayerHealth(-amount,nativeMaximumHealth(this.params,this.game));
   if(knockdown){
    model.heading=body.heading=rear?nativeWrapAngle(f(heading+f(Math.PI))):heading;
    work.setInt32(92,0,true);work.setInt32(96,16*nativeMotionClipDurationFrames(clip),true);
    work.setUint32(100,work.getUint32(100,true)|0x200,true);
    if(!fatal)body.ignoreMask&=~0x1000000;
   }
-  owners.playHitVoice(knockdown?786:785);
+  owners.playHitVoice(!hero?829:knockdown?786:785);
   pose.clearJointTimer(model,3);
   pose.setMotionChannel(model,4,0);
   requestNativeActorMotion(actor,1,1);
@@ -678,7 +696,17 @@ export class NativePlayerUpdate{
   owners.showHitImpact?.([actor.f32(40),actor.f32(44),actor.f32(48)]);
   owners.interruptWorldCamera?.();
   work.setInt16(128,0,true);work.setInt16(130,0,true);work.setInt16(112,1,true);
-  this.trace.push(knockdown?'050220-knockdown-health':'050220-type7-health');
+  this.trace.push(capture?'050220-class6-capture':knockdown?'050220-knockdown-health':'050220-type7-health');
+ }
+ /** 050220/BED00 or CD8E0 applies the damage for this capture sample. */
+ private applyCaptureDamage(hero:boolean,amount:number,work:DataView,owners:NativePlayerUpdateOwners){
+  if(hero){
+   this.game.changePlayerHealth(-amount,nativeMaximumHealth(this.params,this.game));
+  }else if(!(work.getUint32(100,true)&0x40)){
+   const progress=Math.max(0,this.g.readWord(0x7b93da,true)-10*amount);
+   this.g.word(0x7b93da,progress);
+   owners.alternateGauge?.drain?.(progress);
+  }
  }
  /** 050992 enters clip 180 and phase 5. 051180 consumes the second
   * timer decrement after 0590C0 and stops the positioned cue on exit. */

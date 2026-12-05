@@ -68,7 +68,7 @@ export class NativePlayerCamera{
   if(mode===2||mode===3){this.aimCamera(mode,prepareAim);return;}
   if(mode===5||mode===6||mode===7){this.traversalCamera(mode,pose);return;}
   if(mode===0)return; // 0583C0 default retains the published frame during a held traversal.
-  if(mode===11||mode===12){this.knockdownCamera(mode,pose);return;}
+  if(mode===10||mode===11||mode===12){this.knockdownCamera(mode,pose);return;}
   if(mode===13){
    g.dword(0x2e44f0,0xbfc6d3f2);g.float(0x2e44f4,2);g.float(0x2e44f8,this.parameters().zoom);
    this.state.skipFirstCollision=true;this.state.skipSecondCollision=true;
@@ -239,9 +239,8 @@ export class NativePlayerCamera{
   }
   this.updates++;this.trace.push(mode===2?'0583C0-05B0D0-032B70':'0583C0-05B290');
  }
- /** 05A3C0/05C610 use the published world pose and the same collision solver
-  * as ordinary tracking. Mode 11 follows part 3's height during the fall. */
- private knockdownCamera(mode:11|12,pose?:Pick<NativeModelPose,'bonePosition'>){
+ /** 05A6C0/05A3C0/05C610 consume the published world pose and shared collision. */
+ private knockdownCamera(mode:10|11|12,pose?:Pick<NativeModelPose,'bonePosition'>){
   const g=this.globals,actor=g.cameraActor;
   if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native05A3C0 common camera model unavailable');
   const model=actor.model,params=this.parameters(),target=[...nativeFreeCameraTarget(model.position,this.state.current[6],params)] as [number,number,number];
@@ -249,21 +248,26 @@ export class NativePlayerCamera{
   const ratio=total===0?Number(elapsed>0):Math.max(0,Math.min(1,f(elapsed/total)));
   const blend=(start:number,end:number,weight:number)=>f(start+f(f(end-start)*weight));
   let pitch=f(params.pitchDegrees-15);
-  if(mode===11){
+  if(mode===10||mode===11){
    if(!pose)throw Error('Native05A3C0 canonical pose unavailable');
    pose.bonePosition(model,3,this.hitJoint,0);
-   const delta=f(f(f(this.hitJoint[2]+f(.3))-target[2])*ratio);
-   target[2]=f(target[2]-f(delta*f(ratio-2)));
+   if(mode===10){
+    target[0]=this.hitJoint[0];target[1]=this.hitJoint[1];target[2]=f(this.hitJoint[2]+.5);
+   }else{
+    const delta=f(f(f(this.hitJoint[2]+f(.3))-target[2])*ratio);
+    target[2]=f(target[2]-f(delta*f(ratio-2)));
+   }
   }else{
    target[2]=blend(f(model.position[2]+f(.3)),target[2],ratio);
    pitch=blend(pitch,params.pitchDegrees,ratio);
   }
   target.forEach((n,i)=>g.float(0x2e44e0+4*i,n));
-  g.float(0x2e44f0,nativeDegreesToRadians(pitch));
+  if(mode===10)g.dword(0x2e44f0,0xbfa78d37); // 20EAC0, stored radians.
+  else g.float(0x2e44f0,nativeDegreesToRadians(pitch));
   g.float(0x2e44f4,params.distance);g.float(0x2e44f8,params.zoom);
   this.state.skipFirstCollision=false;this.state.skipSecondCollision=false;
   this.goal();this.copyDesiredToCurrent();this.state.resetCount=2;
-  this.resolveCamera();this.updates++;this.trace.push(mode===11?'0583C0-05A3C0':'0583C0-05C610');
+  this.resolveCamera();this.updates++;this.trace.push(mode===10?'0583C0-05A6C0':mode===11?'0583C0-05A3C0':'0583C0-05C610');
  }
  private resolveCamera(){const g=this.globals;this.goal();const map=this.map();if(!map)throw Error('Native0224B0 active map collision unavailable');if(!this.collision||this.collision.map!==map){const directions=Array.from({length:8},(_,i)=>g.directions.subarray(2*i,2*i+2) as unknown as readonly[number,number]);this.collision=new NativeCameraWorldCollision(map,g.cameraCandidates,directions,{actorsInWorldOrder:this.actors});}if(g.readDword(0x7ebba8)&0x100)throw Error('Native021C40 debug draw owner unavailable');advanceNativeCamera(this.state,g.readFloat(0x802ca4),this.collision);const frame=publishNativeCameraFrame(this.state.output);[0x802cc4,0x802cc8,0x802ccc].forEach((a,i)=>g.float(a,frame.eye[i]));[0x802cd0,0x802cd4,0x802cd8].forEach((a,i)=>g.float(a,frame.target[i]));g.float(0x802cdc,frame.yaw);g.float(0x802ce0,frame.pitch);g.float(0x802cbc,frame.zoom);g.float(0x802ce4,frame.distance);g.float(0x802ce8,frame.horizontalDistance);g.float(0x802cec,frame.verticalDistance);[0x802cf4,0x802cf8,0x802cfc].forEach((a,i)=>g.float(a,frame.direction[i]));}
 }
