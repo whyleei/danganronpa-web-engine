@@ -8,6 +8,7 @@ import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
+import type {NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
 import type {NativeEventPoint} from './scene-data.ts';
 import {nativeBreakableImpact,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
@@ -28,6 +29,8 @@ export class NativeContextCommands {
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
+ private enemyGenerators?:{owner:NativeEnemyGenerators;prepare:(record:Uint8Array,chunk:number)=>Promise<()=>NativeWorldActor|null>};
+ private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -46,6 +49,7 @@ export class NativeContextCommands {
  bindEnemyScriptSection(select:NonNullable<NativeContextCommands['enemyScriptSection']>){if(this.enemyScriptSection)throw Error('Native enemy script section owner already bound');this.enemyScriptSection=select;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
+ bindEnemyGenerators(binding:NonNullable<NativeContextCommands['enemyGenerators']>){if(this.enemyGenerators)throw Error('Native B14F0 generator owner already bound');this.enemyGenerators=binding;}
  bindObjectResources(owner:NonNullable<NativeContextCommands['objectResources']>){if(this.objectResources)throw Error('Native object resources already bound');this.objectResources=owner;}
  bindObjectPlacement(owner:ObjectPlacementOwner){if(this.objectPlacement)throw Error('Native object placement already bound');this.objectPlacement=owner;}
  bindArchivePlacement(owner:NonNullable<NativeContextCommands['archivePlacement']>){if(this.archivePlacement)throw Error('Native archive placement already bound');this.archivePlacement=owner;}
@@ -477,10 +481,38 @@ export class NativeContextCommands {
   });
   return {yield:false,nextOffset:label.nextOffset};
  }
+ private enemyGenerator(c:LinInstruction,m:LinMachine|undefined){
+  const binding=this.enemyGenerators,p=c.operands;
+  if(!binding||!m)throw Error('Native B14F0 generator execution owner unavailable');
+  const {owner,prepare}=binding,{file}=m,event=word(p,4),group=word(p,6);
+  const {jump,label}=readLinArgumentBlock(file,c),effect={yield:false,nextOffset:label.nextOffset};
+  if(!word(p,2)){owner.disable(event,group);return effect;}
+  const slot=this.contexts.events.find(e=>e.id===event);
+  if(!slot||(slot.flags&255)||!(slot.resource instanceof NativeEventDataResource))throw Error('Native B14F0 generator event unavailable');
+  const resource=slot.resource;
+  let groups=this.generatorGroups.get(resource);
+  if(!groups){groups=new Map();this.generatorGroups.set(resource,groups);}
+  const prepared=groups.get(group);
+  if(!prepared)return this.waitForCommand(c,owner.prepare(resource,group,prepare).then(result=>{groups.set(group,result);}));
+  const options:NativeGeneratorOptions={limit:1,minimum:0,maximum:0,remaining:-1};
+  for(let pc=jump.nextOffset;pc<label.offset;){
+   const row=nativeScanLin(file,0x7039,pc,this.scan,label.offset);
+   if(!row)break;
+   const field=word(row.operands),value=word(row.operands,2);
+   if(field===0)options.limit=value<<24>>24;
+   else if(field===1)options.minimum=value*32;
+   else if(field===2)options.maximum=value*32;
+   else if(field===3)options.remaining=value<<16>>16;
+   pc=row.nextOffset;
+  }
+  owner.enable(prepared,options);
+  return effect;
+ }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   const selector=c.opcode===0x7030?word(c.operands):-1;
-  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
+  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
   if(selector===0xf)return this.pointDrop(c,m);
+  if(selector===0x14)return this.enemyGenerator(c,m);
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
   if(selector===0x10){
    if(!this.pointDrops)throw Error('Native 09F7BD point drop capacity owner unavailable');

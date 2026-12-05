@@ -328,6 +328,7 @@ try{
     if(!observedScripts.has(target))externalScripts.add(target);
    }
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
+   if(opcode===0x7030&&word(p)===0x14&&word(p,2))await event(word(p,4));
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x7030&&word(p)===0x12){

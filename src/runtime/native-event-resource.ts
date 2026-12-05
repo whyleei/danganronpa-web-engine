@@ -10,6 +10,7 @@ export class NativeEventDataResource implements NativeContextResource {
  readonly flags:number;readonly id:number;private source:Uint8Array;private decoded?:NativeEventFile;private disposed=false;private runtimeReady=false;private failure:unknown;private consumers:(()=>void|Promise<void>)[]=[];
  placements:Placement[]=[];animations:SceneAnimationRecord[][]=[];scripts:MScriptRecord[][]=[];volumes:RectVolume[]=[];
  readonly runtime:NativeEventTasks; constructor(id:number,flags:number,source:Uint8Array,manager:NativeEventManager=null,scripts?:NativeEventScriptRegistry){this.id=id;this.flags=flags;this.source=source;this.runtime=new NativeEventTasks(manager,scripts);}
+ get ready(){return this.runtimeReady&&!this.disposed;}
  get file(){if(!this.decoded||this.disposed)throw Error('Native EV data is not prepared or has been released');return this.decoded;}
  async prepare(){
   if(this.disposed)throw Error('Native EV resource already disposed');

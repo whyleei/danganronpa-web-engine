@@ -1109,10 +1109,7 @@ export class NativePlacedEnemies<T> {
     debugFind:async()=>{throw Error('Native06BCF0 debug character unavailable');},
     create:async p=>{
      if(actors.placedCount>=17)return null;
-     const base=Number(this.chars.getBigUint64(24,true)),row=base+72*p.characterId;
-     if(this.chars.getInt16(row+2,true)!==6)throw Error('Native03DEA0 unverified enemy class for character '+p.characterId);
-     const [tuning,ai]=await Promise.all([this.enemyRow(p.characterId),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),this.bindings.prepareDrops?.(record),
-      this.bindings.shock&&this.prepareShockAssets()]);
+     const {row,tuning,ai}=await this.prepareController(record,p.characterId);
      if(!current())throw Error('Native06BCF0 character creation cancelled');
      const actor=await this.factory.createCharacter(p.characterId,current,true);
      if(!actor)return null;
@@ -1121,21 +1118,60 @@ export class NativePlacedEnemies<T> {
      this.initialize(actor,row,tuning,p.position,p.heading,ai);
      return actor;
     },
-    configure:(actor,mode,position)=>placement.place(actor as NativePoolActor,position,mode),
-    modelReady:(actor,heading)=>placement.heading(actor as NativePoolActor,heading),
-    bindPlacement:(actor,source)=>{(actor as NativePoolActor).eventPlacement=source;},
-    enter:actor=>{
-     // 048461-048476 retains the POST_ENM work pointer and clears work+272.
-     if(actor.flags8&0x211f||actor.flags&0x100||!(actor.flags&0x804))
-      throw Error('Native0482D0 enemy placement flags unavailable');
-     (actor as NativePoolActor).workView.setBigUint64(272,0n,true);
-    }
+    ...this.finalizePlacement(placement),
    });
   }catch(error){
    const actor=allocated as NativePoolActor|null;
    if(actor)this.discard(actor);
    throw error;
   }
+ }
+ /** AB030 can run during a live script sample. Prepare I/O before installing
+  * a generator so its repeated allocations use the actual simulation clock. */
+ async prepareGenerated(record:Uint8Array,chunk:number,preload:(id:number)=>Promise<void>){
+  const {pool}=this.factory,{placement,tables}=this.bindings;
+  const resolveName=(name:string)=>tables.characterByName(name).id;
+  const request=decodeNativePlacedCharacter(record,resolveName);
+  if(request.characterId<=0)return ()=>null;
+  const controller=await this.prepareController(record,request.characterId);
+  await preload(request.characterId);
+  return ()=>{
+   if(!this.bindings.current())throw Error('Native 08D5E0 character creation cancelled');
+   if(pool.lifecycle.placedCount>=17)return null;
+   let allocated:NativePoolActor|null=null;
+   try{
+    return createNativePlacedCharacter(record,chunk,{
+     debug:false,resolveName,debugFind:()=>{throw Error('Native 08D5E0 debug character unavailable');},
+     create:p=>{
+      const actor=this.factory.createResidentCharacter(p.characterId);
+      if(!actor)return null;
+      allocated=actor;
+      this.initialize(actor,controller.row,controller.tuning,p.position,p.heading,controller.ai);
+      return actor;
+     },...this.finalizePlacement(placement),
+    });
+   }catch(error){if(allocated)this.discard(allocated);throw error;}
+  };
+ }
+ private async prepareController(record:Uint8Array,id:number){
+  const row=Number(this.chars.getBigUint64(24,true))+72*id;
+  if(this.chars.getInt16(row+2,true)!==6)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
+   this.bindings.prepareDrops?.(record),this.bindings.shock&&this.prepareShockAssets()]);
+  return {row,tuning,ai};
+ }
+ private finalizePlacement(placement:NativeActorPlacement):Omit<NativeCharacterFactory,'debug'|'resolveName'|'debugFind'|'create'>{
+  return {
+   configure:(actor,mode,position)=>placement.place(actor as NativePoolActor,position,mode),
+   modelReady:(actor,heading)=>placement.heading(actor as NativePoolActor,heading),
+   bindPlacement:(actor,source)=>{(actor as NativePoolActor).eventPlacement=source;},
+   enter:actor=>{
+    // 048461-048476 retains the POST_ENM work pointer and clears work+272.
+    if(actor.flags8&0x211f||actor.flags&0x100||!(actor.flags&0x804))
+     throw Error('Native0482D0 enemy placement flags unavailable');
+    (actor as NativePoolActor).workView.setBigUint64(272,0n,true);
+   },
+  };
  }
  private async prepareShockAssets(){
   const {resources}=this.factory.pool;

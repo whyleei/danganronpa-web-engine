@@ -334,7 +334,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   if(session.session.phase!=='running')unavailable('0860B0 LIN '+session.session.phase);
   lastLin=session.session.update(clock.integerDelta,eligibleWorldCallbacks,acknowledging?undefined:()=>session.advancePlayTimer(clock.integerDelta));
   if(lastLin?.kind==='blocked'||lastLin?.kind==='call')throw Error(session.session.error);
-  if(lastLin?.kind!=='teardown'&&lastLin?.reason!=='mode-transition')session.advancePointDrops(clock.integerDelta);
+  if(lastLin?.kind!=='teardown'&&lastLin?.reason!=='mode-transition')session.advanceScriptWorld(clock.integerDelta);
  }
 
  session.bindPlayPhase(phase=>{

@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {prepareEventArtifact,readPreparedEvent} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
-import {decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
+import {decodeLinInstructionAt,prepareLinArtifact,readLinArgumentBlock,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery,nativeMaximumHealth} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
@@ -10,6 +10,7 @@ import {NativeActorPlacement,bindNativeArchiveObject,bindNativeStoryObject,bindN
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
+import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
@@ -241,6 +242,119 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
     assert.deepEqual(initialized,[503,504,505,424]);
     for(const task of resource.runtime.tasks.filter(task=>task.type===38))assert.ok(task.actors?.every(actor=>actor===null));
    }finally{await contexts.pop();}
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam 7030/14 repeatedly generates the real EVENT690 group through the common actor pool',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [maps,events,characters,models,effects,tuning,source,finiteSource]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),'data/_scr/ha/e52_000_001.lin',
+   'data/_scr/ha/e60_004_002.lin',
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  const eventPath='data/_evt/'+tables.event(690).file,finitePath='data/_evt/'+tables.event(820).file;
+  const [ev,finiteEv,mapBytes,finiteMapBytes]=await Promise.all([
+   eventPath,finitePath,'data/_map/'+tables.map(20).file,'data/_map/'+tables.map(68).file,
+  ].map(read));
+  const available=new Set(reader.index.assets.map(a=>a.path));
+  for(const prepared of [false,true]){
+   const {b,g,h,contexts}=fixture(1,0);
+   const decode=(source:Uint8Array)=>prepared?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   const file=decode(source);
+   await contexts.pop();h.commit([52,0,1],file);contexts.attachCurrent(file);
+   let map=new NativeMapCollision(mapBytes,1000);
+   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,state);
+   const unexpected=()=>assert.fail('Unexpected player callback');
+   const factory=new NativePlayerCreation(characters,pool,placement,{
+    ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
+    special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
+   });
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+   const owners=pool.lifecycle.players,random=NativeRandom.seeded(19),oracle=NativeRandom.seeded(19);
+   const generators=new NativeEnemyGenerators(g,random,pool.lifecycle,b.game.work,actor=>enemies.discard(actor));
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>{const source=path===eventPath?ev:finiteEv;assert.ok(path===eventPath||path===finitePath);return prepared?prepareEventArtifact(source):source;},
+    {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+   commands.bindEnemyGenerators({owner:generators,prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preloader.prepare(id))});
+   const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:commands});
+   try{
+    b.world.flags=0x100000;
+    await commands.event(690);
+    b.world.flags=0;
+    const resource=contexts.events.find(e=>e.id===690)!.resource as NativeEventDataResource;
+    const row=resource.placements.find(p=>p.type==='character'&&p.group===23&&p.id===1)!;
+    const start=decodeLinInstructionAt(file,3923),stop=decodeLinInstructionAt(file,3862);
+    vm.enterBorrowed(start.offset);
+    const waiting=vm.step();assert.equal(waiting.kind,'yield',JSON.stringify(waiting));assert.equal(vm.pc,start.offset);
+    await commands.settled();assert.equal(pool.lifecycle.size,0);
+    const enabled=vm.step();assert.equal(enabled.kind,'continue',JSON.stringify(enabled));assert.equal(vm.pc,readLinArgumentBlock(file,start).label.nextOffset);
+    assert.equal(g.scriptFlags&0x200000,0x200000);
+
+    const model=tables.characterByName(row.name).body,blocker=pool.allocate(model,0)!;
+    assert.ok(blocker.physics);blocker.flags=1;
+    row.position.forEach((value,index)=>{blocker.physics!.position[index]=value;});
+    blocker.physics.groundHeight=-100;
+    for(let delay=oracle.inclusive(120*32,180*32);delay>0;delay-=32)generators.advance(32);
+    assert.equal(owners.controllerCount,0);
+    const before=reader.sources.length;
+    generators.advance(32);assert.equal(owners.controllerCount,0);
+    assert.equal(b.game.work[29],1);assert.equal(pool.lifecycle.size,1);
+    pool.lifecycle.release(blocker);
+    generators.advance(32);
+    const first=owners.controllers.find(c=>c)!.actor as NativePoolActor,serial=first.serial;
+    assert.ok(first.flags&0x200);assert.equal(owners.controllerCount,1);
+    assert.equal(resource.runtime.placedEnemy(690,23,1)?.actor,first);
+    assert.equal(first.eventPlacement,row.data);
+
+    enemies.discard(first);
+    for(let delay=oracle.inclusive(120*32,180*32);delay>0;delay-=32)generators.advance(32);
+    assert.equal(owners.controllerCount,0);generators.advance(32);
+    const second=owners.controllers.find(c=>c)!.actor as NativePoolActor;
+    assert.notEqual(second.serial,serial);assert.equal(owners.controllerCount,1);
+    assert.equal(resource.runtime.placedEnemy(690,23,1)?.actor,second);
+    assert.equal(reader.sources.length,before);
+
+    // Move the live body out of the spawn radius to exercise the authored cap.
+    second.physics!.position[0]+=4;
+    for(let delay=oracle.inclusive(120*32,180*32);delay>0;delay-=32)generators.advance(32);
+    generators.advance(32);
+    const third=resource.runtime.placedEnemy(690,23,1)?.actor as NativePoolActor;
+    assert.notEqual(third,second);assert.equal(owners.controllerCount,2);
+    const heldIndex=random.index;
+    for(let i=0;i<200;i++)generators.advance(32);
+    assert.equal(random.index,heldIndex);assert.equal(owners.controllerCount,2);
+
+    vm.enterBorrowed(stop.offset);assert.equal(vm.step().kind,'continue');
+    assert.equal(vm.pc,readLinArgumentBlock(file,stop).label.nextOffset);
+    generators.advance(32);assert.equal(b.game.work[29],0);assert.equal(g.scriptFlags&0x200000,0);
+    assert.equal(pool.lifecycle.owns(second),true);
+    enemies.discard(second);enemies.discard(third);
+    assert.equal(pool.lifecycle.size,0);assert.equal(owners.controllerCount,0);
+
+    const finiteFile=decode(finiteSource);
+    await contexts.pop();h.commit([60,4,2],finiteFile);contexts.attachCurrent(finiteFile);
+    map=new NativeMapCollision(finiteMapBytes,1000);
+    b.world.flags=0x100000;await commands.event(820);b.world.flags=0;
+    const finiteVm=new LinMachine(finiteFile,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:commands});
+    finiteVm.enterBorrowed(1960);assert.equal(finiteVm.step().kind,'yield');await commands.settled();
+    assert.equal(finiteVm.step().kind,'continue');
+    oracle.inclusive(120*32,180*32);
+    for(let delay=oracle.inclusive(10*32,90*32);delay>0;delay-=32)generators.advance(32);
+    assert.equal(owners.controllerCount,0);generators.advance(32);
+    const last=owners.controllers.find(c=>c)!.actor;
+    assert.equal(last.flags&0x200,0);
+    assert.equal(random.index,oracle.index);
+    enemies.discard(last);generators.advance(32);generators.advance(32);
+    assert.equal(b.game.work[29],0);assert.equal(g.scriptFlags&0x200000,0);assert.equal(pool.lifecycle.size,0);
+   }finally{generators.clear();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
   }
  }finally{await reader.close();}
 });
