@@ -205,6 +205,22 @@ export class NativeGameState {
    this.work[slot]=this.playerHealth;
    return {yield:false};
   }
+  if(p[1]===0x26){
+   const mode=p[2]*256+p[3],slot=p[4]*256+p[5];
+   if(mode===2)throw Error('Native B1B60 pending archive selection task unavailable');
+   if(mode===1){
+    if(slot>=this.work.length)throw Error('Native B1B60 work index outside save');
+    // A18F0 uses the same acquisition bits. The pending list excludes
+    // entries already marked by the selection task at flags 1050–1063.
+    let pending=0;
+    for(let id=0;id<14;id++){
+     const selected=1050+id;
+     if(this.hasArchiveEntry(0x7047,id)&&!(this.flags[selected>>>5]&(1<<(selected&31))))pending++;
+    }
+    this.work[slot]=pending;
+   }
+   return {yield:false};
+  }
   if(p[1]===0x33||p[1]===0x3b){
    const id=p[2]*256+p[3],arg=p[4]*256+p[5];
    if(p[1]===0x33)this.assignSaveGate(arg,this.hasAcquiredSkill(id),globals);

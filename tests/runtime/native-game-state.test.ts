@@ -106,6 +106,31 @@ test('Steam 7030/34 and /36 share the trophy bitmap and medal balance in both LI
   }
  }finally{await reader.close();}
 });
+test('Steam 7030/26 counts acquired and unselected archive entries in shared work',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const source=await reader.bytes('data/_scr/ha/e59_000_002.lin');
+  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+   const {s}=create(),vm=new LinMachine(file,{work:s.work,flags:s.flags,stateOwnership:'shared',host:{execute:c=>s.executeScriptSave(c,0,0)}});
+   const set=(id:number)=>{s.flags[id>>>5]|=1<<(id&31);};
+   const at=2144,selection=3928;
+   assert.deepEqual([...decodeLinInstructionAt(file,at).operands],[0,0x26,0,1,0,6,0,0]);
+   assert.deepEqual([...decodeLinInstructionAt(file,selection).operands],[0,0x26,0,2,0,6,0,0]);
+   for(const id of [0,5,6,7,8,13])set(1080+id);
+   for(const id of [5,8,12])set(1050+id);
+   set(1065);set(1094);
+   const flags=s.flags.slice();
+   s.work.set([17,-1,18],5);
+   vm.enterBorrowed(at);
+   assert.deepEqual(vm.step(),{kind:'continue',offset:at,opcode:0x7030});
+   assert.deepEqual([...s.work.subarray(5,8)],[17,4,18]);
+   assert.deepEqual(s.flags,flags);
+   vm.enterBorrowed(selection);
+   const blocked=vm.step();assert.equal(blocked.kind,'blocked');assert.match(blocked.reason,/selection task unavailable/);
+   assert.equal(vm.pc,selection);assert.equal(s.work[6],4);assert.deepEqual(s.flags,flags);
+  }
+ }finally{await reader.close();}
+});
 test('058DE0 health adjustment clamps the save-backed value and reports the amount applied',()=>{
  const {s}=create();
  assert.equal(s.changePlayerHealth(7,3),3);
