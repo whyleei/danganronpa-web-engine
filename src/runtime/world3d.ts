@@ -1,6 +1,6 @@
 import { ModelPipeline, type ModelPass } from './model-pipeline.ts';
 import { identityMatrix, multiplyAffine, requireMatrix } from './model-transform.ts';
-import type { Geometry3D, MapDrawState, NativeModelDrawStyle, Renderer3D, SkinPose } from './renderer3d.ts';
+import type { Geometry3D, MapDrawState, MapFog, NativeModelDrawStyle, Renderer3D, SkinPose } from './renderer3d.ts';
 export type ModelInstance3D = {
   id:number; geometry:number; flags:number; parent?:number;
   local:Float32Array; world:Float32Array; tint:readonly number[];
@@ -43,9 +43,9 @@ export class World3D {
   render(viewProjection:Float32Array,clear?:readonly number[],background?:{
     transform:Float32Array;
     packets:readonly {geometry:number;texture:number}[];
-  }){
+  },fog?:MapFog){
     let mapDraws=0,skinnedDraws=0;
-    this.renderer.begin(viewProjection,clear);
+    this.renderer.begin(viewProjection,clear,fog);
     if(background)for(const packet of background.packets){
       this.renderer.drawMapBackground(packet.geometry,background.transform,packet.texture);
       mapDraws++;

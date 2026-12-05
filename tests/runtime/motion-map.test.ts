@@ -70,3 +70,13 @@ test('PSM9 native packets classify descriptor depth/blend and sidedness without 
  b.writeInt16LE(0,250);
  assert.match(decodeBnmMap(b,true).unsupported!,/additional map layer/);
 });
+test('PSM9 faces sharing a texture retain distinct fog states from the native descriptor bits',()=>{
+ const b=mapFixture();
+ b.writeBigUInt64LE(640n,24);b.writeUInt32LE(2,640);
+ b.copy(b,644,228,272);b.copy(b,688,228,272);
+ for(const at of [644,688]){b.writeInt16LE(-1,at+22);b.writeInt16LE(-1,at+24);}
+ b.writeUInt16LE(0xa004,688+16);
+ const map=decodeBnmMap(b,true);
+ assert.equal(map.unsupported,undefined);
+ assert.deepEqual(map.packets.map(p=>[p.slot,p.fogged,p.geometry.indices.length]),[[0,true,6],[0,false,6]]);
+});

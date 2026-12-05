@@ -1,7 +1,7 @@
-import type{Geometry3D}from'./renderer3d.ts';
+import type{Geometry3D,MapDrawState}from'./renderer3d.ts';
 import {nativeMapTextureNames} from './native-map-table.ts';
 export type BnmMapPass=0|2;
-export type BnmMapPacket={slot:number;geometry:Geometry3D;pass:BnmMapPass;twoSided:boolean};
+export type BnmMapPacket=MapDrawState&{slot:number;geometry:Geometry3D};
 /** PSM9 primary geometry/UV layer from 109F70,109E50,11C160.
  * Native portal visibility, lightmap/environment passes and collision are separate.
  */
@@ -15,7 +15,7 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
  if(vertices>1000000||faces>1000000||uvCount>65535)throw new Error('Map exceeds supported counts');need(vp+4,vertices*16);need(fp+4,faces*44);need(up+4,uvCount*40);need(cp+2,colorCount*3);
  const names:string[]=[],textureNames=nativeMapTextureNames(source);
  for(const entry of textureNames)names[entry.sourceSlot]=entry.file;
- type Group={slot:number;pass:BnmMapPass;twoSided:boolean;p:number[];uv:number[];c:number[];ix:number[]};const groups=new Map<number,Group>();
+ type Group=MapDrawState&{slot:number;p:number[];uv:number[];c:number[];ix:number[]};const groups=new Map<number,Group>();
  let unsupported:string|undefined;
  for(let i=0;i<faces;i++){
   const r=fp+4+i*44,flags=u16(r+16),corners=(flags&0x4000)?3:4,uvIndex=s16(r+20),ci=u16(r+18);let tex=-1,uv:number[]=[0,0,0,0,0,0,0,0];
@@ -40,15 +40,16 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
   // color, so it can use the existing base-color shader without fog.
   if(nativePackets&&(mode!==0&&mode!==0x20||(materialFlags!==0&&materialFlags!==0xa000)))
    unsupported??='11D4E0 material packet';
-  const key=tex+128*(pass+Number(twoSided));
-  const g=groups.get(key)??{slot:tex,pass,twoSided,p:[],uv:[],c:[],ix:[]};groups.set(key,g);const base=g.p.length/3;
+  const fogged=nativePackets&&(materialFlags&0x8000)===0;
+  const key=tex+128*(pass+Number(twoSided)+4*Number(fogged));
+  const g=groups.get(key)??{slot:tex,pass,twoSided,fogged,p:[],uv:[],c:[],ix:[]};groups.set(key,g);const base=g.p.length/3;
   for(let j=0;j<corners;j++){
    const index=u32(r+j*4);if(index>=vertices)throw new Error('Map face index outside vertices');const p=vp+4+index*16;g.p.push(f(p),f(p+4),f(p+8));g.uv.push(uv[j*2],uv[j*2+1]);
    const color=ci+((flags&4)?j:0);if(color>=colorCount)throw new Error('Map color index outside table');for(let c=0;c<3;c++)g.c.push(Math.min(255,source[cp+2+color*3+c]*2)/255);g.c.push(1);
   }
   g.ix.push(base,base+1,base+2);if(corners===4)g.ix.push(base+2,base+3,base);
  }
- const packets:BnmMapPacket[]=[...groups.values()].map(g=>({slot:g.slot,pass:g.pass,twoSided:g.twoSided,geometry:{positions:new Float32Array(g.p),uvs:new Float32Array(g.uv),colors:new Float32Array(g.c),indices:g.p.length/3>65535?new Uint32Array(g.ix):new Uint16Array(g.ix)}}));
+ const packets:BnmMapPacket[]=[...groups.values()].map(g=>({slot:g.slot,pass:g.pass,twoSided:g.twoSided,fogged:g.fogged,geometry:{positions:new Float32Array(g.p),uvs:new Float32Array(g.uv),colors:new Float32Array(g.c),indices:g.p.length/3>65535?new Uint32Array(g.ix):new Uint16Array(g.ix)}}));
  const primitives:[number,Geometry3D][]=packets.map(({slot,geometry})=>[slot,geometry]);
  return {vertices,faces,names,textureNames,primitives,packets,unsupported,animated};
 }

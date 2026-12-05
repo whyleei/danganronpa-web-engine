@@ -592,7 +592,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return cleanup.call(address,...args);
   }
   const teardownLin=()=>modeCall(0xa3130);
-  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
+  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{

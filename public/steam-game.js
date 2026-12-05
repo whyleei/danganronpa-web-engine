@@ -212,7 +212,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     mapInstances.push(entry);
     const instance=entry.instance=modelWorld.add(id,mesh,mapMatrix,{tint:[1,1,1,1]});
     instance.texture=handle;
-    instance.mapDraw={pass:packet.pass,twoSided:packet.twoSided};
+    instance.mapDraw={pass:packet.pass,twoSided:packet.twoSided,fogged:packet.fogged};
    }
    if(map.overlay)for(const packet of map.overlay.background.packets){
     const bitmap=map.overlay.textures.get(packet.slot);
@@ -534,7 +534,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    const tint=g.readWord(0x7ecbc6)?[g.readWord(0x7ecbc4,true),g.readWord(0x7ecbc2,true),g.readWord(0x7ecbc0,true)]:undefined;
    const sprites=drawWorld?particleRuntime.sprites(displayCamera,tint):[];
    bindParticleTextures(sprites);
-   displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),
+   displayState={map,mode,submode,drawWorld,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
@@ -548,7 +548,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(gl.isContextLost())throw Error('Steam game canvas context lost');
    resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
    if(movie.state)return {gpuDraws:0};
-   const {background,drawWorld,fade,sprites,bands,showOverlay,map}=displayState;
+   const {background,drawWorld,fade,sprites,bands,showOverlay,map,fog}=displayState;
    const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
    const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
    const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
@@ -561,7 +561,7 @@ export async function prepareSteamGame(canvas,controller,notify){
      const camera=interpolatedInput??displayCamera.input;
      writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ);
     }
-    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined);
+    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog);
     mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;
    }
    const particleDraws=renderer.drawParticleSprites(sprites,interpolatedInput??displayCamera.input,texture=>{

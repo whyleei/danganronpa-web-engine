@@ -1,5 +1,7 @@
 import type {PreparedNativeMap} from './native-map-resources.ts';import type {NativeMapRecord} from './native-map-table.ts';
 import type {NativeMapCache} from './native-map-cache.ts';
+import type {LinInstruction} from '../formats/lin.ts';
+import type {MapFog} from './renderer3d.ts';
 const f=Math.fround,BASE=0x760750;
 export type NativeMapAudioOwner={enabled:boolean;applyPreset?:(id:number,frames:number)=>void};
 export type NativeMapMetadata={markers:DataView;markerCount:number;positions:Float32Array;neighbors:Int8Array;navigationCount:number};
@@ -20,6 +22,22 @@ export class NativeMapPublisher<T> {
  readonly memory:Uint8Array;private v:DataView;private params:DataView;private paramBase:number;private audio:NativeMapAudioOwner;private metadata=new WeakMap<PreparedNativeMap<T>,NativeMapMetadata>();
  constructor(memory:Uint8Array,params:Uint8Array,audio:NativeMapAudioOwner){if(memory.length<0x803dd0-BASE)throw Error('Native map publication storage missing');this.memory=memory;this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.params=new DataView(params.buffer,params.byteOffset,params.length);if(params.length<40)throw Error('Native map PARAMS missing');const p=this.params.getBigUint64(24,true);if(p>BigInt(params.length)||Number(p)+5600>params.length)throw Error('Native map PARAMS truncated');this.paramBase=Number(p);this.audio=audio;}
  private u32(a:number,n:number){this.v.setUint32(a-BASE,n,true);}private i32(a:number,n:number){this.v.setInt32(a-BASE,n,true);}private u16(a:number,n:number){this.v.setUint16(a-BASE,n,true);}private fl(a:number,n:number){this.v.setFloat32(a-BASE,n,true);}private word(a:number){return this.v.getUint32(a-BASE,true);}
+ /** A13D0 sets the same packed fog registers used by MAPS64 and EVTCOLOR. */
+ executeFog(c:LinInstruction){
+  if(c.opcode!==0x7044)return;
+  const p=c.operands,word=(at:number)=>(p[at]<<8)|p[at+1];
+  const r=Math.min(255,word(0)),g=Math.min(255,word(2)),b=Math.min(255,word(4)),a=Math.min(255,word(6));
+  this.u32(0x802d48,(a<<24)|(r<<16)|(g<<8)|b);
+  this.fl(0x802d4c,word(8)/100);this.fl(0x802d50,word(10)/100);
+  return {yield:false};
+ }
+ /** 126080 converts the current registers into the map's shader constants. */
+ sampleFog():MapFog{
+  const packed=this.word(0x802d48),near=this.v.getFloat32(0x802d4c-BASE,true),far=this.v.getFloat32(0x802d50-BASE,true);
+  const span=f(far-near);
+  return {color:[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255,(packed>>>24)/255],
+   offset:span?f(far/span):0,slope:span?f(-1/span):0};
+ }
  /** 1054C0 switches to the empty collision workspace before B64D0 frees maps. */
  clearForGroup(){
   this.active=null;this.activeMetadata=null;this.audioPresetId=undefined;this.heading=0;
