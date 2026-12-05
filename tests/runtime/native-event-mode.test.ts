@@ -22,7 +22,7 @@ import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativePlayerFormChange,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
-import {NativePlayerScissors,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
+import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
 import type {NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
@@ -2661,11 +2661,12 @@ test('Steam form movies replace real player and companion parts at the native cu
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},cues:number[]=[],music:number[]=[],overlay:boolean[]=[];
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),attackCues:number[]=[];
   const hitKinds:number[]=[],effectsPlayed:number[]=[];
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const scissors=new NativePlayerScissors(pool,globals,params,characters,motion,NativeRandom.seeded(0),{
    cue:id=>attackCues.push(id),positioned:id=>attackCues.push(id),collision:()=>map,
    hit:(...args)=>{hitKinds.push(args[4]);return enemies.offerScissorHit(...args);},
+   effect:(id,position,heading)=>{effectsPlayed.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
   });
-  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,
    loadTuning:()=>read('data/_dat/enemy64.bnd'),playAttackCue:id=>attackCues.push(id),
    async loadAi(){
@@ -2708,8 +2709,10 @@ test('Steam form movies replace real player and companion parts at the native cu
    assert.equal(actor.model,oldModel);assert.equal(actor.physics,oldBody);
    await preloader.prepare(5);await preloader.prepare(4);
    for(const id of NATIVE_SCISSOR_MODELS)await resources.ensureEventModel(id);
-   if(!resources.effects.has(NATIVE_SCISSOR_EFFECT))await resources.effect(NATIVE_SCISSOR_EFFECT);
-   particles.prepare(resources.effects.get(NATIVE_SCISSOR_EFFECT)!);
+   for(const id of [NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT]){
+    if(!resources.effects.has(id))await resources.effect(id);
+    particles.prepare(resources.effects.get(id)!);
+   }
    const partner=factory.createResidentCharacter(4)!;actors.players.chasers[0]=partner;partner.stateId=2;
    const follow=partner.followHistory=new Float32Array(18);
    const busy=pool.bodyBusy.slice(),modelsBefore=pool.modelBusy.filter(Boolean).length;
@@ -2772,6 +2775,15 @@ test('Steam form movies replace real player and companion parts at the native cu
      placement.place(enemy,[actor.model!.position[0]+15,actor.model!.position[1],actor.model!.position[2]],0);
      const characterTable=new DataView(characters.buffer,characters.byteOffset,characters.byteLength),row=Number(characterTable.getBigUint64(24,true))+72*actor.characterId;
      const boneA=characterTable.getInt16(row+28,true),boneB=characterTable.getInt16(row+30,true);
+     const commitContact=(target:NativePoolActor,sample:NativeWorldClock)=>{
+      const model=actor.model!;
+      placement.place(target,[...model.position],0);
+      pose.evaluate(model,sample);
+      const a=pose.bonePoint(model,boneA,[0,0,0]),b=pose.bonePoint(model,boneB,[0,0,0]);
+      // Place the committed enemy capsule on the weapon path for the focused Node checks.
+      target.bytes[68]=1;target.float(72,.15);
+      for(let i=0;i<3;i++){target.float(256+4*i,a[i]);target.float(268+4*i,b[i]);}
+     };
      const parameter=new DataView(params.buffer,params.byteOffset,params.byteLength),base=Number(parameter.getBigUint64(24,true));
      const threshold=parameter.getInt32(base+100,true),gain=parameter.getInt16(base+380,true);
      globals.word(0x7b93da,threshold-gain);
@@ -2779,18 +2791,12 @@ test('Steam form movies replace real player and companion parts at the native cu
      const baseline=actors.size;
      callback(actor,clock);assert.equal(actor.u16(36),15);
      globals.word(0x80352e,0);
-     const clips=new Set<number>();let queued=false,reached=false;
+     const clips=new Set<number>();let queued=false;
      for(let tick=0;tick<180&&actor.u16(36)===15;tick++){
       const sample={...clock};
       const model=actor.model!,channel=model.channels[0]!;
       if(channel.clip===110&&(channel.commands&0xe00000)&&!effectsPlayed.length){
-       if(!reached){placement.place(enemy,[...model.position],0);reached=true;}
-       pose.evaluate(model,sample);
-       const a=pose.bonePoint(model,boneA,[0,0,0]),b=pose.bonePoint(model,boneB,[0,0,0]);
-       // Place the real enemy's committed capsule on the sampled weapon path.
-       // This deliberately fixes the contact geometry for the focused Node test.
-       enemy.bytes[68]=1;enemy.float(72,.15);
-       for(let i=0;i<3;i++){enemy.float(256+4*i,a[i]);enemy.float(268+4*i,b[i]);}
+       commitContact(enemy,sample);
       }
       callback(actor,sample);
       globals.word(0x80352e,0);
@@ -2841,6 +2847,44 @@ test('Steam form movies replace real player and companion parts at the native cu
      }
      assert.equal(actors.size,onlyPlayerParts);assert.equal(actor.u16(36),0);assert.ok(displacement>0);
      assert.ok(attackCues.includes(130)&&attackCues.includes(832));
+     globals.byte(0x7b9360,4); // Hold the authored unlimited-battery rule during the three-stage focus test.
+     const chargeFrames=(held:boolean,pressed=false,before?:(clock:NativeWorldClock)=>void)=>{
+      globals.word(0x80352c,held?2:0);globals.word(0x80352e,pressed?2:0);
+      const sample={...clock};before?.(sample);callback(actor,sample);
+      for(const part of actors.ordered())if(part.model){motion.update(part.model as NativeActorModel,sample);part.model.flags&=~0x1000;}
+     };
+     const stages=new Set<number>();chargeFrames(true,true);
+     for(let tick=0;tick<480&&actor.workView.getInt16(154,true)<3;tick++){
+      chargeFrames(true);stages.add(actor.workView.getInt16(154,true));
+     }
+     assert.deepEqual([...stages],[0,1,2,3]);
+     const visual=[...actors.ordered()].find(a=>a.id===286) as NativePoolActor;
+     assert.equal(visual.model!.parent,actor.model);assert.equal(visual.model!.u32(140),0xff185060);
+     assert.ok([131,132,133].every(id=>attackCues.includes(id)));
+     assert.equal(actor.u16(36),0);
+     chargeFrames(false);assert.equal(actor.u16(36),16);assert.equal(actors.owns(visual),false);
+     chargeFrames(false);assert.equal(actor.model!.channels[0]!.clip,122);
+     assert.ok([...actors.ordered()].some(a=>a.id===285));
+     const chargedTarget=await enemies.create(point.data,point.chunk) as NativePoolActor;
+     const chargedHp=chargedTarget.workView.getInt16(80,true);
+     let chargedHit=false;
+     for(let tick=0;tick<180&&actor.u16(36)===16;tick++){
+      chargeFrames(false,false,sample=>{
+       if(!chargedHit&&actor.model!.channels[0]!.commands&0xe00000)commitContact(chargedTarget,sample);
+      });
+      if(!chargedHit&&hitKinds.at(-1)===16){
+       chargedHit=true;enemies.updateControllers(2,{...clock},pose,motion);
+       assert.equal(chargedTarget.workView.getInt16(190,true),47);
+       enemies.updateControllers(0,{...clock},pose,motion);
+       assert.equal(chargedTarget.workView.getInt16(80,true),Math.max(0,chargedHp-parameter.getInt32(base+240,true)));
+       enemies.discard(chargedTarget);
+      }
+     }
+     assert.deepEqual(hitKinds,[15,16]);assert.ok(chargedHit&&attackCues.includes(117));
+     assert.equal(actor.u16(36),0);assert.equal(actor.workView.getInt16(154,true),0);
+     assert.equal(actors.size,onlyPlayerParts);assert.ok(attackCues.includes(136));
+     assert.ok(effectsPlayed.includes(NATIVE_CHARGED_SCISSOR_EFFECT));
+     globals.byte(0x7b9360,0);
     }
    }
    assert.deepEqual(switchAt,[640,640]);assert.deepEqual(music,[5,1]);assert.deepEqual(overlay,[false,true,false,true]);

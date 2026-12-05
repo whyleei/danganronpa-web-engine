@@ -13,6 +13,7 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
+import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 
 const clips=[[110,111,112,112,112,112],[110,111,113,112,112,112],[110,111,113,114,115,112]];
 const kinds=[[15,15,16,16,16,16],[15,15,15,16,16,16],[15,15,15,15,15,16]] as const;
@@ -22,15 +23,19 @@ const swings=[[118,-1,-1],[119,120,-1],[121,-1,-1],[126,-1,-1],[122,-1,-1],[123,
 const impacts=[111,111,113,114,112,112];
 const f=Math.fround;
 const dodgeModel=298;
-export const NATIVE_SCISSOR_MODELS=[...trails.flat(),dodgeModel];
+const chargeModel=286,chargedTrails=[297,284,285],chargeColors=[0xff502050,0xff402060,0xff202080,0xff185060];
+export const NATIVE_SCISSOR_MODELS=[...trails.flat(),dodgeModel,chargeModel,...chargedTrails];
 export const NATIVE_SCISSOR_EFFECT=122;
-export const NATIVE_SCISSOR_CUES=[...new Set([...voices.flat(),...swings.flat(),...impacts,130,832])].filter(id=>id>=0);
+export const NATIVE_CHARGED_SCISSOR_EFFECT=123;
+export const NATIVE_SCISSOR_CUES=[...new Set([...voices.flat(),...swings.flat(),...impacts,
+ 115,116,117,130,131,132,133,134,135,136,832,844,845,846])].filter(id=>id>=0);
 
 type ActorLease={actor:NativePoolActor;generation:number};
 type ScissorBindings={
  cue:(id:number)=>void;positioned:(id:number,position:WorldPoint)=>void;
  hit:(target:NativePoolActor,source:WorldPoint,impact:WorldPoint,damage:number,kind:15|16)=>boolean;
  collision:()=>NativeMapCollision|null;
+ effect:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;
 };
 
 /** 054C90 borrows the canonical player and motion channel. Only its temporary
@@ -46,7 +51,8 @@ export class NativePlayerScissors<T>{
  private readonly random:NativeRandom;
  private readonly bindings:ScissorBindings;
  private readonly floor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
- private active?:{player:NativePoolActor;generation:number;state:15|18;trails:ActorLease[];target?:ActorLease};
+ private active?:{player:NativePoolActor;generation:number;state:15|16|18;trails:ActorLease[];target?:ActorLease;emitter?:NativeEmitterHandle};
+ private chargeVisual?:{player:NativePoolActor;lease:ActorLease};
  constructor(pool:NativeActorPool<T>,g:NativePlayerStartupGlobals,params:Uint8Array,characters:Uint8Array,motion:NativeModelMotion,
   random:NativeRandom,bindings:ScissorBindings){
   this.pool=pool;this.g=g;this.motion=motion;this.random=random;this.bindings=bindings;
@@ -64,20 +70,28 @@ export class NativePlayerScissors<T>{
   return !!(g.readWord(0x80352e)&g.readWord(0x7b92c8));
  }
  dodgePressed(){return !(this.g.readDword(0x7ebba0)&0x18800000)&&!!(this.g.readWord(0x80352e)&this.g.readWord(0x7b92f4));}
+ held(){return !(this.g.readDword(0x7ebba0)&0x18800000)&&!!(this.g.readWord(0x80352c)&this.g.readWord(0x7b92c8));}
  private owns(lease:ActorLease){return lease.actor.allocationGeneration===lease.generation&&this.pool.lifecycle.owns(lease.actor);}
+ private releaseTrail(lease:ActorLease){
+  if(!this.owns(lease))return;
+  lease.actor.model!.parent=null;lease.actor.model!.word(224,-1);
+  this.pool.lifecycle.release(lease.actor);
+ }
  private releaseTrails(trailActors:ActorLease[]){
-  for(const lease of trailActors)if(this.owns(lease)){
-   lease.actor.model!.parent=null;
-   lease.actor.model!.word(224,-1);
-   this.pool.lifecycle.release(lease.actor);
-  }
+  for(const lease of trailActors)this.releaseTrail(lease);
   trailActors.length=0;
  }
- release(player:NativePoolActor){
+ releaseAction(player:NativePoolActor){
   if(this.active?.player!==player)return;
+  this.active.emitter?.stop();
   this.releaseTrails(this.active.trails);
   this.active=undefined;
  }
+ private releaseCharge(player:NativePoolActor){
+  if(this.chargeVisual?.player!==player)return;
+  this.releaseTrail(this.chargeVisual.lease);this.chargeVisual=undefined;
+ }
+ release(player:NativePoolActor){this.releaseAction(player);this.releaseCharge(player);}
  private clearContacts(){for(const controller of this.pool.lifecycle.players.controllers)if(controller)controller.actor.stageFlags&=~8;}
  private facingTarget(player:NativePoolActor){
   const g=this.g,actors=this.pool.lifecycle,players=actors.players,model=player.model!;
@@ -110,19 +124,21 @@ export class NativePlayerScissors<T>{
   }
   return result;
  }
+ private allocateTrail(player:NativePoolActor,id:number,stop:boolean,speed?:number){
+  const actor=this.pool.allocate(id,9);
+  if(!actor)throw Error('Native scissor trail actor pool exhausted');
+  const lease={actor,generation:actor.allocationGeneration},model=actor.model!,channel=model.channels[0];
+  if(!channel){this.releaseTrail(lease);throw Error('Native scissor trail motion unavailable');}
+  model.parent=player.model;model.word(224,0);model.position.fill(0);
+  requestNativeActorMotion(actor,0);
+  if(stop)channel.flags|=0x20;
+  if(speed!==undefined)channel.speed=speed;
+  return lease;
+ }
  private attachTrails(player:NativePoolActor,modelIds:readonly number[],trailActors:ActorLease[],speed?:number){
   this.releaseTrails(trailActors);
   try{
-   for(const id of modelIds){
-    const actor=this.pool.allocate(id,9);
-    if(!actor)throw Error('Native 054C90 scissor trail actor pool exhausted');
-    trailActors.push({actor,generation:actor.allocationGeneration});
-    const model=actor.model!,channel=model.channels[0];
-    if(!channel)throw Error('Native 054C90 scissor trail motion unavailable');
-    model.parent=player.model;model.word(224,0);model.position.fill(0);
-    requestNativeActorMotion(actor,0);channel.flags|=0x20;
-    if(speed!==undefined)channel.speed=speed;
-   }
+   for(const id of modelIds)trailActors.push(this.allocateTrail(player,id,true,speed));
   }catch(error){this.releaseTrails(trailActors);throw error;}
  }
  private beginClip(player:NativePoolActor,clip:number,trailActors:ActorLease[]){
@@ -131,12 +147,42 @@ export class NativePlayerScissors<T>{
   for(const actor of [player,...player.attachments.slice(0,2)])if(actor?.model?.channels[0])actor.model.channels[0].speed=speed;
   this.attachTrails(player,trails[clip-110],trailActors,speed);
  }
- private beginState(player:NativePoolActor,state:15|18){
+ private beginState(player:NativePoolActor,state:15|16|18){
   if(this.active?.player!==player||this.active.generation!==player.allocationGeneration||this.active.state!==state){
-   if(this.active)this.release(this.active.player);
+   if(this.active)this.releaseAction(this.active.player);
    this.active={player,generation:player.allocationGeneration,state,trails:[]};
   }
   return this.active;
+ }
+ /** 0597D1–059A84 stores the warm-up, three charge stages and remainder
+  * in the original player work, with one temporary canonical model. */
+ advanceCharge(player:NativePoolActor,clock:NativeWorldClock){
+  const work=player.workView,state=player.u16(36);
+  if(!this.held()||![0,2,15,18].includes(state)){
+   work.setInt16(152,32*Math.trunc(f(f(f(this.param(112))/1000)*60)),true);
+   if(state!==16){work.setInt16(154,0,true);work.setFloat32(156,0,true);}
+   this.releaseCharge(player);return;
+  }
+  const warmup=work.getInt16(152,true)-clock.integerDelta;
+  work.setInt16(152,Math.max(0,warmup),true);
+  if(warmup<0){
+   let stage=work.getInt16(154,true);
+   if(stage<3){
+    const offset=[268,296,324][stage]+4*this.tier(0x7b93df);
+    const threshold=this.param(108),gain=f(f(this.param(offset)/60)*clock.normalizedDelta);
+    let progress=f(work.getFloat32(156,true)+gain);
+    if(progress>=threshold){
+     this.bindings.positioned(131+stage,[...player.model!.position]);
+     work.setInt16(154,++stage,true);progress=f(progress-threshold);
+    }
+    work.setFloat32(156,progress,true);
+   }
+   if(!this.chargeVisual||!this.owns(this.chargeVisual.lease))this.chargeVisual={player,lease:this.allocateTrail(player,chargeModel,false)};
+  }
+  if(this.chargeVisual?.player===player){
+   const model=this.chargeVisual.lease.actor.model!;
+   model.dword(140,chargeColors[work.getInt16(154,true)]);model.dword(248,model.u32(248)|0x400000);
+  }
  }
  update(player:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock){
   const {g,pool}=this,model=player.model!,work=player.workView,channel=model.channels[0]!;
@@ -168,35 +214,88 @@ export class NativePlayerScissors<T>{
   if(commands&0x2000000)flags&=~4;
   work.setUint16(126,flags,true);
   if(!chaining&&(flags&0x44)===0x44){player.word(38,15);player.word(36,18);}
-  if(active.target&&this.owns(active.target)&&active.target.actor.model){
-   const movement=readNativeActorMovement(work);
-   nativeTurn(movement,{targetHeading:nativeBearing([...model.position],[...active.target.actor.model.position]),normalizedDelta:clock.normalizedDelta,multiplier:1,epsilon:.06981317});
-   writeNativeActorMovement(work,movement);player.physics!.heading=model.heading=movement.heading;
-  }
+  this.turnToTarget(player,active.target,clock);
   if(commands&0xe00000){
-   const index=work.getInt16(124,true),row=this.characterBase+72*player.characterId;
-   const a=this.characters.getInt16(row+28,true),b=this.characters.getInt16(row+30,true);
-   if(a&&b){
-    const radius=f(this.characters.getInt16(row+(commands&0x200000?32:commands&0x400000?34:36),true)/1000);
-    pose.evaluate(model,clock);
-    const from=pose.bonePoint(model,a,[0,0,0]),to=pose.bonePoint(model,b,[0,0,0]);
-    for(const {actor,impact} of nativeCapsuleContacts(pool.actors,player,from,to,radius,4,0,16)){
-     if(actor.stageFlags&9)continue;
-     actor.hitSource={actor:player,generation:player.allocationGeneration};actor.stageFlags|=8;
-     if(this.bindings.hit(actor,model.position,impact,this.param(64+4*index),kinds[grade][index]))
-      this.bindings.positioned(impacts[channel.clip-110],[...actor.model!.position]);
-    }
-   }
+   const index=work.getInt16(124,true);
+   this.applyHits(player,pose,clock,commands,this.param(64+4*index),kinds[grade][index],impacts[channel.clip-110]);
   }
   if(channel.flags&1){
-   this.release(player);
+   this.releaseAction(player);
    if(player.u16(36)===15){
-    const stop=!(g.readByte(0x7b9360)&4)&&!(g.readDword(0x7ebba0)&0xc00000)&&!g.readWord(0x7b93d0)&&g.readFloat(0x7b93d4)<0;
-    player.word(38,15);player.word(36,stop?19:0);
+    player.word(38,15);player.word(36,this.attackExit());
    }
   }
   g.dword(0x2e4504,1);
   this.postContact(player);
+ }
+
+ private attackExit(){
+  const g=this.g;
+  return !(g.readByte(0x7b9360)&4)&&!(g.readDword(0x7ebba0)&0xc00000)&&!g.readWord(0x7b93d0)&&g.readFloat(0x7b93d4)<0?19:0;
+ }
+ private turnToTarget(player:NativePoolActor,target:ActorLease|undefined,clock:NativeWorldClock){
+  if(!target||!this.owns(target)||!target.actor.model)return;
+  const work=player.workView,model=player.model!,movement=readNativeActorMovement(work);
+  nativeTurn(movement,{targetHeading:nativeBearing([...model.position],[...target.actor.model.position]),normalizedDelta:clock.normalizedDelta,multiplier:1,epsilon:.06981317});
+  writeNativeActorMovement(work,movement);player.physics!.heading=model.heading=movement.heading;
+ }
+ private applyHits(player:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock,commands:number,damage:number,kind:15|16,cue:number){
+  const model=player.model!,row=this.characterBase+72*player.characterId;
+  const a=this.characters.getInt16(row+28,true),b=this.characters.getInt16(row+30,true);
+  if(!a||!b)return;
+  const radius=f(this.characters.getInt16(row+(commands&0x200000?32:commands&0x400000?34:36),true)/1000);
+  pose.evaluate(model,clock);
+  const from=pose.bonePoint(model,a,[0,0,0]),to=pose.bonePoint(model,b,[0,0,0]);
+  for(const {actor,impact} of nativeCapsuleContacts(this.pool.actors,player,from,to,radius,4,0,16)){
+   if(actor.stageFlags&9)continue;
+   actor.hitSource={actor:player,generation:player.allocationGeneration};actor.stageFlags|=8;
+   if(this.bindings.hit(actor,model.position,impact,damage,kind))this.bindings.positioned(cue,[...actor.model!.position]);
+  }
+ }
+
+ /** 055850 executes the completed charge stage on the same motion channel. */
+ chargedAttack(player:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock){
+  const work=player.workView,model=player.model!,channel=model.channels[0]!;
+  const stage=work.getInt16(154,true),clip=119+stage,trailId=chargedTrails[stage-1];
+  if(trailId===undefined)throw Error('Native 055850 invalid completed charge stage');
+  const active=this.beginState(player,16);
+  player.stageFlags|=1;
+  if(channel.clip!==clip){
+   active.target=this.facingTarget(player);
+   requestNativePlayerMotion(player,clip,0,true,false,this.motion);
+   this.attachTrails(player,[trailId],active.trails);
+   work.setUint16(126,0,true);
+   this.bindings.cue(847-stage);this.clearContacts();this.turnToTarget(player,active.target,clock);
+  }
+  const commands=channel.commands;
+  let flags=work.getUint16(126,true);
+  if(commands&0xe00000)flags|=2;
+  else if(flags&2)this.clearContacts();
+  if(channel.flags&4&&commands&0x1000)this.bindings.positioned(133+stage,[...model.position]);
+  if(commands&0xe00000){
+   const damage=this.param([184,212,240][stage-1]+4*this.tier(0x7b93de));
+   this.applyHits(player,pose,clock,commands,damage,16,114+stage);
+  }
+  if(this.dodgePressed())flags|=0x40;
+  if(commands&0x1000000)flags|=4;
+  if(commands&0x2000000)flags&=~4;
+  work.setUint16(126,flags,true);
+  const dodge=(flags&0x44)===0x44;
+  if(dodge||channel.flags&1){
+   this.releaseAction(player);work.setInt16(154,0,true);work.setFloat32(156,0,true);
+   player.word(38,16);player.word(36,dodge?18:this.attackExit());
+  }else if(stage===3){
+   const trail=active.trails[0].actor.model!,trailChannel=trail.channels[0]!;
+   const marker=trailChannel.flags&4?trailChannel.commands:0;
+   if(active.emitter&&marker&0x2000000){active.emitter.stop();active.emitter=undefined;}
+   else if(active.emitter||marker&0x1000000){
+    pose.evaluate(trail,clock);
+    const position=pose.bonePoint(trail,3,[0,0,0]);
+    if(active.emitter)active.emitter.move(position);
+    else active.emitter=this.bindings.effect(NATIVE_CHARGED_SCISSOR_EFFECT,position,trail.heading);
+   }
+  }
+  this.g.dword(0x2e4504,1);this.postContact(player);
  }
 
  /** 056630 uses normal root motion once and lends its horizontal sample
@@ -226,10 +325,10 @@ export class NativePlayerScissors<T>{
   if(flags&4&&this.pressed()){
    work.setInt16(124,0,true);work.setUint16(126,0,true);
    player.word(38,18);player.word(36,15);
-  }else if(flags&4&&work.getInt16(154,true)>0&&!(g.readWord(0x80352c)&g.readWord(0x7b92c8))){
+  }else if(flags&4&&work.getInt16(154,true)>0&&!this.held()){
    player.word(38,18);player.word(36,16);
   }else if(channel.flags&1){
-   this.release(player);player.word(38,18);player.word(36,moving?2:0);
+   this.releaseAction(player);player.word(38,18);player.word(36,moving?2:0);
   }
   g.dword(0x2e4504,1);
   const key=channel.resolvedClip?.keys[channel.keyIndex];

@@ -23,7 +23,7 @@ import {NativePlayerChasers,NATIVE_CHASER_GAS_EFFECT} from './runtime/native-pla
 import {NativePlayerStateExit} from './runtime/native-player-state-exit.js';
 import {NativePlayerUpdate,NATIVE_PLAYER_HIT_EFFECT} from './runtime/native-player-update.js';
 import {NativePlayerFormChange,NATIVE_FORM_EFFECT} from './runtime/native-player-form-change.js';
-import {NativePlayerScissors,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from './runtime/native-player-scissors.js';
+import {NativePlayerScissors,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from './runtime/native-player-scissors.js';
 import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './runtime/native-camera.js';
 import {NativeGameOver} from './runtime/native-game-over.js';
 import {NativeContinueMenu,NATIVE_CONTINUE_FILES,selectNativeContinueAdvice} from './runtime/native-continue-menu.js';
@@ -496,7 +496,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     }
     if(form===5){
      await Promise.all(NATIVE_SCISSOR_MODELS.map(id=>characterResources.ensureEventModel(id)));
-     for(const id of [NATIVE_FORM_EFFECT,NATIVE_SCISSOR_EFFECT]){
+     for(const id of [NATIVE_FORM_EFFECT,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT]){
       if(!characterResources.effects.has(id))await characterResources.effect(id);
       particleRuntime.prepare(characterResources.effects.get(id));
      }
@@ -525,6 +525,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   });
   const scissors=new NativePlayerScissors(actorPool,playerStartup,params,characters,motionOwner,globals.random,{
    cue:playEffect,positioned:playPositionedEffect,hit:(...args)=>placedEnemies.offerScissorHit(...args),collision:()=>publisher.active?.collision??null,
+   effect:(id,position,heading)=>{
+    const effect=characterResources.effects.get(id);
+    if(!effect)throw Error('Native 05618D charged scissor effect unavailable: '+id);
+    return particleRuntime.start(effect,position,heading);
+   },
   });
   const alternateGauge={gain:charge=>gameUi.gainAlternateGauge(charge),recharge:(progress,threshold,rng)=>gameUi.rechargeAlternateGauge(progress,threshold,rng)};
   const playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,batterySkillRows:()=>skillRows,playerForm,updateAlternateAura,scissors,alternateGauge,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:playEffect,weaponMenu,playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAlternateAim:input?()=>{const handle=sound.startEffect(92,100);void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});return handle;}:undefined,playShockLoop:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,showHitImpact:input?position=>particleRuntime.start(playerHitEffect(),position):undefined,interruptWorldCamera:()=>worldCamera.requestEnd(),playFallCue:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,requestGameOver:(actor,noAttacker)=>gameOver.request(actor,noAttacker),playAimCue:playEffect,aimInput:cameraInput,shots,kotodama:kotodamaData,showShot:selection=>gameUi.showShot(selection),endRapidShot:()=>gameUi.endRapidShot(),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});

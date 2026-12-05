@@ -40,7 +40,7 @@ export type NativePlayerUpdateOwners={
  playerForm?:{request:(actor:NativePoolActor)=>boolean;begin:(actor:NativePoolActor)=>void};
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
  alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void};
- scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'update'|'dodgePressed'|'dodge'|'release'>;
+ scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'held'|'update'|'dodgePressed'|'dodge'|'advanceCharge'|'chargedAttack'|'releaseAction'>;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
@@ -331,7 +331,7 @@ export class NativePlayerUpdate{
   const state=actor.i16(36);if(w.getInt16(118,true)!==state){w.setInt16(112,0,true);w.setInt32(96,0,true);w.setInt32(92,0,true);for(const a of [actor,...actor.attachments.slice(0,2)])if(a){const c=a.model?.channels[0];if(!c)throw Error('Native022E20 primary channel unavailable');c.speed=32;}for(const at of [184,192,200])if(w.getBigUint64(at,true))throw Error('Native059640 transition actor owner unavailable');if(w.getInt16(118,true)===14&&state===1&&g.readWord(0x7b9372)===1){if(!this.owners?.endRapidShot)throw Error('NativeC18B0 transition HUD unavailable');this.owners.endRapidShot();}w.setInt16(272,this.rng.inclusive(0,2),true);}w.setInt16(118,state,true);this.trace.push('0596AD-movement-dispatch');this.dispatch(actor,state,hero,clock);
  }
  private dispatch(actor:NativePoolActor,state:number,hero:boolean,clock:NativeWorldClock){
-  if(state!==15&&state!==18)this.owners?.scissors?.release(actor);
+  if(state!==15&&state!==16&&state!==18)this.owners?.scissors?.releaseAction(actor);
   const handler=this.states.get(state);
   if(handler)handler(actor);
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
@@ -344,6 +344,7 @@ export class NativePlayerUpdate{
   else if(state===13)this.lowerAim(actor,clock);
   else if(state===14)this.fireAim(actor,clock);
   else if(state===15&&!hero&&this.owners?.scissors&&this.pose)this.owners.scissors.update(actor,this.pose,clock);
+  else if(state===16&&!hero&&this.owners?.scissors&&this.pose)this.owners.scissors.chargedAttack(actor,this.pose,clock);
   else if(state===18&&!hero&&this.owners?.scissors)this.owners.scissors.dodge(actor,clock);
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
@@ -361,7 +362,7 @@ export class NativePlayerUpdate{
    part.model.flags=layer?part.model.flags|0x40:part.model.flags&~0x40;
   }
   this.trace.push('0590C0/023B10-model-flags');
-  this.finishUpdate(actor,movementState,hero,owners);
+  this.finishUpdate(actor,movementState,hero,owners,clock);
  }
 
  /** 0526C0 / 052AD0 and 052EE0 / 053180 use the existing pose and body. */
@@ -1049,6 +1050,7 @@ export class NativePlayerUpdate{
   const transition=(next:number)=>{actor.word(38,actor.u16(36));actor.word(36,next);};
   const pressed=g.readWord(0x80352e);
   const controlsEnabled=!(flags&0x18800000);
+  if(!hero&&!(flags&0x800)&&this.tryChargedScissors(actor,owners))return;
   if(controlsEnabled&&!(flags&0x800)&&g.readFloat(0x803520)!==0){
    transition(2);
    w.setUint32(100,w.getUint32(100,true)|0x100,true);
@@ -1076,10 +1078,16 @@ export class NativePlayerUpdate{
  private tryAlternateMelee(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
   const melee=owners.scissors;
   const attack=melee?.pressed();
+  if(!attack&&this.tryChargedScissors(actor,owners))return true;
   if(!attack&&!melee?.dodgePressed())return false;
   if(attack){const work=actor.workView;work.setInt16(124,0,true);work.setInt16(126,0,true);}
   actor.word(38,actor.u16(36));actor.word(36,attack?15:18);
   this.g.dword(0x2e4504,1);
+  return true;
+ }
+ private tryChargedScissors(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
+  if(!owners.scissors||owners.scissors.held()||actor.workView.getInt16(154,true)<=0)return false;
+  actor.word(38,actor.u16(36));actor.word(36,16);this.g.dword(0x2e4504,1);
   return true;
  }
  /** 04FCF9 and 051733 enter the same cut-in when the battery is exhausted. */
@@ -1232,7 +1240,7 @@ export class NativePlayerUpdate{
   this.trace.push(locked?'05F400-input-locked-return':'05F400-input-return');
   return selection;
  }
- private finishUpdate(actor:NativePoolActor,movementState:number,hero:boolean,owners:NativePlayerUpdateOwners){
+ private finishUpdate(actor:NativePoolActor,movementState:number,hero:boolean,owners:NativePlayerUpdateOwners,clock:NativeWorldClock){
   const g=this.g,w=actor.workView,selection=g.readWord(0x7b9372);
   const effect=w.getInt32(248,true);
   if(movementState===12&&selection===7){
@@ -1247,11 +1255,14 @@ export class NativePlayerUpdate{
     throw Error('Native0590C0/BD5A0 weapon loop audio stop owner unavailable');
    owners.playAimCue(93);this.releaseAlternateAimSound(actor);
   }
-  if(!hero&&[0,2,15,18].includes(movementState)&&(g.readWord(0x80352c)&g.readWord(0x7b92f0))&&!(g.readDword(0x7ebba0)&0x18800000))
-   throw Error('Native 0597D1 alternate power-up input unavailable');
-  const v=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(v.getBigUint64(24,true));
-  w.setInt16(152,32*Math.trunc(f(f(f(v.getInt32(base+112,true))/1000)*60)),true);
-  if(movementState!==16){w.setInt16(154,0,true);w.setUint32(156,0,true);}
+  if(!hero&&owners.scissors)owners.scissors.advanceCharge(actor,clock);
+  else{
+   if(!hero&&[0,2,15,18].includes(movementState)&&(g.readWord(0x80352c)&g.readWord(0x7b92c8))&&!(g.readDword(0x7ebba0)&0x18800000))
+    throw Error('Native 0597D1 alternate charge owner unavailable');
+   const v=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(v.getBigUint64(24,true));
+   w.setInt16(152,32*Math.trunc(f(f(f(v.getInt32(base+112,true))/1000)*60)),true);
+   if(movementState!==16){w.setInt16(154,0,true);w.setUint32(156,0,true);}
+  }
   if(w.getBigUint64(208,true))throw Error('Native0590C0 charge effect actor release owner unavailable');
   if(w.getUint32(224,true))throw Error('Native0590C0/06AF10 secondary particle release owner unavailable');
   if(!hero){
