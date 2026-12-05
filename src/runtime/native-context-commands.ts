@@ -37,6 +37,7 @@ export class NativeContextCommands {
  private enemyGenerators?:{owner:NativeEnemyGenerators;prepare:(record:Uint8Array,chunk:number)=>Promise<()=>NativeWorldActor|null>};
  private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
+ private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
  private puzzleClear?:(actor:NativePoolActor,mode:0|1)=>void;
@@ -56,6 +57,10 @@ export class NativeContextCommands {
   this.preloader=owner;
  }
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
+ bindAlternateChargeLock(apply:NonNullable<NativeContextCommands['alternateChargeLock']>){
+  if(this.alternateChargeLock)throw Error('Native 058B00 player charge lock already bound');
+  this.alternateChargeLock=apply;
+ }
  bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
  bindEnemyCondition(read:NonNullable<NativeContextCommands['enemyCondition']>){if(this.enemyCondition)throw Error('Native enemy condition owner already bound');this.enemyCondition=read;}
  bindEnemyScriptSection(select:NonNullable<NativeContextCommands['enemyScriptSection']>){if(this.enemyScriptSection)throw Error('Native enemy script section owner already bound');this.enemyScriptSection=select;}
@@ -682,6 +687,11 @@ export class NativeContextCommands {
    return this.waitForCommand(c,this.placeGacha(c,m.file));
   }
   if(selector===0x2b)return this.waitForCommand(c,this.placeHiddenKids(c));
+  if(selector===0x3f){
+   if(!this.alternateChargeLock)throw Error('Native 058B00 player charge lock unavailable');
+   this.alternateChargeLock(word(c.operands,2)!==0);
+   return {yield:false};
+  }
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}

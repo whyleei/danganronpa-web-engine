@@ -86,6 +86,25 @@ export class NativePlayerUpdate{
  private readonly knockdownFloor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private readonly movementViews=new WeakMap<NativeActorBody,ReturnType<typeof nativeBodyMovementView>>();
  constructor(g:NativePlayerStartupGlobals,game:NativeGameState,params:Uint8Array,rng:NativeRandom,states:ReadonlyMap<number,(actor:NativePoolActor)=>void>=new Map(),owners?:NativePlayerUpdateOwners){this.g=g;this.game=game;this.params=params;this.rng=rng;this.states=states;this.owners=owners;}
+ /** 058B00 reloads the alternate attack meter only on the rising edge. */
+ setAlternateChargeLock(enabled:boolean){
+  if(!this.owners)throw Error('Native 058B00 player owner unavailable');
+  const actor=this.owners.actors.players.player;
+  if(!actor)return;
+  if(!(actor instanceof NativePoolActor)||!this.owners.actors.owns(actor))throw Error('Native 058B00 stale player');
+  const work=actor.workView,flags=work.getUint32(100,true),locked=!!(flags&0x40);
+  if(enabled===locked)return;
+  if(enabled){
+   const g=this.g,params=new DataView(this.params.buffer,this.params.byteOffset,this.params.byteLength);
+   const base=Number(params.getBigUint64(24,true)),grade=(g.readByte(0x7b93e0)<<24)>>24;
+   const capacity=base+352+4*grade;
+   if(grade<0||!Number.isSafeInteger(base)||base+102>params.byteLength||capacity+2>params.byteLength)
+    throw Error('Native 058B00 alternate charge PARAMS unavailable');
+   g.word(0x7b93da,params.getUint16(base+100,true));
+   g.word(0x7b93d8,params.getUint16(capacity,true));
+  }
+  work.setUint32(100,enabled?flags|0x40:flags&~0x40,true);
+ }
  bindPose(pose:NativeModelPose){if(this.pose)throw Error('Native player pose already bound');this.pose=pose;}
  bindTraversal(owner:NonNullable<NativePlayerUpdateOwners['traversal']>){
   if(!this.owners||this.owners.traversal)throw Error('Native RECT00 traversal owner already bound or unavailable');

@@ -460,6 +460,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    chaserDoor:(target,heading)=>chasers.enterDoor(target,heading),doorCutIn:{prepare:()=>linFlash.prepareDoorCutIn(),pending:()=>linFlash.doorCutInPending}});
   camera.bindTraversalTuning(params);
   commands.bindRectTraversal((selector,heading,variant,target)=>playerUpdate.offerRectTraversal(selector,heading,variant,target));
+  commands.bindAlternateChargeLock(enabled=>playerUpdate.setAlternateChargeLock(enabled));
   commands.bindObjectPlacement({create:(object,model,motion)=>placement.createObject(actorPool,object,model,motion),release:actor=>actors.release(actor),
    createWcm:(record,model)=>placement.createWcm(actorPool,record,model,()=>!!(binding.game.flags[17]&0x20000)),
    motion:(actor,clip)=>{if(actors.owns(actor))requestNativeActorMotion(actor,clip);},

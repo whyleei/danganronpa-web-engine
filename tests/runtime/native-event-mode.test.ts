@@ -21,6 +21,7 @@ import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
+import {NativeActorLifecycle} from '../../src/runtime/native-scene-lifecycle.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeCameraInput} from '../../src/runtime/native-camera-input.ts';
 import {nativeCameraMatrices} from '../../src/runtime/native-camera.ts';
@@ -2618,6 +2619,43 @@ test('Steam archive commands prepare the common marker and honor their independe
   }finally{
    archiveReader.clear();await archiveReader.settled();ui.dispose();
    actors.players.player=null;for(const actor of actors.ordered())actors.release(actor);await contexts.pop();resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam selector3F refills and locks alternate charge only on entry',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [source,params,maps,events,characters,models]=await Promise.all([
+   read('data/_scr/ha/e50_010_001.lin'),read('data/_dat/params64.bnd'),
+   ...['maps','event','character','pchr'].map(name=>read(`data/_dat/${name}64.bnd`)),
+  ]);
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  const p=new DataView(params.buffer,params.byteOffset,params.length),base=Number(p.getBigUint64(24,true));
+  for(const [grade,file] of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))].entries()){
+   const f=fixture(1,0),{b,g,contexts}=f;
+   const mem=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const player=new NativePoolActor(0),owners={player:null as NativePoolActor|null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+   const actors=new NativeActorLifecycle(Uint8Array.of(1),[{actor:player,poolIndex:0,stateId:1,work:null}],owners,{stateExit:new Map()});
+   const update=new NativePlayerUpdate(mem,b.game,params,NativeRandom.seeded(0),undefined,{actors,motion:new NativeModelMotion(),collision:()=>null});
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,{create:()=>null,tag:()=>{}},null);
+   commands.bindAlternateChargeLock(enabled=>update.setAlternateChargeLock(enabled));
+   const [enable,disable]=[261,350].map(pc=>decodeLinInstructionAt(file,pc));
+   const apply=(instruction:typeof enable)=>assert.deepEqual(commands.execute(instruction),{yield:false});
+   mem.word(0x7b93d8,3);mem.word(0x7b93da,5);mem.byte(0x7b93e0,grade);
+   apply(enable);assert.equal(mem.readDword(0x7b93d8),0x50003);
+   owners.player=player;player.workView.setUint32(100,0x807,true);
+   apply(enable);
+   assert.equal(player.workView.getUint32(100,true),0x847);
+   assert.equal(mem.readWord(0x7b93d8),p.getUint16(base+352+4*grade,true));
+   assert.equal(mem.readWord(0x7b93da),p.getUint16(base+100,true));
+   mem.word(0x7b93d8,1);mem.word(0x7b93da,2);
+   apply(enable);apply(disable);apply(disable);
+   assert.equal(mem.readDword(0x7b93d8),0x20001);
+   assert.equal(player.workView.getUint32(100,true),0x807);
+   apply(enable);assert.equal(mem.readWord(0x7b93d8),p.getUint16(base+352+4*grade,true));
   }
  }finally{await reader.close();}
 });
