@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam standard, rapid, shock, spread, dance and detect shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam weapons 0–6 contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -325,6 +325,47 @@ test('Steam standard, rapid, shock, spread, dance and detect shots contact an EV
    assert.equal(consoleActor.u16(1370),4);
    assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[89,106]);
    for(const id of [17,19])assert.ok(particles.uses(resources.effects.get(id)!));
+   weapon.word(1370,5);
+   g.byte(0x317360,0);
+   shots.fire(weapon,false,poses,clock);
+   assert.equal(shots.active,false);assert.equal(cues.at(-1),90);
+   g.byte(0x317360,1);
+   g.float(0x317384,data.value(84)*.01);g.float(0x3173a4,data.value(148)*.001);
+   g.float(0x317340,muzzle[0]-2);
+   g.float(0x802cdc,.5);g.float(0x802ce0,.25);
+   const attachmentBones:number[]=[];
+   const shotPose={evaluate:poses.evaluate.bind(poses),bonePosition:(model:typeof consoleModel,id:number,out:Float32Array,offset:number)=>{
+    if(model.actor?.id===278)attachmentBones.push(id);
+    poses.bonePosition(model,id,out,offset);
+   }};
+   shots.fire(weapon,false,shotPose,clock);
+   const controlRound=pool.actors.find(a=>a.id===256&&pool.lifecycle.owns(a))!;
+   const visual=pool.actors.find(a=>a.id===278&&pool.lifecycle.owns(a))!;
+   assert.ok(visual.model);assert.equal(visual.physics,null);
+   shots.collide(solver,[],clock);
+   assert.deepEqual([...visual.model.position],[...controlRound.model!.position]);
+   assert.equal(visual.model.heading,.5);assert.equal(visual.model.f32(128),.25);
+   assert.deepEqual(attachmentBones,[1]);
+   weapon.word(1370,0);shots.fire(weapon,false,poses,clock);
+   shots.clearWorldCameraShots();
+   assert.equal(controlRound.serial,0);assert.equal(visual.serial,0);
+   assert.equal(shots.active,true);assert.ok(particles.uses(resources.effects.get(182)!));
+   shots.clear();assert.equal(shots.active,false);
+   weapon.word(1370,5);
+   g.float(0x317340,muzzle[0]);
+   shoot();
+   assert.equal(pool.actors.some(a=>a.id===278&&pool.lifecycle.owns(a)),false);
+   assert.equal(consoleActor.u16(1368),data.damage(state.game,5));
+   assert.equal(consoleActor.u16(1370),5);
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[90,107]);
+   for(const id of [107,109])assert.ok(particles.uses(resources.effects.get(id)!));
+   shots.fire(weapon,false,poses,clock);
+   const expiringRound=pool.actors.find(a=>a.id===256&&pool.lifecycle.owns(a))!;
+   const expiringVisual=pool.actors.find(a=>a.id===278&&pool.lifecycle.owns(a))!;
+   expiringRound.workView.setFloat32(44,g.readFloat(0x317384),true);
+   expiringRound.update!(expiringRound,clock);
+   assert.equal(expiringRound.serial,0);assert.equal(expiringVisual.serial,0);
+   assert.equal(shots.active,false);
    weapon.word(1370,6);
    g.byte(0x317360,0);
    shots.fire(weapon,false,poses,clock);

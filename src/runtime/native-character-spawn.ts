@@ -295,7 +295,7 @@ class PlacedEnemyController {
  offerStandardHit(source:Position|null,origin:Position,region:number,damage:number,powered:boolean,selection=0){
   const model=this.actor.model,profile=this.profile[region];
   if(!model||!profile)throw Error('Native 037900 hit region unavailable');
-  if(![0,1,2,3,4,6,8].includes(selection))throw Error('Native 037900 attack kind unavailable: '+selection);
+  if(![0,1,2,3,4,5,6,8].includes(selection))throw Error('Native 037900 attack kind unavailable: '+selection);
   const resistance=this.actor.workView.getInt16(210+2*selection,true);
   const priority=this.shieldAttached&&(region===3||region===4)?resistance?profile.action:0:
    nativeClassZeroHitPriority(profile,model.heading,nativeBearing([...model.position],[...origin]),resistance);
@@ -355,12 +355,19 @@ class PlacedEnemyController {
   if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.rescueRetired)return;
   if(this.rampage)throw Error('Native067B60 class6 damage reaction unavailable');
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
-  if(!hit.priority){this.pendingHit=null;return;}
-  if(hit.selection===6){
-   // 041D00 rejects the detect round as damage; 0379A0 still emits its contact.
+  if(!hit.priority&&hit.selection!==5){this.pendingHit=null;return;}
+  if(hit.selection===5||hit.selection===6){
+   if(hit.selection===5){
+    if(hit.priority){
+     if(this.kind!==4||hit.priority!==3)throw Error('Native035D40 control transfer owner unavailable');
+     if(work.getInt16(190,true)!==27)this.beginShieldGuard(); // 03F960
+    }else if(this.kind===1)this.setScoutAlarm(false); // 03F9C0 calls 06ACA0 before rejecting priority zero.
+   }
+   // 035D40 rejects priority zero and 041D00 rejects Detect as damage.
+   // 0379A0 still emits a non-damaging contact.
    if(!this.hitEffectCooldown){
-    if(!frame.impact)throw Error('Native0379A0 detect effect owner unavailable');
-    frame.impact(hit.origin,6,false);
+    if(!frame.impact)throw Error('Native0379A0 non-damaging impact owner unavailable');
+    frame.impact(hit.origin,hit.selection,false);
     this.hitEffectCooldown=4;
    }
    this.pendingHit=null;

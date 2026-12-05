@@ -770,7 +770,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
  }finally{await reader.close();}
 });
 
-test('Steam Komaru chaser and dance rounds share the projectile registry and hit live actors',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam Komaru chaser and Dance rounds share the projectile registry and hit live actors',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
@@ -877,6 +877,7 @@ test('Steam Komaru chaser and dance rounds share the projectile registry and hit
    muzzle.forEach((value,i)=>globals.float(0x317350+4*i,value+(i===0?2:0)));
    globals.byte(0x317360,1);
    globals.float(0x317380,data.value(80)*.01);globals.float(0x3173a0,data.value(144)*.001);
+   const recordedBeforeDance=globals.readDword(0x3173d4);
    shots.fire(danceWeapon,false,pose,clock);
    const danceRound=pool.actors.find(a=>actors.owns(a)&&a.id===256)!;
    danceRound.update!(danceRound,clock);
@@ -886,6 +887,7 @@ test('Steam Komaru chaser and dance rounds share the projectile registry and hit
    enemies.updateControllers(2,{...clock},pose,motion);
    const danceAction=()=>near.workView.getInt16(190,true);
    assert.equal(danceAction(),27);
+   assert.equal(globals.readDword(0x3173d4),recordedBeforeDance);
    assert.equal(nearModel.channels[0]!.clip,49);assert.ok(motion.findClip(nearModel,49));
    assert.equal(near.workView.getInt16(80,true),nearHP);
    assert.deepEqual(enemyCues,[50030]);assert.deepEqual(shotCues,[89,98]);
@@ -904,6 +906,16 @@ test('Steam Komaru chaser and dance rounds share the projectile registry and hit
    assert.equal(danceAction(),32);
    assert.equal(near.workView.getInt16(80,true),nearHP);
    actors.release(danceWeapon);
+
+   // Exercise a zero-resistance contact on the installed actor independently of takeover.
+   const resistance=near.workView.getInt16(220,true),contact:WorldPoint=[...nearModel.position];
+   near.workView.setInt16(220,0,true);
+   assert.ok(enemies.offerStandardHit(near,[contact[0]+1,contact[1],contact[2]],contact,0,1,false,5));
+   enemies.updateControllers(2,{...clock},pose,motion);
+   assert.equal(danceAction(),32);assert.equal(near.workView.getInt16(80,true),nearHP);
+   assert.equal(actors.players.selectedController,-1);assert.equal(shotCues.at(-1),107);
+   assert.ok(particles.uses(resources.effects.get(109)!));
+   near.workView.setInt16(220,resistance,true);
 
    const health=game.playerHealth,body=chaser.physics!;
    const hit=(type:number,front:boolean)=>{
@@ -1762,6 +1774,12 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     enemies.updateControllers(2,clock,pose,motion);
     assert.equal(command(),20);assert.equal(hp(),health);
     assert.equal(shield.model!.parent,model);assert.deepEqual(impacts.at(-1),[4,false]);
+    for(let i=0;i<4;i++)tick();
+    assert.ok(enemies.offerStandardHit(actor,source,origin,3,25,false,5));
+    enemies.updateControllers(2,clock,pose,motion);
+    assert.equal(command(),20);assert.equal(hp(),health);
+    assert.equal(shield.model!.parent,model);assert.deepEqual(impacts.at(-1),[5,false]);
+    assert.equal(pool.lifecycle.players.selectedController,-1);
 
     surfaceGlobals.float(0x3173dc,source[0]);surfaceGlobals.float(0x3173e0,source[1]);
     const attachmentBasis=new Float32Array(16);

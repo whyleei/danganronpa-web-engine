@@ -170,7 +170,7 @@ test('054480 starts aim clip 25, preserves the weapon on strafe, and prioritizes
  assert.equal(chaser.workView.getUint32(112,true),8);
 });
 
-for(const selection of [0,2,3,4,6])test(`0549A0 weapon ${selection} spends one round on entry and returns to aim after the upper clip`,async()=>{
+for(const selection of [0,2,3,4,5,6])test(`0549A0 weapon ${selection} spends one round on entry and returns to aim after the upper clip`,async()=>{
  const x=await setup(),{actor,g,pool}=x,model=actor.model!,weapon=actor.attachments[2]!;
  const collision=new NativeMapCollision(collisionFixture([square(0)]),1000);
  const fired:boolean[]=[],shown:number[]=[],counts:number[]=[];
