@@ -136,6 +136,7 @@ const classZeroLaunch=[[56,57,58],[59,60,61]].map(([launch,air,land])=>new Int32
 const classZeroRecover=[64,67].map(clip=>new Int32Array([29,clip,0,0,11,0,75]));
 const classZeroShock=new Int32Array([29,49,0,1,9,0,75]);
 const classZeroShockRecovery=new Int32Array([29,51,0,0,11,0,75]);
+const danceReaction=Int32Array.of(28,47,0,1,9,0,75); // 039AC0(27) → 0295F0 → sequence 20.
 const rescueIdle=Int32Array.of(27,0,0,0,11,0,75); // 02A300(3)
 const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,75); // 02A300(60)
 const scoutAlert=Int32Array.of(29,92,0,1,11,0,75); // 06AA40(31) → 0294A0(0) → sequence 18.
@@ -218,6 +219,8 @@ class PlacedEnemyController {
  private readonly startScoutAlarm?:ScoutAlarm;
  private scoutAlarm?:{stop():void};
  private scoutAlertQueued=false;
+ private enteredPlayerCombat=false;
+ private danceResume:0|2|32|60=0;
  private decoy:{actor:NativePoolActor;generation:number;position:Position;remaining:number;started:boolean}|null=null;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
@@ -292,7 +295,7 @@ class PlacedEnemyController {
  offerStandardHit(source:Position|null,origin:Position,region:number,damage:number,powered:boolean,selection=0){
   const model=this.actor.model,profile=this.profile[region];
   if(!model||!profile)throw Error('Native 037900 hit region unavailable');
-  if(![0,1,2,3,6,8].includes(selection))throw Error('Native 037900 attack kind unavailable: '+selection);
+  if(![0,1,2,3,4,6,8].includes(selection))throw Error('Native 037900 attack kind unavailable: '+selection);
   const resistance=this.actor.workView.getInt16(210+2*selection,true);
   const priority=this.shieldAttached&&(region===3||region===4)?resistance?profile.action:0:
    nativeClassZeroHitPriority(profile,model.heading,nativeBearing([...model.position],[...origin]),resistance);
@@ -365,6 +368,10 @@ class PlacedEnemyController {
   }
   if(hit.selection===15||hit.selection===16){
    this.applyScissorHit(frame,hit);
+   return;
+  }
+  if(hit.selection===4){
+   this.applyDanceHit(frame,hit);
    return;
   }
   if(this.kind===4&&!hit.powered&&hit.priority===3&&
@@ -477,6 +484,37 @@ class PlacedEnemyController {
    if(this.kind===1){frame.notifyHit(actor,hit.bearing,this.noticeRadius);this.queueScoutAlert();}
    this.restoreDefaultTarget(frame.player);
   }
+ }
+ /** 037C30 uses resistance-scaled power as the duration of action 27. */
+ private applyDanceHit(frame:ClassZeroFrame,hit:StandardHit){
+  const {actor,attack}=this,model=actor.model!,work=actor.workView;
+  if(this.kind===1||this.rescue)throw Error('Native0371A0 special dance reaction unavailable');
+  const guarded=this.kind===4&&hit.priority===3;
+  if(!this.hitEffectCooldown&&!frame.impact)throw Error('Native0379A0 dance impact owner unavailable');
+  if(guarded){
+   if(work.getInt16(190,true)!==27)this.beginShieldGuard(); // 040070
+  }else{
+   const player=frame.player?.model;
+   if(!player||!attack)throw Error('Native039AC0 dance player or cue owner unavailable');
+   const duration=Math.trunc(Math.imul(hit.damage,work.getInt16(218,true))/100);
+   this.clearPrimaryActions();
+   this.damageNotice=null;
+   this.waitTicks=null;this.scriptPoint=null;
+   const heading=nativeBearing([...model.position],[...player.position]);
+   this.placeHeading(heading);
+   model.heading=heading;actor.physics!.heading=heading;
+   work.setFloat32(68,heading,true);work.setFloat32(72,heading,true);
+   work.setInt16(190,27,true);
+   this.state=9;
+   this.danceResume=this.enteredPlayerCombat?60:32;
+   this.hitReaction=true;
+   this.hitSelection=4;this.weakDefeat=false;
+   this.sequence.variables[0]=duration;
+   this.startSequence(danceReaction);
+   attack.playCue(50030);
+  }
+  if(!this.hitEffectCooldown){frame.impact!(hit.origin,4,!guarded);this.hitEffectCooldown=4;}
+  this.pendingHit=null;
  }
  /** 0371A0 dispatches 15 via virtual 392 → 272, and 16 via 384. */
  private applyScissorHit(frame:ClassZeroFrame,hit:StandardHit){
@@ -637,6 +675,7 @@ class PlacedEnemyController {
   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=false;this.grenadeReserveTicks=-1;
   this.queue.readIndex=this.queue.count=0;
   this.scoutAlertQueued=false;
+  if(this.state===9)this.danceResume=this.enteredPlayerCombat?60:2;
   this.hitReaction=false;
   this.launch=null;
  }
@@ -957,6 +996,22 @@ class PlacedEnemyController {
  }
  private ai(frame:ClassZeroFrame){
   const state=this.sequence;
+  if(this.state===9){
+   const action=this.danceResume;
+   if(!action)throw Error('Native03CF60 dance recovery action unavailable');
+   this.danceResume=0;
+   if(action===60){this.startScriptAction(frame,{command:60,argument:0,extra:0});return;}
+   this.actor.workView.setInt16(190,action,true);
+   if(action===32){
+    this.state=2;
+    this.damageNotice={heading:this.actor.model!.heading,idle:true,remaining:1800};
+    this.targetMotion(frame,1,false);
+   }else{
+    this.state=1;
+    this.startSequence(classZeroWaitVariants.get(2)!);
+   }
+   return;
+  }
   if(this.decoy){this.updateDecoy(frame);return;}
   if(this.state===3){this.updateTargetAction(frame);return;}
   if(this.damageNotice&&state.words!==scoutAlert){this.updateDamageNotice(frame);return;}
@@ -1232,6 +1287,7 @@ class PlacedEnemyController {
    // 039AC0(60) -> 037F80(0) / 03DE50(0,1): publish the target and
    // defer attached effects until the later controller phase.
    this.state=3;
+   this.enteredPlayerCombat=true;
    this.useTarget(frame.player);
    this.setScoutAlarm(true);
    this.effectPending=true;
@@ -1657,7 +1713,7 @@ class PlacedEnemyController {
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;

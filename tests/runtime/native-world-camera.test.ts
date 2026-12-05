@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam standard, rapid, shock, spread and detect shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam standard, rapid, shock, spread, dance and detect shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -314,6 +314,17 @@ test('Steam standard, rapid, shock, spread and detect shots contact an EVENT209 
     assert.equal(impacts.at(-1)!.id,105);assert.ok(particles.uses(resources.effects.get(70)!));
     shots.clear();assert.ok(rounds.every(round=>!pool.lifecycle.owns(round)));
    }
+   weapon.word(1370,4);
+   g.byte(0x317360,0);
+   shots.fire(weapon,false,poses,clock);
+   assert.equal(shots.active,false);assert.equal(cues.at(-1),89);
+   g.byte(0x317360,1);
+   g.float(0x317380,data.value(80)*.01);g.float(0x3173a0,data.value(144)*.001);
+   shoot();
+   assert.equal(consoleActor.u16(1368),data.damage(state.game,4));
+   assert.equal(consoleActor.u16(1370),4);
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[89,106]);
+   for(const id of [17,19])assert.ok(particles.uses(resources.effects.get(id)!));
    weapon.word(1370,6);
    g.byte(0x317360,0);
    shots.fire(weapon,false,poses,clock);

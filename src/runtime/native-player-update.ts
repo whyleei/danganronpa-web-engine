@@ -786,7 +786,7 @@ export class NativePlayerUpdate{
  private fireAim(actor:NativePoolActor,clock:NativeWorldClock){
   const {g,owners,pose}=this,weapon=actor.attachments[2],channel=actor.model?.channels[1];
   const selection=g.readWord(0x7b9372);
-  if(selection>3||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
+  if(selection>6||selection===5||!owners?.shots||!pose||!weapon||!channel)throw Error('Native0549A0 fire state owner unavailable');
   const rapid=selection===1,blocked=!!(g.readDword(0x7ebba0)&0x18800000),status=this.game.work[22];
   if(rapid&&(!this.refreshRapidAim||!owners.endRapidShot))throw Error('Native0549A0 rapid aim/HUD owner unavailable');
   const spend=()=>{

@@ -30,6 +30,10 @@ const [spreadEnemyImpact,spreadObjectImpact,spreadDefeat]=[69,70,103] as const;
 const [spreadFireCue,spreadEnemyCue,spreadObjectCue]=[88,97,105] as const;
 export const NATIVE_SPREAD_SHOT_EFFECTS=[...spreadTrails,...alternateSpreadTrails,spreadEnemyImpact,spreadObjectImpact,spreadDefeat] as const;
 export const NATIVE_SPREAD_SHOT_CUES=[spreadFireCue,spreadEnemyCue,spreadObjectCue] as const;
+export const NATIVE_DANCE_SHOT_EFFECTS=[17,18,19] as const;
+export const NATIVE_DANCE_SHOT_CUES=[89,98,106] as const;
+const [danceTrail,danceEnemyImpact,danceObjectImpact]=NATIVE_DANCE_SHOT_EFFECTS;
+const [danceFireCue,danceEnemyCue,danceObjectCue]=NATIVE_DANCE_SHOT_CUES;
 export const NATIVE_DETECT_SHOT_EFFECTS=[14,15,16] as const;
 export const NATIVE_DETECT_SHOT_CUES=[91,100,108] as const;
 const [detectTrail,detectRevealImpact,detectObjectImpact]=NATIVE_DETECT_SHOT_EFFECTS;
@@ -69,7 +73,7 @@ export class NativePlayerShots<T>{
  }
  get active(){return this.liveCount>0;}
  async prepare(){
-  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS]){
+  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DANCE_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS]){
    if(!this.pool.resources.effects.has(id))await this.pool.resources.effect(id);
    this.effects.prepare(this.resource(id));
   }
@@ -80,7 +84,7 @@ export class NativePlayerShots<T>{
   return effect;
  }
  validateEntry(selection:number){
-  if(![0,1,2,3,6].includes(selection))throw Error('Native 033510 weapon branch unavailable: '+selection);
+  if(![0,1,2,3,4,6].includes(selection))throw Error('Native 033510 weapon branch unavailable: '+selection);
   for(let i=0;i<this.slots.length;i++){
    const address=registryBase+i*registryStride,flight=this.slots[i];
    if(this.g.readDword(address+4)||this.g.readDword(address)!==(flight?flight.actor.poolIndex+1:0))
@@ -96,6 +100,10 @@ export class NativePlayerShots<T>{
    if(!this.playPositionedCue)throw Error('Native 033510 positioned sound owner unavailable');
    this.resource(flashId);
    for(const id of NATIVE_SPREAD_SHOT_EFFECTS)this.resource(id);
+  }else if(selection===4){
+   if(!this.playPositionedCue)throw Error('Native 033510 positioned dance sound owner unavailable');
+   this.resource(flashId);
+   for(const id of NATIVE_DANCE_SHOT_EFFECTS)this.resource(id);
   }else if(selection===6){
    if(!this.playPositionedCue)throw Error('Native 033510 positioned detect sound owner unavailable');
    this.resource(flashId);
@@ -145,7 +153,7 @@ export class NativePlayerShots<T>{
   const flashPosition:WorldPoint=[coordinates[0],coordinates[1],coordinates[2]];
   if(!g.readByte(0x317360)){
    this.effects.start(flash,flashPosition,0);
-   this.playCue(shock?shockFireCue:rapid?rapidFireCue:selection===3?spreadFireCue:selection===6?detectFireCue:84);
+   this.playCue(shock?shockFireCue:rapid?rapidFireCue:selection===3?spreadFireCue:selection===4?danceFireCue:selection===6?detectFireCue:84);
    return;
   }
   const flag=g.readWord(0x769df0,true);
@@ -202,6 +210,10 @@ export class NativePlayerShots<T>{
     trailEmitter=this.effects.start(this.resource(firstRapidTrail+variant),[...body.position],round.heading);
     this.playPositionedCue!(rapidFireCue,[...round.position]);
     this.trailChoices=[0,1,2,3].filter(value=>value!==variant);
+   }else if(selection===4){
+    // 03395A starts PTCL 17 with the body's size and the round's heading.
+    trailEmitter=this.effects.start(this.resource(danceTrail),[...body.position],round.heading,body.f32(8));
+    this.playPositionedCue!(danceFireCue,[...round.position]);
    }else if(selection===6){
     trailEmitter=this.effects.start(this.resource(detectTrail),[...body.position],0);
     this.playPositionedCue!(detectFireCue,[...round.position]);
@@ -249,12 +261,16 @@ export class NativePlayerShots<T>{
   if(!damaging){
    if(!this.playPositionedCue)throw Error('Native0321E0 positioned guard sound unavailable');
    const [effect,cue]=selection===3?[spreadObjectImpact,spreadObjectCue]:selection===2?[shockObjectImpact,shockObjectCue]:
-    selection===1?[rapidObjectImpact,rapidObjectCue]:selection===6?[detectObjectImpact,detectObjectCue]:[objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE];
+    selection===1?[rapidObjectImpact,rapidObjectCue]:selection===4?[danceObjectImpact,danceObjectCue]:selection===6?[detectObjectImpact,detectObjectCue]:[objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE];
    this.spawnImpact(effect,origin);
    this.playPositionedCue(cue,[...origin]);
    return;
   }
-  if(selection===1||selection===2||selection===3){
+  if(selection===4){
+   if(!this.playPositionedCue)throw Error('Native 0321E0 positioned dance hit sound unavailable');
+   this.spawnImpact(danceEnemyImpact,origin);
+   this.playPositionedCue(danceEnemyCue,[...origin]);
+  }else if(selection===1||selection===2||selection===3){
    if(!this.playPositionedCue)throw Error('Native 0321E0 positioned hit sound unavailable');
    this.spawnImpact(selection===3?spreadEnemyImpact:selection===2?shockEnemyImpact:rapidEnemyImpact,origin);
    this.playPositionedCue(selection===3?spreadEnemyCue:selection===2?shockEnemyCue:rapidEnemyCue,[...origin]);

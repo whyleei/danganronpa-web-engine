@@ -21,7 +21,7 @@ import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets
 import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,isNativeImageArchive,nativeArchiveReaderFiles,nativeArchiveNavigationFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
-import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
+import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_DANCE_SHOT_CUES,NATIVE_DANCE_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {NATIVE_PLAYER_HIT_EFFECT,NATIVE_PLAYER_SHOCK_CUES,NATIVE_RECT_DOOR_CUES,NATIVE_TRAVERSAL_CUES} from '../src/runtime/native-player-update.ts';
 import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_DOOR_CUES,NATIVE_CHASER_GAS_EFFECT,NATIVE_CHASER_HIT_CUES} from '../src/runtime/native-player-chasers.ts';
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
@@ -117,8 +117,8 @@ try{
   add('data/_ptcl/'+recipe.file,{format:'bin'});
   for(const name of recipe.names)texture(name);
  }
- for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS,...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT,NATIVE_PLAYER_HIT_EFFECT])effect(id);
- for(const id of [0,2,4,5,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,...NATIVE_SPREAD_SHOT_CUES,...NATIVE_DETECT_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,...NATIVE_PLAYER_SHOCK_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS,...NATIVE_DANCE_SHOT_EFFECTS,...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT,NATIVE_PLAYER_HIT_EFFECT])effect(id);
+ for(const id of [0,2,4,5,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,...NATIVE_SPREAD_SHOT_CUES,...NATIVE_DETECT_SHOT_CUES,...NATIVE_DANCE_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,...NATIVE_PLAYER_SHOCK_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028,50030].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
@@ -257,7 +257,7 @@ try{
     }
     if(placement.type==='character'&&scout&&!scoutAssetsPlanned){
      scoutAssetsPlanned=true;
-     const cues=[NATIVE_SCOUT_ALARM_CUE,...[50002,50003,50004,50017,50018,50019,50022,50024,50025,50027,50028].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,1))];
+     const cues=[NATIVE_SCOUT_ALARM_CUE,...[50002,50003,50004,50017,50018,50019,50022,50024,50025,50027,50028,50030].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,1))];
      for(const id of cues){
       try{if(id>=0)await cue(resolveNativeSe(sound,id),true);}
       catch(error){deferred.add('Scout enemy cue '+id+': '+(error instanceof Error?error.message:String(error)));}
@@ -278,7 +278,7 @@ try{
      characterFile(tables.motion(NATIVE_ENEMY_GRENADE_MOTION)!.file);
      effect(NATIVE_ENEMY_GRENADE_EXPLOSION);
      for(const id of NATIVE_GRENADE_DEATH_EFFECTS)effect(id);
-     const cues=[162,...NATIVE_ENEMY_GRENADE_CUES,...[50002,50003,50004,50017,50018,50019,50024,50025,50027,50028].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,2))];
+     const cues=[162,...NATIVE_ENEMY_GRENADE_CUES,...[50002,50003,50004,50017,50018,50019,50024,50025,50027,50028,50030].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,2))];
      for(const cueId of cues){
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Grenade enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
@@ -289,7 +289,7 @@ try{
      jumpAssetsPlanned=true;
      model(NATIVE_JUMP_ATTACK_MODEL);
      effect(NATIVE_JUMP_CHAIN_EFFECT);
-     for(const id of [...NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_CUE]){
+     for(const id of [...NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_CUE,50030]){
       const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,3);
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Jump enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
@@ -298,7 +298,7 @@ try{
     if(placement.type==='character'&&shield&&!shieldAssetsPlanned){
      shieldAssetsPlanned=true;
      for(const id of NATIVE_GUARD_ATTACK_MODELS)model(id);
-     for(const id of NATIVE_GUARD_ATTACK_CUES){
+     for(const id of [...NATIVE_GUARD_ATTACK_CUES,50030]){
       const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,4);
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Shield enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}

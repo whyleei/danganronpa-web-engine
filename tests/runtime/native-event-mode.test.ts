@@ -770,7 +770,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
  }finally{await reader.close();}
 });
 
-test('Steam Komaru chaser scans live enemies and fires a bodyless shot through the common registry',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam Komaru chaser and dance rounds share the projectile registry and hit live actors',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
@@ -792,15 +792,16 @@ test('Steam Komaru chaser scans live enemies and fires a bodyless shot through t
    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),random=NativeRandom.seeded(0);
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
-  const reactions:number[]=[],stopped:number[]=[],loopPositions:WorldPoint[]=[];
+  const reactions:number[]=[],stopped:number[]=[],loopPositions:WorldPoint[]=[],enemyCues:number[]=[],shotCues:number[]=[];
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cues:number[]=[];
   const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{globals,motion,random,collision:()=>map,cue:unexpected,
    hitVoice:id=>reactions.push(id),hitLoop:(id,position)=>{reactions.push(id);loopPositions.push(position);return {stop:()=>{stopped.push(id);}};},
    prepareHitEffect:async()=>{await resources.effect(20);particles.prepare(resources.effects.get(20)!);},
    hitEffect:position=>particles.start(resources.effects.get(20)!,position)});
-  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   playAttackCue:id=>enemyCues.push(id),impact:(origin,kind,damaging)=>shots.enemyImpact(origin,kind,damaging)});
   const data=new NativeKotodamaReset(kotodama);data.reset(game);
-  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id));
+  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>shotCues.push(id));
   const aiming=new NativePlayerAiming(pool,globals),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
   try{
    const author=decodeLin(await read('data/_scr/ha/e56_001_002.lin'));
@@ -857,6 +858,53 @@ test('Steam Komaru chaser scans live enemies and fires a bodyless shot through t
    const clips=new Set<number>();
    for(let i=0;i<180&&chaser.u16(36)!==0;i++){frame();clips.add(channel.clip);}
    assert.ok(clips.has(127));assert.equal(chaser.u16(36),0);
+
+   // Use the installed enemy model's collision volumes and Dance parameters.
+   await resources.model(4);
+   const danceWeapon=pool.allocate(4,1)!;danceWeapon.word(1370,4);
+   const nearBody=near.physics!,nearModel=near.model!;
+   placement.heading(near,Math.PI);
+   const bounds={count:0,ends:new Float32Array(near.bytes.buffer,256,46*6),radii:new Float32Array(near.bytes.buffer,72,46)};
+   const shapes=Array.from({length:nearBody.view.getInt32(1584,true)},(_,i)=>({
+    boneA:nearBody.i16(112+4*i),boneB:nearBody.i16(114+4*i),radius:nearBody.f32(1400+4*i),
+    localA:nearBody.point(296+24*i),localB:nearBody.point(308+24*i),
+   }));
+   refreshNativeActorBounds(near,{shapes:()=>shapes,volumes:()=>bounds,evaluatePose:()=>pose.evaluate(nearModel,clock),
+    bonePosition:(_model,bone,out,at)=>pose.bonePosition(nearModel,bone,out,at)});
+   assert.ok(bounds.count>0);near.bytes[68]=bounds.count;
+   const muzzle=[bounds.ends[0]-.2,bounds.ends[1],(bounds.ends[2]+bounds.ends[5])/2];
+   muzzle.forEach((value,i)=>globals.float(0x317340+4*i,value));
+   muzzle.forEach((value,i)=>globals.float(0x317350+4*i,value+(i===0?2:0)));
+   globals.byte(0x317360,1);
+   globals.float(0x317380,data.value(80)*.01);globals.float(0x3173a0,data.value(144)*.001);
+   shots.fire(danceWeapon,false,pose,clock);
+   const danceRound=pool.actors.find(a=>actors.owns(a)&&a.id===256)!;
+   danceRound.update!(danceRound,clock);
+   shots.collide(solver,[nearBody],clock,{game,enemies});
+   assert.equal(shots.active,false);
+   assert.equal(danceRound.serial,0);
+   enemies.updateControllers(2,{...clock},pose,motion);
+   const danceAction=()=>near.workView.getInt16(190,true);
+   assert.equal(danceAction(),27);
+   assert.equal(nearModel.channels[0]!.clip,49);assert.ok(motion.findClip(nearModel,49));
+   assert.equal(near.workView.getInt16(80,true),nearHP);
+   assert.deepEqual(enemyCues,[50030]);assert.deepEqual(shotCues,[89,98]);
+   assert.ok(particles.uses(resources.effects.get(18)!));
+   const duration=Math.trunc(data.damage(game,4)*near.workView.getInt16(218,true)/100);
+   assert.ok(duration>0);
+   for(let i=0;i<2*duration;i++){
+    const sample={...clock};enemies.updateControllers(0,sample,pose,motion);
+    nearModel.flags&=~0x1000;motion.update(nearModel,sample);
+    enemies.updateControllers(2,sample,pose,motion);
+    assert.equal(danceAction(),27);
+   }
+   for(let i=0;i<3&&danceAction()===27;i++){
+    const sample={...clock};enemies.updateControllers(0,sample,pose,motion);enemies.updateControllers(2,sample,pose,motion);
+   }
+   assert.equal(danceAction(),32);
+   assert.equal(near.workView.getInt16(80,true),nearHP);
+   actors.release(danceWeapon);
+
    const health=game.playerHealth,body=chaser.physics!;
    const hit=(type:number,front:boolean)=>{
     model.position.forEach((value,i)=>chaser.float(40+i*4,value));
@@ -1708,6 +1756,12 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     tick();
     assert.equal(command(),20);assert.equal(hp(),health);
     assert.deepEqual(impacts,[[0,false],[2,false]]);
+
+    for(let i=0;i<4;i++)tick();
+    assert.ok(enemies.offerStandardHit(actor,source,origin,3,25,false,4));
+    enemies.updateControllers(2,clock,pose,motion);
+    assert.equal(command(),20);assert.equal(hp(),health);
+    assert.equal(shield.model!.parent,model);assert.deepEqual(impacts.at(-1),[4,false]);
 
     surfaceGlobals.float(0x3173dc,source[0]);surfaceGlobals.float(0x3173e0,source[1]);
     const attachmentBasis=new Float32Array(16);
