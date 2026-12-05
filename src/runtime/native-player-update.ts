@@ -21,6 +21,15 @@ const weaponDirectionPriority=[7,1,5,3,0,4,6,2] as const;
 export const NATIVE_PLAYER_HIT_EFFECT=9;
 export const NATIVE_PLAYER_SHOCK_CUES=[787,73] as const;
 export const NATIVE_TRAVERSAL_CUES=[2,743,879] as const;
+// 05225F dispatches by the door's PCHR model ID.
+const rectDoorCueRows:readonly (readonly [number,readonly number[]])[]=[
+ [607,[396,397,416,429,436,559]], [608,[398,406,407,409,452,478,522,537]],
+ [606,[399,421,435,456,558,573,574,575]], [1215,[425]], [662,[437,448,489,500,506,581]],
+ [1222,[461]], [1219,[462,467,607,629,630,631]], [1037,[476,509,646]], [1212,[480]],
+ [1228,[570]], [665,[628]], [1223,[647]], [1226,[648]], [1227,[655]], [1225,[664]], [1224,[686]],
+];
+const rectDoorCues=new Map(rectDoorCueRows.flatMap(([cue,models])=>models.map(id=>[id,cue] as const)));
+export const NATIVE_RECT_DOOR_CUES=[...rectDoorCueRows.map(([cue])=>cue),796,1093];
 export type NativePlayerUpdateOwners={
  actors:NativeActorLifecycle;
  motion:NativeModelMotion;
@@ -47,10 +56,10 @@ export type NativePlayerUpdateOwners={
   open:()=>void;animationFinished:()=>boolean;preview:(selection:number)=>void;
   close:(selection:number|null)=>void;pauseOneShot:()=>()=>void;
  };
- interactionPrompt?:(id:-1|1|5|6)=>void;
+ interactionPrompt?:(id:-1|1|3|5|6)=>void;
  traversal?:{
   placement:Pick<NativeActorPlacement,'place'|'heading'>;
-  moveChasers:(active:boolean)=>void;
+  moveChasers:(active:boolean,door?:boolean)=>void;
   restoreCamera:(actor:NativePoolActor,heading:number)=>void;
  };
  activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
@@ -76,23 +85,23 @@ export class NativePlayerUpdate{
   if(!this.owners||this.owners.traversal)throw Error('Native RECT00 traversal owner already bound or unavailable');
   this.owners.traversal=owner;
  }
- /** 05D1D0/05D070 publish an input candidate. AFE40 consumes bit 0x400 from the player update. */
- offerRectTraversal(selector:1|2,heading:number,hold:boolean,target:NativeWorldActor|undefined){
+ /** 05CD30/05D1D0/05D070 publish a candidate. AFE40 consumes bit 0x400 from the player update. */
+ offerRectTraversal(selector:0|1|2,heading:number,variant:number,target:NativeWorldActor|undefined){
   const owners=this.owners,player=owners?.actors.players.player;
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native RECT00 traversal player unavailable');
   const work=player.workView,flags=work.getUint32(100,true);
   if(flags&0x400)return true;
-  if(!nativeRectFacing(player,heading,this.g,true))return false;
+  if(!nativeRectFacing(player,heading,this.g,selector!==0))return false;
   if(target&&(!(target instanceof NativePoolActor)||!owners!.actors.owns(target)))throw Error('Native RECT00 traversal object unavailable');
   this.traversalTarget=target instanceof NativePoolActor?{player,playerGeneration:player.allocationGeneration,
    object:target,objectGeneration:target.allocationGeneration}:undefined;
-  const state=selector===1?5:6;
+  const state=selector===0?3:selector===1?5:6;
   if(player.u16(36)!==state){
    if(!owners?.interactionPrompt)throw Error('Native 05D1D0/05D070 HUD owner unavailable');
    owners.interactionPrompt(state);
   }
-  work.setUint32(100,(flags&0xff0e07ff)|(selector===1?0x2000:0x4000),true);
-  work.setUint16(114,Number(hold),true);work.setInt16(116,heading,true);
+  work.setUint32(100,(flags&0xff0e07ff)|(selector===0?0x800:selector===1?0x2000:0x4000),true);
+  work.setUint16(114,variant,true);work.setInt16(116,heading,true);
   return false;
  }
  releaseRectTraversal(player:NativePoolActor){
@@ -227,6 +236,7 @@ export class NativePlayerUpdate{
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
   else if(state===1)this.damageReaction(actor,hero,clock.integerDelta);
   else if(state===2)this.walk(actor,hero,clock);
+  else if(state===3)this.rectDoor(actor,hero);
   else if(state>=5&&state<=8)this.rectTraversal(actor,state,hero,clock);
   else if(state===11)this.readyAim(actor,clock);
   else if(state===12)this.holdAim(actor,clock);
@@ -273,11 +283,7 @@ export class NativePlayerUpdate{
     requestNativePlayerMotion(actor,clip,0,true,false,owners.motion);
     if(held)actor.word(34,1920);
    }else if(held&&actor.i16(34)<=0)work.setUint32(100,work.getUint32(100,true)|0x400,true);
-   if((channel.flags&4)&&(channel.commands&0x6000000)){
-    const weapon=actor.attachments[2]?.model;
-    if(!weapon)throw Error('Native BCAC0 traversal weapon unavailable');
-    weapon.parent=model;weapon.word(224,work.getInt16(channel.commands&0x2000000?36:120,true));weapon.position.fill(0);
-   }
+   this.applyTraversalWeaponMarker(actor);
    if(!held){
     if(channel.flags&1){
      body.flags&=~0x2080;
@@ -296,6 +302,59 @@ export class NativePlayerUpdate{
    if(!owners.playFallCue)throw Error('Native BD420 traversal cue owner unavailable');
    owners.playFallCue(743,[...model.position]);
   }
+ }
+
+ private applyTraversalWeaponMarker(actor:NativePoolActor){
+  const model=actor.model!,channel=model.channels[0]!;
+  if(!(channel.flags&4)||!(channel.commands&0x6000000))return;
+  const weapon=actor.attachments[2]?.model;
+  if(!weapon)throw Error('Native BCAC0 traversal weapon unavailable');
+  weapon.parent=model;weapon.word(224,actor.workView.getInt16(channel.commands&0x2000000?36:120,true));weapon.position.fill(0);
+ }
+
+ /** 051DF0 owns the action until the motion marker authorizes the LIN block. */
+ private rectDoor(actor:NativePoolActor,hero:boolean){
+  const {owners,g}=this,work=actor.workView,cameraBody=g.cameraBody,model=actor.model!,channel=model.channels[0];
+  const traversal=owners?.traversal,phase=work.getInt16(112,true),variant=work.getUint16(114,true);
+  if(!hero||!owners?.playWeaponSelectionCue||!traversal||!cameraBody||!channel)throw Error('Native 051DF0 door owner unavailable');
+  if(this.game.flags[475>>>5]&(1<<(475&31)))throw Error('Native 051DF0 flag475 door transition owner unavailable');
+  if(phase!==0&&phase!==2)throw Error('Native 051DF0 door phase unavailable: '+phase);
+  const door=this.requireTraversalObject(actor),doorModel=door.model!;
+  const heading=work.getInt16(116,true),angle=nativeDegreesToRadians(heading);
+  const difference=nativeAngleDifference(doorModel.heading,angle),quarter=nativeDegreesToRadians(90);
+  const flip=Math.abs(difference)>=quarter;
+  const clip=variant===0?46:variant===3?56:47,doorClip=variant===3?5:variant===0&&flip?3:1;
+  actor.stageFlags|=1;actor.physics!.ignoreMask&=~0x8000000;cameraBody.ignoreMask&=~0x8000000;
+  if(phase===0){
+   if(variant===3&&owners.actors.players.chasers[0])throw Error('Native 064800 chaser door action unavailable');
+   traversal.moveChasers(true,true);
+   const [x,y,z]=doorModel.position,cos=f(Math.cos(doorModel.heading)),sin=f(Math.sin(doorModel.heading));
+   const bias=variant===0?f(.4):f(.5),distance=flip?-bias:bias;
+   const lateral=variant===0?f(-.5):0;
+   const position:[number,number,number]=variant===3?[x,y,z]:[f(f(x+f(-sin*lateral))+f(cos*distance)),f(f(y+f(cos*lateral))+f(sin*distance)),z];
+   traversal.placement.heading(actor,nativeWrapAngle(nativeDegreesToRadians(heading+180)));
+   traversal.placement.place(actor,position,2);
+   work.setInt16(112,2,true);
+   g.dword(0x7ebba0,(g.readDword(0x7ebba0)&~0x1800)|0x8000000);
+  }
+  if(channel.clip!==46&&channel.clip!==47&&channel.clip!==56){
+   if(!owners.motion.findClip(model,clip))throw Error('Native 051DF0 player door motion unavailable: '+clip);
+   requestNativePlayerMotion(actor,clip,0,true,false,owners.motion);
+   if(owners.motion.findClip(doorModel,doorClip)){
+    requestNativeActorMotion(door,doorClip);
+    if(!doorModel.channels[0])throw Error('Native 052256 door motion channel unavailable');
+    doorModel.channels[0].flags|=0x20;
+    const cue=rectDoorCues.get(door.id);
+    if(cue)owners.playWeaponSelectionCue(cue);
+   }
+  }
+  if(channel.flags&4){
+   if(channel.commands&0x1000000)work.setUint32(100,work.getUint32(100,true)|0x400,true);
+   if(channel.clip===56&&channel.commands&0x1000)owners.playWeaponSelectionCue(796);
+   if(channel.clip===56&&channel.commands&0x2000)owners.playWeaponSelectionCue(1093);
+  }
+  this.applyTraversalWeaponMarker(actor);
+  g.dword(0x2e4504,5);
  }
 
  private requireTraversalObject(player:NativePoolActor){
@@ -899,13 +958,13 @@ export class NativePlayerUpdate{
  }
  private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){
   const flags=player.workView.getUint32(100,true);
-  if(flags&0x00e19800)throw Error('Native 05ECE0 other interaction activation unavailable');
-  if(flags&0x6000){
+  if(flags&0x00e19000)throw Error('Native 05ECE0 other interaction activation unavailable');
+  if(flags&0x6800){
    this.requireTraversalObject(player);
    if(!owners.traversal||!owners.playWeaponSelectionCue)throw Error('Native 05ECE0 traversal activation owners unavailable');
-   const state=(flags&0x2000?5:6)+(player.workView.getUint16(114,true)?2:0);
+   const state=flags&0x800?3:(flags&0x2000?5:6)+(player.workView.getUint16(114,true)?2:0);
    player.word(38,player.u16(36));player.word(36,state);
-   owners.playWeaponSelectionCue(2);
+   if(state!==3)owners.playWeaponSelectionCue(2);
    return true;
   }
   if(flags&0x100000){

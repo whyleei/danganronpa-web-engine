@@ -1522,11 +1522,15 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(a=>a.path));
   const [maps,events,chars,models,effects,params]=await Promise.all(['maps','event','character','pchr','ptcl','params'].map(n=>read(`data/_dat/${n}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,chars,models);
-  const cases=[
+  const cases:{name:string;occurrence:number;placement:number;event:number;map:number;group:number;id:number;heading?:number;state:number;clip:number;door?:number}[]=[
    {name:'e52_004_001',occurrence:4477,placement:4585,event:728,map:21,group:104,id:1,heading:0,state:5,clip:40},
    {name:'e52_004_001',occurrence:4535,placement:4585,event:728,map:21,group:104,id:2,heading:-180,state:6,clip:43},
    {name:'e67_000_003',occurrence:518,placement:557,event:904,map:51,group:2,id:1,heading:-90,state:7,clip:41},
    {name:'e57_011_002',occurrence:305,placement:344,event:782,map:16,group:2,id:1,heading:90,state:8,clip:44},
+   {name:'e44_000_000',occurrence:480,placement:514,event:651,map:103,group:1,id:1,state:3,clip:46,door:0},
+   {name:'e43_000_000',occurrence:746,placement:834,event:645,map:105,group:1,id:2,state:3,clip:47,door:1},
+   {name:'e80_002_005',occurrence:561,placement:818,event:1110,map:166,group:1,id:2,state:3,clip:47,door:2},
+   {name:'e63_001_002',occurrence:228,placement:281,event:852,map:174,group:2,id:1,state:3,clip:56,door:3},
   ];
   for(const prepared of [false,true])for(const entry of cases){
    const raw=await read(`data/_scr/ha/${entry.name}.lin`),file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
@@ -1553,43 +1557,78 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,stop);
    const update=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(0),undefined,{actors,motion,collision:()=>map,
     updateWeaponCounter:()=>{},playWeaponSelectionCue:id=>sounds.push(id),playFootstep:id=>sounds.push(id),playFallCue:id=>sounds.push(id),
-    interactionPrompt:id=>prompts.push(id),traversal:{placement,moveChasers:active=>chasers.moveForTraversal(active),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading)}});
+    interactionPrompt:id=>prompts.push(id),traversal:{placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading)}});
    update.bindPose(pose);
-   commands.bindRectTraversal((selector,heading,hold,target)=>update.offerRectTraversal(selector,heading,hold,target));
+   commands.bindRectTraversal((selector,heading,variant,target)=>update.offerRectTraversal(selector,heading,variant,target));
    try{
     await commands.event(entry.event);await prepare.prepare(1);
     const spawn=decodeLinInstructionAt(file,entry.placement);
     assert.equal(spawn.opcode,0x701d);
     await commands.prepassHandlers.get(spawn.opcode)!(spawn);
     b.world.flags=0;commands.execute(spawn);await commands.settled();commands.execute(spawn);
-    const target=[...actors.ordered()][0] as NativePoolActor;
+    const command=decodeLinInstructionAt(file,entry.occurrence),block=readLinArgumentBlock(file,command);
+    const params=new DataView(command.operands.buffer,command.operands.byteOffset,command.operands.length),
+     objectGroup=params.getUint16(2),objectId=params.getUint16(4);
+    const resource=contexts.events.find(e=>e.id===entry.event)!.resource as NativeEventDataResource;
+    const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===objectGroup)!;
+    assert.ok(task,entry.name);
+    const target=task.actors![task.records.findIndex(r=>(r[10]|r[11]<<8)===objectId)] as NativePoolActor;
     assert.ok(target.model);
     const player=factory.createResidentCharacter(1)!;playerOwner.player=player;
     b.game.nativeBoot.playerModelId=1;b.game.work[22]=2;
     player.workView.setInt16(120,130,true);player.workView.setInt32(248,-1,true);
     bindNativePlayerMotionBanks(pool,player,chars,1);
-    const [x,y,z]=target.model.position,heading=(entry.heading+180)*Math.PI/180;
+    const trigger=contexts.callbacks.find(t=>t.group===entry.group&&t.id===entry.id);
+    assert.ok(trigger,entry.name);
+    if(entry.heading!==undefined)assert.equal(trigger.action,entry.heading);
+    const [x,y,z]=target.model.position,heading=(trigger.action+180)*Math.PI/180;
     placement.place(player,[x+3,y,z],0);placement.heading(player,heading);
     globals.cameraActor=player;
+    globals.cameraBody=pool.allocateBody()!;
     globals.word(0x7b92d0,32);globals.byte(0x7eaac4,1);globals.word(0x7b9364,1);globals.float(0x802ca4,1);
     globals.float(0x7ebbd4,4);globals.float(0x7ebbec,1);globals.float(0x2e44f8,1);
     const vm=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:commands},h,async()=>raw).machine;
-    const trigger=contexts.callbacks.find(t=>t.group===entry.group&&t.id===entry.id);
-    assert.ok(trigger,entry.name);assert.equal(trigger.action,entry.heading);
     vm.enterBorrowed(decodeLinInstructions(file).findLast(c=>c.opcode===0x7025)!.offset);
     assert.equal(vm.step().kind,'boundary');
     contexts.installCallbacks([trigger]);contexts.callWorldCallback(trigger);
-    const command=decodeLinInstructionAt(file,entry.occurrence),block=readLinArgumentBlock(file,command);
     const ask=()=>{
      const result=commands.execute(command,vm);
      assert.ok(result&&'nextOffset' in result);
      return result.nextOffset;
     };
     player.workView.setUint32(100,0x100,true);
-    assert.equal(ask(),block.label.nextOffset);assert.deepEqual(prompts,[entry.state%2?5:6]);
+    assert.equal(ask(),block.label.nextOffset);assert.deepEqual(prompts,[entry.state===3?3:entry.state%2?5:6]);
     const clock=()=>({integerDelta:32,floatingDelta:32,normalizedDelta:1});
     globals.word(0x80352e,32);update.update(player,clock());globals.word(0x80352e,0);
-    assert.equal(player.u16(36),entry.state);assert.equal(sounds[0],2);
+    assert.equal(player.u16(36),entry.state);
+    assert.equal(sounds[0],entry.state===3?undefined:2);
+    if(entry.state===3){
+     assert.equal(params.getUint16(6),entry.door);
+     const body=player.physics!;body.ignoreMask|=0x8000000;globals.cameraBody.ignoreMask|=0x8000000;
+     update.update(player,clock());
+     assert.equal(body.ignoreMask&0x8000000,0);assert.equal(globals.cameraBody.ignoreMask&0x8000000,0);
+     assert.equal(player.model!.channels[0]!.clip,entry.clip);
+     assert.equal(ask(),block.label.nextOffset);
+     camera.update(undefined,pose);assert.equal(globals.readDword(0x2e4504),5);
+     const facing=target.model.heading-trigger.action*Math.PI/180;
+     const doorClip=entry.door===3?5:entry.door===0&&Math.cos(facing)<=0?3:1;
+     if(motion.findClip(target.model,doorClip)){
+      assert.equal(target.model.channels[0]!.clip,doorClip,entry.name);
+      assert.ok(target.model.channels[0]!.flags&0x20,entry.name);
+     }
+     assert.equal(globals.readDword(0x7ebba0)&0x8000000,0x8000000);
+     let observed=false;
+     for(let i=0;i<600;i++){
+      const frame=clock();motion.update(player.model!,frame);pose.evaluate(player.model!,frame);
+      const channel=player.model!.channels[0]!,marker=!!(channel.flags&4&&channel.commands&0x1000000);
+      update.update(player,frame);
+      assert.equal(ask(),marker?block.jump.nextOffset:block.label.nextOffset);
+      if(marker){observed=true;break;}
+     }
+     assert.ok(observed,entry.name);
+     assert.equal(player.u16(36),3);
+     continue;
+    }
     update.update(player,clock());
     assert.ok(player.physics!.flags&0x80);
     assert.ok(Math.abs(Math.hypot(player.model!.position[0]-x,player.model!.position[1]-y)-.6)<.001);
@@ -1610,6 +1649,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    }finally{
     while(h.depth<8)await contexts.pop();
     if(playerOwner.player){update.releaseRectTraversal(playerOwner.player);factory.releaseAttachments(playerOwner.player);playerOwner.player=null;}
+    if(globals.cameraBody)pool.releaseBody(globals.cameraBody);
     for(const actor of actors.ordered())actors.release(actor);
     resources.dispose();
    }

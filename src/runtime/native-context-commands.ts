@@ -39,7 +39,7 @@ export class NativeContextCommands {
  private detectPlacement?:(actor:NativeWorldActor,radius:number,flag:number)=>void;
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
  private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
- private rectTraversal?:(selector:1|2,heading:number,hold:boolean,target:NativeWorldActor|undefined)=>boolean;
+ private rectTraversal?:(selector:0|1|2,heading:number,variant:number,target:NativeWorldActor|undefined)=>boolean;
  private archivePlacement?:{collected:(opcode:NativeArchivePlacementOpcode,id:number)=>boolean;bind:(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,asset:PreparedNativeEffect<unknown>)=>void};
  private storyPlacement?:(actor:NativeWorldActor,entry:NativeStoryObjectEntry,asset:PreparedNativeEffect<unknown>)=>void;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
@@ -544,15 +544,15 @@ export class NativeContextCommands {
   if(selector===0x14)return this.enemyGenerator(c,m);
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
-  if(selector===1||selector===2||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
+  if(selector===0||selector===1||selector===2||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
    if(!m)throw Error('Native AFE40 RECT00 script owner unavailable');
    const {jump,label}=readLinArgumentBlock(m.file,c),trigger=this.contexts.worldCallback;
    const event=trigger&&this.contexts.events.find(e=>e.id===trigger.eventId);
    if(!trigger||!event?.resource)return {yield:false,nextOffset:label.nextOffset};
-   if(selector===1||selector===2){
+   if(selector===0||selector===1||selector===2){
     if(!this.rectTraversal)throw Error('Native AFE40 RECT00 traversal owner unavailable');
     const p=c.operands,actor=this.objectActor(trigger.eventId,word(p,2),word(p,4));
-    const entered=this.rectTraversal(selector,trigger.action,word(p,6)!==0,actor);
+    const entered=this.rectTraversal(selector,trigger.action,word(p,6),actor);
     return {yield:false,nextOffset:entered?jump.nextOffset:label.nextOffset};
    }
    if(!this.rectConfirm)throw Error('Native AFE40 RECT00 confirm owner unavailable');
