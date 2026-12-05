@@ -5,7 +5,7 @@ import type {NativeActorPlacement} from './native-actor-placement.ts';
 import {NativeEventDataResource} from './native-event-resource.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 type Coordinates=readonly[number,number,number];
-export type NativePlayerCommandDependencies={debug:boolean;chasers:(current:()=>boolean)=>void|Promise<void>;camera:(angle:number)=>void;restorePlayer:(actor:NativePoolActor)=>void;restoreChasers:()=>void;floor:(actor:NativePoolActor)=>number;noFloorMode:()=>void;scheduleAC1D0:()=>void;};
+export type NativePlayerCommandDependencies={debug:boolean;chasers:(current:()=>boolean)=>void|Promise<void>;camera:(angle:number)=>void;restorePlayer:(actor:NativePoolActor)=>void;restoreChasers:()=>void;floor:(actor:NativePoolActor)=>number;noFloorMode:()=>void;scheduleAC1D0:(current:()=>boolean)=>void|Promise<void>;};
 /** 09E6D0 ->A7AF0 ->06C980. Uses canonical EV tasks and world player.
  * All downstream effects are required; missing dependencies never mean success. */
 export class NativePlayerCommand<T>{
@@ -20,6 +20,8 @@ export class NativePlayerCommand<T>{
   if(player){if(world.flags&0x100||!resource){this.deps.restorePlayer(player);if(this.deps.floor(player)>=1000){world.flags=(world.flags&0xfffffabf)|0x440;this.deps.noFloorMode();return;}}
    else{let found=false;for(const task of resource.runtime.tasks){if(found)break;if(!task.active||task.phase!=='initialized'||task.type!==32||task.eventId!==eventId||task.group!==group)continue;const count=(task.records.length<<24)>>24;for(let i=0;i<count;i++){const r=task.records[i],v=new DataView(r.buffer,r.byteOffset,r.length);if(v.getUint16(10,true)!==id)continue;this.deps.camera(Math.fround(Math.fround(v.getInt16(r[2602]&2?2600:2592,true)*Math.fround(6.2831855))/360));found=true;break;}}}
    await this.deps.chasers(current);if(!current())throw Error('Native player command context changed during chaser creation');if(world.flags&0x100||!resource)this.deps.restoreChasers();}
-  if(world.flags&0x400)this.deps.scheduleAC1D0();this.ctx.globals.scriptFlags|=0x10000000;world.flags&=0xfffffaff;
+  const restoreMusic=world.flags&0x400?this.deps.scheduleAC1D0(current):undefined;
+  this.ctx.globals.scriptFlags|=0x10000000;world.flags&=0xfffffaff;
+  if(restoreMusic){await restoreMusic;if(!current())throw Error('Native player command context changed during BGM restoration');}
  }
 }

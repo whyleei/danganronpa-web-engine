@@ -174,10 +174,15 @@ test('BGM cancels a pending Continue cue and changes gain on the next live strea
  const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
  const audio=createGameSound({assetUrl:()=>{seenUrl();return url;}},new AbortController(),()=>{},createBgmVolume);
  try{
-  const unsettled=audio.playBgm(63,100,45);
+  let current=true;
+  const departed=audio.playBgm(52,100,0,()=>current);
   await assetRequested;
+  current=false;
+  releaseUrl('/cue');await departed;
+  assert.equal(elements,0);
+  const unsettled=audio.playBgm(63,100,45);
   await audio.stopBgm(16);
-  releaseUrl('/cue');await unsettled;
+  await unsettled;
   assert.equal(elements,0);assert.equal(audio.playing(),false);
   await audio.playBgm(63,100,0);
   audio.changeBgmVolume(50,2);assert.equal(gain.value,1);

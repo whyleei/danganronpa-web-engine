@@ -251,15 +251,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
  function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
  function changeBgmVolume(volume,rate){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.request(volume,rate));}
- async function playBgm(id,volume,rate){
-  if(disposed)return;
+ async function playBgm(id,volume,rate,current=()=>true){
+  if(disposed||!current())return;
   const generation=++bgmGeneration;
   if(id===bgmId&&bgm&&!bgm.ended)return;
   await unlock();
   const cue=await resolve('bgm',{id}),url=await client.assetUrl(cue.awbPath,'m4a',{waveId:cue.waveId});
-  if(generation!==bgmGeneration)return;
+  if(generation!==bgmGeneration||!current())return;
   await releaseBgm(rate);
-  if(generation!==bgmGeneration)return;
+  if(generation!==bgmGeneration||!current())return;
   const element=bgm=new Audio(url);
   element.preload='metadata';element.loop=!!cue.loop&&cue.loopStartSample===undefined;
   if(cue.loop&&cue.loopStartSample!==undefined){
@@ -269,7 +269,11 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   }
   bgmGain=context.createGain();bgmVolume=createBgmVolume(volume);applyBgmVolume(volume);
   context.createMediaElementSource(element).connect(bgmGain).connect(outputFor(cue.categoryId));
-  try{await element.play();if(bgm===element&&generation===bgmGeneration)bgmId=id;}
+  try{
+   await element.play();
+   if(bgm!==element||generation!==bgmGeneration)return;
+   if(current())bgmId=id;else await releaseBgm(0);
+  }
   catch(error){if(bgm===element){await releaseBgm(0);throw error;}}
  }
  return {unlock,voice,voiceBusy:()=>voiceRequests.size!==0,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,

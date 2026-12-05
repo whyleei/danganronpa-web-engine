@@ -28,7 +28,7 @@ export class GameplayHost implements LinHost {
  private adapters:{freeze?(frozen:boolean):void;scriptControl?(frozen:boolean,changeHud:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
   nativeVoice?:{memory:Uint8Array;busy:()=>boolean};
   effects?:{play:(id:number,volume:number)=>void;stop:()=>void};
-  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
+  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number,current?:()=>boolean)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
  constructor(adapters:GameplayHost['adapters']={}){this.adapters=adapters;}
  get timerVisible(){return (this.adapters.timer??this.localTimer).enabled;}
@@ -113,6 +113,23 @@ export class GameplayHost implements LinHost {
   if(!((m.nativeGlobals?.world.flags??0)&0x4000)&&this.timerVisible&&m.work[24]>0)
    m.work[24]=Math.max(0,m.work[24]-nativeDelta);
  }
+ /** AC1D0 phase 0 restores the ordinary mode's saved cue. The browser
+  * waits for the existing audio preparation before resuming LIN. */
+ async restorePlayBgm(current:()=>boolean){
+  const b=this.adapters.nativeBgm;
+  if(!b)throw Error('Native AC1D0 BGM owner unavailable');
+  const v=new DataView(b.memory.buffer,b.memory.byteOffset,b.memory.byteLength),at=(a:number)=>a-0x760750;
+  const id=v.getUint8(at(0x7eaac7));
+  if(id===255){
+   if(b.playing())b.stop(30);
+  }else if(b.playerAllows?.()||(v.getUint32(at(0x7b9830),true)&0x20000000)){
+   if(!b.start)throw Error('Native AC1D0 BGM playback owner unavailable');
+   await b.start(id,v.getUint16(at(0x76075a),true),0,current);
+   if(!current())throw Error('Native AC1D0 BGM context changed during preparation');
+  }else v.setInt32(at(0x7ebcd0),id,true);
+  v.setUint8(at(0x760752),id);
+  v.setInt32(at(0x7b97bc),id,true);
+ }
  /** 09C890 publishes a different BGM record for script-only and normal modes. */
  private nativeBgm(c:LinInstruction,m:LinMachine){
   const b=this.adapters.nativeBgm!,g=m.nativeGlobals;
@@ -129,6 +146,7 @@ export class GameplayHost implements LinHost {
    b.stop(volume);commit();return {yield:false};
   }
   const ordinaryMode=v.getInt32(at(0x7ebbac),true)===1&&!v.getInt32(at(0x7ebbb0),true);
+  const publishPlayCue=()=>{if(ordinaryMode){v.setUint8(at(0x7eaac7),id);v.setInt32(at(0x7b97bc),id,true);}};
   const deferred=v.getInt32(at(0x7ebcd0),true);
   if(id!==255){
    if(current===id&&v.getInt16(at(0x76075a),true)!==volume){
@@ -137,22 +155,25 @@ export class GameplayHost implements LinHost {
     return {yield:false};
    }
    if(current===id&&deferred===-1){
-    if(ordinaryMode){v.setUint8(at(0x7eaac7),id);v.setInt32(at(0x7b97bc),id,true);}
+    publishPlayCue();
     return {yield:false};
    }
    const eventMode=v.getInt32(at(0x7ebbac),true)===1&&v.getInt32(at(0x7ebbb0),true)===1;
    const immediate=eventMode||b.playerAllows?.()||!!(v.getUint32(at(0x7b9830),true)&0x20000000);
-   if(!immediate||deferred!==-1)throw Error('Native09C890 deferred BGM start path unavailable');
-   return this.beginNativeBgm(c,b.start,()=>{
+   const commit=()=>{
     v.setUint8(at(0x760752),id);
     v.setUint16(at(0x76075a),volume,true);
-    if(ordinaryMode){v.setUint8(at(0x7eaac7),id);v.setInt32(at(0x7b97bc),id,true);}
-   });
+    publishPlayCue();
+   };
+   if(immediate)return this.beginNativeBgm(c,b.start,commit);
+   v.setInt32(at(0x7ebcd0),id,true);
+   commit();
+   return {yield:false};
   }
   if(b.playing())current=0;
   v.setUint8(at(0x760752),current);
   if(current!==255||deferred!==-1){b.stop(volume);v.setUint8(at(0x760752),255);}
-  if(ordinaryMode){v.setUint8(at(0x7eaac7),255);v.setInt32(at(0x7b97bc),255,true);}
+  publishPlayCue();
   return {yield:false};
  }
  private beginNativeBgm(c:LinInstruction,start:NonNullable<GameplayHost['adapters']['nativeBgm']>['start'],commit:()=>void){
