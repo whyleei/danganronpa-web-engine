@@ -12,6 +12,7 @@ import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runti
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
+import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
@@ -136,7 +137,7 @@ test('canonical EV continues its timeline after 700F releases the current script
  session.stop();await contexts.pop();
 });
 
-test('Steam 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,tuning,enemyLin,objectLin]=await Promise.all([
@@ -165,6 +166,7 @@ test('Steam 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!
    async path=>/\.ev8$/i.test(path)?prepareEventArtifact(await read(path)):read(path),
    {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
   commands.bindEnemyCondition((actor,record,alternate)=>enemies.conditionPercent(actor,record,alternate));
+  commands.bindEnemyScriptSection((actor,record,section)=>enemies.selectScriptSection(actor,record,section));
   commands.bindObjectResources(resources);
   commands.bindObjectPlacement({create:(record,model,motion)=>placement.createObject(pool,record,model,motion),release:actor=>pool.lifecycle.release(actor),motion:unexpected});
   try{
@@ -203,6 +205,69 @@ test('Steam 7042 and 704B use the original POST_OBJ and POST_ENM actors',{skip:!
    assert.equal(tower.stageFlags,originalStage);assert.equal(model.flags,originalFlags);
    pool.lifecycle.release(tower);
    assert.throws(()=>commands.execute(show),/missing or stale/);
+
+   const sectionSource=await read('data/_scr/ha/e56_001_002.lin');
+   const section=decodeLinInstructionAt(readPreparedLin(prepareLinArtifact(sectionSource)),888);
+   assert.equal(section.opcode,0x703a);
+   map=new NativeMapCollision(await read('data/_map/'+tables.map(69).file),1000);
+   b.world.flags=0x100000;
+   await commands.event(749);
+   b.world.flags=0;
+   assert.deepEqual(commands.execute(section),{yield:false}); // 06C240 finds the record with no live actor yet.
+   await commands.characters(749,2,1);
+   const actor=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+   assert.equal(actor.characterId,6);
+   const work=actor.workView,healthNow=work.getInt16(80,true),controller=pool.lifecycle.players.controllers[0];
+   work.setInt16(80,0,true);
+   commands.execute(section);assert.equal(work.getInt32(280,true),0);
+   work.setInt16(80,healthNow,true);
+   commands.execute(section);
+   assert.equal(work.getInt32(280,true),1);assert.equal(work.getInt16(190,true),59);
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   enemies.updateControllers(0,clock,new NativeModelPose(pool),new NativeModelMotion());
+   assert.equal(work.getInt16(190,true),60);
+   assert.equal(pool.lifecycle.players.controllers[0],controller);
+   assert.equal(pool.lifecycle.players.controllers[0]!.actor,actor);
+   assert.throws(()=>commands.execute(section),/action transition unavailable/);
+   pool.lifecycle.releaseController(0);assert.deepEqual(commands.execute(section),{yield:false});
+
+   const puzzle=decodeLin(await read('data/_scr/ha/e50_000_001.lin'));
+   const move=decodeLinInstructionAt(puzzle,96);
+   assert.equal(move.opcode,0x703a);
+   map=new NativeMapCollision(await read('data/_map/'+tables.map(24).file),1000);
+   b.world.flags=0x100000;
+   await commands.event(671);await preload.prepare(48);await preload.prepare(49);
+   b.world.flags=0;
+   await commands.characters(671,2,1);
+   const placed=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+   const raw=placed.eventPlacement!,source=new DataView(raw.buffer,raw.byteOffset,raw.byteLength);
+   const point=[140,144,148].map(offset=>source.getFloat32(offset,true)); // Section 2 selects point index 3.
+   const placedModel=placed.model!,body=placed.physics!;
+   assert.notDeepEqual([...placedModel.position],point);
+   commands.execute(move);
+   const pose=new NativeModelPose(pool),motion=new NativeModelMotion();
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(placed.workView.getInt32(280,true),2);assert.equal(placed.workView.getInt16(190,true),68);
+   assert.equal(placed.model,placedModel);assert.equal(placed.physics,body);
+   assert.deepEqual([...placedModel.position],point);assert.deepEqual([...body.position],point);
+   assert.equal(body.groundHeight,point[2]);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(placed.workView.getInt32(280,true),3);assert.equal(placed.workView.getInt16(190,true),46);
+   const clipBefore=placedModel.channels[0]!.clip;
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.notEqual(placedModel.channels[0]!.clip,clipBefore);
+   pool.lifecycle.releaseController(0);
+
+   const timed=decodeLinInstructionAt(puzzle,1401);
+   await commands.characters(671,2,2);
+   const waiting=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+   commands.execute(timed);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   for(let tick=0;tick<60;tick++){
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(waiting.workView.getInt16(190,true),35);
+   }
+   assert.throws(()=>enemies.updateControllers(0,{...clock},pose,motion),/POST_ENM action unavailable: 3/);
   }finally{
    for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
    for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);

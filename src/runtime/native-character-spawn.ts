@@ -60,6 +60,8 @@ type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 const wait3Cycles=new Int32Array([30,0,0,0,11,0,75,0]);
 const wait3Loop=new Int32Array([31,0,0,1,11,0,75,0]);
+const classZeroFallback=new Int32Array([29,0,0,1,8,0,75]); // 02A300 sequence 1
+const classZeroTimedIdle=new Int32Array([29,0,0,1,11,0,75]); // 02A450 sequence 9
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
 const classZeroFalls=[new Int32Array([28,62,0,0,11,0,75]),new Int32Array([28,65,0,0,11,0,75])];
@@ -91,6 +93,7 @@ class PlacedEnemyController {
  private commands:Array<{command:number;argument:number;extra:number}>|null=null;
  private cursor=0;
  private repeats=0;
+ private waitTicks:number|null=null;
  private state=1;
  private target:NativePoolActor|null=null;
  private readonly aiOwner?:ClassZeroAi;
@@ -290,23 +293,57 @@ class PlacedEnemyController {
  private loadCommands(){
   const source=this.actor.eventPlacement;
   if(!source)throw Error('Native038050 POST_ENM work owner unavailable');
+  const work=this.actor.workView,section=work.getInt32(280,true);
   const view=new DataView(source.buffer,source.byteOffset,source.byteLength);
+  let first=0;
+  if(section>0){
+   for(;first<64;first++){
+    const at=2602+8*first;
+    if(view.getInt16(at,true)===18&&view.getInt16(at+2,true)===section)break;
+   }
+  }
   const commands=[];
-  for(let i=0;i<64;i++){
+  let next=section;
+  for(let i=first;i<64;i++){
    const at=2602+8*i,type=view.getInt16(at,true),arg=view.getInt16(at+2,true);
+   if(type===19)break;
    const motion=waitMotionIds.get(type);
    if(motion!==undefined)commands.push({command:46,argument:motion,extra:arg});
+   else if(type===1)commands.push({command:35,argument:arg,extra:0});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
-   else if(type!==0)throw Error('Native038050 POST_ENM action unavailable: '+type);
+   else if(type===23)commands.push({command:59,argument:arg,extra:0});
+   else if(type===24)commands.push({command:68,argument:arg,extra:0});
+   else if(type===29)next=arg; // 03840B updates the selector while loading the current section.
+   else if(type!==0&&type!==18)commands.push({command:-1,argument:type,extra:0});
   }
-  if(!commands.length)throw Error('Native03CF00 default controller sequence unavailable');
+  work.setInt32(280,next,true);
+  this.cursor=0;
   this.commands=commands;
+ }
+ selectScriptSection(section:number){
+  const {actor}=this,work=actor.workView;
+  if(work.getInt16(80,true)===0)return;
+  if(this.state!==1||this.hitReaction||this.layeredReaction||this.launch)
+   throw Error('Native 0410B0 class0 action transition unavailable');
+  // 00E3A0 clears the action queue and destroys the current action; 039AC0(59) sets work+280.
+  this.commands=null;
+  this.cursor=this.repeats=0;
+  this.waitTicks=null;
+  this.sequence.words=null;
+  this.cueSlots.fill(-1);
+  actor.stageFlags&=~1;
+  actor.physics!.flags&=0xdfef;
+  work.setInt32(280,section,true);
+  work.setInt16(190,59,true);
  }
  private ai(frame:ClassZeroFrame){
   const state=this.sequence;
   if(this.state===3){this.updateTargetAction(frame);return;}
   if(this.state!==1)throw Error('Native03CF60 class0 state unavailable: '+this.state);
-  if(!this.commands)this.loadCommands();
+  if(this.waitTicks!==null){
+   if(this.waitTicks>0)this.waitTicks--;
+   else if(this.waitTicks!==-1){this.waitTicks=null;state.words=null;}
+  }
   if(state.words){
    const model=this.actor.model!;
    const bind=(m:NativeActorModel):NativeAiMotionActor=>({
@@ -327,16 +364,61 @@ class PlacedEnemyController {
    }
    return;
   }
-  if(this.cursor===this.commands!.length)this.cursor=0;
-  const cmd=this.commands![this.cursor++];
+  if(this.waitTicks!==null)return;
+  // 035990 handles at most three queued commands, stopping at a live action.
+  for(let i=0;i<3;i++){
+   if(!this.commands||this.cursor>=this.commands.length){
+    // 03CF60 rebuilds the section queue and dispatches its first command once.
+    this.loadCommands();
+    this.startScriptAction(frame,this.commands![this.cursor++]);
+    return;
+   }
+   if(this.startScriptAction(frame,this.commands[this.cursor++]))return;
+  }
+ }
+ private placeOnScriptPoint(index:number){
+  const {actor}=this,{eventPlacement:source,model,physics:body}=actor;
+  if(!source||!model||!body||index<0||index>=124)throw Error('Native 039AC0 action 68 POST_ENM position unavailable');
+  const view=new DataView(source.buffer,source.byteOffset,source.byteLength),at=80+20*index;
+  const point=[0,4,8].map(offset=>view.getFloat32(at+offset,true));
+  if(!point.every(Number.isFinite))throw Error('Native 039AC0 action 68 invalid POST_ENM position');
+  for(let i=0;i<3;i++)model.position[i]=body.position[i]=point[i];
+  body.groundHeight=point[2];
+  model.placementRevision++;
+  model.flags&=~0x1000;
+  actor.stageFlags&=~1;
+  body.flags&=0xdfef;
+  actor.workView.setInt16(190,68,true);
+ }
+ private startScriptAction(frame:ClassZeroFrame,cmd:{command:number;argument:number;extra:number}|undefined){
+  const state=this.sequence,work=this.actor.workView;
+  if(cmd?.command===-1)throw Error('Native038050 POST_ENM action unavailable: '+cmd.argument);
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
-  if(cmd.command===46){
+  if(cmd?.command===59){
+   work.setInt32(280,cmd.argument,true);
+   work.setInt16(190,59,true);
+   return false;
+  }
+  if(cmd?.command===68){this.placeOnScriptPoint(cmd.argument);return false;}
+  if(!cmd){
+   state.words=classZeroFallback;
+   state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
+   this.repeats=0;
+   work.setInt16(190,0,true);
+  }else if(cmd.command===35){
+   this.waitTicks=cmd.argument>0?2*cmd.argument:cmd.argument;
+   state.words=classZeroTimedIdle;
+   state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
+   this.repeats=0;
+   work.setInt16(190,35,true);
+  }else if(cmd.command===46){
    if(cmd.extra<0)throw Error('Native02A4B0 negative cycle count unavailable');
    state.variables[0]=cmd.argument;
    state.words=cmd.extra?wait3Cycles:wait3Loop;
    state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
    this.repeats=Math.max(0,cmd.extra-1);
+   work.setInt16(190,46,true);
   }else{
    // 039AC0(60) -> 037F80(0) / 03DE50(0,1): publish the target and
    // defer attached effects until the later controller phase.
@@ -345,6 +427,7 @@ class PlacedEnemyController {
    this.effectPending=true;
    this.actor.workView.setInt16(190,60,true);
   }
+  return true;
  }
  private updateTargetAction(frame:ClassZeroFrame){
   const {model,workView:work}=this.actor,player=frame.player,ai=this.aiOwner;
@@ -497,7 +580,7 @@ class PlacedEnemyController {
    if(this.sequence.words){this.updates++;return;}
    command=0;work.setInt16(190,0,true);
   }
-  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==47&&command!==60)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==35&&command!==46&&command!==47&&command!==59&&command!==60&&command!==68)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));
@@ -688,6 +771,16 @@ export class NativePlacedEnemies<T> {
   const current=actor.workView.getInt16(field,true),maximum=actor.workView.getInt16(field+2,true);
   if(!maximum)throw Error('Native 0A1EE0 enemy condition divisor is zero');
   return Math.trunc(100*current/maximum);
+ }
+ /** 040370/0410B0 route a live POST_ENM actor to its existing controller. */
+ selectScriptSection(actor:NativeWorldActor,record:Uint8Array,section:number){
+  const actors=this.factory.pool.lifecycle;
+  if(!(actor instanceof NativePoolActor))throw Error('Native 0410B0 requires a pooled enemy actor');
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  if(!controller)return; // 040370 returns capacity 17; 0410B0 skips that sentinel.
+  if(!actors.owns(actor)||actor.eventPlacement!==record)throw Error('Native 0410B0 stale POST_ENM actor');
+  if(!(controller instanceof PlacedEnemyController))throw Error('Native 0410B0 enemy controller type unavailable');
+  controller.selectScriptSection(section);
  }
  private initialize(actor:NativePoolActor,row:number,tuning:DataView,position:Position,heading:number,ai?:ClassZeroAi){
   const {pool}=this.factory,actors=pool.lifecycle,owners=actors.players,body=actor.physics,model=actor.model;
