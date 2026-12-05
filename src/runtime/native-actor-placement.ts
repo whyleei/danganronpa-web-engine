@@ -1,6 +1,6 @@
 import {NativePoolActor,type NativeActorPool,type NativeActorBody} from './native-actor-pool.ts';
 import type {Placement} from './scene-data.ts';
-import {NativeBodyFloorProbe,createNativeBodyFloorState} from './native-body-floor.ts';
+import {NativeBodyFloorProbe,createNativeBodyFloorState,type NativeFloorBody} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
@@ -373,7 +373,17 @@ export class NativeActorPlacement {
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
  }
- place(actor:NativePoolActor,position:readonly[number,number,number],mode:0|1|2){const body=actor.physics,model=actor.model;let map:NativeMapCollision|null=null;if(mode){map=this.collision();if(!map||map.noFloor!==1000)throw Error('Native placement requires active collision owner');}if(body){for(let i=0;i<3;i++)body.position[i]=position[i];body.groundHeight=position[2];if(mode){const probe=new NativeBodyFloorProbe(map!,this.edgeSpacing()),out=createNativeBodyFloorState(body,this.padding());probe.placement(body,[],body.position[0],body.position[1],out);
+ /** FB700 can test a candidate without changing the body or its contact state. */
+ probePlacementFloor(body:NativeActorBody,x:number,y:number,bodies:readonly NativeFloorBody[]=[]){
+  const map=this.collision();
+  if(!map||map.noFloor!==1000)throw Error('Native placement requires active collision owner');
+  return this.placementFloor(map,body,x,y,bodies);
+ }
+ private placementFloor(map:NativeMapCollision,body:NativeActorBody,x:number,y:number,bodies:readonly NativeFloorBody[]){
+  const probe=new NativeBodyFloorProbe(map,this.edgeSpacing()),out=createNativeBodyFloorState(body,this.padding());
+  return probe.placement(body,bodies,x,y,out);
+ }
+ place(actor:NativePoolActor,position:readonly[number,number,number],mode:0|1|2,bodies:readonly NativeFloorBody[]=[]){const body=actor.physics,model=actor.model,map=mode?this.collision():null;if(mode&&(!map||map.noFloor!==1000))throw Error('Native placement requires active collision owner');if(body){for(let i=0;i<3;i++)body.position[i]=position[i];body.groundHeight=position[2];if(mode){const out=this.placementFloor(map!,body,body.position[0],body.position[1],bodies);
     // FB700 tail commits even the sentinel. BCB40 then restores incoming Z.
     if(out.part)body.contactFlags|=0x2000;body.polygon=out.polygon;body.floorMask=out.mask;body.andFloorMask=out.andMask;body.floorSurface=out.surface;body.andFloorSurface=out.andSurface;body.groundHeight=out.height;if(body.groundHeight===1000)body.groundHeight=position[2];if(mode===2)body.position[2]=body.groundHeight;
    }body.smoothedZ=body.position[2];if(model){for(let i=0;i<3;i++)model.position[i]=body.position[i];model.groundHeight=body.groundHeight;}}

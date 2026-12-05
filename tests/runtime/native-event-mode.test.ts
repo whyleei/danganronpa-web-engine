@@ -1556,7 +1556,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const input=new NativeCameraInput(globals,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
    const camera=new NativePlayerCamera(globals,playerOwner,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
    camera.bindTraversalTuning(params);
-   const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,{globals,motion,random:NativeRandom.seeded(0),collision:()=>map,cue:id=>sounds.push(id)});
+   const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,{globals,motion,random:NativeRandom.seeded(4),collision:()=>map,cue:id=>sounds.push(id)});
    let releaseCutIn:(source:Uint8Array)=>void;
    const loadCutIn=new Promise<Uint8Array>(resolve=>{releaseCutIn=resolve;});
    let interrupts=0,uploads=0,releases=0;
@@ -1627,7 +1627,39 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
      solver.advance(body,[],tick);
      assert.ok(Math.hypot(body.position[0]-start[0],body.position[1]-start[1])>0,
       JSON.stringify({start,position:[...body.position],flags:body.flags,contact:body.contactFlags,polygon:body.polygon,groundHeight:body.groundHeight}));
+
+     chasers.bindAimWorld(pose,()=>[player.physics!,body]);
+     placement.place(player,origin,2);placement.heading(player,0);
+     placement.place(follower,[origin[0]+.75,origin[1],origin[2]],2);
+     globals.float(0x802cc4,origin[0]-1);globals.float(0x802cc8,origin[1]);globals.float(0x802ccc,origin[2]+3);
+     globals.float(0x802cf4,1);globals.float(0x802cf8,0);globals.float(0x802cfc,0);
+     globals.float(0x802ce0,-2);
+     follower.workView.setUint32(112,12,true);
+     follower.update!(follower,tick);
+     assert.equal(follower.u16(36),3);assert.equal(model.channels[0]!.clip,17);
+     assert.deepEqual(sounds,[825]);
+     const frame=()=>{
+      motion.update(model,tick);model.flags&=~0x1000;
+      follower.update!(follower,tick);
+     };
+     const beforeAim=[...body.position],aimPhase=()=>follower.workView.getInt16(136,true);
+     for(let i=0;i<240&&aimPhase()!==2;i++)frame();
+     assert.equal(aimPhase(),2);assert.equal(model.channels[0]!.clip,18);
+     assert.deepEqual([...body.position],beforeAim);
+     globals.float(0x802ce0,0);
+     frame();
+     const offset=Math.cos(Math.PI/4)*(player.physics!.halfX+body.halfX)*1.5;
+     assert.ok(Math.abs(body.position[0]-(origin[0]-offset))<.001);
+     assert.ok(Math.abs(body.position[1]-(origin[1]-offset))<.001);
+     assert.equal(body.flags&0x2000,0);assert.equal(player.physics!.flags&0x2000,0);
+     assert.equal(follower.u16(36),3);assert.equal(aimPhase(),2);
+     follower.workView.setUint32(112,8,true);
+     frame();assert.equal(model.channels[0]!.clip,19);
+     for(let i=0;i<240&&follower.u16(36)===3;i++)frame();
+     assert.equal(follower.u16(36),0);
+     sounds.length=0;
      placement.place(player,[x+3,y,z],0);
+     placement.heading(player,heading);
     }
     const vm=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:commands},h,async()=>raw).machine;
     vm.enterBorrowed(decodeLinInstructions(file).findLast(c=>c.opcode===0x7025)!.offset);
