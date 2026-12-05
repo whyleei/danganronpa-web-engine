@@ -25,7 +25,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 export async function prepareSteamGame(canvas,controller,notify){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
- let menuInput={},archiveCancel=false,archivePadDirection=0;
+ let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
   takeDialogueInput:()=>{
@@ -39,6 +39,17 @@ export async function prepareSteamGame(canvas,controller,notify){
    const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection};
    inputEdge=archiveCancel=false;choiceDirection=archivePadDirection=0;
    return sample;
+  },
+  takeControllerChoiceInput:()=>{
+   const sample={confirm:inputEdge,up:!!menuInput.up,down:!!menuInput.down,left:!!menuInput.left,right:!!menuInput.right};
+   inputEdge=false;choiceDirection=archivePadDirection=0;
+   menuInput={...menuInput,up:false,down:false,left:false,right:false};
+   return sample;
+  },
+  takeFinisherInput:()=>{
+   const fire=finisherFireEdge;
+   finisherFireEdge=false;
+   return fire;
   },
   stageDraw(quads){pendingUi.push(...quads);}
  });
@@ -491,6 +502,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.float(0x803528,0);
    inputSamples++;
    inputEdge=session.gameInput.takeAction();
+   const touchFinisher=inputEdge&&session.finisherVisible&&session.gameInput.device==='touch';
+   finisherFireEdge=input.firePressed||touchFinisher;
+   if(touchFinisher)inputEdge=false;
    menuInput=input.menu;
    choiceDirection=input.choiceDirection;
    archiveCancel=input.menuCancel;

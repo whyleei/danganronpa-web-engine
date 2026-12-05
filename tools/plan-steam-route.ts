@@ -10,7 +10,7 @@ import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
@@ -398,18 +398,21 @@ try{
    }
    if(opcode===0x702b){await event(word(p));model(259);}
    if(opcode===0x702c)await event(word(p));
-   if(opcode===0x7006&&p[3]<=100){
-    const id=word(p,1);
+   const controllerChoice=opcode===0x7030&&word(p)===0x3c;
+   if(opcode===0x7006&&p[3]<=100||controllerChoice){
+    const id=controllerChoice?1028+word(p,2):word(p,1);
     const kotodama=nativeKotodamaCutIn(id);
     const specialized=nativeResultRoseCutInFile(id)??nativeScriptHelpFile(id);
-    if(id<133||id===1000||id===1001||id===1018||id===1019||kotodama||specialized){
+    const controller=id>=1029&&id<=1032;
+    if(id<133||id===1000||id===1001||id===1018||id===1019||kotodama||specialized||controller){
      const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
-     const uv=kotodama?NATIVE_KOTODAMA_CUT_IN_FILES.map(file=>nativeUiResourcePath(file,18,3)):[];
+     const tables=controller?nativeControllerChoiceUvFiles(id):kotodama?NATIVE_KOTODAMA_CUT_IN_FILES:[];
+     const uv=tables.map(file=>nativeUiResourcePath(file,18,3));
      const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
      add(path,{format:'bin'},uv);
-     if(specialized)await flashAudio(path);
+     if(specialized||controller)await flashAudio(path);
      for(const path of uv)add(path,{format:'bin'});
-     const cues=kotodama?[72,1026]:id===1001?[1026,1032]:id===1000?[1026]:[];
+     const cues=controllerChoice?NATIVE_CONTROLLER_CHOICE_CUES:kotodama?[72,1026]:id===1001?[1026,1032]:id===1000?[1026]:[];
      for(const se of cues){
       try{await cue(resolveNativeSe(sound,se),true);}
       catch(error){deferred.add('Cut-in '+id+' sound '+se+': '+(error instanceof Error?error.message:String(error)));}
@@ -465,6 +468,10 @@ try{
    if(opcode===0x7030&&word(p)===0x14&&word(p,2))await event(word(p,4));
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
+   if(opcode===0x7030&&word(p)===0x43){
+    const path=nativeFlashResourcePath(NATIVE_LIN_FINISHER_PAK,28,3);
+    add(path,{format:'bin'});await flashAudio(path);
+   }
    if(opcode===0x7030&&word(p)===0x12){
     add(nativeFlashResourcePath(NATIVE_LIN_CUTIN_PAK,27,3),{format:'bin'});
     add(nativeLinCutInTexture(word(p,4),3),{format:'png'});

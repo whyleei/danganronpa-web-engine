@@ -60,7 +60,7 @@ import {NativeScriptContexts} from './runtime/native-script-context.js';import {
 import {NativeMapPublisher} from './runtime/native-map-publish.js';import {NativeMapActivation} from './runtime/native-map-activation.js';import {nativeSceneMapBindings} from './runtime/native-scene-bindings.js';
 
 /** Common asset-backed owners for the Steam entry point and the historical probe. */
-export async function createSteamSession({canvas,controller,input=false,diagnostic=false,onProgress=()=>{},stageDraw,takeDialogueInput,takeArchiveInput}){
+export async function createSteamSession({canvas,controller,input=false,diagnostic=false,onProgress=()=>{},stageDraw,takeDialogueInput,takeArchiveInput,takeControllerChoiceInput,takeFinisherInput}){
  const requests=new Map(),sources=[],externalCalls=[],composites=[],bitmaps=new Set();
  const client=createAssetClient(controller,diagnostic?{onArtifactRequest:request=>requests.set(JSON.stringify(request),request)}:undefined);
  const bytes=async (path,options)=>{
@@ -205,8 +205,22 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }});
   playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   playerStartup.byte(0x3173d0,255);playerStartup.byte(0x2e27f0,1); // Steam image data before the first script control change.
+  let previousControllerControl=0;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
-   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode
+   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode,
+   takeFinisherInput,
+   controllerChoice:takeControllerChoiceInput?{
+    input:takeControllerChoiceInput,
+    hud:visible=>gameUi.showWorldCameraHud(visible),
+    control(locked,cancelled){
+     if(locked)previousControllerControl=binding.world.flags&0x8008010;
+     setScriptModalControl(locked,cancelled?previousControllerControl:0);
+    },
+    setFlag(id,enabled){
+     if(enabled)writeNativeScriptFlag(binding.game.flags,id,1,globals);
+     else binding.game.flags[id>>>5]&=~(1<<(id&31));
+    },
+   }:undefined,
   });
   const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,
    player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false),
@@ -622,10 +636,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    linCutIn.advance();countdown.advanceTasks();skillReward.advance();
    archiveReader.advance(takeArchiveInput??(()=>({confirm:false,cancel:false,direction:0})));
   };
-  const scriptUiPending=()=>portraits.pending||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
+  const scriptUiPending=()=>portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
   const advanceEventUi=()=>{
    dialoguePlayback.advanceUiPlayback();
-   if(playerStartup.readByte(0x2fcf68))linCutIn.advanceEventUi();
+   if(playerStartup.readByte(0x2fcf68)){linCutIn.advanceEventUi();linFlash.advanceModalEventUi();}
   };
   let oneShotLayout,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;
@@ -662,7 +676,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      const showSkill=!(playerStartup.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
      if(showSkill)skillReward.advanceEventUi();
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
-      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork():[],showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
+      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork().concat(linFlash.modalEventWork()):[],showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
     additionalText:()=>gameUi.choiceText().concat(oneShotText()),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
@@ -885,7 +899,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
-   advanceScriptUi,advanceScriptWorld,advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),
+   advanceScriptUi,advanceScriptWorld,get finisherVisible(){return linFlash.finisherVisible;},advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),
    stageLoadingUi(delta){
     const ticks=playerStartup.readDword(0x313be8,true),loading=uiResources.get(uiResources.overlayHandle);
     if(ticks>=4096){

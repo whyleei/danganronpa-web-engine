@@ -1,7 +1,8 @@
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
-import {nativeFlashResourcePath,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
+import {nativeFlashResourcePath,type NativeUiGeometry,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
 import {initializeNativeResultFlash,initializeNativeResultRoseCutIn,nativeResultFlashRecipe,nativeResultRoseCutInFile,type NativeResultFlashLayer} from './native-result-flash.ts';
+import {NativeTaskStack,type NativeTaskCallback} from './native-task-stack.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -12,14 +13,46 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  40:[[12,17],[3,18]],67:[[12,15]],77:[[1,8],[0,9]],78:[[0,4]],79:[[0,4]],
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
-type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean;kotodamaUv?:readonly Uint8Array[]};
-type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;deviceMode?:()=>number};
+type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:boolean;kotodamaUv?:readonly Uint8Array[];controllerUv?:readonly Uint8Array[]};
+type ControllerChoiceInput={up:boolean;down:boolean;left:boolean;right:boolean;confirm:boolean};
+type ControllerChoiceBindings={
+ input:()=>ControllerChoiceInput;setFlag:(id:number,enabled:boolean)=>void;
+ control:(locked:boolean,cancelled:boolean)=>void;hud:(visible:boolean)=>void;
+};
+type CutInBindings={
+ interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;
+ deviceMode?:()=>number;controllerChoice?:ControllerChoiceBindings;takeFinisherInput?:()=>boolean;
+};
+type Finisher<T>={record?:NativeUiResource<T>;error?:{cause:unknown};visible:boolean};
 type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUiResource<T>;resource?:NativeUiResource<T>;closing:number};
 type ResultGroup<T>={tier:number;style:number;members:ResultMember<T>[];loading:boolean;error?:unknown};
 type SongGauge<T>={pending?:Promise<void>;resource?:NativeUiResource<T>;variant:number};
 export const NATIVE_SONG_GAUGE_FILE='act_song_gauge.pak';
 const isCutIn=(id:number)=>id===1000||id===1001;
 export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
+export const NATIVE_CONTROLLER_CHOICE_CUES=[5,1204] as const;
+export const NATIVE_LIN_FINISHER_PAK='act_bb_todome.pak';
+const CONTROLLER_CHOICE_SLOT=4;
+const controllerFiles=['controller_break_1_2_7','controller_break_3_4','controller_break_5_6','controller_break_8'] as const;
+const sharedControllerClips=['i_beta_pink_000','i_text_tx_000','i_naname_000','i_beta_black','i_beta_pnk','i_not_break_0_4_nomal',
+ 'i_break_0_4_nomal','alpha_add_target_pink','alpha_add_break_0_4_ef','alpha_add_not_break_0_4_ef'] as const;
+// A9AD0/A9C10/A9D50/A9ED0 use the original clip names and BCT row indices.
+const controllerClips:readonly (readonly (readonly [string,number,number])[])[]=[
+ sharedControllerClips.map((name,row)=>[name,0,row]),
+ sharedControllerClips.map((name,index)=>[name,0,[1,2,3,4,5,6,7,0,8,9][index]]),
+ [['i_beta_black',0,0],['i_beta_pnk',0,1],['i_not_break_5_6_nomal',0,2],['i_break_5_6_nomal',1,0],
+  ['i_beta_pink_000',0,3],['i_naname',0,4],['i_text_tx_000',0,5],['alpha_add_not_break_5_6_ef',0,6],
+  ['alpha_add_break_5_6_ef',1,1],['alpha_add_target_pink',1,2]],
+ [['i_beta_black',0,0],['alpha_add_target_red',0,1],['i_break_8_2_nomal',1,0],['i_break_8_nomal',0,2],
+  ['i_8_gra_000',0,3],['i_beta_red_000',0,4],['i_beta_red_001',0,4],['i_naname',0,5],['i_text_tx',0,6],
+  ['alpha_add_break_8_ef',0,7],['alpha_add_break_8_2_ef',1,1],['alpha_add_break_8_ef2',0,8],['alpha_add_break_8_2_ef2',1,2]],
+];
+function controllerMovie(id:number){return controllerFiles[id-1029];}
+export function nativeControllerChoiceUvFiles(id:number){
+ const stem=controllerMovie(id);
+ if(!stem)throw Error('Native 7030/3C controller choice resource unavailable');
+ return id<=1030?[stem+'.bct']:[stem+'_a.bct',stem+'_b.bct'];
+}
 const KOTODAMA_CUT_IN_ATLASES=[
  ['ktdm_kanji_uv.bct',['p_ktdm_kanji','alpha_add_ktdm_kanji']],
  ['ktdm_fullname_uv.bct',['alpha_add_ktdm_fullname']],
@@ -92,6 +125,7 @@ export class NativeLinFlashTable{
   if(id===1001)return 'kids_cutin.pak';
   if(id===1018)return 'result_mousou.pak';
   if(id===1019)return 'result_bonus_window.pak';
+  const controller=controllerMovie(id);if(controller)return controller+'.pak';
   const rose=nativeResultRoseCutInFile(id);if(rose)return rose;
   const help=nativeScriptHelpFile(id);if(help)return help;
   if(nativeKotodamaCutIn(id))return 'ktdm_get.pak';
@@ -112,6 +146,11 @@ export class NativeLinFlash<T>{
  private readonly globals:NativePlayerStartupGlobals;
  private readonly exists:(path:string)=>Promise<boolean>;
  private readonly cutIn?:CutInBindings;
+ private readonly modalTask=new NativeTaskStack(7,null);
+ private finisher?:Finisher<T>;
+ private controllerLocked=false;
+ private controllerHudHidden=false;
+ private controllerOwnsSlot=false;
  private kotodamaUv?:Promise<readonly Uint8Array[]>;
  private songGauge?:SongGauge<T>;
  constructor(ui:NativeUiResources<T>,globals:NativePlayerStartupGlobals,params:Uint8Array,exists:(path:string)=>Promise<boolean>,cutIn?:CutInBindings){
@@ -193,6 +232,7 @@ export class NativeLinFlash<T>{
   void this.exists(nativeFlashResourcePath(file,28,3)).then(async localized=>{
    if(this.slots[slot]!==state)return;
    if(nativeKotodamaCutIn(id))state.kotodamaUv=await this.loadKotodamaUv();
+   if(controllerMovie(id))state.controllerUv=await Promise.all(nativeControllerChoiceUvFiles(id).map(file=>this.ui.read(file,18)));
    if(this.slots[slot]!==state)return;
    return this.ui.load(file,localized?28:27).then(handle=>{
     if(this.slots[slot]===state)state.prepared=this.ui.get(handle);
@@ -204,6 +244,8 @@ export class NativeLinFlash<T>{
  prepareDoorCutIn(){this.begin(0,1000);}
  get doorCutInPending(){return this.globals.readDword(BASE,true)>0;}
  execute(command:LinInstruction){
+  if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x3c)return this.executeControllerChoice(command);
+  if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x43)return this.executeFinisher(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x47)return this.executeResultGroup(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x39){
    this.executeSongGauge(command.operands[2]*256+command.operands[3]);
@@ -249,6 +291,152 @@ export class NativeLinFlash<T>{
   }
   record.seekLabel(this.table.label(mode));
   return {yield:false};
+ }
+ get blocksDispatch(){return this.modalTask.count>0;}
+ get finisherVisible(){return !!this.finisher?.visible;}
+ private modalOnce(action:()=>void):NativeTaskCallback<null>{return phase=>{
+  if(phase===1){action();this.modalTask.pop();}
+  return 0;
+ };}
+ /** 09F570/3C uses slot four and the same A86D0 loader as ordinary Flash. */
+ private executeControllerChoice(command:LinInstruction){
+  const p=command.operands,kind=p[2]*256+p[3],flag=p[4]*256+p[5],id=1028+kind;
+  const bindings=this.cutIn?.controllerChoice,slot=CONTROLLER_CHOICE_SLOT,at=BASE+16*slot,g=this.globals;
+  if(!controllerMovie(id)||flag>=2048||!bindings)throw Error('Native ABA70 controller-choice owner or input unavailable');
+  if(this.blocksDispatch)return {yield:true,nextOffset:command.offset};
+  if(!this.slots[slot]&&(g.readDword(at,true)||g.readDword(at+4,true)))
+   throw Error('Native AE0F0 controller choice conflicts with Flash slot 4');
+  g.dword(0x76a320,flag);g.dword(0x76a324,slot);g.dword(0x76a31c,id);
+  this.modalTask.push(this.modalOnce(()=>{bindings.hud(true);this.controllerHudHidden=false;}));
+  this.modalTask.push(this.modalOnce(()=>{bindings.control(false,false);this.controllerLocked=false;}));
+  let delay=5;
+  this.modalTask.push(phase=>{
+   if(phase===0){this.slots[slot]?.resource?.visible(false);g.byte(0x76a329,delay);}
+   if(phase===1){g.byte(0x76a329,--delay);if(delay===0)this.modalTask.pop();}
+   if(phase===2){this.release(slot);this.controllerOwnsSlot=false;}
+   return 0;
+  });
+  let selected=0,animation=1;
+  this.modalTask.push(phase=>{
+   if(phase===2)return 0;
+   const movie=this.slots[slot]?.resource;
+   if(!movie)throw Error('Native ABA70 controller-choice movie unavailable');
+   if(phase===0){
+    g.dword(0x76a318,selected);g.byte(0x76a328,animation);
+    movie.seekLabel('fl_in');movie.visible(true);return 0;
+   }
+   if(animation){
+    if(!movie.bytes[6])return 0;
+    if(animation===3)this.modalTask.pop();
+    else movie.seekLabel(kind===4?'fl_wait_break_'+animation:animation===1?'fl_wait_break':'fl_wait_not_break');
+    animation=0;g.byte(0x76a328,0);
+    return 0;
+   }
+   const input=bindings.input();
+   const previous=kind!==4&&input.up||kind>=3&&input.left;
+   const next=kind!==4&&input.down||kind>=3&&input.right;
+   if(selected?previous:next){
+    selected=1-selected;animation=selected?2:1;
+    g.dword(0x76a318,selected);g.byte(0x76a328,animation);
+    movie.seekLabel(selected?'fl_in_1':'fl_in_2');this.cutIn!.playCue(NATIVE_CONTROLLER_CHOICE_CUES[0]);
+   }else if(input.confirm){
+    bindings.setFlag(flag,selected===0);
+    animation=3;g.byte(0x76a328,animation);
+    movie.seekLabel(selected?'fl_out_2':'fl_out_1');this.cutIn!.playCue(NATIVE_CONTROLLER_CHOICE_CUES[1]);
+   }
+   return 0;
+  });
+  this.modalTask.push(phase=>{
+   if(phase===0){this.begin(slot,id);this.controllerOwnsSlot=true;}
+   if(phase===1&&this.slots[slot]?.resource)this.modalTask.pop();
+   return 0;
+  });
+  this.modalTask.push(this.modalOnce(()=>{bindings.control(true,false);this.controllerLocked=true;}));
+  this.modalTask.push(this.modalOnce(()=>{bindings.hud(false);this.controllerHudHidden=true;}));
+  return {yield:true};
+ }
+ private bindControllerAtlas(record:NativeUiResource<T>,id:number,tables:readonly Uint8Array[]){
+  for(const [name,slot,row] of controllerClips[id-1029]){
+   const b=tables[slot],at=row*16;
+   if(!b||b.length<at+4)throw Error('Native A9AD0 controller choice UV table truncated');
+   const uv=new DataView(b.buffer,b.byteOffset+at,4);
+   record.texture(name,record.textureSlot(slot));
+   record.uv(name,uv.getUint16(0,true),uv.getUint16(2,true));
+  }
+  record.texture('i_beta',record.textureSlot(tables.length));record.uv('i_beta',0,0);
+ }
+ /** D11B0 accepts a fire edge and D1250 waits for fl_out to stop. */
+ private executeFinisher(command:LinInstruction){
+  const fire=this.cutIn?.takeFinisherInput;
+  if(!fire)throw Error('Native D11B0 finisher input owner unavailable');
+  if(this.blocksDispatch)return {yield:true,nextOffset:command.offset};
+  const state:Finisher<T>={visible:false},g=this.globals;
+  this.finisher=state;
+  let delay=5;
+  this.modalTask.push(phase=>{
+   if(phase===1&&--delay===0)this.modalTask.pop();
+   if(phase===2)this.releaseFinisher();
+   return 0;
+  });
+  let closing=false;
+  this.modalTask.push(phase=>{
+   if(phase===2)return 0;
+   const record=state.record!;
+   if(phase===0){
+    g.dword(0x76075c,g.readDword(0x76075c)|0x800);
+    record.v.setUint32(288,4108,true);
+    record.seekLabel('fl_in');record.visible(true);state.visible=true;
+   }else if(!closing&&fire()){
+    record.seekLabel('fl_out');closing=true;
+   }else if(closing&&record.bytes[6]){
+    state.visible=false;record.visible(false);
+    g.dword(0x76075c,g.readDword(0x76075c)&~0x800);
+    this.modalTask.pop();
+   }
+   return 0;
+  });
+  this.modalTask.push(phase=>{
+   if(phase===0){
+    void this.ui.load(NATIVE_LIN_FINISHER_PAK,28).then(id=>{
+     if(this.finisher!==state){this.ui.release(id);return;}
+     state.record=this.ui.get(id);state.record.visible(false);
+    }).catch(cause=>{if(this.finisher===state)state.error={cause};});
+   }else if(phase===1){
+    if(state.error)throw Error('Native D1060 finisher Flash preparation failed',state.error);
+    if(state.record)this.modalTask.pop();
+   }
+   return 0;
+  });
+  return {yield:true};
+ }
+ private releaseFinisher(){
+  const state=this.finisher;this.finisher=undefined;
+  if(!state)return;
+  if(state.visible)this.globals.dword(0x76075c,this.globals.readDword(0x76075c)&~0x800);
+  const record=state.record;
+  if(record&&this.ui.records[record.id]===record)this.ui.release(record.id);
+ }
+ private modalEventResource(){
+  if(this.finisher?.visible)return this.finisher.record;
+  if(this.controllerOwnsSlot)return this.slots[CONTROLLER_CHOICE_SLOT]?.resource;
+ }
+ advanceModalEventUi(){
+  const record=this.modalEventResource();
+  if(record)this.ui.advanceOwnedResource(record.id);
+ }
+ modalEventWork():NativeUiGeometry<T>[]{
+  const work:NativeUiGeometry<T>[]=[];
+  this.modalEventResource()?.appendQuadWork(work,this.ui.textures);
+  return work;
+ }
+ private clearModal(){
+  this.modalTask.reset();
+  this.releaseFinisher();
+  if(this.controllerOwnsSlot)this.release(CONTROLLER_CHOICE_SLOT);
+  this.controllerOwnsSlot=false;
+  if(this.controllerLocked)this.cutIn!.controllerChoice!.control(false,true);
+  if(this.controllerHudHidden)this.cutIn!.controllerChoice!.hud(true);
+  this.controllerLocked=this.controllerHudHidden=false;
  }
  /** B0BA0. Wait for readiness or stopped LLFS playback across the selected group. */
  private executeResultGroup(command:LinInstruction){
@@ -315,6 +503,10 @@ export class NativeLinFlash<T>{
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
+  try{this.advanceFlash();this.modalTask.pump();}
+  catch(error){this.clearModal();throw error;}
+ }
+ private advanceFlash(){
   const held=this.globals.readWord(0x80352c)|this.globals.readWord(0x803536);
   let acceleration=(held&0x4040)===0x4040?8:1;
   for(const [slot,state] of this.slots.entries()){
@@ -337,6 +529,10 @@ export class NativeLinFlash<T>{
       for(const label of labels)record.uv(label,uv.getUint16(0,true),uv.getUint16(2,true));
      }
     }
+    if(state.controllerUv){
+     this.bindControllerAtlas(record,state.id,state.controllerUv);
+     if(slot===CONTROLLER_CHOICE_SLOT&&this.controllerOwnsSlot)record.visible(false);
+    }
     this.globals.dword(at,0);
     this.globals.dword(at+4,record.id);
     continue;
@@ -348,7 +544,8 @@ export class NativeLinFlash<T>{
     if(closing===1)this.release(slot);
    }else{
     if(state.id===1000)acceleration=1;
-    state.resource.v.setFloat32(140,(state.id===2?.5:1)*acceleration,true);
+    const slow=state.id===2||!!controllerMovie(state.id)&&this.globals.readByte(0x7b931d)===1;
+    state.resource.v.setFloat32(140,(slow ? .5 : 1)*acceleration,true);
    }
   }
   this.advanceResultGroups((held&0x4040)===0x4040?8:1);
@@ -371,5 +568,5 @@ export class NativeLinFlash<T>{
   }
  }
  owns(slot:number){return !!this.slots[slot];}
- clear(){for(let slot=0;slot<this.slots.length;slot++)this.release(slot);for(let slot=0;slot<this.resultGroups.length;slot++)this.releaseResultGroup(slot);}
+ clear(){this.clearModal();for(let slot=0;slot<this.slots.length;slot++)this.release(slot);for(let slot=0;slot<this.resultGroups.length;slot++)this.releaseResultGroup(slot);}
 }

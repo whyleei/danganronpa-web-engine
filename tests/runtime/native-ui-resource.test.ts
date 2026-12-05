@@ -336,6 +336,170 @@ test('Steam 7030/47 runs result groups from real LIN and PAK with independent ti
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
 });
+test('Steam 7030/3C runs all authored controller prompts through the shared Flash slot and save flag',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd');
+  const names=['e05_095_000','e05_098_000','e05_100_000','e05_102_000','e05_104_000','e05_106_000','e05_108_000',
+   'e05_110_000','e84_002_005','e84_101_005','e99_000_001'];
+  const sites=(await Promise.all(names.map(async (name,index)=>{
+   const source=await reader.bytes('data/_scr/ha/'+name+'.lin');
+   const file=index%2?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   return decodeLinInstructions(file).filter(c=>c.opcode===0x7030&&c.operands[1]===0x3c);
+  }))).flat();
+  assert.equal(sites.length,14);
+  const {memory,game}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  g.byte(0x7b931d,3);
+  const paths=new Set(reader.index.assets.map(asset=>asset.path)),cues:number[]=[],control:string[]=[];
+  const neutral={confirm:false,up:false,down:false,left:false,right:false};
+  let input=neutral,uploads=0,waitForMovie:(()=>Promise<void>)|undefined;
+  const {owner,freed}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:async path=>{
+   if(path.endsWith('.pak'))await waitForMovie?.();
+   return reader.bytes(path);
+  },texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++uploads};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async path=>paths.has(path),{
+   interruptWorldCamera:()=>assert.fail('Unexpected camera interruption'),pauseOneShot:()=>assert.fail('Unexpected dialogue interruption'),
+   playCue:id=>cues.push(id),controllerChoice:{
+    input:()=>{const sample=input;input=neutral;return sample;},
+    setFlag:(id,set)=>{if(set)game.flags[id>>>5]|=1<<(id&31);else game.flags[id>>>5]&=~(1<<(id&31));},
+    control:(locked,cancelled)=>control.push(locked?'lock':cancelled?'cancel-lock':'unlock'),
+    hud:visible=>control.push(visible?'show':'hide'),
+   },
+  });
+  const render=(event:boolean)=>{
+   flash.advance();
+   if(event){const work=flash.modalEventWork();flash.advanceModalEventUi();return work;}
+   return owner.advanceDisplayPass(0);
+  };
+  const pump=(ready:()=>boolean,event:boolean)=>{
+   for(let i=0;i<240&&!ready();i++)render(event);
+   assert.ok(ready(),'Steam controller-choice animation did not finish');
+  };
+  const waitForInput=async(event:boolean)=>{
+   for(let tries=0;tries<150;tries++){
+    render(event);
+    if(owner.records.some(record=>record?.bytes[3]))break;
+    await delay(2);
+   }
+   assert.ok(owner.records.some(record=>record?.bytes[3]));
+   pump(()=>g.readByte(0x76a328)===0,event);
+  };
+  try{
+   for(const [index,site] of sites.entries()){
+    const kind=site.operands[3],flag=site.operands[4]*256+site.operands[5],mask=1<<(flag&31),event=index%2===0;
+    const decline=index%3===0;
+    if(decline)game.flags[flag>>>5]|=mask;else game.flags[flag>>>5]&=~mask;
+    assert.deepEqual(flash.execute(site),{yield:true});
+    assert.equal(flash.blocksDispatch,true);
+    await waitForInput(event);
+    assert.ok(flash.owns(4));assert.deepEqual(control.slice(-2),['hide','lock']);
+    const movie=owner.get(g.readDword(0x76a0fc));
+    assert.ok(render(event).some(work=>work.texture));
+    assert.equal(movie.names.get('i_beta')?.v.getInt16(16,true),movie.textureSlot(kind<=2?1:2));
+    input={...neutral,[kind===4?'down':'right']:true};
+    if(kind!==3){render(event);assert.equal(g.readDword(0x76a318),0);}
+    else input=neutral;
+    input={...neutral,[kind>=3?'right':'down']:true};render(event);
+    assert.equal(g.readDword(0x76a318),1);pump(()=>g.readByte(0x76a328)===0,event);
+    if(!decline){
+     input={...neutral,[kind>=3?'left':'up']:true};render(event);
+     assert.equal(g.readDword(0x76a318),0);pump(()=>g.readByte(0x76a328)===0,event);
+    }
+    input={...neutral,confirm:true};render(event);
+    assert.equal(!!(game.flags[flag>>>5]&mask),!decline);
+    assert.equal(cues.at(-1),1204);
+    pump(()=>g.readByte(0x76a329)===4,event);
+    assert.equal(movie.bytes[3],0);
+    assert.equal(flash.blocksDispatch,true);
+    for(let i=0;i<3;i++)render(event);
+    assert.ok(flash.owns(4));
+    render(event);assert.equal(flash.owns(4),false);
+    pump(()=>!flash.blocksDispatch,event);
+    assert.deepEqual(control.slice(-2),['unlock','show']);assert.equal(owner.textures.size,0);
+   }
+   let enter!:()=>void,resume!:()=>void;
+   const started=new Promise<void>(done=>enter=done),blocked=new Promise<void>(done=>resume=done);
+   waitForMovie=()=>{enter();return blocked;};
+   assert.deepEqual(flash.execute(sites[0]),{yield:true});
+   for(let i=0;i<3;i++)flash.advance();
+   await started;
+   flash.clear();resume();
+   waitForMovie=undefined;
+   const sentinel=await owner.load('controller_break_1_2_7.pak',28);
+   assert.deepEqual(control.slice(-2),['cancel-lock','show']);
+   assert.deepEqual(owner.records.filter(Boolean).map(record=>record!.id),[sentinel]);
+   owner.release(sentinel);
+   assert.equal(uploads,freed.length);assert.equal(flash.blocksDispatch,false);
+  }finally{flash.clear();owner.dispose();}
+ }finally{await reader.close();}
+});
+test('Steam 7030/43 holds the LIN for the original finisher Flash and a fire edge',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd');
+  const names=['e84_103_005','e84_203_005','e99_000_001'];
+  const files=await Promise.all(names.map(async (name,index)=>{
+   const raw=await reader.bytes('data/_scr/ha/'+name+'.lin');
+   return index%2?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
+  }));
+  const {memory,game}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const path='data/_flash/ha/act_bb_todome.pak',movie=await reader.bytes(path);
+  let fired=false,uploads=0,loadFails=false,loads=0;
+  const audio:NativeUiAudioAction[]=[];
+  const {owner,freed}=backend({timelineAudio:action=>audio.push(action),load:async name=>{
+   assert.equal(name,path);loads++;if(loadFails)throw Error('Asset unavailable');return movie;
+  },texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++uploads};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async()=>true,{
+   interruptWorldCamera:()=>assert.fail('Unexpected camera interruption'),pauseOneShot:()=>assert.fail('Unexpected dialogue interruption'),
+   playCue:()=>assert.fail('Finisher input uses the original Flash audio track'),
+   takeFinisherInput:()=>{const pressed=fired;fired=false;return pressed;},
+  });
+  const advance=(event:boolean)=>{
+   flash.advance();
+   if(!event)return owner.advanceDisplayPass(0);
+   const work=flash.modalEventWork();
+   flash.advanceModalEventUi();return work;
+  };
+  const command=(file:typeof files[number])=>decodeLinInstructions(file).find(c=>c.opcode===0x7030&&c.operands[1]===0x43)!;
+  try{
+   for(const [index,file] of files.entries()){
+    const site=command(file),event=index!==1,vm=new LinMachine(file,{
+     work:game.work,flags:game.flags,host:{execute:c=>flash.execute(c)},stateOwnership:'shared',
+    });
+    vm.enterBorrowed(site.offset);
+    assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,site.nextOffset);
+    for(let tries=0;!flash.finisherVisible&&tries<150;tries++){advance(event);await delay(2);}
+    assert.ok(flash.finisherVisible);assert.equal(g.readDword(0x76075c)&0x800,0x800);
+    const record=owner.records.find(r=>r?.bytes[3])!;
+    assert.equal(record.v.getUint32(288,true),4108);
+    let draws=0;
+    for(let i=0;i<150;i++)draws+=advance(event).filter(work=>work.texture).length;
+    assert.ok(draws>0);
+    assert.ok(flash.blocksDispatch);assert.equal(vm.pc,site.nextOffset);
+    fired=true;advance(event);
+    for(let i=0;flash.finisherVisible&&i<record.movie.frames.length;i++)advance(event);
+    assert.equal(flash.finisherVisible,false);assert.equal(g.readDword(0x76075c)&0x800,0);
+    for(let i=0;i<4;i++){advance(event);assert.equal(flash.blocksDispatch,true);}
+    advance(event);
+    assert.equal(flash.blocksDispatch,false);assert.equal(owner.textures.size,0);
+    assert.equal(vm.step().offset,site.nextOffset);
+   }
+   assert.equal(loads,3);assert.equal(uploads,freed.length);
+   assert.ok(audio.some(action=>action.kind==='se'&&action.id===1173));
+   assert.ok(audio.some(action=>action.kind==='voice'&&action.line===69));
+   loadFails=true;flash.execute(command(files[0]));flash.advance();await settleIo();
+   assert.throws(()=>flash.advance(),/finisher Flash preparation failed/);
+   assert.equal(flash.blocksDispatch,false);assert.equal(g.readDword(0x76075c)&0x800,0);
+  }finally{flash.clear();owner.dispose();}
+ }finally{await reader.close();}
+});
+
 test('Steam 7006 result rose cut-ins bind both original atlases and play their original labels',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
