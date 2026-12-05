@@ -132,6 +132,8 @@ test('prepared mode resumes an incomplete import and serves the same artifacts w
       const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
       const status=(await call(base,'/api/status')).json;
       assert.equal(status.loadingMode,'prepared');assert.equal(status.prepared.complete,true);
+      const lookup=await call(base,'/api/assets?filter='+encodeURIComponent(requests[0].path.toUpperCase())+'&exact=1');
+      assert.equal(lookup.json.assets[0].path,requests[0].path);
       let linUrl='';
       for(const [i,{path:member,options}] of requests.entries()){
         const id=index.assets.find(a=>a.path===member)!.assetId;
@@ -165,6 +167,9 @@ test('app exposes bounded asset pages and relative metadata without source paths
     assert.ok(!page.bytes.toString().includes(dir)); assert.ok(!Object.hasOwn(page.json.assets[0], 'offset'));
     const filtered = await call(base, '/api/assets?filter=pixel'); assert.equal(filtered.json.total, 1);
     assert.equal(filtered.json.assets[0].path, 'data/pixel.btx');
+    const exact=await call(base,'/api/assets?filter=data%2FPIXEL.btx&exact=1');
+    assert.equal(exact.json.assets[0].assetId,filtered.json.assets[0].assetId);
+    assert.equal((await call(base,'/api/assets?filter=pixel&exact=1')).json.total,0);
     for (const query of ['limit=101', 'limit=0', 'offset=-1', 'offset=nope']) assert.equal((await call(base, `/api/assets?${query}`)).status, 400);
     assert.equal((await call(base, '/api/files/' + 'a'.repeat(64))).status, 404);
     for (const route of ['/dataset.local.json', '/src/server.ts', '/%2e%2e/dataset.local.json', '/api/assets/data/value.bin/prepare']) assert.equal((await call(base, route)).status, 404);

@@ -3,18 +3,69 @@ import {NativeCharacterPreloader,NativeCharacterResources,type NativePreloadStat
 import {createNativeCharacterWithPreloadAsync} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
+import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
+import type {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';
+import type {NativeSceneTables} from '../../src/runtime/scene-data.ts';
+import type {NativeLinScanState} from '../../src/runtime/native-lin-scan.ts';
 const state:NativePreloadState={settingsByte:0,worldFlags:0,flag:()=>0,work22:()=>0};
 function chars(){const b=Buffer.alloc(16000);b.writeBigUInt64LE(128n,24);b.writeUInt32LE(100,32);b.writeBigUInt64LE(8000n,40);b.writeUInt32LE(20,48);b.writeBigUInt64LE(9000n,56);return b;}
-test('023500 preserves model field order, selects standard banks and decodes dependency pairs as ID then type',async()=>{const b=chars(),at=128+23*72;[0,6,12,18,20,4,10,16].forEach((o,i)=>b.writeInt16LE(i+1,at+o));b.writeInt16LE(42,at+2);b.writeInt16LE(2,at+26);b.writeInt16LE(7,8000+48+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(42,9200);b.writeInt16LE(21,9202);b.writeInt16LE(5,9204);b.writeInt16LE(9,9206);b.writeInt16LE(3,9208);const calls:unknown[]=[],resources={motions:new Map(),model:async(id:number)=>{calls.push(['model',id]);},motion:async(id:number)=>{calls.push(['motion',id]);}} as unknown as NativeCharacterResources<never>;await new NativeCharacterPreloader(b,resources,state,{weapon:async()=>{throw Error('wrong type');},effect:async(id)=>{calls.push(['effect',id]);}}).prepare(23);assert.deepEqual(calls,[...Array.from({length:8},(_,i)=>['model',i+1]),['motion',7],['effect',21],['model',9]]);});
-test('hero bank alternatives and flag499/500 preserve native extra requests',async()=>{const b=chars();for(let bank=0;bank<20;bank++)b.writeInt16LE(100+bank,8000+bank*24+2);const calls:unknown[]=[],resources={motions:new Map(),model:async(id:number)=>{calls.push(['model',id]);},motion:async(id:number)=>{calls.push(['motion',id]);}} as unknown as NativeCharacterResources<never>;await new NativeCharacterPreloader(b,resources,{...state,work22:()=>1,flag:()=>1},{weapon:async()=>{},effect:async()=>{}}).prepare(1);assert.deepEqual(calls,[['motion',105],['motion',107],['model',11],['model',13],['motion',237],['motion',238],['motion',239],['model',250]]);});
-test('failed typed dependency never publishes ready or remains permanently visiting',async()=>{const b=chars(),at=128+23*72;b.writeInt16LE(2,at+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(2,9200);b.writeInt16LE(9,9202);b.writeInt16LE(2,9204);const resources={motions:new Map(),model:async()=>{},motion:async()=>{}} as unknown as NativeCharacterResources<never>,p=new NativeCharacterPreloader(b,resources,state,{weapon:async()=>{throw Error('weapon absent');},effect:async()=>{}});for(let i=0;i<2;i++)await assert.rejects(()=>p.prepare(23),/weapon absent/);assert.equal(p.trace.some(t=>t.stage==='ready'),false);});
+
+test('A0B80 prepares all 31 Steam typed LIN references and consumes the same commands outside prepass', {skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [characters,pchr,ptcl]=await Promise.all(['character','pchr','ptcl'].map(n=>reader.bytes('data/_dat/'+n+'64.bnd')));
+  const world={flags:0x100000};
+  const preloadState={...state,settingsByte:3,get worldFlags(){return world.flags;}};
+  const contexts={globals:{world}} as NativeScriptContexts;
+  const available=new Set(reader.index.assets.map(a=>a.path));
+  const kinds=new Map<number,number>();
+  for(const script of ['e53_001_001','e68_002_003','e76_000_004','e77_000_004','e77_001_004','e77_002_004']){
+   const file=decodeLin(await reader.bytes('data/_scr/ha/'+script+'.lin'));
+   const typed=decodeLinInstructions(file).filter(c=>c.opcode===0x703f);
+   let textures=0,releases=0;
+   const resources=new NativeCharacterResources(pchr,ptcl,preloadState,path=>reader.bytes(path),async path=>{
+    const image=decodeBtx(await reader.bytes(path),path);textures++;return image;
+   },async path=>available.has(path),()=>{releases++;});
+   try{
+    const preloader=new NativeCharacterPreloader(characters,resources,preloadState);
+    const commands=new NativeContextCommands(contexts,{} as NativeSceneTables,{} as NativeLinScanState,
+     path=>reader.bytes(path),{create:()=>{throw Error('Unexpected actor allocation');},tag:()=>{}},null);
+    commands.bindCharacterPreloader(preloader);
+    world.flags=0x100000;
+    for(const command of typed){
+     const operands=new DataView(command.operands.buffer,command.operands.byteOffset,command.operands.length);
+     const id=operands.getUint16(0),kind=operands.getUint16(2);
+     await commands.prepassHandlers.get(0x703f)!(command);
+     if(kind===1)assert.deepEqual(preloader.trace.at(-1),{character:id,stage:'ready'});
+     if(kind===3)assert.ok(resources.models.has(id));
+     if(kind===4)assert.ok(resources.motions.has(id));
+     kinds.set(kind,(kinds.get(kind)??0)+1);
+    }
+    const reads=reader.sources.length;
+    world.flags=0;
+    for(const command of typed)assert.deepEqual(commands.execute(command),{yield:false});
+    assert.equal(reader.sources.length,reads);
+   }finally{resources.dispose();}
+   assert.equal(releases,textures);
+  }
+  assert.deepEqual([...kinds].sort(([a],[b])=>a-b).map(([kind])=>kind),[1,3,4]);
+  assert.equal([...kinds.values()].reduce((sum,count)=>sum+count,0),31);
+ }finally{await reader.close();}
+});
+test('023500 preserves model field order, selects standard banks and decodes dependency pairs as ID then type',async()=>{const b=chars(),at=128+23*72;[0,6,12,18,20,4,10,16].forEach((o,i)=>b.writeInt16LE(i+1,at+o));b.writeInt16LE(42,at+2);b.writeInt16LE(2,at+26);b.writeInt16LE(7,8000+48+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(42,9200);b.writeInt16LE(21,9202);b.writeInt16LE(5,9204);b.writeInt16LE(9,9206);b.writeInt16LE(3,9208);const calls:unknown[]=[],resources={motions:new Map(),model:async(id:number)=>{calls.push(['model',id]);},motion:async(id:number)=>{calls.push(['motion',id]);},effect:async(id:number)=>{calls.push(['effect',id]);}};await new NativeCharacterPreloader(b,resources,state).prepare(23);assert.deepEqual(calls,[...Array.from({length:8},(_,i)=>['model',i+1]),['motion',7],['effect',21],['model',9]]);});
+test('hero bank alternatives and flag499/500 preserve native extra requests',async()=>{const b=chars();for(let bank=0;bank<20;bank++)b.writeInt16LE(100+bank,8000+bank*24+2);const calls:unknown[]=[],resources={motions:new Map(),model:async(id:number)=>{calls.push(['model',id]);},motion:async(id:number)=>{calls.push(['motion',id]);},effect:async()=>{}};await new NativeCharacterPreloader(b,resources,{...state,work22:()=>1,flag:()=>1}).prepare(1);assert.deepEqual(calls,[['motion',105],['motion',107],['model',11],['model',13],['motion',237],['motion',238],['motion',239],['model',250]]);});
+test('failed typed dependency never publishes ready or remains permanently visiting',async()=>{const b=chars(),at=128+23*72;b.writeInt16LE(2,at+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(2,9200);b.writeInt16LE(9,9202);b.writeInt16LE(2,9204);b.writeInt16LE(27,8000+24*9+2);const resources={motions:new Map(),model:async()=>{},motion:async(id:number)=>{assert.equal(id,27);throw Error('motion absent');},effect:async()=>{}},p=new NativeCharacterPreloader(b,resources,state);for(let i=0;i<2;i++)await assert.rejects(()=>p.prepare(23),/motion absent/);assert.equal(p.trace.some(t=>t.stage==='ready'),false);});
 function tables(){const p=Buffer.alloc(2048);p.writeBigUInt64LE(128n,24);p.writeUInt32LE(3,32);p.writeBigUInt64LE(900n,40);p.writeUInt32LE(1,48);for(let id=1;id<=2;id++){p.writeBigUInt64LE(BigInt(1200+id*32),128+224*id);p.write('model'+id+'.bnc',1200+id*32);p.writeBigUInt64LE(1400n,128+224*id+8);}p.write('shared.btx',1400);const ptcl=Buffer.alloc(64);ptcl.writeBigUInt64LE(40n,24);const raw=Buffer.alloc(256);raw.write('PSCa');raw[4]=1;raw.writeBigUInt64LE(128n,128);raw.writeBigUInt64LE(32n,152);return {p,ptcl,raw};}
 test('simultaneous distinct models share one texture allocation; repeat model only increments model references',async()=>{const {p,ptcl,raw}=tables();let reads=0,releases=0;const r=new NativeCharacterResources(p,ptcl,state,async()=>raw,async()=>{reads++;await new Promise(r=>setImmediate(r));return {value:1};},async()=>false,()=>{releases++;});await Promise.all([r.model(1),r.model(2)]);assert.equal(reads,1);assert.equal(r.textures.get('shared.btx')!.references,2);const same=r.models.get(1);await r.model(1);assert.equal(r.models.get(1),same);assert.equal(same!.references,2);assert.equal(r.textures.get('shared.btx')!.references,2);r.dispose();assert.equal(releases,1);});
 test('late texture resource is released after owner disposal and never enters cache',async()=>{const {p,ptcl,raw}=tables();let done!:(x:number)=>void,released=0;const r=new NativeCharacterResources(p,ptcl,state,async()=>raw,()=>new Promise<number>(resolve=>done=resolve),async()=>false,()=>{released++;}),task=r.model(1);const rejected=assert.rejects(task,/disposed/);await new Promise(r=>setImmediate(r));r.dispose();done(1);await rejected;assert.equal(released,1);assert.equal(r.models.size,0);assert.equal(r.textures.size,0);});
 test('localized texture uses existing suffix or original fallback',async()=>{const {p,ptcl,raw}=tables();p.writeUInt32LE(0x40000,128+224+128);const paths:string[]=[];const r=new NativeCharacterResources(p,ptcl,{...state,settingsByte:3},async()=>raw,async path=>{paths.push(path);return 1;},async path=>path.endsWith('_ha.btx'),()=>{});await r.model(1);assert.deepEqual(paths,['data/_tex_pc/shared_ha.btx']);});
 test('100C10 compiles float32 angles/scales without changing Buffer source, and1011E0 retains keys',()=>{const b=Buffer.alloc(8+492+10+2+8+24);b[4]=1;b[5]=1;b.writeUInt16LE(1,6);b.writeInt32LE(3,8+4);b.writeFloatLE(1,8+9*4);b.writeFloatLE(180,8+52*4);b.writeFloatLE(200,8+53*4);const at=500;b.write('SPA',at);b.writeInt16LE(1,at+6);b.writeInt16LE(1,at+8);b.writeInt16LE(1,at+10);b.writeFloatLE(9,at+20);const before=Buffer.from(b),effect=decodeNativeEffect(b),v=new DataView(effect.emitters[0].buffer);assert.deepEqual(b,before);assert.equal(v.getFloat32(52*4,true),Math.fround(Math.PI));assert.equal(v.getFloat32(53*4,true),2);assert.equal(effect.animations[0].keys[0].length,24);assert.throws(()=>decodeNativeEffect(b.subarray(0,b.length-1)),/outside/);b.writeUInt16LE(2,6);assert.throws(()=>decodeNativeEffect(b),/version/);});
 test('preload branch cannot return native null before asynchronous residency completes',async()=>{let finish!:()=>void,complete=false;const p=createNativeCharacterWithPreloadAsync(0x100000,0,23,{}, {preload:()=>new Promise<void>(r=>finish=r),allocate:()=>{throw Error('wrong branch');}}).then(value=>{complete=true;return value;});await Promise.resolve();assert.equal(complete,false);finish();assert.equal(await p,null);});
-test('B5790 outside1..5 follows the verified no-effect native return rather than a fake resource request',async()=>{const b=chars(),at=128+23*72;b.writeInt16LE(2,at+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(2,9200);b.writeInt16LE(21,9202);b.writeInt16LE(9,9204);const resources={motions:new Map(),model:async()=>{throw Error('unexpected model');},motion:async()=>{throw Error('unexpected motion');}} as unknown as NativeCharacterResources<never>;const p=new NativeCharacterPreloader(b,resources,state,{weapon:async()=>{throw Error('unexpected weapon');},effect:async()=>{throw Error('unexpected effect');}});await p.prepare(23);assert.equal(p.trace.at(-1)!.stage,'ready');});
+test('B5790 outside1..5 follows the verified no-effect native return rather than a fake resource request',async()=>{const b=chars(),at=128+23*72;b.writeInt16LE(2,at+2);b.writeBigUInt64LE(9200n,9000);b.writeInt16LE(2,9200);b.writeInt16LE(21,9202);b.writeInt16LE(9,9204);const resources={motions:new Map(),model:async()=>{throw Error('unexpected model');},motion:async()=>{throw Error('unexpected motion');},effect:async()=>{throw Error('unexpected effect');}};const p=new NativeCharacterPreloader(b,resources,state);await p.prepare(23);assert.equal(p.trace.at(-1)!.stage,'ready');});
 test('resident flags preserve permanent source bit while adding native world20 marker',async()=>{const {p,ptcl,raw}=tables();p[128+224+150]=1;const before=Buffer.from(p),r=new NativeCharacterResources(p,ptcl,{...state,worldFlags:0x20},async()=>raw,async()=>1,async()=>false,()=>{});await r.model(1);assert.equal(r.models.get(1)!.flags,7);assert.equal(r.textures.get('shared.btx')!.permanent,true);assert.deepEqual(p,before);});
 test('shared BPE emitter preserves timed SPA keys, orbital movement and handle lifetimes',()=>{
  const source=Buffer.alloc(8+492+10+2+16+48);

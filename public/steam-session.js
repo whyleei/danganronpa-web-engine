@@ -63,11 +63,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   return b;
  };
  const loadLin=createPreparedLinLoader(name=>bytes('data/_scr/ha/'+name,{format:'lin'}));
- const assetExists=async path=>{
-  const response=await fetch('/api/assets?filter='+encodeURIComponent(path),{signal:controller.signal});
-  if(!response.ok)throw Error('Asset index unavailable');
-  return (await response.json()).assets.some(asset=>asset.path===path);
- };
+ const assetExists=client.exists;
  let session,healthHud,uiResources,gameUi,linFlash,portraits,pictures,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
 
  let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup,gameOver;
@@ -131,7 +127,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const kotodamaData=new NativeKotodamaReset(kotodama);resetNativeGameStorage(binding.game,binding.aux,{params,level,kotodama:kotodamaData,settings:{word:0}},{unlockTrophy:id=>externalCalls.push('trophy:'+id),hideHealthHud:()=>externalCalls.push('hide-health-hud')});
   const defaultFlags=Array.from({length:2048},(_,i)=>i).filter(i=>binding.game.flags[i>>>5]>>>(i&31)&1),ids=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,0),file=await loadLin(scriptName(ids));
   const releaseBitmap=bitmap=>{bitmaps.delete(bitmap);bitmap.close();};
-  const texture=async path=>{const r=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});if(!r.ok)throw Error('Character texture delivery failed');const bitmap=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.add(bitmap);return bitmap;},preloadState={get settingsByte(){return binding.scanMetadata.settingsByte;},get worldFlags(){return binding.world.flags;},flag:id=>binding.game.flags[id>>>5]>>>(id&31)&1,work22:()=>binding.game.work[22]},characterResources=new NativeCharacterResources(models,await bytes('data/_dat/ptcl64.bnd'),preloadState,bytes,texture,assetExists,releaseBitmap),characterPreloader=new NativeCharacterPreloader(characters,characterResources,preloadState,{weapon:async()=>{throw Error('Native weapon preload owner unavailable');},effect:id=>characterResources.effect(id)});
+  const texture=async path=>{const r=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});if(!r.ok)throw Error('Character texture delivery failed');const bitmap=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.add(bitmap);return bitmap;},preloadState={get settingsByte(){return binding.scanMetadata.settingsByte;},get worldFlags(){return binding.world.flags;},flag:id=>binding.game.flags[id>>>5]>>>(id&31)&1,work22:()=>binding.game.work[22]},characterResources=new NativeCharacterResources(models,await bytes('data/_dat/ptcl64.bnd'),preloadState,bytes,texture,assetExists,releaseBitmap),characterPreloader=new NativeCharacterPreloader(characters,characterResources,preloadState);
   uiResources=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>binding.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>bytes(path,{maxBytes:64*1024*1024}),texture:async (source,addressing)=>{const t=decodeNativeUiTexture(source);return uploadBitmap(await createImageBitmap(new ImageData(t.rgba,t.width,t.height),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),addressing);},releaseTexture:id=>renderer.releaseTexture(id),occupied:slot=>[...characterResources.textures.values()].some(t=>t.slot===slot)});await uiResources.prepareGlobals();host.bindRootUiEffects(()=>uiResources.initializeRootLinUi());
   host.commit(ids,file);const contexts=new NativeScriptContexts(host,globals,loadLin);contexts.attachCurrent(file);
   disposeContexts=async()=>{while(host.depth<8)await contexts.pop(0);};
@@ -163,6 +159,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    discard:actor=>placedEnemies.discard(actor),
    tag:tagNativePlacedActor
   },null);
+  commands.bindCharacterPreloader(characterPreloader);
   commands.bindObjectResources(characterResources);
   commands.bindParticleResources(characterResources);
   const particleRuntime=new NativeBpeRuntime(globals.random);

@@ -4,7 +4,7 @@ import {decodeLin,decodeLinInstructions,linPointDropItems} from '../src/formats/
 import {NativeEventFile,NativeItemTable,NativeSceneTables,type NativeItemRecipe} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
-import {NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
+import {NativeCharacterPreloader,NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
@@ -24,6 +24,7 @@ import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
+import {findAssetPath} from '../src/dataset.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
@@ -34,12 +35,18 @@ if(!values.scope||!values.out||!positionals.length)throw Error(
 const reader=await localCpkReader();
 try{
  const requests=new Map<string,Request>(),available=new Set(reader.index.assets.map(a=>a.path));
+ const assetPath=(path:string)=>available.has(path)?path:findAssetPath(reader.index,path)?.path;
  const missing=new Set<string>(),observedScripts=new Set<string>(),followedEvents=new Set<number>(),seenMaps=new Set<number>();
  const externalScripts=new Set<string>(),deferred=new Set<string>();
  const sites:Array<{file:string;pc:number;opcode:number;args:number[]}>=[];
  const add=(path:string,options:Request['options'],references:string[]=[])=>{
-  if(!available.has(path))missing.add(path);
-  for(const name of references)if(!available.has(name))missing.add(name);
+  const resolve=(name:string)=>{
+   const canonical=assetPath(name);
+   if(!canonical)missing.add(name);
+   return canonical??name;
+  };
+  path=resolve(path);
+  references=references.map(resolve);
   const key=JSON.stringify([path,Object.entries(options).sort(([a],[b])=>a.localeCompare(b))]);
   const merged=[...new Set([...(requests.get(key)?.references??[]),...references])];
   requests.set(key,{path,options,...(merged.length?{references:merged}:{})});
@@ -57,9 +64,9 @@ try{
  const params=await readTable('params'),flash=new NativeLinFlashTable(params);
  const combatParams=new DataView(params.buffer,params.byteOffset,params.byteLength),combatParamBase=Number(combatParams.getBigUint64(24,true));
  let portraitAnimations:NativePortraitAnimationTable|undefined,itemTable:NativeItemTable|undefined;
- const effectResources=new NativeCharacterResources(models,effects,{
-  settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0
- },path=>reader.bytes(path),async path=>path,async path=>available.has(path),()=>{});
+ const preloadState={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+ const effectResources=new NativeCharacterResources(models,effects,preloadState,
+  path=>reader.bytes(path),async path=>path,async path=>!!assetPath(path),()=>{});
  const sound=await readTable('sound'),sheets=new Map<string,AcbWaveResolver>(),eventSounds=new NativeEventSoundTable(sound);
  async function cue(entry:NativeSoundCue,allWaves=false){
   add(entry.acbPath,{format:'bin'});
@@ -95,9 +102,19 @@ try{
   const localized=new DataView(recipe.buffer,recipe.byteOffset,recipe.byteLength).getUint32(128,true)&0x40000;
   for(const name of entry.textures.filter(Boolean)){
    const variant=name.replace(/\.btx$/i,'_ha.btx');
-   texture(localized&&available.has('data/_tex_pc/'+variant)?variant:name);
+   texture(localized&&assetPath('data/_tex_pc/'+variant)?variant:name);
   }
  }
+ const plannedMotions=new Set<number>();
+ const typedResources=new NativeCharacterPreloader(characters,{
+  motions:plannedMotions,
+  model:async id=>{model(id);},
+  motion:async id=>{
+   const entry=tables.motion(id);
+   if(entry){characterFile(entry.file);plannedMotions.add(id);}
+  },
+  effect:async id=>{effect(id);},
+ },preloadState);
  async function map(id:number){
   if(seenMaps.has(id))return;
   seenMaps.add(id);
@@ -224,8 +241,9 @@ try{
   const file=decodeLin(await reader.bytes(path));
   for(const command of decodeLinInstructions(file)){
    const {opcode,offset,operands:p}=command;
-   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030].includes(opcode)||opcode===0x701a&&p[0]===22)
+   if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030,0x703f].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
+   if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));
    if(opcode===0x7021)await map(word(p));
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
    if([0x7022,0x7028].includes(opcode))await event(word(p));

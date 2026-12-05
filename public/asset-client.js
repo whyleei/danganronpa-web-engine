@@ -16,13 +16,17 @@ export function createAssetClient(controller,{fetch:request=fetch,baseUrl=locati
   }
  }
  async function json(url,options,deadline){const r=await response(url,options,deadline);if(!r.ok){await r.body?.cancel();throw new Error(`HTTP ${r.status}`);}return r.json();}
+ async function find(path,deadline=performance.now()+timeoutMs){
+  const page=await json(`/api/assets?filter=${encodeURIComponent(path)}&exact=1`,undefined,deadline);
+  return page.assets[0];
+ }
  async function prepare(path,format,mediaOptions){await acquire();const deadline=performance.now()+(format==='mp4'||format==='m4a'?Math.max(timeoutMs,mediaTimeoutMs):timeoutMs);
   try{
-   const page=await json(`/api/assets?filter=${encodeURIComponent(path)}`,undefined,deadline),asset=page.assets.find(a=>a.path===path);if(!asset)throw new Error(`설치본에 없음: ${path}`);
+   const asset=await find(path,deadline);if(!asset)throw new Error(`설치본에 없음: ${path}`);
    let job=await json(`/api/assets/${asset.assetId}/prepare`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...mediaOptions,format})},deadline);
    while(['queued','running'].includes(job.state)){if(performance.now()>=deadline)throw new Error('자산 준비 시간 초과');await delay(100);job=await json(`/api/jobs/${job.id}`,undefined,deadline);}
    if(job.state!=='ready')throw new Error(job.error??'자산 준비 실패');const url=new URL(job.url,baseUrl);if(url.origin!==new URL(baseUrl).origin||!url.pathname.startsWith('/api/'))throw new Error('Invalid asset URL');
-   onArtifactRequest?.({path,options:{...mediaOptions,format}});
+   onArtifactRequest?.({path:asset.path,options:{...mediaOptions,format}});
    return url;
   }finally{release();}
  }
@@ -38,5 +42,5 @@ export function createAssetClient(controller,{fetch:request=fetch,baseUrl=locati
   if(b.length!==n)throw new Error('Truncated asset');
   return b;
  }
- return {assetUrl,bytes};
+ return {assetUrl,bytes,exists:async path=>!!await find(path)};
 }

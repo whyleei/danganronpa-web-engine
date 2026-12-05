@@ -2,7 +2,7 @@ import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
 import {linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
-import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
+import type {NativeCharacterPreloader,NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
@@ -29,6 +29,11 @@ export class NativeContextCommands {
  private objectPlacement?:ObjectPlacementOwner;
  private particleResources?:Pick<NativeCharacterResources<unknown>,'effects'|'effect'|'effectId'>;
  private particleWorld?:{runtime:Pick<NativeBpeRuntime<unknown>,'prepare'|'start'>;collision:()=>NativeMapCollision|null};
+ private preloader?:Pick<NativeCharacterPreloader,'prepareDependency'>;
+ bindCharacterPreloader(owner:NonNullable<NativeContextCommands['preloader']>){
+  if(this.preloader)throw Error('Native B5790 resource owner already bound');
+  this.preloader=owner;
+ }
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindItemGrant(grant:(kind:number,amount:number)=>void){if(this.itemGrant)throw Error('Native item grant owner already bound');this.itemGrant=grant;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
@@ -347,6 +352,13 @@ export class NativeContextCommands {
   this.task=execution.then(()=>{p.ready=true;},error=>{p.failed=true;p.error=error;});
   return {yield:true,nextOffset:c.offset};
  }
+ /** A0B80 advances the normal VM without allocating. A5590 calls the
+  * same handler under world flag 0x100000 and waits for its resources. */
+ private prepareTypedResource(c:LinInstruction){
+  if(!(this.contexts.globals.world.flags&0x100000))return;
+  if(!this.preloader)throw Error('Native A0B80/B5790 resource owner unavailable');
+  return this.preloader.prepareDependency(word(c.operands),word(c.operands,2));
+ }
  private pointDrop(c:LinInstruction,m:LinMachine|undefined){
   const bindings=this.pointDrops,p=c.operands;
   if(!bindings||!this.pickupOwner||!m)throw Error('Native B02B0 point drop owner unavailable');
@@ -409,6 +421,10 @@ export class NativeContextCommands {
    else this.placeParticles(c.operands);
    return {yield:false};
   }
+  if(c.opcode===0x703f){
+   const preparation=this.prepareTypedResource(c);
+   return preparation?this.waitForCommand(c,preparation):{yield:false};
+  }
   if(c.opcode===0x701e){
    const owner=this.objectPlacement;
    if(!owner)throw Error('Native09E1F0 object motion owner unavailable');
@@ -437,7 +453,7 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   return this.waitForCommand(c,execution);
  }
- readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)]]);
+ readonly prepassHandlers=new Map<number,(c:Parameters<LinHost['execute']>[0])=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)],[0x703f,c=>this.prepareTypedResource(c)]]);
 }
 
 

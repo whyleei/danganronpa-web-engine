@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { getProfile,loadConfig,sha256,type Config } from './dataset.ts';
+import { findAssetPath,getProfile,loadConfig,sha256,type Config } from './dataset.ts';
 import { AssetRepository, RepositoryError } from './server/repository.ts';
 import { JobManager, LIMITS } from './server/jobs.ts';
 import {PreparedArtifactStore} from './server/prepared-store.ts';
@@ -157,7 +157,13 @@ export async function createAssetServer(config: Config, datasetId: string, optio
       await repository.validate();
       const offset = Number(url.searchParams.get('offset') ?? 0), limit = Number(url.searchParams.get('limit') ?? 30), filter = url.searchParams.get('filter') ?? '';
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || filter.length > 200) throw new RepositoryError('Invalid asset page', 400);
-      const matches = repository.index.assets.filter(asset => asset.path.includes(filter));
+      let matches;
+      if(url.searchParams.get('exact')==='1'){
+        let asset;
+        try{asset=findAssetPath(repository.index,filter);}
+        catch(error){throw new RepositoryError((error as Error).message);}
+        matches=asset?[asset]:[];
+      }else matches=repository.index.assets.filter(asset=>asset.path.includes(filter));
       json(response, 200, { total: matches.length, offset, assets: matches.slice(offset, offset + limit).map(({ assetId, path, storedSize, extractedSize, compression }) => ({ assetId, path, storedSize, extractedSize, compression })) }, method === 'HEAD'); return;
     }
     const job = /^\/api\/jobs\/([a-f0-9-]{36})$/.exec(route);

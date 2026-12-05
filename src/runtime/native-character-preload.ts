@@ -139,11 +139,27 @@ export class NativeCharacterResources<T>{
  }
  dispose(){this.disposed=true;for(const t of this.textures.values())this.releaseTexture(t.resource);this.models.clear();this.motions.clear();this.effects.clear();this.textures.clear();}
 }
-/** 023500 full control flow; B5790 typed dependency commands recurse through
- * this same owner. Unsupported weapon/effect consumers fail explicitly. */
-export class NativeCharacterPreloader<T>{
+type CharacterPreloadResources=Pick<NativeCharacterResources<unknown>,'model'|'motion'|'effect'>&{
+ motions:Pick<NativeCharacterResources<unknown>['motions'],'has'>;
+};
+/** 023500 and LIN 703F use the same B5790 resource dispatch. */
+export class NativeCharacterPreloader{
  private chars:Table;private visiting=new Set<number>();readonly trace:{character:number;stage:string}[]=[];
- readonly resources:NativeCharacterResources<T>;private state:NativePreloadState;private dependencies:{weapon:(id:number)=>Promise<void>;effect:(id:number)=>Promise<void>};constructor(characters:Uint8Array,resources:NativeCharacterResources<T>,state:NativePreloadState,dependencies:{weapon:(id:number)=>Promise<void>;effect:(id:number)=>Promise<void>}){this.resources=resources;this.state=state;this.dependencies=dependencies;this.chars=new Table(characters);}
+ private readonly resources:CharacterPreloadResources;
+ private readonly state:NativePreloadState;
+ constructor(characters:Uint8Array,resources:CharacterPreloadResources,state:NativePreloadState){
+  this.resources=resources;this.state=state;this.chars=new Table(characters);
+ }
+ prepareDependency(id:number,kind:number){
+  switch(kind){
+   case 1:return this.prepare(id,0);
+   case 2:return this.prepareMotionSet(id);
+   case 3:return this.resources.model(id);
+   case 4:return this.resources.motion(id);
+   case 5:return this.resources.effect(id);
+   default:return undefined; // B57AB -> B5815 consumes no resource for this kind.
+  }
+ }
  /** 022AE0 prepares the five resident motion banks of a CHARACTER64 row. */
  async prepareMotionSet(bank:number){
   const row=this.chars.row(bank,24,40);
@@ -156,8 +172,7 @@ export class NativeCharacterPreloader<T>{
  for(const offset of [0,6,12,18,20,4,10,16]){const n=read(offset);if(n)await this.resources.model(n);}
  if(id>=1&&id<=3){if(variant){const mode=this.state.work22(),index=mode&1?1:mode&2?2:0;for(const bank of [[1,6],[5,7],[8,6]][index])await this.prepareMotionSet(bank);}if(this.state.flag(499)){await this.resources.model(11);await this.resources.model(13);}if(this.state.flag(500)===1){for(const n of [237,238,239])await this.resources.motion(n);await this.resources.model(250);}}
  else{const bank=read(26);if(bank>0)await this.prepareMotionSet(bank);}
- this.trace.push({character:id,stage:'dependencies'});const list=this.chars.ptr(56);if(list){const key=read(2);for(let i=0;i<65536;i++){const p=this.chars.ptr(list+i*8);if(!p)break;if(this.chars.i16(p)!==key)continue;for(let q=p+2,j=0;j<65536;j++,q+=4){const value=this.chars.i16(q);if(!value)break;const type=this.chars.i16(q+2);switch(type){case 1:await this.prepare(value,0);break;case 2:await this.dependencies.weapon(value);break;case 3:await this.resources.model(value);break;case 4:await this.resources.motion(value);break;case 5:await this.dependencies.effect(value);break;default:break; // B57AB -> B5815: confirmed no-effect return; caller ignores RAX.
-}}break;}}
+ this.trace.push({character:id,stage:'dependencies'});const list=this.chars.ptr(56);if(list){const key=read(2);for(let i=0;i<65536;i++){const p=this.chars.ptr(list+i*8);if(!p)break;if(this.chars.i16(p)!==key)continue;for(let q=p+2,j=0;j<65536;j++,q+=4){const value=this.chars.i16(q);if(!value)break;await this.prepareDependency(value,this.chars.i16(q+2));}break;}}
  this.trace.push({character:id,stage:'ready'});}finally{this.visiting.delete(id);}}
 }
 

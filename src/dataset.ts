@@ -148,10 +148,23 @@ export async function loadIndex(config: Config, id: string): Promise<DatasetInde
 export function selectAsset(index: DatasetIndex, selector: string): IndexedAsset {
   const id = index.assets.find(a => a.assetId === selector);
   if (id) return id;
-  const matches = index.assets.filter(a => a.path === selector);
-  if (!matches.length) throw new Error(`Asset not found: ${selector}`);
+  const asset = findAssetPath(index,selector);
+  if (!asset) throw new Error(`Asset not found: ${selector}`);
+  return asset;
+}
+
+/** Steam resource recipes sometimes differ in ASCII case from the CPK TOC. */
+export function findAssetPath(index:DatasetIndex,selector:string):IndexedAsset|undefined{
+  let matches=index.assets.filter(a=>a.path===selector);
+  if(!matches.length&&index.platform==='steam'){
+    const fold=(name:string)=>name.replace(/[A-Z]/g,c=>c.toLowerCase());
+    const key=fold(selector);
+    matches=index.assets.filter(a=>fold(a.path)===key);
+    if(matches.some(a=>a.path!==matches[0].path))throw Error(`Ambiguous asset path; select assetId explicitly: ${selector}`);
+  }
+  if(!matches.length)return;
   if (matches.length === 1) return matches[0];
-  const resolution = index.duplicates.find(d => d.path === selector)?.selectedAssetId;
+  const resolution = index.duplicates.find(d => d.path === matches[0].path)?.selectedAssetId;
   if (!resolution) throw new Error(`Ambiguous asset path; select assetId explicitly: ${selector}`);
   return matches.find(a => a.assetId === resolution)!;
 }

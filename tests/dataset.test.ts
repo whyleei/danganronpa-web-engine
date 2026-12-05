@@ -18,6 +18,15 @@ test('duplicate policy is explicit and asset IDs disambiguate',()=>{
   index.duplicates=resolveDuplicates(assets,'last');
   assert.equal(selectAsset(index,'data/file').assetId,'two');
 });
+test('Steam CPK path fallback uses the unique ASCII spelling and keeps case collisions explicit',()=>{
+  const assets=[{assetId:'one',path:'data/Mixed.btx'},{assetId:'two',path:'data/Mixed.btx'}] as IndexedAsset[];
+  const index={platform:'steam',assets,duplicates:resolveDuplicates(assets,'last')} as DatasetIndex;
+  assert.equal(selectAsset(index,'data/mixed.btx').assetId,'two');
+  assets.push({assetId:'three',path:'data/MIXED.btx'} as IndexedAsset);
+  assert.equal(selectAsset(index,'data/MIXED.btx').assetId,'three');
+  assert.throws(()=>selectAsset(index,'data/mixed.btx'),/Ambiguous/);
+  assert.throws(()=>selectAsset({...index,platform:'vita'},'data/mixed.btx'),/Asset not found/);
+});
 test('index validation rejects path injection, corrupt ranges, duplicate IDs and broken archive references',()=>{
   const profile:Profile={id:'test',game:'udg',platform:'steam',textLocale:'ko-KR',voiceLocale:'und',archiveEncoding:'shift_jis',sourceRoot:'unused',archives:['a.cpk'],duplicatePolicy:'error'};
   const digest='a'.repeat(64),archiveId=`a0-${digest.slice(0,16)}`;
