@@ -1,4 +1,4 @@
-import type {NativePoolActor} from './native-actor-pool.ts';
+import type {NativePoolActor,NativeActorModel} from './native-actor-pool.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {nativeWrapAngle} from './player-controller.ts';
@@ -6,6 +6,12 @@ import {nativeWrapAngle} from './player-controller.ts';
 const f=Math.fround;
 const degrees=(value:number)=>f(f(value*f(2*Math.PI))/360);
 const i16=(value:number)=>value<<16>>16;
+
+/** 101BE0 followed by the actor's horizontal scale and heading. */
+export function nativeHorizontalMotion(model:NativeActorModel,distance:number,bearing:number,step:number):[number,number]{
+ const angle=f(model.heading+degrees(bearing)),advance=f(f(f(distance*step)/1000)*model.f32(120));
+ return [f(f(Math.cos(angle))*advance),f(f(Math.sin(angle))*advance)];
+}
 
 /** 0BC7A0/101BE0 read the key list last bound on the existing channel.
  * A fresh motion request changes the ID and index, and the evaluator binds
@@ -26,11 +32,10 @@ export function applyNativeActorMotion(actor:NativePoolActor,floatingDelta:numbe
   result|=1;
  }
  if(Math.abs(distance)>2){
-  const angle=f(model.heading+degrees(bearing));
-  const advance=f(f(f(distance*step)/1000)*model.f32(120));
+  const [dx,dy]=nativeHorizontalMotion(model,distance,bearing,step);
   const offset=body?.pendingMovement??model.position;
-  offset[0]=f(offset[0]+f(f(Math.cos(angle))*advance));
-  offset[1]=f(offset[1]+f(f(Math.sin(angle))*advance));
+  offset[0]=f(offset[0]+dx);
+  offset[1]=f(offset[1]+dy);
   result|=2;
  }
  if(Math.abs(turn)>2){

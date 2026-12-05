@@ -274,6 +274,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   playerStartup.dword(0x7b92d4,0x10);
   playerStartup.dword(0x7b92e0,0x80); // Steam 09AEC8 / 09B336.
   playerStartup.dword(0x7b92e8,4);
+  playerStartup.dword(0x7b92f4,0x40);
   playerStartup.float(0x7b9304,1);
   playerStartup.float(0x7b9308,1);
   const motionOwner=new NativeModelMotion();

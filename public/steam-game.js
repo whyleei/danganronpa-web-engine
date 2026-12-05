@@ -532,12 +532,13 @@ export async function prepareSteamGame(canvas,controller,notify){
    const cameraCancel=input.worldCameraCancel&&(binding.world.flags&0x10000000)?0x40:0;
    const weaponMenuEdge=input.weaponMenuPressed&&binding.modeState.submode===0?g.readWord(0x7b92e0):0;
    const formEdge=input.formPressed&&input.enabled&&binding.modeState.submode===0?g.readWord(0x7b92d4):0;
+   const dodgeEdge=input.dodgePressed&&combatEnabled&&form===5?g.readWord(0x7b92f4):0;
    const weaponMenuCancel=weaponMenu&&input.weaponMenuCancel?0x40:0;
    // 116460 includes VK_END/D-pad down in the shared held-button sample.
    const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
    g.word(0x80352c,actionMask|aimMask|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|input.dpad);
-   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|
+   g.word(0x80352e,actionMask|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|
     (input.firePressed?fireMask:0)|input.dpadPressed);
   },
   canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),

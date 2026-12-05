@@ -2724,7 +2724,9 @@ test('Steam form movies replace real player and companion parts at the native cu
     const retiredModel:NativeActorModel=actor.model!,retiredBody:NativeActorBody=actor.physics!;
     const retiredKids=actor.attachments.filter(a=>a!==null).map(a=>[a,a.allocationGeneration] as const);
     const oldCharacter=actor.characterId;
-    globals.word(0x80352e,0x10);callback(actor,clock);globals.word(0x80352e,0);
+    if(id===5)globals.word(0x80352e,0x10);
+    else{globals.word(0x7b93d0,0);globals.float(0x7b93d4,.01);}
+    callback(actor,clock);globals.word(0x80352e,0);
     assert.equal(actor.u16(36),19);callback(actor,clock);
     assert.equal(change.background()[0].bucket,4102);
     assert.equal(globals.readWord(0x802be8),2);assert.equal(b.world.flags&0x4000,0x4000);
@@ -2821,6 +2823,24 @@ test('Steam form movies replace real player and companion parts at the native cu
      enemies.updateControllers(0,{...clock},pose,motion);
      assert.equal(enemy.workView.getInt16(80,true),enemyHp-parameter.getInt32(base+64,true)-10);
      enemies.discard(enemy);
+     const onlyPlayerParts=actors.size;
+     globals.word(0x7b92f4,0x40);globals.word(0x80352e,0x40);
+     callback(actor,{...clock});assert.equal(actor.u16(36),18);
+     globals.word(0x80352e,0);
+     let displacement=0;
+     for(let tick=0;tick<90&&actor.u16(36)===18;tick++){
+      const sample={...clock};actor.physics!.pendingMovement.fill(0);
+      callback(actor,sample);
+      if(tick===0){
+       const trail=[...actors.ordered()].find(a=>a.id===298) as NativePoolActor;
+       assert.equal(trail.model!.parent,actor.model);assert.equal(trail.model!.channels[0]!.clip,0);
+       assert.equal(actor.model!.channels[0]!.clip,20);assert.equal(actor.stageFlags&1,1);
+      }
+      displacement+=Math.hypot(...actor.physics!.pendingMovement);
+      for(const part of actors.ordered())if(part.model){motion.update(part.model as NativeActorModel,sample);part.model.flags&=~0x1000;}
+     }
+     assert.equal(actors.size,onlyPlayerParts);assert.equal(actor.u16(36),0);assert.ok(displacement>0);
+     assert.ok(attackCues.includes(130)&&attackCues.includes(832));
     }
    }
    assert.deepEqual(switchAt,[640,640]);assert.deepEqual(music,[5,1]);assert.deepEqual(overlay,[false,true,false,true]);
@@ -2828,6 +2848,7 @@ test('Steam form movies replace real player and companion parts at the native cu
    assert.ok(auraChanges.includes(64));
    // CE520 also tears down a published handle before phase 2 starts its movie.
    b.world.flags=0x100;globals.word(0x802be8,0x20);
+   globals.word(0x7b93d0,1);
    assert.equal(change.request(actor),true);change.begin(actor);
    await new Promise<void>(resolve=>setImmediate(resolve));
    assert.ok(ui.textures.size>baseTextures);
