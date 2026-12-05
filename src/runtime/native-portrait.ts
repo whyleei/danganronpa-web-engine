@@ -1,5 +1,5 @@
 import type {LinInstruction} from '../formats/lin.ts';
-import {nativeScriptFadeBlocked,type NativeScriptGlobals} from './native-script-globals.ts';
+import {NATIVE_UI_SEPIA_FLAG,nativeScriptFadeBlocked,type NativeScriptGlobals} from './native-script-globals.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {NativeLinFlashTable} from './native-lin-flash.ts';
 import type {NativeUiQuadWork,NativeUiResource,NativeUiResources,NativeUiSolidWork,NativeUiTexture,PreparedUiTexture} from './native-ui-resource.ts';
@@ -53,10 +53,10 @@ export class NativePortraits<T>{
  private readonly memory:NativePlayerStartupGlobals;
  private readonly globals:NativeScriptGlobals;
  private readonly loadTable:()=>Promise<Uint8Array>;
- private readonly loadTexture:(path:string)=>Promise<PreparedUiTexture<T>>;
+ private readonly loadTexture:(path:string,sepia?:boolean)=>Promise<PreparedUiTexture<T>>;
  private animations?:Promise<NativePortraitAnimationTable>;
  constructor(ui:NativeUiResources<T>,memory:NativePlayerStartupGlobals,globals:NativeScriptGlobals,
-  params:Uint8Array,loadTable:()=>Promise<Uint8Array>,loadTexture:(path:string)=>Promise<PreparedUiTexture<T>>){
+  params:Uint8Array,loadTable:()=>Promise<Uint8Array>,loadTexture:(path:string,sepia?:boolean)=>Promise<PreparedUiTexture<T>>){
   this.ui=ui;this.memory=memory;this.globals=globals;this.loadTable=loadTable;this.loadTexture=loadTexture;
   const v=new DataView(params.buffer,params.byteOffset,params.byteLength),base=Number(v.getBigUint64(24,true));
   if(base<1||base+876>params.length)throw Error('Native PARAMS64 portrait positions outside source');
@@ -108,7 +108,7 @@ export class NativePortraits<T>{
   const run=(async()=>{
    const lease:Partial<PortraitAssets<T>>={};
    try{
-    const textureId=await this.ui.loadResolvedTexture(path,()=>this.loadTexture(path),true);
+    const textureId=await this.ui.loadResolvedTexture(path,()=>this.loadTexture(path,!!(this.globals.scriptFlags&NATIVE_UI_SEPIA_FLAG)),true);
     lease.texture=this.ui.textures.get(textureId);
     if(this.slots[slot]!==state)return;
     if(!lease.texture)throw Error('Native portrait texture lost its UI lease');
@@ -116,7 +116,7 @@ export class NativePortraits<T>{
      const table=await (this.animations??=this.loadTable().then(source=>new NativePortraitAnimationTable(source)).catch(error=>{this.animations=undefined;throw error;}));
      const file=table.file(character,expression);
      if(file&&this.slots[slot]===state){
-      lease.flash=this.ui.get(await this.ui.load(file,27));
+      lease.flash=this.ui.get(await this.ui.load(file,27,!!(this.globals.scriptFlags&NATIVE_UI_SEPIA_FLAG)));
       lease.flash.visible(false);
       if(lease.flash.v.getInt16(40,true)>3&&this.memory.readByte(0x7b931d)===3)lease.flash.swapTextures(0,3);
      }
@@ -162,6 +162,10 @@ export class NativePortraits<T>{
    return {yield:false};
   }
   if(c.opcode===0x7030&&p[0]===0&&p[1]===0x44){this.globals.resourceLoaded=Number(!!(p[2]||p[3]));return {yield:false};}
+  if(c.opcode===0x7030&&p[0]===0&&p[1]===0x37){
+   this.globals.scriptFlags=p[2]||p[3]?(this.globals.scriptFlags|NATIVE_UI_SEPIA_FLAG)>>>0:(this.globals.scriptFlags&~NATIVE_UI_SEPIA_FLAG)>>>0;
+   return {yield:false};
+  }
   if(c.opcode!==0x7012)return;
   const [slot,character,expression,side,transition]=p;
   if(slot>=3||side>4)throw Error('Unsupported native 09D150 portrait slot or side');

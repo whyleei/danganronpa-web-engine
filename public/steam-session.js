@@ -130,7 +130,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const defaultFlags=Array.from({length:2048},(_,i)=>i).filter(i=>binding.game.flags[i>>>5]>>>(i&31)&1),ids=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,0),file=await loadLin(scriptName(ids));
   const releaseBitmap=bitmap=>{bitmaps.delete(bitmap);bitmap.close();};
   const texture=async path=>{const r=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});if(!r.ok)throw Error('Character texture delivery failed');const bitmap=await createImageBitmap(await r.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'});bitmaps.add(bitmap);return bitmap;},preloadState={get settingsByte(){return binding.scanMetadata.settingsByte;},get worldFlags(){return binding.world.flags;},flag:id=>binding.game.flags[id>>>5]>>>(id&31)&1,work22:()=>binding.game.work[22]},characterResources=new NativeCharacterResources(models,await bytes('data/_dat/ptcl64.bnd'),preloadState,bytes,texture,assetExists,releaseBitmap),characterPreloader=new NativeCharacterPreloader(characters,characterResources,preloadState);
-  uiResources=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>binding.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>bytes(path,{maxBytes:64*1024*1024}),texture:async (source,addressing)=>{const t=decodeNativeUiTexture(source);return uploadBitmap(await createImageBitmap(new ImageData(t.rgba,t.width,t.height),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),addressing);},releaseTexture:id=>renderer.releaseTexture(id),occupied:slot=>[...characterResources.textures.values()].some(t=>t.slot===slot),timelineAudio:playUiActionAudio});await uiResources.prepareGlobals();host.bindRootUiEffects(()=>uiResources.initializeRootLinUi());
+  async function uploadUiTexture(source,addressing){
+   const t=decodeNativeUiTexture(source,addressing?.sepia);
+   return uploadBitmap(await createImageBitmap(new ImageData(t.rgba,t.width,t.height),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),addressing);
+  }
+  uiResources=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>binding.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>bytes(path,{maxBytes:64*1024*1024}),texture:uploadUiTexture,releaseTexture:id=>renderer.releaseTexture(id),occupied:slot=>[...characterResources.textures.values()].some(t=>t.slot===slot),timelineAudio:playUiActionAudio});await uiResources.prepareGlobals();host.bindRootUiEffects(()=>uiResources.initializeRootLinUi());
   host.commit(ids,file);const contexts=new NativeScriptContexts(host,globals,loadLin);contexts.attachCurrent(file);
   disposeContexts=async()=>{while(host.depth<8)await contexts.pop(0);};
   const scan={work:binding.game.work,flags:binding.game.flags,nativeGlobals:globals,metadata:binding.scanMetadata};
@@ -467,13 +471,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const dialoguePlayback=gameUi.eventDialoguePlayback();
   let geometryStage,speakerNames;
-  async function loadUiAtlas(path){
+  async function loadUiAtlas(path,sepia=false){
+   if(sepia)return uploadUiTexture(await bytes(path),{clampU:true,clampV:true,sepia:true});
    const response=await fetch(await client.assetUrl(path,'png'),{signal:controller.signal});
    if(!response.ok)throw Error('Native UI atlas unavailable: '+path);
    return uploadBitmap(await createImageBitmap(await response.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'}),{clampU:true,clampV:true});
   }
   portraits=new NativePortraits(uiResources,playerStartup,globals,params,()=>bytes('data/_dat/bustupanm64.bnd'),loadUiAtlas);
-  pictures=new NativeLinPictures(uiResources,3,deviceMode,assetExists,loadUiAtlas);
+  pictures=new NativeLinPictures(uiResources,3,deviceMode,assetExists,loadUiAtlas,globals);
   const advanceScriptUi=delta=>{advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);};
   let oneShotLayout,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;

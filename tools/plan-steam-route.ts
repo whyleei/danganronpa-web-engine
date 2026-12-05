@@ -263,6 +263,9 @@ try{
   }
  }
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
+ const linUiAtlases=new Set<string>();
+ const addLinUiAtlas=(path:string)=>{linUiAtlases.add(path);add(path,{format:'png'});};
+ let usesSepia=false;
  for(const name of scriptQueue){
   if(!/^e\d{2}_\d{3}_\d{3}\.lin$/.test(name))throw Error('Invalid Steam LIN filename '+name);
   if(observedScripts.has(name))continue;
@@ -303,8 +306,8 @@ try{
     portraitAnimations??=new NativePortraitAnimationTable(await readTable('bustupanm'));
     const portrait=nativePortraitPath(p[1],p[2],true);
     const alternate=nativePortraitPath(p[1],p[2],false);
-    if(available.has(portrait)||!available.has(alternate))add(portrait,{format:'png'});
-    if(available.has(alternate))add(alternate,{format:'png'});
+    if(available.has(portrait)||!available.has(alternate))addLinUiAtlas(portrait);
+    if(available.has(alternate))addLinUiAtlas(alternate);
     if(portrait!==alternate&&(!available.has(portrait)||!available.has(alternate)))
      deferred.add(name+'@'+offset+' portrait costume depends on game state');
     const animation=portraitAnimations.file(p[1],p[2]);
@@ -312,10 +315,10 @@ try{
    }
    if(opcode===0x701c&&p[3]>=1&&p[3]<=3){
     const id=word(p,1),base=nativeLinPicturePaths(id,3,0)[0];
-    add(base,{format:'png'});
+    addLinUiAtlas(base);
     for(const device of [1,2]){
      const [preferred]=nativeLinPicturePaths(id,3,device);
-     if(available.has(preferred))add(preferred,{format:'png'});
+     if(available.has(preferred))addLinUiAtlas(preferred);
     }
    }
    if(opcode===0x700e||opcode===0x7010){
@@ -323,6 +326,7 @@ try{
     if(!observedScripts.has(target))externalScripts.add(target);
    }
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
+   if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x7030&&word(p)===0xf){
     await event(word(p,2));
@@ -350,6 +354,9 @@ try{
    if(opcode===0x7005)deferred.add(name+'@'+offset+' movie variant from compact trace');
   }
  }
+ // The flag lives across calls and borrowed contexts. Retain indexed source
+ // for route UI atlases when any included script can enable it.
+ if(usesSepia)for(const path of linUiAtlases)add(path,{format:'bin'});
  const audit={scripts:[...observedScripts],events:[...followedEvents],maps:[...seenMaps],
   externalScripts:[...externalScripts],deferred:[...deferred,'Event UI, recursive actor dependencies and dynamic branches from compact trace'],
   requests:requests.size,missing:[...missing],sites};

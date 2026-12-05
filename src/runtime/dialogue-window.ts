@@ -16,13 +16,37 @@ export const NATIVE_DIALOGUE_FILES={window:'data/_flash/msg_pl.pak',name:'data/_
 export function nativeUiPak(data:Uint8Array):Uint8Array[]{const d=new Data(data),count=d.u32(0);if(count<1||count>64)throw new Error('Invalid UI PAK count');d.need(4,count*4);const out:Uint8Array[]=[];let previous=4+count*4;for(let i=0;i<count;i++){const at=d.u32(4+4*i),end=i+1<count?d.u32(8+4*i):data.length;if(at<previous||end<at)throw new Error('Invalid UI PAK member range');d.need(at,end-at);out.push(data.subarray(at,end));previous=end;}return out;}
 /** 127ED0: Fs/Ff use DXGI28 (RGBA); FS/FF use DXGI87 (BGRA).
  * Header12, optional256-entry palette, then linear texels. This decoder
- * returns browser RGBA. The optional127BF0 palette effect is a separate state. */
-export function decodeNativeUiTexture(data:Uint8Array){
+ * returns browser RGBA. 127BF0 transforms indexed palettes before expansion. */
+export function decodeNativeUiTexture(data:Uint8Array,sepia=false){
  const d=new Data(data);d.need(0,12);const signature=new TextDecoder().decode(data.subarray(0,4)),variant=new TextDecoder().decode(data.subarray(4,6));
  if(signature!=='SHTX'||!['FS','FF','Fs','Ff'].includes(variant))throw new Error('Unsupported native UI texture');
  const width=d.u16(6),height=d.u16(8),indexed=variant==='FS'||variant==='Fs',bgra=variant==='FS'||variant==='FF',count=width*height,end=12+(indexed?1024:0)+count*(indexed?1:4);
  if(!width||!height||width>4096||height>4096||data[10]>15||data[11]>15||2**data[10]!==width||2**data[11]!==height||data.length<end||data.length-end>=16||data.subarray(end).some(n=>n!==0))throw new Error('Invalid native UI texture size');
- const rgba=new Uint8ClampedArray(count*4);for(let i=0;i<count;i++){const p=indexed?12+4*data[1036+i]:12+4*i,o=4*i;rgba[o]=data[p+(bgra?2:0)];rgba[o+1]=data[p+1];rgba[o+2]=data[p+(bgra?0:2)];rgba[o+3]=data[p+3];}return {width,height,rgba};
+ const palette=sepia&&indexed?new Uint8ClampedArray(1024):null;
+ if(palette){
+  const tone=(luma:number,bias:number)=>Math.trunc(8*Math.trunc((luma+bias)/0x100000)/10);
+  for(let i=0;i<1024;i+=4){
+   const low=data[12+i],green=data[13+i],high=data[14+i];
+   const red=bgra?high:low,blue=bgra?low:high;
+   const luma=1024*(306*red+601*green+117*blue);
+   palette[i]=(low>>2)+tone(luma,26623440);
+   palette[i+1]=(green>>2)+tone(luma,-6123303);
+   palette[i+2]=(high>>2)+tone(luma,-37077975);
+   palette[i+3]=data[15+i];
+  }
+ }
+ const rgba=new Uint8ClampedArray(count*4);
+ for(let i=0;i<count;i++){
+  const o=4*i;
+  if(palette){
+   const p=4*data[1036+i];
+   rgba[o]=palette[p];rgba[o+1]=palette[p+1];rgba[o+2]=palette[p+2];rgba[o+3]=palette[p+3];
+  }else{
+   const p=indexed?12+4*data[1036+i]:12+4*i;
+   rgba[o]=data[p+(bgra?2:0)];rgba[o+1]=data[p+1];rgba[o+2]=data[p+(bgra?0:2)];rgba[o+3]=data[p+3];
+  }
+ }
+ return {width,height,rgba};
 }
 export type NativeGlyph={codepoint:number;index:number;x:number;y:number;width:number;height:number};
 export class NativeBitmapFont {

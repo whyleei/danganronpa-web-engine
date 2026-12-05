@@ -523,3 +523,52 @@ test('701C owns two picture leases, fades in stack order, and releases a cancell
  assert.deepEqual(freed,[1,2,3]);assert.equal(owner.textures.size,0);assert.equal(pics.work().length,0);
  owner.dispose();
 });
+
+test('Steam 7030/37 colors a real picture and portrait on upload and keeps resident leases unchanged',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const paths=['data/_scr/ha/e00_020_001.lin','data/_dat/params64.bnd','data/_cg/ha/pic_200.btx','data/_cg/bustup_08_01.btx'];
+  const [script,params,picture,portrait]=await Promise.all(paths.map(path=>reader.bytes(path)));
+  const rgba=decodeNativeUiTexture(picture),tinted=decodeNativeUiTexture(picture,true);
+  const pixel=4*119415;
+  assert.deepEqual([...rgba.rgba.subarray(pixel,pixel+4)],[133,96,38,255]);
+  assert.deepEqual([...tinted.rgba.subarray(pixel,pixel+4)],[133,99,61,255]);
+  const bgra=Buffer.from(picture);bgra[5]=0x53;
+  for(let i=12;i<1036;i+=4)[bgra[i],bgra[i+2]]=[bgra[i+2],bgra[i]];
+  assert.deepEqual([...decodeNativeUiTexture(bgra,true).rgba.subarray(pixel,pixel+4)],[109,99,85,255]);
+  for(const lin of [decodeLin(script),readPreparedLin(prepareLinArtifact(script))]){
+   const commands=new Map(decodeLinInstructions(lin).map(c=>[c.offset,c]));
+   const {memory,world,platform787024,platform786FC8}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const globals={world,platform787024,platform786FC8,scriptFlags:0x1000,textSpeed:1,textDelay:0,resourceLoaded:0,scanLimit:8};
+   const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const {owner,freed}=backend(),requests:[string,boolean][]=[];
+   const prepare=async(path:string,sepia=false)=>{
+    requests.push([path,sepia]);
+    assert.ok(path===paths[2]||path===paths[3]);
+    const {width,height}=decodeNativeUiTexture(path===paths[2]?picture:portrait,sepia);
+    return {width,height,resource:requests.length};
+   };
+   const portraits=new NativePortraits(owner,g,globals,params,async()=>assert.fail('Unexpected animation load'),prepare);
+   const pictures=new NativeLinPictures(owner,3,()=>0,async()=>true,prepare,globals);
+   const tick=()=>pictures.advance(32);
+   try{
+    assert.deepEqual(portraits.execute(commands.get(529)!),{yield:false});assert.equal(globals.scriptFlags,0x1004);
+    pictures.execute(commands.get(539)!);tick();await pictures.settled();tick();
+    pictures.execute(commands.get(561)!);
+    assert.equal(pictures.work()[0].texture.resource,1);
+    portraits.execute(commands.get(585)!);await portraits.settled();portraits.advance(32);
+    assert.equal(portraits.work()[0].texture.resource,2);
+    assert.deepEqual(portraits.execute(commands.get(666)!),{yield:false});
+    assert.equal(globals.scriptFlags&0x1004,0x1000);
+    assert.equal(pictures.work()[0].texture.resource,1);
+    assert.equal(portraits.work()[0].texture.resource,2);
+    pictures.execute(commands.get(539)!);tick();await pictures.settled();tick();
+    pictures.execute(commands.get(561)!);
+    assert.equal(pictures.work()[0].texture.resource,3);
+    assert.deepEqual(requests,[[paths[2],true],[paths[3],true],[paths[2],false]]);
+    assert.deepEqual(freed,[1]);
+   }finally{pictures.clear();portraits.clear();owner.dispose();}
+   assert.equal(owner.textures.size,0);assert.deepEqual([...freed].sort(),[1,2,3]);
+  }
+ }finally{await reader.close();}
+});

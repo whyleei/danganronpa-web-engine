@@ -1,6 +1,7 @@
 import type {LinInstruction} from '../formats/lin.ts';
 import {NativeTaskStack,type NativeTaskCallback} from './native-task-stack.ts';
 import {nativeUiResourcePath,type NativeUiQuadWork,type NativeUiResources,type NativeUiTexture,type PreparedUiTexture} from './native-ui-resource.ts';
+import {NATIVE_UI_SEPIA_FLAG,type NativeScriptGlobals} from './native-script-globals.ts';
 
 const FULL=4096;
 // AD090 uses alternate input diagrams only for these Steam picture IDs.
@@ -30,10 +31,11 @@ export class NativeLinPictures<T>{
  private readonly language:number;
  private readonly device:()=>number;
  private readonly exists:(path:string)=>Promise<boolean>;
- private readonly prepare:(path:string)=>Promise<PreparedUiTexture<T>>;
+ private readonly prepare:(path:string,sepia?:boolean)=>Promise<PreparedUiTexture<T>>;
+ private readonly globals?:Pick<NativeScriptGlobals,'scriptFlags'>;
  private delta=0;
- constructor(ui:NativeUiResources<T>,language:number,device:()=>number,exists:(path:string)=>Promise<boolean>,prepare:(path:string)=>Promise<PreparedUiTexture<T>>){
-  this.ui=ui;this.language=language;this.device=device;this.exists=exists;this.prepare=prepare;
+ constructor(ui:NativeUiResources<T>,language:number,device:()=>number,exists:(path:string)=>Promise<boolean>,prepare:(path:string,sepia?:boolean)=>Promise<PreparedUiTexture<T>>,globals?:Pick<NativeScriptGlobals,'scriptFlags'>){
+  this.ui=ui;this.language=language;this.device=device;this.exists=exists;this.prepare=prepare;this.globals=globals;
  }
 
  settled(){return Promise.all(this.pending);}
@@ -57,7 +59,8 @@ export class NativeLinPictures<T>{
     try{
      const path=base&&!await this.exists(preferred)?base:preferred;
      if(!active)return;
-     const handle=await this.ui.loadResolvedTexture(path,()=>this.prepare(path),true);
+     const sepia=!!((this.globals?.scriptFlags??0)&NATIVE_UI_SEPIA_FLAG);
+     const handle=await this.ui.loadResolvedTexture(sepia?path+'#sepia':path,()=>this.prepare(path,sepia),true);
      const texture=this.ui.textures.get(handle);
      if(!texture)throw Error('Steam picture lost its UI lease');
      if(active){slot.prepared=texture;complete=true;}else this.release(texture);
