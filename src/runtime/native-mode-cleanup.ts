@@ -4,8 +4,12 @@ import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePortraits} from './native-portrait.ts';
 import type {NativeLinPictures} from './native-lin-picture.ts';
 
+export function isNativeScriptCheckpointRestart(command:LinInstruction){
+ return command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x41;
+}
 /** 09CF50 retries the same command while either existing UI owner is busy. */
 export function executeNativeLinTeardown(command:LinInstruction,portraits:Pick<NativePortraits<unknown>,'closeForScriptTeardown'>,pictures:Pick<NativeLinPictures<unknown>,'busy'>){
+ if(isNativeScriptCheckpointRestart(command))return {yield:true,teardown:true as const};
  if(command.opcode!==0x700f)return;
  if(portraits.closeForScriptTeardown()||pictures.busy)return {yield:true,nextOffset:command.offset};
  return {yield:true,teardown:true as const};

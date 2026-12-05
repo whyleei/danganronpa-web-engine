@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {prepareEventArtifact,readPreparedEvent} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
-import {decodeLinInstructionAt,prepareLinArtifact,readLinArgumentBlock,readPreparedLin} from '../../src/formats/lin.ts';
+import {decodeLinInstructionAt,prepareLinArtifact,readLinArgumentBlock,readPreparedLin,type LinSource} from '../../src/formats/lin.ts';
 import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-game-state.ts';
 import {nativeMaximumBattery,nativeMaximumHealth} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
@@ -68,13 +68,78 @@ import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';
 import {NativePoolActor,NativeActorModel} from '../../src/runtime/native-actor-pool.ts';import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
 
 /** Queue callback probes below are fixtures, NOT implementations of subsystems. */
-function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings>={},load?:(name:string)=>Promise<Uint8Array>){
+function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings>={},load?:(name:string)=>Promise<LinSource>){
  const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));initializeNativeScriptStorage(b.scriptGlobals);b.modeState.mode=1;b.modeState.submode=0;b.world.flags=deltaFlags;
  const h=new ScriptTransitionHost({globals:b.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never}),g=h.bindGlobals({...b,gameFlags:b.game.gameFlags});
  const file=decodeLin(syntheticLin([...op(0x7028,0,64,mode),...op(0x7025)]));h.commit([40,7,3],file);const contexts=new NativeScriptContexts(h,g,load??(async()=>file.data));contexts.attachCurrent(file);const calls:(number|string)[]=[],actors:NativePoolActor[]=[],bindings:NativeModeBindings={call:(address,...args)=>{calls.push([address,...args].join(':'));},callback:(mode,sub)=>{calls.push('select:'+mode+','+sub);return phase=>{calls.push('new:'+phase);};},backgroundBusy:()=>false,fadeBusy:()=>false,soundOwnerPresent:()=>false,screenEffectActive:()=>false,retainedPlayerPresent:()=>false,releaseActors:()=>{calls.push('releaseActors');},releaseTemporarySound:()=>{calls.push('releaseSound');},restorePlayer:()=>{calls.push('restorePlayer');},drainMapJobs:()=>true,...overrides};
  const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
+
+test('Steam 7030/41 tears down the real LIN before the canonical ordinary checkpoint reload',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const selections=[
+   ['e50_011_001',4],['e84_002_005',1],['e84_005_005',1],['e84_101_005',1],['e84_102_005',1],['e84_202_005',1],
+  ] as const;
+  for(const [i,[name,count]] of selections.entries()){
+   const source=await reader.bytes('data/_scr/ha/'+name+'.lin'),artifact=prepareLinArtifact(source);
+   const file=i%2?readPreparedLin(artifact):decodeLin(source);
+   const commands=decodeLinInstructions(file).filter(c=>c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x41);
+   assert.equal(commands.length,count);
+   const ids=name.slice(1).split('_').map(Number) as [number,number,number];
+   const order:string[]=[];
+   const f=fixture(1,0,{
+    callback:(mode,submode)=>{
+     assert.deepEqual([mode,submode],[1,0]);order.push('replace');
+     return phase=>{
+      if(phase===0){
+       assert.equal(f.h.depth,8);
+       assert.equal(f.b.world.flags&0x40,0x40);
+       f.b.game.restore();order.push('restore');
+       return f.contexts.pushOwned(f.b.game.scriptCoordinates).then(()=>{order.push('publish');});
+      }
+      if(phase===2){f.b.world.flags&=~0x40;order.push('activate');}
+     };
+    },
+   },async path=>{assert.equal(path,name+'.lin');return i%2?file:source;});
+   const {b,g,h,contexts,queue}=f;
+   await contexts.pop();h.commit(ids,file);contexts.attachCurrent(file);
+   b.game.setScriptCoordinates(ids);
+   b.game.setPlacementCoordinates([101,2,1]);
+   b.game.work[12]=134;b.game.snapshot();
+   const saved=b.game.checkpoint.slice();
+   b.game.setPlacementCoordinates([102,4,5]);b.game.work[12]=221;
+   await assert.rejects(queue.restartScriptCheckpoint(()=>{throw Error('Injected A3130 release failure');}),/release failure/);
+   assert.equal(queue.pending,false);assert.equal(b.world.flags&0x40,0);
+   let openGate!:()=>void;
+   const gate=new Promise<void>(resolve=>{openGate=resolve;});
+   const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
+    execute:c=>executeNativeLinTeardown(c,{closeForScriptTeardown:()=>false},{busy:false}),
+    teardown:()=>queue.restartScriptCheckpoint(async()=>{
+     await gate;
+     await contexts.clearForMode({releaseScriptUi:()=>order.push('release'),texture:()=>{},ui:()=>{},io:()=>{},call:()=>{},mode:1,modeFlags:0});
+    })
+   }},h,async()=>file);
+   const command=commands[0];
+   session.machine.enterBorrowed(command.offset);
+   assert.deepEqual(session.update(32),{kind:'teardown',offset:command.offset});
+   assert.equal(h.depth,6);assert.equal(queue.pending,false);assert.equal(b.game.work[12],221);
+   openGate();
+   await session.settled();
+   assert.equal(session.phase,'returned');assert.equal(h.depth,8);assert.deepEqual(order,['release']);
+   assert.equal(queue.flags,165);assert.equal(b.world.flags&0x440,0x40);
+   for(let tick=0;tick<20&&queue.pending;tick++){queue.pump(32);await queue.settled();}
+   assert.equal(queue.pending,false);assert.equal(h.depth,7);
+   assert.deepEqual(contexts.coordinates,ids);assert.equal(contexts.file.bytecodeEnd,file.bytecodeEnd);
+   assert.equal(b.world.flags&0x40,0);
+   assert.deepEqual(order,['release','replace','restore','publish','activate']);
+   assert.deepEqual(b.game.placementCoordinates,[101,2,1]);assert.equal(b.game.work[12],134);
+   assert.deepEqual(b.game.checkpoint,saved);
+   await contexts.pop();
+  }
+ }finally{await reader.close();}
+});
 
 test('Steam 7030/15 clears the old fade and transfers a timer failure from the shared LIN context to Continue',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();

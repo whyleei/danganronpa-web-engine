@@ -37,6 +37,16 @@ export class NativeModeQueue {
  get flags(){return this.read(0x7ebbb4)>>>0;}private set flags(n:number){this.write(0x7ebbb4,n);}
  get previous(){return {mode:this.read(0x7ebbb8),submode:this.read(0x7ebbbc)};}
  get pending(){return this.task.count>0;}get error(){return this.fault;}
+ /** 09F570/41 awaits A3130 before requesting the current mode with flags 164. */
+ async restartScriptCheckpoint(clearLin:()=>void|Promise<void>){
+  const {mode,submode}=this.mode;
+  if(this.pending||this.fault)throw Error('Native checkpoint mode transition unavailable');
+  await clearLin();
+  if(this.pending||this.fault||this.mode.mode!==mode||this.mode.submode!==submode)
+   throw Error('Native checkpoint restart mode changed during A3130');
+  this.globals.world.flags=(this.globals.world.flags|0x40)>>>0;
+  this.request(mode,submode,164);
+ }
  request(mode:number,submode:number,flags:number){
   if(this.fault)throw this.fault;
   if(this.pending)throw Error('Native mode transition already queued');

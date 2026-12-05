@@ -1,4 +1,4 @@
-import {NativeModeCleanup,executeNativeLinTeardown} from './runtime/native-mode-cleanup.js';
+import {NativeModeCleanup,executeNativeLinTeardown,isNativeScriptCheckpointRestart} from './runtime/native-mode-cleanup.js';
 import {NativeLinFlash} from './runtime/native-lin-flash.js';
 import {NativeLinCutIn} from './runtime/native-lin-cutin.js';
 import {NativeSkillReward} from './runtime/native-skill-reward.js';
@@ -47,7 +47,7 @@ import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,
 import {NATIVE_ENEMY_GRENADE_EXPLOSION} from './runtime/native-enemy-grenades.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
-import {createPreparedLinLoader} from './formats/lin.js';
+import {createPreparedLinLoader,decodeLinInstructionAt} from './formats/lin.js';
 import {LinMachine} from './runtime/lin-machine.js';
 import {ScriptSession,ScriptTransitionHost,scriptName} from './runtime/script-host.js';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from './runtime/native-runtime-storage.js';
@@ -369,8 +369,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   };
   // 104C00 / 1054C0 initialize the shared world shake oscillator.
   playerStartup.float(0x802d20,1);
-  let retryCheckpoint=false,continueWorldBits=0,continueActors=[],continueBackground=0;
+  let continueWorldBits=0,continueActors=[],continueBackground=0;
   const checkpoint=new DataView(binding.game.checkpoint.buffer,binding.game.checkpoint.byteOffset,binding.game.checkpoint.length);
+  const hasCheckpoint=()=>[0x3cc,0x3ce,0x3d0].some(at=>checkpoint.getInt16(at,true));
   const continueMenu=input?new NativeContinueMenu(uiResources,{
    async advice(){
     const file=await loadLin(NATIVE_CONTINUE_FILES.script);
@@ -414,13 +415,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    select(choice){
     if(choice!==0)throw Error('Native C4700 continue menu option '+choice+' owner unavailable');
-    if(modeQueue.pending||mapTransition.isWaiting||![0x3cc,0x3ce,0x3d0].some(at=>checkpoint.getInt16(at,true)))
+    if(modeQueue.pending||mapTransition.isWaiting||!hasCheckpoint())
      throw Error('Native C4700 checkpoint restart entry unavailable');
     const hp=nativeMaximumHealth(params,{bytes:binding.game.checkpoint},skillRows)<<16>>16;
     binding.game.recordContinue(hp);
     playEffect(1126);
     binding.world.flags=(binding.world.flags|0x440)>>>0;
-    retryCheckpoint=true;
     modeQueue.request(1,0,164);
    },
   }:undefined);
@@ -851,7 +851,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
    return cleanup.call(address,...args);
   }
-  const teardownLin=()=>modeCall(0xa3130);
+  const teardownLin=()=>{
+   const machine=contexts.execution?.machine,pending=machine?.pending;
+   if(pending?.kind!=='teardown'||!isNativeScriptCheckpointRestart(decodeLinInstructionAt(machine.file,pending.offset)))
+    return modeCall(0xa3130);
+   if(binding.modeState.mode!==1||binding.modeState.submode!==0||!hasCheckpoint()||mapTransition.isWaiting)
+    throw Error('Native 09F570/41 ordinary checkpoint owner unavailable');
+   return modeQueue.restartScriptCheckpoint(()=>modeCall(0xa3130));
+  };
   const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
@@ -865,12 +872,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,host:{suspended:()=>eventMode.suspended()||scriptUiPending(),execute,teardown:teardownLin}},host,loadLin);
   }
   async function prepareReturnedPlay(){
-   const preserving=!!(modeQueue.flags&0x400);
+   const preserving=!!(modeQueue.flags&0x400),retryCheckpoint=!!(binding.world.flags&0x40);
    if(retryCheckpoint){
-    if(preserving||!(binding.world.flags&0x40))throw Error('Native 085C10 checkpoint queue invalid');
+    if(preserving||!hasCheckpoint())throw Error('Native 085C10 checkpoint queue invalid');
     binding.game.restore();
+    playerStartup.byte(0x3173d0,1);playerStartup.byte(0x2e27f0,1);
     playerStartup.dword(0x76a198,0);
-   }else if((!preserving&&!mapTransition.isWaiting)||binding.world.flags&0x40)throw Error('Native 085C10 alternate play initialization unavailable');
+   }else if(!preserving&&!mapTransition.isWaiting)throw Error('Native 085C10 alternate play initialization unavailable');
    const entryFlags=playerStartup.readDword(0x7ebba4);
    const savedIds=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,entryFlags);
    if(!binding.game.scriptCoordinates.some(Boolean))throw Error('Native 085C70 fallback boot dispatch unavailable during event return');
@@ -895,7 +903,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(phase===1){playerStartup.dword(0x7ebbc4,0);return;}
    if(phase===2){
     screenEffects.clearAmbientShake();
-    const group=!(modeQueue.flags&0x400);
+    const group=!(modeQueue.flags&0x400),retryCheckpoint=!!(binding.world.flags&0x40);
     if(group){
      const slot=mapCache.state.activeSlot,entry=mapCache.buffers[slot];
      if(!entry||!retryCheckpoint&&(!mapTransition.isWaiting||entry.id!==queuedGroupMap))throw Error('Native 0863E0 queued map is not prepared');
@@ -907,7 +915,6 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     players.selectedController=-1;
     playerStartup.float(0x803524,0);playerStartup.float(0x803528,0);
     if(group&&!retryCheckpoint){mapTransition.modeCommitted();queuedGroupMap=undefined;}
-    retryCheckpoint=false;
     modeStages.push({stage:group?'0863E0-BB310-group-active':'0863E0-return-initialized',depth:host.depth,map:publisher.active?.id});
     return;
    }
