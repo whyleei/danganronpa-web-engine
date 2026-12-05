@@ -248,7 +248,7 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
  }finally{await reader.close();}
 });
 
-test('Steam 7030/14 generates real EVENT690/820 enemies and EVENT732 reload attaches both grenades',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7030/14 generates EVENT690/820 enemies and class2 follows EVENT732/765 motion data',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
@@ -257,9 +257,10 @@ test('Steam 7030/14 generates real EVENT690/820 enemies and EVENT732 reload atta
    'data/_scr/ha/e60_004_002.lin',
   ].map(read));
   const tables=new NativeSceneTables(maps,events,characters,models);
-  const eventPath='data/_evt/'+tables.event(690).file,finitePath='data/_evt/'+tables.event(820).file,grenadePath='data/_evt/'+tables.event(732).file;
-  const [ev,finiteEv,grenadeEv,mapBytes,finiteMapBytes]=await Promise.all([
-   eventPath,finitePath,grenadePath,'data/_map/'+tables.map(20).file,'data/_map/'+tables.map(68).file,
+  const eventPath='data/_evt/'+tables.event(690).file,finitePath='data/_evt/'+tables.event(820).file,
+   grenadePath='data/_evt/'+tables.event(732).file,landingPath='data/_evt/'+tables.event(765).file;
+  const [ev,finiteEv,grenadeEv,landingEv,mapBytes,finiteMapBytes,landingMapBytes]=await Promise.all([
+   eventPath,finitePath,grenadePath,landingPath,'data/_map/'+tables.map(20).file,'data/_map/'+tables.map(68).file,'data/_map/'+tables.map(9).file,
   ].map(read));
   const available=new Set(reader.index.assets.map(a=>a.path));
   for(const prepared of [false,true]){
@@ -283,8 +284,9 @@ test('Steam 7030/14 generates real EVENT690/820 enemies and EVENT732 reload atta
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals});
    const owners=pool.lifecycle.players,random=NativeRandom.seeded(19),oracle=NativeRandom.seeded(19);
    const generators=new NativeEnemyGenerators(g,random,pool.lifecycle,b.game.work,actor=>enemies.discard(actor));
+   const eventBytes=new Map([[eventPath,ev],[finitePath,finiteEv],[grenadePath,grenadeEv],[landingPath,landingEv]]);
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
-    async path=>{const source=path===eventPath?ev:path===finitePath?finiteEv:grenadeEv;assert.ok(path===eventPath||path===finitePath||path===grenadePath);return prepared?prepareEventArtifact(source):source;},
+    async path=>{const source=eventBytes.get(path);assert.ok(source,path);return prepared?prepareEventArtifact(source):source;},
     {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    commands.bindEnemyGenerators({owner:generators,prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preloader.prepare(id))});
    const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:commands});
@@ -389,6 +391,28 @@ test('Steam 7030/14 generates real EVENT690/820 enemies and EVENT732 reload atta
     assert.equal(reader.sources.length,readsAfterPrepare);
     enemies.discard(grenadeEnemy);
     assert.equal(pool.lifecycle.placedCount,0);assert.equal(pool.lifecycle.size,0);
+
+    map=new NativeMapCollision(landingMapBytes,1000);
+    b.world.flags=0x100000;await commands.event(765);b.world.flags=0;
+    const landingResource=contexts.events.find(e=>e.id===765)!.resource as NativeEventDataResource;
+    const landingRow=landingResource.placements.find(p=>p.type==='character'&&p.group===5&&p.id===1)!;
+    const dropping=await enemies.create(landingRow.data,landingRow.chunk) as NativePoolActor;
+    const body=dropping.physics!,droppingModel=dropping.model!,channel=droppingModel.channels[0]!;
+    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const seen=new Set<number>();
+    for(let i=0;i<240&&!seen.has(42);i++){
+     const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+     solver.advance(body,[],tick);
+     droppingModel.position[2]=body.position[2];droppingModel.flags&=~0x1000;
+     motions.update(droppingModel,tick);
+     enemies.updateControllers(0,tick,pose,motions);
+     if(dropping.workView.getInt16(190,true)===77)seen.add(channel.clip);
+    }
+    assert.ok(seen.has(41));assert.ok(seen.has(42));
+    assert.equal(body.flags&1,0);
+    assert.equal(droppingModel.position[2],body.groundHeight);
+    enemies.discard(dropping);
+    assert.equal(pool.lifecycle.size,0);
    }finally{generators.clear();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
   }
  }finally{await reader.close();}
@@ -688,6 +712,7 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    assert.equal(visible(0),false); // The positive X segment hits this map's terrain.
    placement.place(target,[x-3,y,z],0);
    assert.equal(visible(Math.PI),true);
+   assert.equal(nativeAiTargetVisible(actor,Math.PI,target,map,()=>pool.lifecycle.ordered(),sightSample,120,400,true),false);
    assert.equal(visible(0),false); // The same clear terrain falls behind the cone.
    const blocker=factory.createResidentCharacter(1)!;
    placement.place(blocker,[x-1.6,y,z],0);

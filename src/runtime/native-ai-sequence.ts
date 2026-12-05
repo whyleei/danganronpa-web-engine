@@ -44,7 +44,7 @@ export function requestNativeAiMotion(actor:NativeAiMotionActor,request:NativeAi
 }
 
 export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:number;delay:number;initialDelay:number;timers:Float32Array;timerIndex:number;variables:Int16Array;propagateMotion:boolean};
-export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;setImpulse?:(vector:number)=>void;enableBounce?:()=>void;landed?:()=>boolean};
+export type NativeAiSequenceBackend={motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;setImpulse?:(vector:number)=>void;enableBounce?:()=>void;landed?:()=>boolean;refreshGround?:()=>void};
 /** Recovered02BFE0 clock, motion opcodes26..31, waits8..11, yield2 and
  * terminators0/75. This executes native command WORDS, separately from LIN.
  * Unrecovered movement/attack opcodes stop before consumption. No chase AI,
@@ -72,6 +72,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===44){if(!backend.setImpulse)throw Error('Native 02A9D0 AI impulse owner unavailable');backend.setImpulse(word(pc+1));s.pc+=2;continue;}
   if(op===49){if(!backend.landed)throw Error('Native 02BFE0 AI landing owner unavailable');if(!backend.landed()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===51){if(!backend.enableBounce)throw Error('Native 02BF30 AI bounce owner unavailable');backend.enableBounce();s.pc++;continue;}
+  if(op===52){if(!backend.refreshGround)throw Error('Native02C89A AI ground owner unavailable');backend.refreshGround();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }
  throw new Error('Native AI sequence failed to yield within bounded source');

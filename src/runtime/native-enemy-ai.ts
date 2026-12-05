@@ -43,16 +43,16 @@ export function nativeAiAngleWithin(angle:number,start:number,end:number){
  const compared=nativeAngleDifference(start,angle),span=nativeAngleDifference(start,end);
  return forward(compared)<=forward(span);
 }
-/** 039480 with its ordinary (+4760=0) tuning and 003C90's narrow scan. */
+/** 039480 with ordinary/cautious tuning and 003C90's narrow scan. */
 export function nativeAiTargetVisible(actor:NativeWorldActor,heading:number,target:NativeWorldActor,collision:NativeMapCollision,
- actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,coneDegrees:number,rangeHundredths:number){
+ actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,coneDegrees:number,rangeHundredths:number,cautious=false){
  if(!actor.model||!actor.physics||!target.model)throw Error('Native039480 detached sight actor');
  if(!(actor.physics.contactFlags&1))return false;
  const f=Math.fround,from=actor.model.position,to=target.model.position;
  const floor=(x:number,y:number,z:number,mask:number)=>collision.sampleFloor(x,y,z,mask,false,sample).height;
  const ground=floor(...from,0);
  if(ground===collision.noFloor||from[2]>f(ground+f(.1)))return false;
- const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]),squared=f(f(dx*dx)+f(dy*dy)),range=f(rangeHundredths*f(.01));
+ const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]),squared=f(f(dx*dx)+f(dy*dy)),range=f(f(rangeHundredths*f(.01))/(cautious?5:1));
  if(squared>f(range*range))return false;
  const extent=f(f(f(coneDegrees*.5)*f(2*Math.PI))/360),angle=nativeAngleDifference(heading,f(Math.atan2(dy,dx)));
  if(angle < -extent||angle > extent)return false;

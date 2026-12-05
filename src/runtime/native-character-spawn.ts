@@ -85,6 +85,7 @@ const classZeroFallback=new Int32Array([29,0,0,1,8,0,75]); // 02A300 sequence 1
 const classZeroWaitVariants=new Map([[1,nativeWaitSequence(0)],[2,nativeWaitSequence(0)],
  [3,nativeWaitSequence(1)],[4,nativeWaitSequence(2)],[5,nativeWaitSequence(3)]]);
 const grenadeReload=[100,101,102].map(semantic=>Int32Array.of(29,semantic,0,0,11,0,75));
+const authoredLanding=Int32Array.of(52,29,77,0,1,8,1,49,29,78,0,0,11,0,75);
 const classZeroTimedIdle=new Int32Array([29,0,0,1,11,0,75]); // 02A450 sequence 9
 const classZeroSwing=new Int32Array([25,4,50003,28,23,0,0,11,0,75]); // sequence 40, 2DF750
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
@@ -136,6 +137,8 @@ class PlacedEnemyController {
  private readonly queue:NativeAiQueueState;
  private firstAiSelection=true; // 03E790 writes 0x0100 at controller +4752.
  private sightWarmup=true; // 03E790 sets +1689 and 038F60 clears it after updating.
+ private cautiousSight=false;
+ private landingQuietTicks=0;
  private readonly sightCone:number;
  private readonly sightRange:number;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
@@ -307,6 +310,7 @@ class PlacedEnemyController {
  private startSequence(words:Int32Array){
   this.sequence.words=words;
   this.sequence.pc=this.sequence.lastOpcode=this.sequence.delay=this.sequence.initialDelay=0;
+  this.landingQuietTicks=0;
  }
  /** 0369E0 -> 037D40(0), 039AC0 case 25 and case 28. */
  private startFall(){
@@ -429,6 +433,7 @@ class PlacedEnemyController {
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===23)commands.push({command:59,argument:arg,extra:0});
    else if(type===24)commands.push({command:68,argument:arg,extra:0});
+   else if(type===25||type===28)commands.push({command:type===25?74:77,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===29)next=arg; // 03840B updates the selector while loading the current section.
    else if(type!==0&&type!==18)commands.push({command:-1,argument:type,extra:0});
   }
@@ -473,7 +478,9 @@ class PlacedEnemyController {
      const c=model.channels[channel];
      if(!c)throw Error('Native02BFE0 class0 motion channel absent');
      return c.flags;
-    }
+    },
+    refreshGround:()=>this.refreshScriptGround(frame),
+    landed:()=>this.scriptLanded(frame),
    },frame.clock.normalizedDelta);
    if(ready){
     if(this.repeats>0){this.repeats--;state.pc=state.lastOpcode=0;}
@@ -506,6 +513,20 @@ class PlacedEnemyController {
   const point:Position=[view.getFloat32(at,true),view.getFloat32(at+4,true),view.getFloat32(at+8,true)];
   if(!point.every(Number.isFinite))throw Error('Native 039AC0 invalid POST_ENM position');
   return point;
+ }
+ private refreshScriptGround(frame:ClassZeroFrame){
+  const {model,physics:body}=this.actor,[x,y]=model!.position;
+  body!.groundHeight=frame.collision.sampleFloor(x,y,body!.groundHeight,0,false,this.floor).height;
+  body!.flags&=~1;
+ }
+ private scriptLanded(frame:ClassZeroFrame){
+  const {model,physics:body}=this.actor,[x,y,z]=model!.position;
+  if(body!.verticalVelocity!==0){this.landingQuietTicks=0;return false;}
+  if(z===body!.groundHeight){
+   if(frame.collision.sampleFloor(x,y,z,0,false,this.floor).height!==frame.collision.noFloor)return true;
+   return this.landingQuietTicks++>=3;
+  }
+  return ++this.landingQuietTicks>=3;
  }
  private placeOnScriptPoint(index:number){
   const {actor}=this,{model,physics:body}=actor;
@@ -555,6 +576,12 @@ class PlacedEnemyController {
    return false;
   }
   if(cmd?.command===68){this.placeOnScriptPoint(cmd.argument);return false;}
+  if(cmd?.command===74){this.cautiousSight=true;return false;}
+  if(cmd?.command===77){
+   this.startSequence(authoredLanding);
+   work.setInt16(190,77,true);
+   return true;
+  }
   if(!cmd){
    state.words=classZeroFallback;
    state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
@@ -658,7 +685,7 @@ class PlacedEnemyController {
       case 3:return ai.levelSetting()===ai.maximumHealth();
       case 4:return playerState>=9&&playerState<=11;
       case 6:return playerState===1&&ai.levelSetting()===0;
-      case 7:return this.sightWarmup||ai.scanDisabled()||!nativeAiTargetVisible(this.actor,model.heading,player,frame.collision,frame.actors,this.floor,this.sightCone,this.sightRange);
+      case 7:return this.sightWarmup||ai.scanDisabled()||!nativeAiTargetVisible(this.actor,model.heading,player,frame.collision,frame.actors,this.floor,this.sightCone,this.sightRange,this.cautiousSight);
       case 9:return frontAngle>f(.61086529)&&frontAngle<f(2.0943952);
       case 10:return frontAngle<f(-.61086529)&&frontAngle>f(-2.0943952);
       case 11:return this.firstAiSelection;
@@ -723,7 +750,6 @@ class PlacedEnemyController {
  private startGrenadeReload(){
   const grenades=this.grenades!;
   const variant=grenades.has(1)?0:grenades.has(0)?1:2;
-  this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   this.actor.workView.setInt16(190,55,true);
   this.startSequence(grenadeReload[variant]!);
@@ -793,7 +819,7 @@ class PlacedEnemyController {
    this.hitReaction=true;this.startSequence(classZeroShockRecovery);
   }else if(command===67&&work.getInt16(80,true)<=0){this.startFall();return;}
   else if(command===67&&!this.sequence.words){command=0;work.setInt16(190,0,true);}
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==49&&!(command===55&&this.grenades)&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&command!==23&&command!==33&&command!==34&&command!==35&&command!==46&&command!==47&&command!==49&&!(command===55&&this.grenades)&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92)throw Error('Native038F60 external enemy action unavailable: '+command);
   let wanted=model.heading;
   if(command===9&&this.target?.model)wanted=nativeBearing([...model.position],[...this.target.model.position]);
   this.heading=nativeWrapAngle(f(this.heading+f(nativeAngleDifference(this.heading,wanted)*f(.15))));
