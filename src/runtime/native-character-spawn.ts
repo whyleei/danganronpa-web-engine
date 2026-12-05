@@ -13,7 +13,7 @@ import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeWrapAngle,typ
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import {NativeAiSelection} from './ai-selection.ts';
-import {consumeNativeAiCommand,dispatchNativeAiAction,nativeAiActionCriterion,nativeAiAngleWithin,nativeAiWorkCondition,nativeClassZeroHitPriority,nativeWaitSequence,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
+import {consumeNativeAiCommand,dispatchNativeAiAction,nativeAiActionCriterion,nativeAiAngleWithin,nativeAiTargetVisible,nativeAiWorkCondition,nativeClassZeroHitPriority,nativeWaitSequence,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
 import type {NativeRandom} from './native-random.ts';
 import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
@@ -57,7 +57,7 @@ type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
 type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];propagateShock:(actor:NativePoolActor,direct:boolean)=>void;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
-type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number};
+type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 export const NATIVE_CLASS_ZERO_SHOCK_MODEL=301;
 export const NATIVE_CLASS_ZERO_SHOCK_EFFECTS=[48,134] as const;
@@ -127,6 +127,9 @@ class PlacedEnemyController {
  private readonly defeatExperience:number;
  private readonly queue:NativeAiQueueState;
  private firstAiSelection=true; // 03E790 writes 0x0100 at controller +4752.
+ private sightWarmup=true; // 03E790 sets +1689 and 038F60 clears it after updating.
+ private readonly sightCone:number;
+ private readonly sightRange:number;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
  private swinging=false;
@@ -153,6 +156,8 @@ class PlacedEnemyController {
   this.aiOwner=aiOwner;
   this.attack=attack;
   this.shockAssets=shockAssets;
+  this.sightCone=tuning.getInt16(18,true);
+  this.sightRange=tuning.getInt16(22,true);
   this.approachRadius=f(tuning.getInt16(30,true)/105);
   this.weakPointDamage=tuning.getInt16(34,true);
   this.defeatExperience=tuning.getInt16(56,true);
@@ -640,7 +645,7 @@ class PlacedEnemyController {
       case 3:return ai.levelSetting()===ai.maximumHealth();
       case 4:return playerState>=9&&playerState<=11;
       case 6:return playerState===1&&ai.levelSetting()===0;
-      case 7:return true; // 03E790 initializes +1689 to 1. 039480 returns before any scan.
+      case 7:return this.sightWarmup||ai.scanDisabled()||!nativeAiTargetVisible(this.actor,model.heading,player,frame.collision,frame.actors,this.floor,this.sightCone,this.sightRange);
       case 9:return frontAngle>f(.61086529)&&frontAngle<f(2.0943952);
       case 10:return frontAngle<f(-.61086529)&&frontAngle>f(-2.0943952);
       case 11:return this.firstAiSelection;
@@ -780,6 +785,7 @@ class PlacedEnemyController {
   }
   if(command===47){if(!this.sequence.words)this.startRecovery();}
   else if(work.getInt16(80,true)>0&&!this.hitReaction)this.ai(frame);
+  this.sightWarmup=false;
   this.updates++;
  }
  private tickReaction(frame:ClassZeroFrame){

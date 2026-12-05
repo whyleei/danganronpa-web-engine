@@ -467,7 +467,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    loadAi:async()=>{
     const tables=await Promise.all(['Choice','Char','Action'].map(kind=>bytes('data/_dat/AIData'+kind+'Tbl64.bnd')));
     return {selection:new NativeAiSelection(...tables),random:globals.random,
-     difficulty:()=>playerStartup.readByte(0x7eaac4),levelSetting:()=>playerStartup.readWord(0x7b936e),maximumHealth:itemGrantBindings.maximumHealth};
+     difficulty:()=>playerStartup.readByte(0x7eaac4),levelSetting:()=>playerStartup.readWord(0x7b936e),maximumHealth:itemGrantBindings.maximumHealth,
+     scanDisabled:()=>!!(playerStartup.readDword(0x7ebba4)&0x800000)};
    },
    collision:()=>publisher.active?.collision??null,current:()=>!controller.signal.aborted
   });

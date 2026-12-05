@@ -25,6 +25,7 @@ import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
+import {nativeAiTargetVisible} from '../../src/runtime/native-enemy-ai.ts';
 import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
@@ -570,7 +571,7 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
    loadAi:async()=>{
     const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
-    return {selection:new NativeAiSelection(choices,characters,actions),random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3};
+    return {selection:new NativeAiSelection(choices,characters,actions),random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false};
    },
   });
   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
@@ -647,6 +648,24 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    const [x,y,z]=actor.model!.position;
    placement.place(target,[x+3,y,z],0);
    pool.lifecycle.players.player=target;
+   // Probe the real PSM9 floor independently of the action-selection ticks below.
+   const enemyBody=actor.physics!,contacts=enemyBody.contactFlags,sightSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+   enemyBody.contactFlags|=1;
+   const visible=(heading:number)=>nativeAiTargetVisible(actor,heading,target,map,()=>pool.lifecycle.ordered(),sightSample,120,400);
+   assert.equal(visible(0),false); // The positive X segment hits this map's terrain.
+   placement.place(target,[x-3,y,z],0);
+   assert.equal(visible(Math.PI),true);
+   assert.equal(visible(0),false); // The same clear terrain falls behind the cone.
+   const blocker=factory.createResidentCharacter(1)!;
+   placement.place(blocker,[x-1.6,y,z],0);
+   blocker.flags|=0x80;blocker.physics!.flags&=~0x90;blocker.model!.height=4;
+   assert.equal(visible(Math.PI),false);
+   factory.releaseAttachments(blocker);pool.lifecycle.release(blocker);
+   assert.equal(visible(Math.PI),true);
+   enemyBody.contactFlags&=~1;
+   assert.equal(visible(Math.PI),false);
+   enemyBody.contactFlags=contacts;
+   placement.place(target,[x+3,y,z],0);
    const targetPose=new NativeModelPose(pool),targetMotion=new NativeModelMotion();
    enemies.updateControllers(0,clock,targetPose,targetMotion);
    assert.equal(work.getInt16(190,true),60);

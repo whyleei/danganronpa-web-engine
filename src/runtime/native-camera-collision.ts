@@ -32,6 +32,23 @@ export type NativeCameraCollisionQueries={
   * when the browser backend does not override pointCollision. */
  actorsInWorldOrder?:()=>Iterable<NativeWorldActor>;
 };
+export type NativeSegmentLimits={height:number;step:number;ignoreMask:number;start:number;below:number;above:number};
+/** 0212C0 follows the change in floor height after the initial sample. */
+export function nativeFloorSegmentDistance(from:CollisionPoint,to:CollisionPoint,input:NativeSegmentLimits,noFloor:number,
+ floor:(x:number,y:number,z:number,ignoreMask:number)=>number,actorBlocks:(x:number,y:number,z:number)=>boolean){
+ const length=xyLength(from,to),step=Math.max(f(.01),f(input.step));if(length<=input.start)return length;
+ const heading=f(Math.atan2(sub(to[1],from[1]),sub(to[0],from[0]))),cx=cos(heading),sy=sin(heading),base=floor(from[0],from[1],from[2],0);
+ let delta=div(sub(to[2],from[2]),div(length,step)),height=f(input.height),distance=f(input.start);
+ for(let n=0;n<1000000;n++){
+  const x=add(mul(cx,distance),from[0]),y=add(mul(sy,distance),from[1]),h=floor(x,y,noFloor,input.ignoreMask);
+  if(h===noFloor||sub(height,add(input.below,f(.001)))>h||h>add(add(input.above,f(.001)),height))return distance;
+  height=add(delta,input.height);
+  if(actorBlocks(x,y,height))return distance;
+  const next=add(distance,step);if(next===distance)throw new Error('Native floor segment cannot advance');distance=next;
+  delta=sub(floor(x,y,height,0),base);if(distance>=length)return length;
+ }
+ throw new Error('Native floor segment exceeds bounded query');
+}
 /** Actual native collision passes backed by the same PSM9 world as physics.
  * No RAF clock and no guessed distance, floor or actor activation fallback. */
 export class NativeCameraWorldCollision implements NativeCameraCollision {
@@ -60,22 +77,15 @@ export class NativeCameraWorldCollision implements NativeCameraCollision {
   const angle=div(mul(mul(radius,PI),f(.5)),f(.54140627)),factor=onFloor?cos(angle):sin(angle);
   pose[3]=sub(pose[3],mul(mul(mul(directionX,factor),sign),f(.55)));pose[4]=sub(pose[4],mul(mul(mul(directionY,factor),sign),f(.55)));return factor;
  };
- /** 0212C0: floor/actor clearance sampled along a camera segment. Height
-  * follows the original changing floor difference after the first sample;
-  * replacing it with a generic linear XYZ ray changes ledge behavior. */
- segment(from:CollisionPoint,to:CollisionPoint,input:{height:number;step:number;ignoreMask:number;required:number;excluded:number;start:number;below:number;above:number}){
-  const length=xyLength(from,to),step=Math.max(f(.01),f(input.step));if(length<=input.start)return length;
-  const heading=f(Math.atan2(sub(to[1],from[1]),sub(to[0],from[0]))),cx=cos(heading),sy=sin(heading),base=this.floor(from[0],from[1],0,from[2]);let delta=div(sub(to[2],from[2]),div(length,step)),height=f(input.height),distance=f(input.start);
-  // Bound the native loop only against malformed inputs, not as a gameplay
-  // time budget. Float32 addition must make progress.
-  for(let n=0;n<1000000;n++){
-   const x=add(mul(cx,distance),from[0]),y=add(mul(sy,distance),from[1]),h=this.floor(x,y,input.ignoreMask);
-   if(h===this.map.noFloor||sub(height,add(input.below,f(.001)))>h||h>add(add(input.above,f(.001)),height))return distance;
-   height=add(delta,input.height);const point=this.point;point[0]=x;point[1]=y;point[2]=height;
-   if(this.candidates.slots[0]){if(firstActor(this.candidates,point,f(.4),true))return distance;}
-   else{const special=this.candidates.slots[1];if(special){let hit:boolean;if(this.queries.pointCollision)hit=this.queries.pointCollision(special,point,input.required,input.excluded,f(.4),true);else{if(!this.queries.actorsInWorldOrder)throw new Error('Native camera020F60 world actor view required');hit=!!findNativeCameraWorldActor(this.queries.actorsInWorldOrder(),special,point,input.required,input.excluded,f(.4),true);}if(hit)return distance;}}
-   const next=add(distance,step);if(next===distance)throw new Error('Native camera segment cannot advance');distance=next;delta=sub(this.floor(x,y,0,height),base);if(distance>=length)return length;
-  }throw new Error('Native camera segment exceeds bounded query');
+ segment(from:CollisionPoint,to:CollisionPoint,input:NativeSegmentLimits&{required:number;excluded:number}){
+  return nativeFloorSegmentDistance(from,to,input,this.map.noFloor,(x,y,z,mask)=>this.floor(x,y,mask,z),(x,y,z)=>{
+   const point=this.point;point[0]=x;point[1]=y;point[2]=z;
+   if(this.candidates.slots[0])return !!firstActor(this.candidates,point,f(.4),true);
+   const special=this.candidates.slots[1];if(!special)return false;
+   if(this.queries.pointCollision)return this.queries.pointCollision(special,point,input.required,input.excluded,f(.4),true);
+   if(!this.queries.actorsInWorldOrder)throw new Error('Native camera020F60 world actor view required');
+   return !!findNativeCameraWorldActor(this.queries.actorsInWorldOrder(),special,point,input.required,input.excluded,f(.4),true);
+  });
  }
  /** 0217E0. Five pairs of offset segments shorten native distance; the
   * hidden XMM0 return is the retained best reduction factor (not distance). */

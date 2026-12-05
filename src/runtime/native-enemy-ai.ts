@@ -1,6 +1,9 @@
 /** Native0363A0 action dispatch and03CF00 command consumption. This does not
  * invent perception, path finding, attack hit tests or class-specific overrides. */
 import {nativeAngleDifference} from './player-controller.ts';
+import {findNativeCameraWorldActor,nativeFloorSegmentDistance} from './native-camera-collision.ts';
+import type {NativeFloorSample,NativeMapCollision} from './native-map-collision.ts';
+import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 
 /** 037900/0385E0. A missed weak-point arc still returns an ordinary
  * reaction for profiles whose configured priority is 2. */
@@ -39,6 +42,27 @@ export function nativeAiAngleWithin(angle:number,start:number,end:number){
  const forward=(angle:number)=>angle<0?f(f(angle+pi)+pi):angle;
  const compared=nativeAngleDifference(start,angle),span=nativeAngleDifference(start,end);
  return forward(compared)<=forward(span);
+}
+/** 039480 with its ordinary (+4760=0) tuning and 003C90's narrow scan. */
+export function nativeAiTargetVisible(actor:NativeWorldActor,heading:number,target:NativeWorldActor,collision:NativeMapCollision,
+ actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,coneDegrees:number,rangeHundredths:number){
+ if(!actor.model||!actor.physics||!target.model)throw Error('Native039480 detached sight actor');
+ if(!(actor.physics.contactFlags&1))return false;
+ const f=Math.fround,from=actor.model.position,to=target.model.position;
+ const floor=(x:number,y:number,z:number,mask:number)=>collision.sampleFloor(x,y,z,mask,false,sample).height;
+ const ground=floor(...from,0);
+ if(ground===collision.noFloor||from[2]>f(ground+f(.1)))return false;
+ const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]),squared=f(f(dx*dx)+f(dy*dy)),range=f(rangeHundredths*f(.01));
+ if(squared>f(range*range))return false;
+ const extent=f(f(f(coneDegrees*.5)*f(2*Math.PI))/360),angle=nativeAngleDifference(heading,f(Math.atan2(dy,dx)));
+ if(angle < -extent||angle > extent)return false;
+ // 027C90 puts this actor in slot 1 of an otherwise empty probe list.
+ const point:WorldPoint=[0,0,0],height=f(from[2]+f(1.2));
+ const distance=nativeFloorSegmentDistance(from,to,{height,step:.5,ignoreMask:0x8800000,start:f(.6),below:f(2.6),above:f(1.2)},collision.noFloor,floor,(x,y,z)=>{
+  point[0]=x;point[1]=y;point[2]=z;
+  return !!findNativeCameraWorldActor(actors(),actor,point,0x180,15,f(.4),true);
+ });
+ return distance===f(Math.sqrt(squared));
 }
 function valid(s:NativeAiQueueState){if(!Number.isInteger(s.count)||s.count<0||s.count>64||!Number.isInteger(s.readIndex)||s.readIndex<0||s.readIndex>64||s.commands.length!==64||s.arguments.length!==64||s.extras.length!==64||s.history.length!==8||s.variables.length!==8)throw new Error('Explicit native AI queue/history state required');}
 const commandMap=new Map([[0,0],[1,2],[2,3],[3,48],[5,32],[6,31],[8,8],[9,9],[10,9],[12,65],[13,66],[14,11],[15,12],[16,13],[17,14],[19,16],[20,17],[21,18],[22,63],[23,19],[24,21],[25,20],[26,1],[27,53]]);
