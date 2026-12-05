@@ -56,14 +56,17 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];enemyController:(actor:NativePoolActor)=>PlacedEnemyController|undefined;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];propagateShock:(actor:NativePoolActor,direct:boolean)=>void;impact?:(position:Position,selection:number)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 export const NATIVE_CLASS_ZERO_SHOCK_MODEL=301;
 export const NATIVE_CLASS_ZERO_SHOCK_EFFECTS=[48,134] as const;
 export const NATIVE_SHOCK_CONDUCTION_CUE=1106;
+export const NATIVE_SHOCK_FLOOR_EFFECT=93;
+type ConductiveSurface=6|10;
+type FloorShock={source:NativePoolActor;generation:number;collision:NativeMapCollision;surface:ConductiveSurface;remaining:number};
 type EnemyShock=ReturnType<typeof nativeEnemyShockTiming>&{effect:(id:number,position:Position,heading:number)=>NativeEmitterHandle|undefined;
- cue:(id:number,position:Position)=>void};
+ cue:(id:number,position:Position)=>void;floorSparks?:(surface:ConductiveSurface,delta:number,emit:(position:WorldPoint)=>void)=>void};
 type ShockAssets=EnemyShock&{allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void};
 /** 040CB0 publishes the PARAMS64 block used by 03CD50 and 040910. */
 export function nativeEnemyShockTiming(params:DataView,base:number){
@@ -173,7 +176,7 @@ class PlacedEnemyController {
   return first;
  }
  /** 0377E0 overrides any pending lower-priority contact with kind 9. */
- private offerChainShock(source:Position,damage:number){
+ offerChainShock(source:Position,damage:number){
   const model=this.actor.model!,action=this.actor.workView.getInt16(190,true);
   if(action===49||action===92||(this.pendingHit?.priority??-1)>=10)return;
   const origin:Position=[...model.position];
@@ -222,11 +225,6 @@ class PlacedEnemyController {
   const {actor,shockAssets:assets}=this,model=actor.model!;
   const direct=hit.selection===2;
   if(!assets||(direct&&!frame.impact)||!actor.physics)throw Error('Native 03CD50 class0 shock owner unavailable');
-  const position:WorldPoint=[...model.position];
-  const floor=frame.collision.sampleFloor(...position,0,false,this.floor);
-  const surface=floor.height===frame.collision.noFloor?0:floor.mask>>>28;
-  if((direct||damage>0)&&(surface===6||surface===10))throw Error('Native 0416B0 conductive floor propagation unavailable');
-  const spread=direct?this.findChainTargets(frame,position,assets.radius):undefined;
   this.clearPrimaryActions();
   if(this.state===3){this.state=1;this.target=frame.player;}
   this.hitSelection=hit.selection;
@@ -242,7 +240,7 @@ class PlacedEnemyController {
   try{
    const attachPosition=this.shockPosition(frame);
    visuals.primary=assets.effect(NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0],attachPosition,model.heading);
-   if(spread){
+   if(direct){
     visuals.attached=assets.effect(NATIVE_CLASS_ZERO_SHOCK_EFFECTS[1],attachPosition,model.heading);
     const child=assets.allocate(),childModel=child?.model;
     if(child)visuals.child={actor:child,generation:child.allocationGeneration};
@@ -250,40 +248,12 @@ class PlacedEnemyController {
      requestNativeActorMotion(child,0);
      childModel.channels[0]!.flags|=0x20;
     }
-    for(const enemy of spread.enemies)enemy.offerChainShock(position,assets.enemyDamage);
-    if(spread.player)this.hitPlayerWithShock(spread.player,assets.playerDamage);
-    assets.cue(NATIVE_SHOCK_CONDUCTION_CUE,position);
-    if(!this.hitEffectCooldown){frame.impact!(hit.origin,2);this.hitEffectCooldown=4;}
    }
+   if(direct||damage>0)frame.propagateShock(actor,direct);
+   if(direct&&!this.hitEffectCooldown){frame.impact!(hit.origin,2);this.hitEffectCooldown=4;}
   }catch(error){this.releaseShock();throw error;}
   this.pendingHit=null;
   this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
- }
- /** 040910 scans the existing bounds, then applies its strict XY radius
-  * and target flags. Each actor receives at most one offer. */
- private findChainTargets(frame:ClassZeroFrame,position:WorldPoint,radius:number){
-  const enemies=new Set<PlacedEnemyController>(),radiusSquared=f(radius*radius);
-  let player:NativePoolActor|null=null;
-  for(const {actor:target} of nativeCapsuleContacts(frame.pool,this.actor,position,position,100,133,0,0)){
-   if(!target.model)continue;
-   const dx=f(target.model.position[0]-position[0]),dy=f(target.model.position[1]-position[1]);
-   if(f(f(dx*dx)+f(dy*dy))>=radiusSquared)continue;
-   if((target.flags&0x24)===4){
-    const enemy=frame.enemyController(target);
-    if(enemy)enemies.add(enemy);
-   }else if(target.flags&1){
-    if(target!==frame.player)throw Error('Native 040910 noncanonical player shock target');
-    player=target;
-   }
-  }
-  return {enemies,player};
- }
- private hitPlayerWithShock(actor:NativePoolActor,damage:number){
-  actor.stageFlags|=8;
-  actor.hitSource=null;
-  actor.word(1368,damage);actor.word(1370,9);actor.bytes[1372]=1;
-  actor.model!.position.forEach((value,index)=>actor.float(40+4*index,value));
-  actor.word(38,actor.u16(36));actor.word(36,1);
  }
  private shockPosition(frame:ClassZeroFrame):WorldPoint{
   const model=this.actor.model!;
@@ -911,6 +881,8 @@ export class NativePlacedEnemies<T> {
  private readonly bindings:PlacedEnemyBindings;
  private tuning?:Promise<Uint8Array>;
  private ai?:Promise<ClassZeroAi>;
+ private readonly floorShocks:Array<FloorShock|null>=Array(10).fill(null);
+ private readonly shockFloor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  constructor(factory:NativePlayerCreation<T>,bindings:PlacedEnemyBindings){
   this.factory=factory;
   this.bindings=bindings;
@@ -1047,16 +1019,83 @@ export class NativePlacedEnemies<T> {
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
   const actors=this.factory.pool.lifecycle,{controllers,player}=actors.players;
   const collision=this.bindings.collision();
+  const propagateShock=(actor:NativePoolActor,direct:boolean)=>this.beginFloorShock(actor,direct,collision!);
   for(const [slot,controller] of controllers.entries()){
    if(!controller)continue;
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
    const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
-    enemyController:(actor:NativePoolActor)=>controllers.find(c=>c instanceof PlacedEnemyController&&c.actor===actor) as PlacedEnemyController|undefined,
-    impact:this.bindings.impact,weakShot:this.bindings.weakShot,defeat:this.bindings.defeat};
+    propagateShock,impact:this.bindings.impact,weakShot:this.bindings.weakShot,defeat:this.bindings.defeat};
    if(phase===0)controller.update(frame);
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);
+  }
+  if(phase===1)this.advanceFloorShocks(collision,clock.integerDelta);
+ }
+ clearFloorShocks(){this.floorShocks.fill(null);}
+ private shockSurface(collision:NativeMapCollision,position:WorldPoint){
+  const floor=collision.sampleFloor(...position,0,false,this.shockFloor);
+  return floor.height===collision.noFloor?-1:floor.mask>>>28;
+ }
+ /** 0416B0 reserves one of ten slots. 040910's immediate spread can run
+  * even on ordinary floors, which leave the slot inactive. */
+ private beginFloorShock(source:NativePoolActor,direct:boolean,collision:NativeMapCollision){
+  const slot=this.floorShocks.indexOf(null);
+  if(slot<0)return;
+  const shock=this.bindings.shock!,position=source.model!.position;
+  if(direct){
+   const radiusSquared=f(shock.radius*shock.radius);
+   this.spreadShock(source,position,target=>{
+    const [x,y]=target.model!.position,dx=f(x-position[0]),dy=f(y-position[1]);
+    return f(f(dx*dx)+f(dy*dy))<radiusSquared;
+   });
+   shock.cue(NATIVE_SHOCK_CONDUCTION_CUE,position);
+  }
+  const surface=this.shockSurface(collision,position);
+  if(surface===6||surface===10){
+   this.floorShocks[slot]={source,generation:source.allocationGeneration,collision,surface,remaining:shock.duration};
+  }
+ }
+ /** 041A10 updates after the controller timers and before phase-2 hit
+  * consumption. 0407C0 uses the broad-phase contacts and original material. */
+ private advanceFloorShocks(collision:NativeMapCollision|null,delta:number){
+  const actors=this.factory.pool.lifecycle,shock=this.bindings.shock;
+  if(!shock)return;
+  for(const [i,slot] of this.floorShocks.entries()){
+   if(!slot)continue;
+   const {source,surface}=slot;
+   if(!collision||slot.collision!==collision||!actors.owns(source)||slot.generation!==source.allocationGeneration||!source.model||slot.remaining<=0){
+    this.floorShocks[i]=null;
+    continue;
+   }
+   slot.remaining--;
+   const position=source.model.position,current=this.shockSurface(collision,position);
+   if(current===6||current===10){
+    if(!shock.floorSparks)throw Error('Native BB260 conductive map marker owner unavailable');
+    shock.floorSparks(current,delta,marker=>{shock.effect(NATIVE_SHOCK_FLOOR_EFFECT,marker,0);});
+   }
+   this.spreadShock(source,position,target=>
+    !(target.stageFlags&0x21)&&!!target.physics&&this.shockSurface(collision,target.physics.position)===surface);
+  }
+ }
+ private spreadShock(source:NativePoolActor,position:WorldPoint,eligible:(actor:NativePoolActor)=>boolean){
+  const {pool}=this.factory,{controllers,player}=pool.lifecycle.players,shock=this.bindings.shock!;
+  const seen=new Set<NativePoolActor>();
+  for(const {actor:target} of nativeCapsuleContacts(pool.actors,source,position,position,100,133,0,0)){
+   if(seen.has(target)||!target.model)continue;
+   seen.add(target);
+   if(!eligible(target))continue;
+   if((target.flags&0x24)===4){
+    const enemy=controllers.find(c=>c instanceof PlacedEnemyController&&c.actor===target);
+    if(enemy instanceof PlacedEnemyController)enemy.offerChainShock(position,shock.enemyDamage);
+   }else if(target.flags&1){
+    if(target!==player)throw Error('Native 0407C0 noncanonical player shock target');
+    target.stageFlags|=8;
+    target.hitSource=null;
+    target.word(1368,shock.playerDamage);target.word(1370,9);target.bytes[1372]=1;
+    target.model.position.forEach((value,index)=>target.float(40+4*index,value));
+    target.word(38,target.u16(36));target.word(36,1);
+   }
   }
  }
  async create(record:Uint8Array,chunk:number,taskCurrent:()=>boolean=()=>true){
@@ -1101,7 +1140,7 @@ export class NativePlacedEnemies<T> {
  private async prepareShockAssets(){
   const {resources}=this.factory.pool;
   await resources.ensureEventModel(NATIVE_CLASS_ZERO_SHOCK_MODEL);
-  for(const id of NATIVE_CLASS_ZERO_SHOCK_EFFECTS)if(!resources.effects.has(id))await resources.effect(id);
+  for(const id of [...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT])if(!resources.effects.has(id))await resources.effect(id);
  }
 }
 

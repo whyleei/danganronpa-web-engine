@@ -4,6 +4,8 @@ import type {LinInstruction} from '../formats/lin.ts';
 import type {MapFog,NativeModelLight,NativeSceneLight,LightRgb} from './renderer3d.ts';
 import type {NativeActorModel} from './native-actor-pool.ts';
 import type {ModelPrimitive} from './bnc-model.ts';
+import type {NativeRandom} from './native-random.ts';
+import type {WorldPoint} from './native-world-state.ts';
 const f=Math.fround,BASE=0x760750;
 const rgb=(packed:number):LightRgb=>[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255];
 
@@ -106,6 +108,21 @@ export class NativeMapPublisher<T> {
  private buildMarkers(m:NativeMapMetadata){this.memory.fill(0,0x786030-BASE,0x786030-BASE+0x238);this.v.setBigInt64(0x786248-BASE,-1n,true);let a=0,b=0,c=0;
   for(let i=16;i<m.markerCount;i++){const at=i*28,type=m.markers.getInt16(at+12,true),kind=m.markers.getInt16(at+14,true);if(type===1){if(kind===1&&a<64)this.i32(0x786038+4*a++,i);if(kind===2&&b<64)this.i32(0x786138+4*b++,i);}else if(type===2&&c<2){this.i32(0x786240+4*c,kind);for(let j=0;j<3;j++)this.u32(0x786250+12*c+4*j,m.markers.getUint32(at+4*j,true));c++;}}
   this.i32(0x786030,a);this.i32(0x786034,b);this.i32(0x78623c,c);
+ }
+ /** 03FAC0 calls BB260 eight times for the source's current material.
+  * Both marker tables share the native countdown at 786238. */
+ advanceConductiveSparks(surface:6|10,delta:number,random:Pick<NativeRandom,'inclusive'>,emit:(position:WorldPoint)=>void){
+  const kind=surface===6?0:1,count=this.word(0x786030+kind*4);
+  if(!this.activeMetadata||!count)return;
+  const {markers}=this.activeMetadata,timer=0x786238;
+  for(let i=0;i<8;i++){
+   const remaining=this.v.getInt32(timer-BASE,true)-delta;
+   this.i32(timer,remaining);
+   if(remaining>0)continue;
+   const index=this.word(0x786038+kind*256+4*random.inclusive(0,count-1))*28;
+   emit([markers.getFloat32(index,true),markers.getFloat32(index+4,true),markers.getFloat32(index+8,true)]);
+   this.i32(timer,32*random.inclusive(2,5));
+  }
  }
  private buildNavigation(m:NativeMapMetadata,map:PreparedNativeMap<T>){const flags=this.memory.subarray(0x7fe810-BASE,0x7fe810-BASE+128),count=Math.min(128,m.navigationCount),scratch={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};flags.fill(0);let published=0;
   for(let i=0;i<count;i++){const at=0x7fe890-BASE+i*60,p=i*3,x=m.positions[p],y=m.positions[p+1],z=m.positions[p+2];if(x===0&&y===0&&z===0){this.v.setInt8(at+4,-2);continue;}flags[i]=1;this.memory.set(m.neighbors.subarray(i*12,i*12+12),at+4);const floor=map.collision.sampleFloor(x,y,z,0,false,scratch);this.u16(0x803dc0,floor.polygon);this.u32(0x803dc4,floor.mask);this.u32(0x803dc8,floor.surface);this.v.setUint8(0x802bdb-BASE,floor.part);if(floor.height<1000)m.positions[p+2]=floor.height;this.v.setUint32(at,floor.polygon<0?0:floor.mask&this.word(0x802b54),true);published=i+1;}

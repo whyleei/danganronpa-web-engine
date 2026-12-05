@@ -214,7 +214,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeQueue.request(mode,submode,flags);queuedGroupMap=id;
   }}),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
   commands.bindParticleWorld({runtime:particleRuntime,collision:()=>publisher.active?.collision??null});
-  disposeActors=()=>{releaseNativePlayActors(actors,particles);characterResources.dispose();};
+  disposeActors=()=>{placedEnemies?.clearFloorShocks();releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
   const itemGrantBindings={kotodama:kotodamaData,maximumHealth:()=>nativeMaximumHealth(params,binding.game,skillRows)<<16>>16,
@@ -409,6 +409,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
    shock:shots?{...nativeEnemyShockTiming(combatParams,combatParamBase),cue:playPositionedEffect,
+    floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,globals.random,emit),
     effect:(id,position,heading)=>{
      const effect=characterResources.effects.get(id);
      if(!effect)throw Error('Native 03CD50 shock effect unavailable: '+id);
@@ -703,6 +704,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oldModePhase6.push(phase);
    gameOver.dispose();
    dialogue.clearOneShots();
+   placedEnemies.clearFloorShocks();
    releaseNativePlayActors(actors,particles);
    gameUi.releaseForModeExit();
    modeStages.push({stage:'old-phase6-after',depth:host.depth});

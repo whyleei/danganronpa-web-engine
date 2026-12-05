@@ -17,6 +17,10 @@ import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
+import {NativeMapPublisher} from '../../src/runtime/native-map-publish.ts';
+import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
+import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
+import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeWorldPickups,nativeClassZeroDropGroups,nativeEnemyDropDependencies,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
@@ -197,14 +201,14 @@ test('Steam EV296 keeps opaque POST_OBJ names and prepares only matching model r
  }finally{await reader.close();}
 });
 
-test('Steam EVENT634 shock owns the visuals and conducts to the nearby enemy and player',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam shock owns its visuals and conducts through ordinary and conductive floors',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
   const [maps,events,characters,models,effects,tuning,params,kotodama]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
-  const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  let map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},available=new Set(reader.index.assets.map(a=>a.path));
   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
@@ -219,10 +223,15 @@ test('Steam EVENT634 shock owns the visuals and conducts to the nearby enemy and
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
   const poses=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
-  const cues:number[]=[],impacts:number[]=[];
+  const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
+  const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    impact:(_position,selection)=>impacts.push(selection),shock:{...timing,cue:id=>cues.push(id),
-    effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
+    floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,{inclusive:min=>min},emit),
+    effect:(id,position,heading)=>{
+     if(id===93)sparks.push([...position]);
+     return particles.start(resources.effects.get(id)!,[...position],heading);
+    }},
   });
   try{
    await preloader.prepare(tables.characterByName(row.name).id);
@@ -236,7 +245,7 @@ test('Steam EVENT634 shock owns the visuals and conducts to the nearby enemy and
    // the full living recovery, then restore the authored HP for defeat.
    const before=initial+damage;
    enemy.workView.setInt16(80,before,true);
-   const hit=()=>{const p=[...enemy.model!.position] as [number,number,number];return enemies.offerStandardHit(enemy,p,p,0,strength,false,2);};
+   const hit=(target=enemy)=>{const p=target.model!.position;return enemies.offerStandardHit(target,p,p,0,strength,false,2);};
    assert.equal(hit(),true);
    enemies.updateControllers(2,clock,poses,motion);
    assert.equal(action(),92);assert.equal(enemy.model.channels[0]!.clip,51);
@@ -311,6 +320,63 @@ test('Steam EVENT634 shock owns the visuals and conducts to the nearby enemy and
    assert.equal(near.workView.getInt16(190,true),49);
    assert.ok(!pool.actors.some(actor=>pool.lifecycle.owns(actor)&&actor.id===301));
    for(const actor of [enemy,near,far])enemies.discard(actor);
+   pool.lifecycle.clearPlayers();
+   assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
+
+   const record=new NativeMapTable(maps).record(93);
+   assert.equal(record.geometry,'mp03_bw00_01.bnm');
+   const source=await read('data/_map/'+record.geometry);
+   map=new NativeMapCollision(source,1000);
+   publisher.publish(record,{id:record.id,source,geometry:decodeBnmMap(source,true),collision:map,textures:[]});
+   const {markers}=publisher.activeMetadata!;
+   const marker=(index:number):WorldPoint=>[markers.getFloat32(index*28,true),markers.getFloat32(index*28+4,true),markers.getFloat32(index*28+8,true)];
+   const a=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   const b6=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   const b10=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   const p10=(await factory.createCharacter(1))!;
+   pool.lifecycle.players.player=p10;
+   for(const [actor,index,material] of [[a,16,6],[b6,19,6],[b10,48,10],[p10,52,10]] as const){
+    const p=marker(index);
+    assert.equal(map.sampleFloor(...p,0,false,{height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0}).mask>>>28,material);
+    placement.place(actor,p,0);
+    const capsules=refreshNativeActorBounds(actor,{shapes:()=>[],
+     volumes:()=>({count:0,ends:new Float32Array(actor.bytes.buffer,256,6),radii:new Float32Array(actor.bytes.buffer,72,1)}),
+     evaluatePose:unexpected,bonePosition:unexpected});
+    assert.ok(capsules);
+    actor.bytes[68]=capsules.count;
+   }
+   const reaction=(actor:NativePoolActor)=>actor.workView.getInt16(190,true);
+   assert.ok(Math.hypot(marker(16)[0]-marker(19)[0],marker(16)[1]-marker(19)[1])>timing.radius);
+   assert.ok(Math.hypot(marker(48)[0]-marker(52)[0],marker(48)[1]-marker(52)[1])>timing.radius);
+   assert.ok(hit(a));enemies.updateControllers(2,clock,poses,motion);
+   assert.equal(reaction(a),92);assert.equal(reaction(b6),0);assert.deepEqual(sparks,[]);
+   b6.stageFlags|=0x20;
+   enemies.updateControllers(1,clock,poses,motion);enemies.updateControllers(2,clock,poses,motion);
+   assert.equal(reaction(b6),0);assert.equal(reaction(b10),0);assert.equal(p10.u16(36),0);
+   assert.deepEqual(sparks,Array.from({length:4},()=>marker(16)));
+   assert.ok(particles.uses(resources.effects.get(93)!));
+   b6.stageFlags&=~0x20;
+   enemies.updateControllers(1,clock,poses,motion);enemies.updateControllers(2,clock,poses,motion);
+   assert.equal(reaction(b6),49);assert.equal(reaction(b10),0);assert.equal(p10.u16(36),0);
+   enemies.discard(a);enemies.discard(b6);
+   assert.ok(hit(b10));enemies.updateControllers(2,clock,poses,motion);
+   assert.equal(reaction(b10),92);assert.equal(p10.u16(36),0);
+   const beforeMaterial10=sparks.length;
+   enemies.updateControllers(1,clock,poses,motion);
+   assert.deepEqual(sparks.slice(beforeMaterial10),Array.from({length:4},()=>marker(48)));
+   assert.equal(p10.u16(36),1);assert.equal(p10.u16(1370),9);assert.equal(p10.u16(1368),timing.playerDamage);
+   placement.place(b10,marker(16),0);
+   p10.stageFlags|=0x20;
+   for(let i=1;i<timing.duration;i++){
+    enemies.updateControllers(1,clock,poses,motion);
+    particles.advanceEmitters(clock.integerDelta);
+    particles.advanceParticles(clock.integerDelta,1);
+   }
+   assert.equal(sparks.length,beforeMaterial10+4*timing.duration);
+   assert.deepEqual(sparks.slice(beforeMaterial10+4),Array.from({length:4*(timing.duration-1)},()=>marker(16)));
+   enemies.updateControllers(1,clock,poses,motion);
+   assert.equal(sparks.length,beforeMaterial10+4*timing.duration);
+   enemies.discard(b10);
    pool.lifecycle.clearPlayers();
    assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
   }finally{pool.lifecycle.clearPlayers();for(const effect of resources.effects.values())particles.retire(effect);resources.dispose();}
