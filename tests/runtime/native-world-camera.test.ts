@@ -16,6 +16,15 @@ import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-u
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
+import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
+import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
+import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
+import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
+import {NativeKotodamaReset} from '../../src/runtime/native-game-state.ts';
+import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
+import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
+import {NativeRandom} from '../../src/runtime/native-random.ts';
+import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
 
 test('actual EVENT209 opens the world camera, pans, releases its UI and restores the camera',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
@@ -112,4 +121,81 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
   assert.equal(ui.textures.size,baseTextures);
   hud.dispose();resources.dispose();
  }finally{ui.dispose();await reader.close();}
+});
+
+test('Steam standard shot contacts an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,events,chars,models,effects,kotodama]=await Promise.all(
+   ['maps64','event64','character64','pchr64','ptcl64','kotodama64'].map(name=>reader.bytes('data/_dat/'+name+'.bnd')));
+  const tables=new NativeSceneTables(maps,events,chars,models);
+  const map=new NativeMapCollision(await reader.bytes('data/_map/mp02_un03_03.bnm'),1000);
+  const row=new NativeEventFile(await reader.bytes('data/_evt/'+tables.event(209).file)).placements().find(p=>p.type==='wcm')!;
+  const modelId=tables.modelIdByName(row.name)!;
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},
+   path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path)),async path=>reader.index.assets.some(a=>a.path===path),()=>{});
+  try{
+   const state=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(state.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+   await Promise.all([resources.ensureEventModel(modelId),resources.model(4),resources.model(256)]);
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),consoleActor=placement.createWcm(pool,row,modelId,()=>true)!;
+   const weapon=pool.allocate(4,1)!,target=consoleActor.physics!,pos:WorldPoint=[...target.position];
+   assert.equal(consoleActor.flags,0x1080);
+   const data=new NativeKotodamaReset(kotodama);data.reset(state.game);
+   const poses=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const volumes={count:0,ends:new Float32Array(consoleActor.bytes.buffer,256,46*6),radii:new Float32Array(consoleActor.bytes.buffer,72,46)};
+   const shapes=Array.from({length:target.view.getInt32(1584,true)},(_,i)=>({
+    boneA:target.i16(112+4*i),boneB:target.i16(114+4*i),radius:target.f32(1400+4*i),
+    localA:target.point(296+24*i),localB:target.point(308+24*i),
+   }));
+   const consoleModel=consoleActor.model!;
+   refreshNativeActorBounds(consoleActor,{shapes:()=>shapes,volumes:()=>volumes,evaluatePose:()=>poses.evaluate(consoleModel,clock),
+    bonePosition:(_model,bone,out,offset)=>poses.bonePosition(consoleModel,bone,out,offset)});
+   consoleActor.bytes[68]=volumes.count;
+   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+   const cues:number[]=[],impacts:{id:number;position:WorldPoint}[]=[];
+   const shots=new NativePlayerShots(pool,g,data,particles,placement,id=>cues.push(id),(id,position)=>impacts.push({id,position}));
+   await shots.prepare();
+   const probe=g.aimingBody=pool.allocateBody()!;
+   probe.halfX=.1;
+   const muzzle:WorldPoint=[volumes.ends[0]-.2,volumes.ends[1],(volumes.ends[2]+volumes.ends[5])/2];
+   muzzle.forEach((value,i)=>g.float(0x317340+4*i,value));
+   muzzle.forEach((value,i)=>g.float(0x317350+4*i,value+(i===0?2:0)));
+   g.byte(0x317360,1);g.dword(0x313cf0,data.value(384));g.float(0x317370,data.value(64)*.01);g.float(0x317390,data.value(128)*.001);
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   const shoot=()=>{
+    shots.fire(weapon,false,poses,clock);
+    const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
+    projectile.update!(projectile,clock);
+    shots.collide(solver,[target],clock,{game:state.game,enemies:{offerStandardHit:()=>assert.fail('Console entered enemy attack dispatch')}});
+    assert.equal(shots.active,false);
+    assert.equal(projectile.serial,0);
+   };
+   const serial=consoleActor.serial,previousState=consoleActor.u16(36);
+   shoot();
+   assert.equal(consoleActor.u16(38),previousState);
+   assert.equal(consoleActor.u16(36),1);
+   assert.equal(consoleActor.u16(1368),data.damage(state.game,0));
+   assert.equal(consoleActor.stageFlags&8,8);
+   consoleActor.stageFlags=(consoleActor.stageFlags&~8)|1;
+   consoleActor.word(36,12);
+   shoot();
+   assert.equal(consoleActor.u16(36),12);
+   assert.equal(consoleActor.stageFlags&8,0);
+   assert.deepEqual(cues,[84,84]);
+   assert.deepEqual(impacts.map(hit=>hit.id),[102,102]);
+   assert.ok(impacts.every(hit=>Math.hypot(...hit.position.map((value,i)=>value-pos[i]))<2));
+   assert.ok(particles.uses(resources.effects.get(13)!));
+   assert.equal(consoleActor.serial,serial);
+   assert.equal(consoleActor.physics,target);
+   assert.equal(pool.lifecycle.interactionCandidate().kind,'live');
+   pool.releaseBody(probe);pool.lifecycle.release(weapon);pool.lifecycle.release(consoleActor);
+   for(const effect of resources.effects.values())particles.retire(effect);
+   assert.equal(particles.pools.emitterCount,0);
+   assert.equal(pool.lifecycle.size,0);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
 });

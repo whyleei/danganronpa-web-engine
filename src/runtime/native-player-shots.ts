@@ -11,8 +11,9 @@ import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import {nativeLength3} from './player-controller.ts';
 
-export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12,85,21] as const;
-const [flashId,trailId,impactId,weakId,defeatId]=NATIVE_STANDARD_SHOT_EFFECTS;
+export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12,85,21,13] as const;
+const [flashId,trailId,impactId,weakId,defeatId,objectImpactId]=NATIVE_STANDARD_SHOT_EFFECTS;
+export const NATIVE_STANDARD_OBJECT_HIT_CUE=102;
 const f=Math.fround;
 const registryBase=0x313d40;
 const registryStride=144;
@@ -31,9 +32,10 @@ export class NativePlayerShots<T>{
  private readonly effects:NativeBpeRuntime<T>;
  private readonly placement:NativeActorPlacement;
  private readonly playCue:(id:number)=>void;
+ private readonly playPositionedCue?: (id:number,position:WorldPoint)=>void;
  constructor(pool:NativeActorPool<T>,globals:NativePlayerStartupGlobals,data:NativeKotodamaReset,
-  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void){
-  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;
+  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void){
+  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;this.playPositionedCue=playPositionedCue;
  }
  get active(){return this.liveCount>0;}
  async prepare(){
@@ -131,11 +133,14 @@ export class NativePlayerShots<T>{
  }
  clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);}
  /** 0321E0/032140: bias the impact particle .3 toward the camera. */
- enemyImpact(origin:readonly [number,number,number]){
+ private spawnImpact(effect:number,origin:readonly [number,number,number]){
   const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;
   const distance=nativeLength3(toward);
   const position=origin.map((n,i)=>f(n+(distance?f(f(toward[i]/distance)*f(.3)):0))) as WorldPoint;
-  this.effects.start(this.resource(impactId),position,0);
+  this.effects.start(this.resource(effect),position,0);
+ }
+ enemyImpact(origin:readonly [number,number,number]){
+  this.spawnImpact(impactId,origin);
   this.playCue(94);
  }
  /** 03DC30 uses the contact origin directly for the weak-point particle. */
@@ -175,12 +180,34 @@ export class NativePlayerShots<T>{
       // 017C10 intercepts tutorial targets before the ordinary enemy dispatch.
       for(const {actor:target} of contacts){
        if([118,119,121,122].includes(target.id))throw Error('Native 017C10 tutorial target dispatch unavailable');
-       if(!(target.flags&4)||target.flags&(0x400|0x800|0x4000)||target.flags8&8)
-        throw Error('Native 0323E0 object or specialized projectile target unavailable');
+       if(target.flags&(0x400|0x800|0x4000)||target.flags8&8)
+        throw Error('Native 0323E0 specialized projectile target unavailable');
+       if(!(target.flags&4)&&!this.playPositionedCue)throw Error('Native 0321E0 positional sound owner unavailable');
       }
       const powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,0);
       for(const {actor:target,region} of contacts){
-       if(!(target.stageFlags&1))owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered);
+       if(target.flags&4&&!(target.stageFlags&1))owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered);
+      }
+      const visited=new Set<NativePoolActor>();
+      for(const {actor:target,impact} of contacts){
+       if(visited.has(target))continue;
+       if(visited.size<16)visited.add(target);
+       if(target.flags&4)continue;
+       // 032865–032904: non-enemy impacts still draw on an immune target.
+       // 0321E0 uses the capsule contact for both the spark and positional SE.
+       const previousState=target.u16(36);
+       if(!(target.stageFlags&1)){
+        target.stageFlags|=8;
+        target.word(1368,damage);
+        target.word(1370,actor.u16(1370));
+       }
+       this.spawnImpact(objectImpactId,impact);
+       this.playPositionedCue!(NATIVE_STANDARD_OBJECT_HIT_CUE,impact);
+       if(!(target.stageFlags&1)){
+        target.hitSource=null;
+        target.word(38,previousState);
+        target.word(36,1);
+       }
       }
       this.release(index,shot);
       break;

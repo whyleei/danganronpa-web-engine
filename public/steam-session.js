@@ -298,7 +298,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },clear:()=>pickupNotice?.clear()},
    collectFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals)
   });
-  const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect):null;
+  const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect,playPositionedEffect):null;
   const activateWorldCamera=(actor,shortcut)=>{
    if(shortcut)shots?.clearWorldCameraShots();
    actorPool.requestWorldCamera(actor);
