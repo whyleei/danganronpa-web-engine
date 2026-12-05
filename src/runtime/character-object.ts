@@ -11,6 +11,7 @@ export class CharacterObject {
  private poseOutput?:Float32Array[];private attachedParentPose=new Float32Array(16);private parentPoseCached=false;private attachmentScratch=new Float32Array(16);
  private world:World3D;private model:ReturnType<typeof decodeNativeBnc>;private lastFrame=-1;private dead=false;
  private worldPose:boolean;
+ private materialUvOffsets?:Float32Array;
  constructor(world:World3D,model:ReturnType<typeof decodeNativeBnc>,idBase:number,textures:Map<number,number>,worldPose=false){
   this.worldPose=worldPose;
   this.world=world;this.model=model;
@@ -24,6 +25,16 @@ export class CharacterObject {
  prepareWorldPose(write:(palette:readonly number[],matrices:Float32Array)=>void){
   if(this.dead||!this.worldPose)throw Error('Character requires a live external pose binding');
   for(let i=0;i<this.instances.length;i++)write(this.model.primitives[i].palette,this.instances[i].skin!.matrices);
+ }
+ /** 119900 advances the shared PCHR tracks and copies seven offsets into
+  * each prepared model packet. A held model can still sample current offsets. */
+ prepareMaterialUvs(frame:number,integerDelta:number,held:boolean){
+  const animation=this.model.uvAnimation;
+  if(!animation)return;
+  if(!held)animation.advance(frame,integerDelta);
+  const offsets=this.materialUvOffsets??=new Float32Array(16);
+  offsets.set(animation.offsets.subarray(0,offsets.length));
+  for(const instance of this.instances)instance.materialUvOffsets=offsets;
  }
  private setPose(matrices:Float32Array[]){if(matrices.length!==this.model.nodeCount)throw new Error('Motion/model node mismatch');this.poseMatrices=matrices;const parent=this.parent?.poseMatrices[this.parentBone];for(let i=0;i<this.instances.length;i++){const part=this.model.primitives[i],skin=this.instances[i].skin!;for(let j=0;j<part.palette.length;j++){const bone=part.palette[j];skin.matrices.set(parent?multiplyAffine(matrices[bone],parent,this.attachmentScratch):matrices[bone],j*16);}}if(parent){this.attachedParentPose.set(parent);this.parentPoseCached=true;}else this.parentPoseCached=false;}
  private parentPoseChanged(){const parent=this.parent?.poseMatrices[this.parentBone];if(!parent)return false;if(!this.parentPoseCached)return true;for(let i=0;i<16;i++)if(!Object.is(parent[i],this.attachedParentPose[i]))return true;return false;}

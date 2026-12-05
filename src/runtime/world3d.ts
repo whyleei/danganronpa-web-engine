@@ -10,6 +10,7 @@ export type ModelInstance3D = {
   mapDraw?:MapDrawState;
   style?:NativeModelDrawStyle;
   lighting?:NativeModelLight;
+  materialUvOffsets?:Float32Array;
 };
 /** Common runtime model ownership and render submission. Transforms are supplied
  * by recovered gameplay/pose adapters. Bone-specific attachment is not inferred.
@@ -58,7 +59,7 @@ export class World3D {
         const {geometry,world,tint,texture,skin,mapDraw,style}=instance;
         if(!mapDraw){
           if(style){this.blended.push(instance);continue;}
-          this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin,undefined,false,instance.lighting);
+          this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin,undefined,false,instance.lighting,0,0,instance.materialUvOffsets);
           if(skin)skinnedDraws++;
           continue;
         }

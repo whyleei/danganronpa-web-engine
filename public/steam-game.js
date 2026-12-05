@@ -102,7 +102,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(!--entry.refs){renderer.releaseTexture(entry.id);characterTextures.delete(resource);}
   }
  }
- function prepareCharacters(){
+ function prepareCharacters(frame,integerDelta){
   const paused=(binding.world.flags&3)===1;
   for(const actor of actors.ordered()){
    const {model,stageFlags}=actor;
@@ -144,6 +144,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     }
    }
    view.object.prepareWorldPose((palette,output)=>poses.renderPalette(model,palette,output));
+   if(!aimPointer&&resource.model.uvAnimation)view.object.prepareMaterialUvs(frame,integerDelta,!!(model.bytes[144]&0x20));
    let rootModel=model;
    while(rootModel.parent)rootModel=rootModel.parent;
    let display=displayRoots.get(rootModel);
@@ -583,11 +584,12 @@ export async function prepareSteamGame(canvas,controller,notify){
    previousRoots=continuous?displayRoots:new Map();
    displayRoots=new Map();
    if(drawWorld){
+    const frame=g.readDword(0x802c90);
     bindMapPresentation(mapFlags&3?map:null,mapFlags&1);
-    mapUv?.advance(g.readDword(0x802c90),sample.integerDelta);
+    mapUv?.advance(frame,sample.integerDelta);
     for(const {instance} of mapInstances)instance.flags=mapFlags&1?0:2;
     for(const {object} of characterViews.values())for(const instance of object.instances)instance.flags=2;
-    prepareCharacters();
+    prepareCharacters(frame,sample.integerDelta);
    }else if(!map)releaseMapPresentation();
    session.fadeHost.advance(sample.integerDelta);
    if(drawWorld)modelWorld.prepareReusable();

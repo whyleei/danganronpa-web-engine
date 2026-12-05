@@ -1,10 +1,10 @@
-/** 109F70/102090: the PSM9 UV table shares one clock and one offset per track. */
-export function decodeNativeMapUvAnimation(source:Uint8Array,offset:number){
+/** 102090: PSM9 and PSCa share a clock and a pair of offsets per track. */
+export function decodeNativeUvAnimation(source:Uint8Array,offset:number){
  const view=new DataView(source.buffer,source.byteOffset,source.byteLength);
- const need=(at:number,bytes:number)=>{if(at<0||at+bytes>source.length)throw Error('PSM9 UV animation outside source');};
+ const need=(at:number,bytes:number)=>{if(at<0||at+bytes>source.length)throw Error('Native UV animation outside source');};
  need(offset,2);
  const count=view.getInt16(offset,true);
- if(count<0||count>15)throw Error('Native 11D140 UV track count unavailable');
+ if(count<0||count>15)throw Error('Native UV track count unavailable');
  const tracks:Int16Array[]=[];
  let at=offset+2;
  for(let id=0;id<count;id++){
@@ -17,11 +17,11 @@ export function decodeNativeMapUvAnimation(source:Uint8Array,offset:number){
   const track=Int16Array.from({length:words},(_,i)=>view.getInt16(at+2*i,true));
   at+=2*words;tracks.push(track);
  }
- return count?new NativeMapUvAnimation(tracks):undefined;
+ return count?new NativeUvAnimation(tracks):undefined;
 }
 
 /** 101E70 advances once per 802C90 sample, with 32-unit dwell counters. */
-class NativeMapUvAnimation {
+class NativeUvAnimation {
  readonly offsets:Float32Array;
  private readonly tracks:Int16Array[];
  private readonly keys:Int8Array;

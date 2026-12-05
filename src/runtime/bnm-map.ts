@@ -1,6 +1,6 @@
 import type{Geometry3D,MapDrawState}from'./renderer3d.ts';
 import {nativeMapTextureNames} from './native-map-table.ts';
-import {decodeNativeMapUvAnimation} from './native-map-uv.ts';
+import {decodeNativeUvAnimation} from './native-uv-animation.ts';
 export type BnmMapPacket=MapDrawState&{slot:number;geometry:Geometry3D};
 /** PSM9 primary geometry/UV layer from 109F70,109E50,11C160.
  * Native portal visibility, lightmap/environment passes and collision are separate.
@@ -11,7 +11,7 @@ export function decodeBnmMap(source:Uint8Array,nativePackets=false){
  const ptr=(o:number)=>{need(o,8);const p=v.getBigUint64(o,true);if(p>BigInt(source.length))throw new Error('Invalid map pointer');return Number(p);};
  if(source.length>32*1024*1024||u32(0)!==0x394d5350)throw new Error('Expected PSM9 map');
  const vp=ptr(16),fp=ptr(24),cp=ptr(32),up=ptr(40),vertices=u32(vp),faces=u32(fp),uvCount=u32(up),colorCount=u16(cp);
- const animation=nativePackets?ptr(88):0,uvAnimation=animation?decodeNativeMapUvAnimation(source,animation):undefined;
+ const animation=nativePackets?ptr(88):0,uvAnimation=animation?decodeNativeUvAnimation(source,animation):undefined;
  if(vertices>1000000||faces>1000000||uvCount>65535)throw new Error('Map exceeds supported counts');need(vp+4,vertices*16);need(fp+4,faces*44);need(up+4,uvCount*40);need(cp+2,colorCount*3);
  const names:string[]=[],textureNames=nativeMapTextureNames(source);
  for(const entry of textureNames)names[entry.sourceSlot]=entry.file;
