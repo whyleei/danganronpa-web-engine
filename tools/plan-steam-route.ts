@@ -251,7 +251,7 @@ try{
     const controlStyle=nativeControlEnemyStyle(enemyType);
     if(placement.type==='character'&&controlStyle>=0){
      add(nativeUiResourcePath(nativeControlledPortrait(controlStyle),23,3),{format:'bin'});
-     for(const id of NATIVE_GUARD_ATTACK_MODELS)model(id);
+     if(enemyType===6||scout)for(const id of NATIVE_GUARD_ATTACK_MODELS)model(id);
     }
     if(placement.type==='character'&&!authoredWaitPlanned){
      const row=new DataView(placement.data.buffer,placement.data.byteOffset,placement.data.byteLength);

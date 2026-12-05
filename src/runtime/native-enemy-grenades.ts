@@ -17,7 +17,7 @@ export const NATIVE_ENEMY_GRENADE_CUES=[179,180] as const;
 export const NATIVE_GRENADE_DEATH_EFFECTS=[30,23] as const;
 const f=Math.fround,mul=(a:number,b:number)=>f(f(a)*f(b)),add=(a:number,b:number)=>f(f(a)+f(b)),sub=(a:number,b:number)=>f(f(a)-f(b)),div=(a:number,b:number)=>f(f(a)/f(b));
 type ActorRef={actor:NativePoolActor;generation:number};
-type GrenadeFlight={lateral:number;forward:number;lift:number;spinX:number;spinY:number;damage:number;ticks:number;dropped:boolean};
+type GrenadeFlight={lateral:number;forward:number;lift:number;spinX:number;spinY:number;damage:number;mask:number;ticks:number;dropped:boolean};
 type EnemyGrenade={body:ActorRef;effect:ActorRef|null;thrower:ActorRef;holder:ActorRef|null;flight:GrenadeFlight|null};
 export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;enemyDamage:number};
 type GrenadeContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean)=>void;
@@ -87,7 +87,7 @@ export class NativeEnemyProjectilePool<T>{
   if(!this.random)throw Error('Native064A50 dropped grenade RNG unavailable');
   const spinY=add(this.random.float(-.03,.03),.03),lift=add(this.random.float(-.03,.03),.1);
   const entry=this.attach(owner,null);
-  try{this.launch(entry,position,heading,{lateral:.01,forward:.05,lift,spinX:-0,spinY,damage,ticks:54,dropped:true});}
+  try{this.launch(entry,position,heading,{lateral:.01,forward:.05,lift,spinX:-0,spinY,damage,mask:2049,ticks:54,dropped:true});}
   catch(error){this.release(entry);throw error;}
  }
  launch(entry:EnemyGrenade,position:WorldPoint,heading:number,speed:GrenadeFlight){
@@ -137,7 +137,7 @@ export class NativeEnemyProjectilePool<T>{
  }
  private explode(entry:EnemyGrenade){
   const grenade=entry.body.actor,model=grenade.model!,origin:WorldPoint=[...model.position];
-  this.applyBlast(grenade,3,2049,entry.flight!.damage,true,entry.thrower);
+  this.applyBlast(grenade,3,entry.flight!.mask,entry.flight!.damage,true,entry.thrower);
   this.effects!.explode(origin,model.heading);
   this.effects!.sound(180,origin);
   this.release(entry);
@@ -213,7 +213,7 @@ export class NativeEnemyGrenades<T>{
  drop(position:WorldPoint,heading:number,damage:number){this.pool.drop(this.owner,position,heading,damage);}
  reserveNext(){this.pool.reserveNext();}
  attach(hand:0|1){if(!this.current(hand))this.held[hand]=this.pool.attach(this.owner,hand);}
- launch(hand:0|1,origin:WorldPoint,target:WorldPoint,heading:number,paired:boolean,damage:number,random:NativeRandom){
+ launch(hand:0|1,origin:WorldPoint,target:WorldPoint,heading:number,paired:boolean,damage:number,random:NativeRandom,mask:number){
   const entry=this.current(hand);if(!entry)return;
   const dx=sub(target[0],this.owner.model!.position[0]),dy=sub(target[1],this.owner.model!.position[1]);
   const distance=Math.min(f(35.5),f(Math.sqrt(add(mul(dx,dx),mul(dy,dy))))),right=hand===1;
@@ -234,7 +234,8 @@ export class NativeEnemyGrenades<T>{
   }
   lift=add(lift,mul(sub(target[2],this.owner.model!.position[2]),.25));
   if(lift<f(.2)){forward=add(forward,mul(random.float(.6,1.1),div(sub(lift,.2),18)));lift=f(.2);}
-  this.pool.launch(entry,origin,heading,{lateral,forward:mul(forward,1.2),lift,spinX,spinY,damage,ticks:75,dropped:false});
+  // 064A50 copies the attack mask to the projectile, which can outlive control.
+  this.pool.launch(entry,origin,heading,{lateral,forward:mul(forward,1.2),lift,spinX,spinY,damage,mask,ticks:75,dropped:false});
   this.held[hand]=null;
  }
  release(){for(const hand of [0,1] as const){const entry=this.current(hand);if(entry)this.pool.release(entry);this.held[hand]=null;}}

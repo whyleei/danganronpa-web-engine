@@ -458,9 +458,11 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const combat=new DataView(params.buffer,params.byteOffset,params.byteLength),combatBase=Number(combat.getBigUint64(24,true));
    const attackRandom=NativeRandom.seeded(0),sfx:number[]=[],bursts:WorldPoint[]=[];
+   const controlStyles:number[]=[];
    const reactions:number[]=[],experience:Array<[number,boolean]>=[],defeats:Array<[NativePoolActor,number]>=[];
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals,
+    beginControl:style=>controlStyles.push(style),
     projectileRandom:attackRandom,
     grenadeEffects:{enemyDamage:combat.getInt32(combatBase+1288,true),sound:id=>sfx.push(id),explode:(position,heading)=>{
      bursts.push(position);particles.start(resources.effects.get(150)!,position,heading);
@@ -743,6 +745,53 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     enemies.updateControllers(0,{...damageClock},pose,motions);
     assert.equal(cut.workView.getInt16(80,true),cutHp-30);
     enemies.discard(cut);
+
+    const controlled=spawnGrenadeEnemy() as NativePoolActor;
+    const controlHero=factory.createResidentCharacter(1)!;
+    owners.player=controlHero;
+    const point:WorldPoint=[...controlled.model!.position];
+    placement.place(controlHero,[point[0]+7,point[1],point[2]],0);
+    const controlSlot=owners.controllers.findIndex(c=>c?.actor===controlled);
+    assert.ok(enemies.offerStandardHit(controlled,[point[0]+2,point[1],point[2]],point,0,1,false,5));
+    enemies.updateControllers(2,{...damageClock},pose,motions);
+    assert.equal(owners.selectedController,controlSlot);
+    assert.deepEqual(controlStyles,[2]);
+    surfaceGlobals.word(0x7b92f0,128);
+    const attackEdge=()=>{
+     surfaceGlobals.word(0x80352e,128);
+     tickProjectile();
+     surfaceGlobals.word(0x80352e,0);
+    };
+    attackEdge();
+    assert.equal(controlled.workView.getInt16(190,true),55,'empty hands select the original reload');
+    for(let i=0;i<180&&controlled.workView.getInt16(190,true)!==0;i++)tickProjectile();
+    assert.equal(held().length,2);
+    attackEdge();
+    assert.equal(controlled.workView.getInt16(190,true),12);
+    for(let i=0;i<180&&airborne().length===0;i++)tickProjectile();
+    assert.equal(airborne().length,1,'action 12 releases only the right-hand grenade');
+    assert.equal(held().find(a=>a.model!.parent)?.model!.i16(224),29);
+    const controlFlight=airborne()[0]!,target=spawnGrenadeEnemy() as NativePoolActor;
+    const targetHp=target.workView.getInt16(80,true);
+    enemies.releaseControl();
+    enemies.discard(controlled);
+    assert.equal(owners.selectedController,-1);
+    assert.ok(pool.lifecycle.owns(controlFlight));
+    const beforeControlBurst=bursts.length;
+    for(let i=0;i<80&&bursts.length===beforeControlBurst;i++){
+     const center:WorldPoint=[...controlFlight.model!.position];
+     placement.place(target,center,0);
+     target.bytes[68]=1;target.float(72,.2);
+     center.forEach((n,i)=>{target.float(256+4*i,n);target.float(268+4*i,n);});
+     stunnedTick();
+    }
+    assert.equal(bursts.length,beforeControlBurst+1);
+    assert.equal(pool.lifecycle.owns(controlFlight),false);
+    assert.equal(target.workView.getInt16(190,true),47,'the airborne grenade retains its enemy-facing attack mask after control ends');
+    stunnedTick();
+    assert.ok(target.workView.getInt16(80,true)<targetHp);
+    enemies.discard(target);
+    owners.player=null;factory.releaseAttachments(controlHero);pool.lifecycle.release(controlHero);
 
     map=new NativeMapCollision(landingMapBytes,1000);
     b.world.flags=0x100000;await commands.event(765);b.world.flags=0;
@@ -1585,7 +1634,9 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(8));
    let chainSounds=0,chainStops=0,charges=0;
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const controlStyles:number[]=[];
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
+    beginControl:style=>controlStyles.push(style),
     surfaceGlobals,impact:(_position,selection)=>impacts.push(selection),playAttackCue:(cue,kind)=>{assert.equal(kind,3);cues.push(cue);},
     scissorCharge:()=>{charges++;},enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
     shock:{...shock,cue:id=>cues.push(id),startJumpShockCue:()=>{chainSounds++;return {stop:()=>{chainStops++;}};},
@@ -1705,6 +1756,36 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     assert.equal(chainStops,1);
     enemies.discard(source);
 
+    await commands.characters(938,14,1);
+    const controlled=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
+    const [ax,ay,az]=controlled.model!.position;
+    assert.ok(enemies.offerStandardHit(controlled,[ax+2,ay,az],[ax+.25,ay,az],0,1,false,5));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(pool.lifecycle.players.selectedController,0);
+    assert.deepEqual(controlStyles,[3]);
+    surfaceGlobals.word(0x7b92f0,128);surfaceGlobals.word(0x80352e,128);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    surfaceGlobals.word(0x80352e,0);
+    assert.equal(controlled.workView.getInt16(190,true),12);
+    const jumpChannel=controlled.model!.channels[0]!;
+    for(let i=0;i<180&&jumpChannel.clip!==24;i++){
+     const sample={...clock};
+     const body=controlled.physics!;
+     solver.advance(body,[],sample);
+     for(let axis=0;axis<3;axis++)controlled.model!.position[axis]=body.position[axis];
+     enemies.updateControllers(0,sample,pose,motion);
+     for(const a of pool.lifecycle.ordered())if(a instanceof NativePoolActor&&a.model&&a!==player){
+      a.model.flags&=~0x1000;motion.update(a.model,sample);pose.evaluate(a.model,sample);
+     }
+    }
+    assert.equal(jumpChannel.clip,24);
+    const controlledTool=pool.actors.find(a=>a.id===265&&a.model?.parent===controlled.model)!;
+    assert.ok(controlledTool);
+    enemies.releaseControl();
+    assert.equal(pool.lifecycle.players.selectedController,-1);
+    assert.equal(pool.lifecycle.owns(controlledTool),false);
+    enemies.discard(controlled);
+
     await resources.effect(122);
     const row=new NativeEventFile(ev).placements().find(p=>p.type==='character'&&p.group===14&&p.id===2)!;
     const sliced=await enemies.create(row.data,row.chunk) as NativePoolActor,slicedHp=sliced.workView.getInt16(80,true);
@@ -1760,8 +1841,10 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     hitVoice:id=>companionCues.push(id),
    });
    const cues:number[]=[],impacts:[number,boolean|undefined][]=[],dropRows:(readonly [number,number]|null)[]=[];
+   const controlStyles:number[]=[];
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));let charges=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
+    beginControl:style=>controlStyles.push(style),
     surfaceGlobals,impact:(_position,kind,damaging)=>impacts.push([kind,damaging]),playAttackCue:(cue,kind)=>{assert.equal(kind,4);cues.push(cue);},
     scissorCharge:()=>{charges++;},enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
     prepareDrops:async(record,kind)=>{assert.equal(kind,4);dropRows.push(nativeEnemyDropGroups(record,kind));},
@@ -1893,6 +1976,31 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
 
     await resources.effect(122);
     const row=new NativeEventFile(ev).placements().find(p=>p.type==='character'&&p.group===2&&p.id===1)!;
+    const controlled=await enemies.create(row.data,row.chunk) as NativePoolActor,controlShield=controlled.attachments[2]!;
+    enemies.updateControllers(0,{...clock},pose,motion);
+    const [ax,ay,az]=controlled.model!.position;
+    assert.ok(enemies.offerStandardHit(controlled,[ax+2,ay,az],[ax+.25,ay,az],0,1,false,5));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.deepEqual(controlStyles,[4]);
+    assert.equal(pool.lifecycle.players.controllers[pool.lifecycle.players.selectedController]?.actor,controlled);
+    surfaceGlobals.word(0x7b92f0,128);surfaceGlobals.word(0x80352e,128);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    surfaceGlobals.word(0x80352e,0);
+    assert.equal(controlled.workView.getInt16(190,true),11);
+    const shieldChannel=controlled.model!.channels[0]!;
+    const controlCueStart=cues.length;
+    for(let i=0;i<120&&!cues.slice(controlCueStart).includes(50002);i++){
+     const sample={...clock};
+     enemies.updateControllers(0,sample,pose,motion);
+     controlled.model!.flags&=~0x1000;motion.update(controlled.model!,sample);
+    }
+    assert.ok(cues.slice(controlCueStart).includes(50002));
+    assert.equal(shieldChannel.clip,182);
+    enemies.releaseControl();
+    assert.equal(controlShield.model!.parent,controlled.model);
+    enemies.discard(controlled);
+    assert.equal(pool.lifecycle.owns(controlShield),false);
+
     const cut=await enemies.create(row.data,row.chunk) as NativePoolActor,cutShield=cut.attachments[2]!;
     enemies.updateControllers(0,{...clock},pose,motion);
     const [cx,cy,cz]=cut.model!.position,cutHp=cut.workView.getInt16(80,true);
