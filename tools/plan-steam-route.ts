@@ -19,7 +19,7 @@ import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/na
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {NATIVE_PLAYER_HIT_EFFECT,NATIVE_PLAYER_SHOCK_CUES} from '../src/runtime/native-player-update.ts';
-import {nativeClassZeroCue,nativePlacedEnemyCue,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
+import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
@@ -175,7 +175,7 @@ try{
   for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
- let grenadeAssetsPlanned=false;
+ let grenadeAssetsPlanned=false,rescueAssetsPlanned=false;
  async function event(id:number){
   if(followedEvents.has(id))return;
   followedEvents.add(id);
@@ -218,6 +218,15 @@ try{
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
     motionFiles(tables.motions(character.id));
     const enemyType=characterRows.getInt16(characterRowsStart+72*character.id+2,true);
+    if(placement.type==='character'&&nativeRescueKind(enemyType)!==null&&!rescueAssetsPlanned){
+     rescueAssetsPlanned=true;
+     model(NATIVE_RESCUE_HEALTH_MODEL);
+     effect(NATIVE_RESCUE_HIT_EFFECT);
+     for(const id of NATIVE_RESCUE_HIT_CUES){
+      try{await cue(resolveNativeSe(sound,id),true);}
+      catch(error){deferred.add('Rescue cue '+id+': '+(error instanceof Error?error.message:String(error)));}
+     }
+    }
     if(placement.type==='character'&&enemyType===NATIVE_GRENADE_ENEMY_TYPE&&!grenadeAssetsPlanned){
      grenadeAssetsPlanned=true;
      for(const id of NATIVE_ENEMY_GRENADE_MODELS)model(id);

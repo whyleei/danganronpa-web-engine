@@ -233,7 +233,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeQueue.request(mode,submode,flags);queuedGroupMap=id;
   }}),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
   commands.bindParticleWorld({runtime:particleRuntime,collision:()=>publisher.active?.collision??null});
-  disposeActors=()=>{placedEnemies?.clearProjectiles();placedEnemies?.clearFloorShocks();releaseNativePlayActors(actors,particles);characterResources.dispose();};
+  disposeActors=()=>{placedEnemies?.clearProjectiles();placedEnemies?.clearFloorShocks();placedEnemies?.clearRescueVoices();releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
   const recordTrophy=id=>playerStartup.recordTrophy(id);
@@ -447,6 +447,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
+   rescueImpact:shots?position=>shots.rescueImpact(position):undefined,
+   playRescueVoice(id,position){
+    if(!sound)throw Error('Native042A90 sound owner unavailable');
+    const initial=mix(position),handle=sound.startEffect(id,initial.volume,{pan:initial.pan,mix:()=>mix(position)});
+    void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+    return handle;
+   },
    shock:shots?{...nativeEnemyShockTiming(combatParams,combatParamBase),cue:playPositionedEffect,
     floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,globals.random,emit),
     effect:(id,position,heading)=>{
@@ -753,7 +760,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oldModePhase6.push(phase);
    gameOver.dispose();
    dialogue.clearOneShots();
-   placedEnemies.clearFloorShocks();placedEnemies.clearProjectiles();
+   placedEnemies.clearFloorShocks();placedEnemies.clearProjectiles();placedEnemies.clearRescueVoices();
    releaseNativePlayActors(actors,particles);
    gameUi.releaseForModeExit();
    modeStages.push({stage:'old-phase6-after',depth:host.depth});

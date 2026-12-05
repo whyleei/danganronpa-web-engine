@@ -987,20 +987,21 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
  }finally{await reader.close();}
 });
 
-test('Steam 7040 resolves the actual EVENT912 source and defers target choice to the live AI owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attached health model',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
-  const [maps,events,chars,models,effects,tuning,lin,choice,aiChar,action]=await Promise.all([
+  const [maps,events,chars,models,effects,tuning,lin,escortLin,choice,aiChar,action]=await Promise.all([
    ...['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)),
    read('data/_scr/ha/e68_002_003.lin'),
+   read('data/_scr/ha/e71_000_004.lin'),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
   const tables=new NativeSceneTables(maps,events,chars,models);
-  const map=new NativeMapCollision(await read('data/_map/'+tables.map(84).file),1000);
-  const raw=await read('data/_evt/'+tables.event(912).file);
+  const [rescueMap,escortMap]=await Promise.all([84,138].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
   const paths=new Set(reader.index.assets.map(a=>a.path));
   for(const prepared of [false,true]){
+   let map=rescueMap;
    const {b,g,contexts}=fixture(1,0);
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
@@ -1021,16 +1022,23 @@ test('Steam 7040 resolves the actual EVENT912 source and defers target choice to
     if(swing&&input.targetMode===4){swing=false;emit?.({id:15,argument:0,stage:'choice'});}
     return null;
    };
-   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
+   const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   surfaceGlobals.float(0x802cdc,.75);surfaceGlobals.float(0x802ce0,.25);
+   const voices:number[]=[],impacts:WorldPoint[]=[];
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,surfaceGlobals,
+    rescueImpact:position=>impacts.push([...position]),
+    playRescueVoice:id=>{voices.push(id);return {done:Promise.resolve(),stop:()=>{}};},
     playAttackCue:()=>{},loadAi:async()=>({selection,random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
-    async()=>prepared?prepareEventArtifact(raw):raw,{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+    async path=>{const raw=await read(path);return prepared?prepareEventArtifact(raw):raw;},
+    {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    const assignments:[NativeWorldActor,NativeWorldActor|null][]=[];
    commands.bindEnemyScriptTarget((source,target)=>{assignments.push([source,target]);enemies.assignScriptTarget(source,target);});
+   commands.bindEnemyScriptSection((actor,record,section)=>enemies.selectScriptSection(actor,record,section));
    try{
     b.world.flags=0x100000;
     await commands.event(912);
-    await Promise.all([preloader.prepare(1),preloader.prepare(6),preloader.prepare(42)]);
+    await Promise.all([preloader.prepare(1),preloader.prepare(6),preloader.prepare(42),preloader.prepare(96)]);
     b.world.flags=0;
     await commands.characters(912,20,1);
     const source=owners.controllers[0]!.actor as NativePoolActor;
@@ -1040,18 +1048,31 @@ test('Steam 7040 resolves the actual EVENT912 source and defers target choice to
     assert.deepEqual(vm.step(),{kind:'continue',offset:741,opcode:0x7040});
     assert.equal(vm.pc,749);
     assert.deepEqual(assignments,[[source,null]]);
-    await commands.characters(912,20,2);
+    await commands.characters(912,2,1);
     const other=owners.controllers[1]!.actor as NativePoolActor;
-    // Class 20 has its own factory/update. Use another genuine class-0 actor
-    // for the focused target-selection and contact contracts.
-    enemies.assignScriptTarget(source,other);
+    assert.equal(other.characterId,96);
+    assert.equal(other.flags&0x800,0x800);
+    vm.enterBorrowed(741);
+    assert.equal(vm.step().kind,'continue');
+    assert.deepEqual(assignments[1],[source,other]);
     const player=(await factory.createCharacter(1))!;owners.player=player;
     const view=new DataView(source.eventPlacement!.buffer,source.eventPlacement!.byteOffset);
     const point:WorldPoint=[100,104,108].map(at=>view.getFloat32(at,true)) as WorldPoint;
-    placement.place(source,point,0);placement.heading(source,0);
     placement.place(player,[point[0]-20,point[1],point[2]],0);
-    placement.place(other,[point[0]+10,point[1],point[2]],0);
     const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},pose=new NativeModelPose(pool),motion=new NativeModelMotion();
+    const rescueRecord=other.eventPlacement!,rescueView=new DataView(rescueRecord.buffer,rescueRecord.byteOffset,rescueRecord.byteLength);
+    const rescuePoint:WorldPoint=[100,104,108].map(at=>rescueView.getFloat32(at,true)) as WorldPoint;
+    placement.place(other,rescuePoint,0);
+    for(let i=0;i<5;i++)enemies.updateControllers(0,clock,pose,motion);
+    const marker=pool.actors.find(actor=>actor.id===329&&actor.model?.parent===other.model)!;
+    assert.ok(marker?.model);
+    assert.equal(other.workView.getInt16(190,true),20);
+    assert.equal(other.model!.channels[0]!.clip,18);
+    assert.equal(marker.model.i16(224),0);
+    assert.equal(marker.model.f32(128),.25);
+    assert.equal(marker.model.channels[0]!.clip,0);
+    placement.place(source,point,0);placement.heading(source,0);
+    placement.place(other,[point[0]+10,point[1],point[2]],0);
     const nextSelection=()=>{
      samples.length=0;
      for(let i=0;i<160&&!samples.length;i++){
@@ -1074,7 +1095,8 @@ test('Steam 7040 resolves the actual EVENT912 source and defers target choice to
     swing=true;
     assert.deepEqual(nextSelection(),[4,100]);
     assert.equal(source.workView.getInt16(190,true),12);
-    const health=other.workView.getInt16(80,true);
+    const health=Math.ceil(other.workView.getInt16(82,true)*2/3)+1;
+    other.workView.setInt16(80,health,true);
     const damage=Math.trunc(source.workView.getInt16(202,true)*other.workView.getInt16(224,true)/100);
     assert.ok(damage>0&&damage<health);
     const targetBody=other.physics!,channel=source.model!.channels[0]!;
@@ -1095,10 +1117,53 @@ test('Steam 7040 resolves the actual EVENT912 source and defers target choice to
     assert.equal(other.workView.getInt16(80,true),health);
     enemies.updateControllers(0,clock,pose,motion);
     assert.equal(other.workView.getInt16(80,true),health-damage);
+    assert.equal(marker.model.channels[0]!.clip,1);
+    assert.deepEqual(voices,[892]);
+    assert.equal(impacts.length,1);
     assert.equal(player.u16(36),0);
+    source.workView.setInt16(202,1000,true); // Focused lethal contact at the existing marker.
+    enemies.updateControllers(1,clock,pose,motion);
+    enemies.updateControllers(2,clock,pose,motion);
+    for(let i=0;i<240&&other.workView.getInt16(190,true)!==29;i++){
+     enemies.updateControllers(0,clock,pose,motion);
+     for(const actor of [other,marker])if(actor.model){actor.model.flags&=~0x1000;motion.update(actor.model,clock);}
+     enemies.updateControllers(2,clock,pose,motion);
+    }
+    assert.equal(other.workView.getInt16(80,true),0);
+    assert.equal(other.workView.getInt16(190,true),29);
+    assert.equal(other.stageFlags&1,1);
+    assert.equal(pool.lifecycle.owns(other),true);
+    assert.equal(pool.lifecycle.owns(marker),false);
     enemies.discard(other);
     assert.deepEqual(nextSelection(),[0,400]);
-   }finally{pool.lifecycle.clearPlayers();resources.dispose();await contexts.pop();}
+    enemies.discard(source);
+
+    map=escortMap;
+    b.world.flags=0x100000;
+    await commands.event(935);
+    await preloader.prepare(119);
+    b.world.flags=0;
+    await commands.characters(935,2,1);
+    await commands.characters(935,4,1);
+    const attacker=owners.controllers[0]!.actor as NativePoolActor,escort=owners.controllers[1]!.actor as NativePoolActor;
+    assert.equal(escort.characterId,119);
+    const escortFile=prepared?readPreparedLin(prepareLinArtifact(escortLin)):decodeLin(escortLin);
+    const escortVm=new LinMachine(escortFile,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+    escortVm.enterBorrowed(875);
+    assert.deepEqual(escortVm.step(),{kind:'continue',offset:875,opcode:0x7040});
+    assert.deepEqual(assignments.at(-1),[attacker,escort]);
+    for(let i=0;i<3;i++)enemies.updateControllers(0,clock,pose,motion);
+    assert.equal(escort.workView.getInt16(80,true),60);
+    assert.equal(escort.workView.getInt16(190,true),20);
+    assert.ok(pool.actors.some(actor=>actor.id===329&&actor.model?.parent===escort.model));
+    await commands.characters(935,30,1);
+    const scripted=owners.controllers[2]!.actor as NativePoolActor;
+    escortVm.enterBorrowed(4635);
+    assert.deepEqual(escortVm.step(),{kind:'continue',offset:4635,opcode:0x703a});
+    assert.equal(scripted.workView.getInt32(280,true),1);
+    assert.equal(scripted.stageFlags&1,1);
+    assert.equal(scripted.physics!.flags&0x2010,0x2010);
+   }finally{enemies.clearRescueVoices();pool.lifecycle.clearPlayers();resources.dispose();await contexts.pop();}
   }
  }finally{await reader.close();}
 });

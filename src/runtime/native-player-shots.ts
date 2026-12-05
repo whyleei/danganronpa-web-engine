@@ -5,7 +5,7 @@ import type {NativeBody,NativeBodySolver} from './native-body-solver.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import {NATIVE_PLAYER_STARTUP_BASE,type NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';
-import type {NativePlacedEnemies} from './native-character-spawn.ts';
+import {NATIVE_RESCUE_HIT_CUES,NATIVE_RESCUE_HIT_EFFECT,type NativePlacedEnemies} from './native-character-spawn.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
@@ -220,11 +220,16 @@ export class NativePlayerShots<T>{
  }
  clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);}
  /** 0321E0/032140: bias the impact particle .3 toward the camera. */
- private spawnImpact(effect:number,origin:readonly [number,number,number]){
+ private spawnImpact(effect:number,origin:readonly [number,number,number],bias=.3){
   const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;
   const distance=nativeLength3(toward);
-  const position=origin.map((n,i)=>f(n+(distance?f(f(toward[i]/distance)*f(.3)):0))) as WorldPoint;
+  const position=origin.map((n,i)=>f(n+(distance?f(f(toward[i]/distance)*f(bias)):0))) as WorldPoint;
   this.effects.start(this.resource(effect),position,0);
+ }
+ rescueImpact(origin:readonly [number,number,number]){
+  if(!this.playPositionedCue)throw Error('Native041E40 rescue hit sound unavailable');
+  this.spawnImpact(NATIVE_RESCUE_HIT_EFFECT,origin,.5);
+  this.playPositionedCue(NATIVE_RESCUE_HIT_CUES[0],[...origin]);
  }
  enemyImpact(origin:readonly [number,number,number],selection=0){
   if(selection===1||selection===2||selection===3){
