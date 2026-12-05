@@ -30,6 +30,7 @@ export class NativeContextCommands {
  private enemyScriptSection?:(actor:NativeWorldActor,record:Uint8Array,section:number)=>void;
  private enemyScriptTarget?:(source:NativeWorldActor,target:NativeWorldActor|null)=>void;
  private enemyCombatState?:(actor:NativeWorldActor,record:Uint8Array)=>boolean;
+ private npcDefeated?:(npcId:number)=>boolean;
  private enemyScriptShock?:(actor:NativeWorldActor,record:Uint8Array)=>void;
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
@@ -66,6 +67,7 @@ export class NativeContextCommands {
  bindEnemyScriptSection(select:NonNullable<NativeContextCommands['enemyScriptSection']>){if(this.enemyScriptSection)throw Error('Native enemy script section owner already bound');this.enemyScriptSection=select;}
  bindEnemyScriptTarget(assign:NonNullable<NativeContextCommands['enemyScriptTarget']>){if(this.enemyScriptTarget)throw Error('Native enemy script target owner already bound');this.enemyScriptTarget=assign;}
  bindEnemyCombatState(read:NonNullable<NativeContextCommands['enemyCombatState']>){if(this.enemyCombatState)throw Error('Native enemy combat state owner already bound');this.enemyCombatState=read;}
+ bindNpcDefeated(read:NonNullable<NativeContextCommands['npcDefeated']>){if(this.npcDefeated)throw Error('Native NPC death owner already bound');this.npcDefeated=read;}
  bindEnemyScriptShock(apply:NonNullable<NativeContextCommands['enemyScriptShock']>){if(this.enemyScriptShock)throw Error('Native enemy script shock owner already bound');this.enemyScriptShock=apply;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
@@ -687,6 +689,11 @@ export class NativeContextCommands {
    return this.waitForCommand(c,this.placeGacha(c,m.file));
   }
   if(selector===0x2b)return this.waitForCommand(c,this.placeHiddenKids(c));
+  if(selector===0x1b){
+   if(!m||!this.npcDefeated)throw Error('Native B2990 LIN or NPC controller owner unavailable');
+   const {jump,label}=readLinArgumentBlock(m.file,c);
+   return {yield:false,nextOffset:this.npcDefeated(word(c.operands,2))?jump.nextOffset:label.nextOffset};
+  }
   if(selector===0x3f){
    if(!this.alternateChargeLock)throw Error('Native 058B00 player charge lock unavailable');
    this.alternateChargeLock(word(c.operands,2)!==0);

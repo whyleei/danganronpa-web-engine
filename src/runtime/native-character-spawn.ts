@@ -82,7 +82,7 @@ type SequenceActorPool=Pick<NativeActorPool<unknown>,'allocate'|'lifecycle'>;
 export const NATIVE_RESCUE_HEALTH_MODEL=329;
 export const NATIVE_RESCUE_HIT_EFFECT=105;
 export const NATIVE_RESCUE_HIT_CUES=[101,892] as const;
-export function nativeRescueKind(type:number){return type===0x60?20:type===0x68?21:null;}
+export function nativeRescueKind(type:number){return type===0x5d?17:type===0x60?20:type===0x68?21:null;}
 export const NATIVE_CLASS_ZERO_SHOCK_MODEL=301;
 export const NATIVE_CLASS_ZERO_SHOCK_EFFECTS=[48,134] as const;
 export const NATIVE_SHOCK_CONDUCTION_CUE=1106;
@@ -94,7 +94,7 @@ type EnemyShock=ReturnType<typeof nativeEnemyShockTiming>&{effect:(id:number,pos
  floorSparks?:(surface:ConductiveSurface,delta:number,emit:(position:WorldPoint)=>void)=>void};
 type ShockAssets=EnemyShock&{allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void};
 type RescueVoice={stop:()=>void;done:Promise<unknown>};
-type RescueAssets={kind:20|21;camera:()=>readonly[number,number];allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void;
+type RescueAssets={kind:17|20|21;camera:()=>readonly[number,number];allocate:()=>NativePoolActor|null;release:(actor:NativePoolActor)=>void;
  voice:(position:WorldPoint)=>void;impact?:(position:Position)=>void};
 /** 040CB0 publishes the PARAMS64 block used by 03CD50 and 040910. */
 export function nativeEnemyShockTiming(params:DataView,base:number){
@@ -140,6 +140,7 @@ const danceReaction=Int32Array.of(28,47,0,1,9,0,75); // 039AC0(27) → 0295F0 �
 const rescueIdle=Int32Array.of(27,0,0,0,11,0,75); // 02A300(3)
 const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,75); // 02A300(60)
 const scoutAlert=Int32Array.of(29,92,0,1,11,0,75); // 06AA40(31) → 0294A0(0) → sequence 18.
+const npcCharacters=new Map([[0,1],[1,4],[2,5],[18,84],[19,85],[12,93],[77,94],[6,119],[15,123],[10,122]]); // B2990 table at 2344D0.
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 const classThreeRecoilActions=[2,4,7,8,9,10,18,19,23,53]; // 0698DB mask 0x200000008C0794.
@@ -2023,6 +2024,15 @@ export class NativePlacedEnemies<T> {
   if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||actor.eventPlacement!==record)return false;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   return controller instanceof PlacedEnemyController&&controller.targetingPlayer;
+ }
+ /** B2990 → 040430 → virtual 544 / 0369C0 uses the first matching live controller. */
+ scriptNpcDefeated(npcId:number){
+  const actors=this.factory.pool.lifecycle,character=npcCharacters.get(npcId);
+  if(character===undefined)throw Error('Native B2990 unknown NPC '+npcId);
+  const controller=actors.players.controllers.find(c=>c?.actor instanceof NativePoolActor&&c.actor.characterId===character);
+  if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor))
+   throw Error('Native B2990 NPC controller unavailable: '+character);
+  return controller.actor.workView.getInt16(190,true)===29;
  }
  /** B01E0 looks up the live POST_ENM controller, never a second actor. */
  forceScriptShock(actor:NativeWorldActor,record:Uint8Array){
