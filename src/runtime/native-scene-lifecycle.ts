@@ -60,6 +60,8 @@ export class NativeActorLifecycle {
   if(!this.free)this.free=node;else{node.previous=this.free;node.next=this.free.next;this.free.next.previous=node;this.free.next=node;}this.nodes.delete(actor);
   b.onReleased?.(actor,wasCandidate);
  }
+ /** Read the live head again because a placement destructor can release children. */
+ releaseAll(){while(this.head)this.release(this.head.allocation.actor);}
  private releasePlayer(actor:NativeWorldActor){const allocation=this.nodes.get(actor)?.allocation;if(!allocation)throw Error('Native player allocation missing');const state=allocation.stateId;if(state>0){if(!this.bindings.stateExit.has(state))throw Error('Native player state exit owner missing');this.bindings.stateExit.get(state)?.(actor);}if(!this.bindings.releasePlayerAttachments)throw Error('Native025280 player attachment owner missing');this.bindings.releasePlayerAttachments(actor);this.release(actor);}
  releaseController(index:number){const p=this.players,c=p.controllers[index];if(!c)return;
   c.dispose();p.controllers[index]=null;p.controllerCount--;c.releaseActor(c.actor);if(p.selectedController===index)p.selectedController=-1;
@@ -71,4 +73,4 @@ export type NativeParticleResetState={emitterCapacity:number;emitterFlags:Uint8A
 export function resetNativeParticlePools(s:NativeParticleResetState){const e=s.emitterCapacity,p=s.particleCapacity;if(!Number.isInteger(e)||e<0||!Number.isInteger(p)||p<0||s.emitterFlags.length<e||s.emitters.length<640*e||s.particleBits.length<Math.trunc(p/32)||s.particleWords.length<p)throw Error('Native particle reset storage incomplete');s.emitterFlags.fill(0,0,e);s.emitters.fill(0,0,e*640);s.emitterCount=0;s.particleBits.fill(0,0,Math.trunc(p/32));s.particleWords.fill(0,0,p);s.particleCount=0;s.configuration0=8388736;s.configuration1=128;s.resetWork?.();}
 /** BAF00 called by086230 phase6 BEFORE07F540. This is the existing world
  * list/player owner; BA850 alone does not perform05DB70 player state exit. */
-export function releaseNativePlayActors(actors:NativeActorLifecycle,particles:NativeParticleResetState){actors.clearPlayers();resetNativeParticlePools(particles);for(const actor of actors.ordered())actors.release(actor);}
+export function releaseNativePlayActors(actors:NativeActorLifecycle,particles:NativeParticleResetState){actors.clearPlayers();resetNativeParticlePools(particles);actors.releaseAll();}

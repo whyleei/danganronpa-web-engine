@@ -34,7 +34,7 @@ import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/nativ
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
-import {nativeBreakableImpact,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_PRESSURE_GATE_CUES} from '../src/runtime/native-actor-placement.ts';
+import {nativeBreakableImpact,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
 
@@ -361,7 +361,12 @@ try{
      for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
     }
    }
-   if([0x7022,0x7028,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if([0x7022,0x7028,0x702e,0x7041,0x7045].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
+   if(opcode===0x702e){
+    for(const id of NATIVE_POWER_SWITCH_MODELS)model(id);
+    for(const id of NATIVE_POWER_SWITCH_EFFECTS)effect(id);
+    await cue(resolveNativeSe(sound,NATIVE_POWER_SWITCH_CUE),true);
+   }
    if(opcode===0x7045||isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
    if(isNativeArchivePlacement(opcode)){
     const files=nativeArchiveReaderFiles(opcode,3),movie=nativeFlashResourcePath(files.movie,27,3);

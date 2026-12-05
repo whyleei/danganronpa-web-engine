@@ -74,16 +74,21 @@ export class NativeMapPublisher<T> {
    return {yield:false};
   }
   if(selector!==9&&selector!==0x23)return;
+  const ambient=word(2),diffuse=word(4),fog=word(6);
+  this.setLightingScales(ambient,diffuse,fog,selector===0x23);
+  return {yield:false};
+ }
+ /** BB5F0 also receives the power-switch callback's temporary map-light scales. */
+ setLightingScales(ambient:number,diffuse:number,fog:number,alternateOnly=false){
   const environment=this.mapEnvironment;
   if(!environment)throw Error('Native BB5F0/BB7D0 active MAPS64 environment unavailable');
-  const ambient=word(2),diffuse=word(4),fog=word(6);
   const scale=(address:number,field:number,percent:number)=>{
    const base=environment.getUint32(field,true);
    let packed=this.word(address)&0xff000000;
    for(const shift of [0,8,16])packed|=Math.min(255,Math.trunc((base>>>shift&255)*percent/100))<<shift;
    this.u32(address,packed);
   };
-  if(selector===9){
+  if(!alternateOnly){
    scale(0x802d48,48,fog);
    scale(0x802d68,28,ambient);
    scale(0x802d64,24,diffuse);
@@ -92,7 +97,6 @@ export class NativeMapPublisher<T> {
   scale(0x802d78,36,ambient);
   scale(0x802d7c,32,diffuse);
   this.u16(0x7ec258,ambient);this.u16(0x7ec25a,diffuse);
-  return {yield:false};
  }
  /** 126080 converts the current registers into the map's shader constants. */
  sampleFog():MapFog{

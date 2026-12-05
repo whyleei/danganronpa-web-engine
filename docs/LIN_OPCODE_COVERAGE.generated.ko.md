@@ -54,7 +54,7 @@
 |702b|0x14009ef60|0x81077266|33|66|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
 |702c|0x14009f040|0x81077314|80|160|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
 |702d|0x14009f1e0|0x8107742e|36|72|native-fixed|partial|world-interaction.ts, actor-use.ts: Registration/callback kernels; actual actor readiness/lookup and full gameplay integration incomplete|6|
-|702e|0x14009f380|0x8107755c|4|8|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|
+|702e|0x14009f380|0x8107755c|4|8|native-fixed|partial|native-context-commands.ts, native-actor-placement.ts, native-map-publish.ts, native-bpe-runtime.ts: 09F380/0488F0 place and configure the switches; 0484A0 updates save flags, map lighting, indicator actors and BPE. All four Steam sites exercised in Node. Browser output remains unverified|4|
 |702f|0x14009f4d0|0x81077654|3|6|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|1|
 |7030|0x14009f570|0x81071180|4546|9090|native-fixed|partial|lin-machine.ts, dialogue-host.ts, gameplay-host.ts, lin-world-host.ts: Selectors0A/13/16/19/21/2E have limited paths;2F save-bit action restored with owner; other selectors/submodes stop|63|
 |7031|0x1400a0250|0x810776da|172|344|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|

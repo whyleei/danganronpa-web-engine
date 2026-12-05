@@ -2555,6 +2555,144 @@ test('Steam archive commands prepare the common marker and honor their independe
  }finally{await reader.close();}
 });
 
+test('Steam 702E runs every authored power switch through the common actors, lighting and particles',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),available=new Set(reader.index.assets.map(a=>a.path));
+  const [maps,events,characters,models,effects,params,kotodama]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','params','kotodama'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
+  const {b,g,contexts}=fixture(1,0);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},
+   read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected player exit')});
+  const publisher=new NativeMapPublisher(b.memory,params,{enabled:false}),pose=new NativeModelPose(pool),motion=new NativeModelMotion();
+  const memory=new DataView(b.memory.buffer,b.memory.byteOffset,b.memory.length),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const cues:number[]=[],emitters:{id:number;point:WorldPoint;handle:ReturnType<NativeBpeRuntime<unknown>['start']>}[]=[];
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
+  const scale=():[number,number,number]=>[0,2,4].map(i=>memory.getUint16(0x7ec252-0x760750+i,true)) as [number,number,number];
+  const placement=new NativeActorPlacement(()=>publisher.active?.collision??null,()=>0,()=>0,undefined,{
+   readScales:scale,setScales:(a,d,f)=>publisher.setLightingScales(a,d,f),
+   setFlag:id=>writeNativeScriptFlag(b.game.flags,id,1,g),cue:id=>cues.push(id),
+   bonePoint:(model,bone)=>pose.bonePoint(model,bone,[0,0,0]),
+   effect:(id,point,heading)=>{
+    const handle=particles.start(resources.effects.get(id)!,point,heading);
+    emitters.push({id,point,handle});return handle;
+   },
+  });
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>prepareEventArtifact(await read(path)),{create:()=>null,tag:()=>{}},null);
+  commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+  commands.bindObjectPlacement({create:(row,id,bank)=>placement.createObject(pool,row,id,bank),release:a=>pool.lifecycle.release(a),
+   motion:()=>assert.fail('Unexpected motion command')});
+  try{
+   for(const [name,expected,persisted] of [['e43_000_000',571,false],['e43_001_000',571,true],['e50_007_001',408,false],['e65_002_003',408,false]] as const){
+    const file=readPreparedLin(prepareLinArtifact(await read('data/_scr/ha/'+name+'.lin')));
+    const instructions=decodeLinInstructions(file),command=instructions.find(c=>c.opcode===0x702e)!;
+    const id=instructions.find(c=>c.opcode===0x7021)!.operands[1],record=mapTable.record(id);
+    const source=await read('data/_map/'+record.geometry),collision=new NativeMapCollision(source,1000);
+    publisher.publish(record,{id,source,collision,geometry:decodeBnmMap(source,true),textures:[]});
+    const p=command.operands,event=p[0]*256+p[1],flag=p[4]*256+p[5],mask=1<<(flag&31),flagged=()=>!!(b.game.flags[flag>>>5]&mask);
+    if(persisted)writeNativeScriptFlag(b.game.flags,flag,1,g);
+    b.world.flags=0x100000;
+    await commands.event(event);await commands.prepassHandlers.get(command.opcode)!(command);
+    assert.equal(pool.lifecycle.size,0);
+    for(const id of [expected,260,261])assert.ok(resources.models.has(id));
+    for(const id of [44,45])assert.ok(resources.effects.has(id));
+    b.world.flags=0;
+    assert.deepEqual(commands.execute(command),{yield:true,nextOffset:command.offset});
+    await commands.settled();
+    assert.deepEqual(commands.execute(command),{yield:false});
+    const actors=[...pool.lifecycle.ordered()] as NativePoolActor[];
+    assert.deepEqual(actors.map(a=>a.id).sort((a,b)=>a-b),[260,261,expected]);
+    const [red,green]=[260,261].map(id=>actors.find(a=>a.id===id)!);
+    const panel=actors.find(a=>a.id===expected)!;
+    assert.equal(panel.workView.getInt32(12,true),flag);
+    assert.equal(panel.physics!.flags&0x8000,0x8000);
+    const simulate=()=>{
+     panel.update!(panel,clock);
+     for(const actor of [red,green])if(!(actor.model!.flags&1)){
+      motion.update(actor.model!,clock);actor.model!.flags&=~0x1000;pose.evaluate(actor.model!,clock);
+     }
+     particles.advanceEmitters(32);particles.advanceParticles(32,1);
+    };
+    simulate();simulate();
+    assert.equal(red.model!.flags&1,Number(persisted));assert.equal(green.model!.flags&1,Number(!persisted));
+    assert.equal(emitters.at(-1)?.id,persisted?45:44);
+    assert.deepEqual(emitters.at(-1)?.point,pose.bonePoint((persisted?green:red).model!,2,[0,0,0]));
+    if(persisted){
+     assert.equal(cues.length,1);assert.equal(panel.flags&0x1000,0);assert.equal(panel.workView.getUint8(44),3);
+    }else{
+     const flash=name==='e50_007_001'||name==='e65_002_003';
+     if(flash)publisher.setLightingScales(35,55,75);
+     const before=cues.length;
+     panel.word(1368,1);panel.word(1370,0);simulate(); // Ordinary impact does not activate.
+     assert.equal(flagged(),false);assert.equal(panel.u16(1368),0);assert.equal(cues.length,before);
+     if(name==='e50_007_001'){
+      const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+      const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
+      const impactCues:number[]=[];
+      const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>impactCues.push(id),id=>impactCues.push(id));
+      await Promise.all([resources.model(4),resources.model(256),shots.prepare()]);
+      const weapon=pool.allocate(4,1)!,probe=globals.aimingBody=pool.allocateBody()!,target=panel.physics!;
+      try{
+       weapon.word(1370,6);probe.halfX=.1;
+       const volumes={count:0,ends:new Float32Array(panel.bytes.buffer,256,46*6),radii:new Float32Array(panel.bytes.buffer,72,46)};
+       const shapes=Array.from({length:target.u32(1584)},(_,i)=>({
+        boneA:target.i16(112+4*i),boneB:target.i16(114+4*i),radius:target.f32(1400+4*i),
+        localA:target.point(296+24*i),localB:target.point(308+24*i),
+       }));
+       refreshNativeActorBounds(panel,{shapes:()=>shapes,volumes:()=>volumes,
+        evaluatePose:()=>pose.evaluate(panel.model!,clock),bonePosition:(_model,bone,out,offset)=>pose.bonePosition(panel.model!,bone,out,offset)});
+       panel.bytes[68]=volumes.count;
+       const muzzle:WorldPoint=[volumes.ends[0]-.2,volumes.ends[1],(volumes.ends[2]+volumes.ends[5])/2];
+       muzzle.forEach((value,axis)=>{
+        globals.float(0x317340+4*axis,value);
+        globals.float(0x317350+4*axis,value+(axis===0?2:0));
+       });
+       globals.byte(0x317360,1);
+       globals.float(0x317388,data.value(88)*.01);globals.float(0x3173a8,data.value(152)*.001);
+       shots.fire(weapon,false,pose,clock);
+       const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
+       projectile.update!(projectile,clock);
+       const solver=new NativeBodySolver(new NativeBodyFloorProbe(collision,0),nativePhysicsBootConfiguration());
+       shots.collide(solver,[target],clock,{game:b.game,enemies:{offerStandardHit:()=>assert.fail('Power switch was treated as an enemy')}});
+       assert.equal(shots.active,false);assert.equal(panel.u16(1370),6);assert.ok(panel.i16(1368)>0);
+       assert.deepEqual(impactCues,[91,100]);
+      }finally{shots.clear();pool.releaseBody(probe);pool.lifecycle.release(weapon);}
+     }else{panel.word(1368,1);panel.word(1370,6);}
+     simulate();
+     assert.equal(flagged(),true);assert.equal(panel.flags&0x1080,0);assert.equal(cues.length,before+1);
+     assert.equal(cues.at(-1),620);
+     if(flash){
+      assert.deepEqual(scale(),[90,90,90]);
+      for(let tick=0;tick<5;tick++)simulate();
+      assert.deepEqual(scale(),[35,55,75]);
+      const sawRamp:number[]=[];
+      for(let tick=0;tick<100&&panel.workView.getUint8(44)!==3;tick++){
+       simulate();
+       if(panel.workView.getUint8(44)===2)sawRamp.push(scale()[0]);
+      }
+      assert.ok(sawRamp.includes(8)&&sawRamp.includes(96));
+     }
+     simulate();
+     assert.deepEqual(scale(),[100,100,100]);
+     assert.equal(panel.workView.getUint8(44),3);
+     assert.equal(red.model!.flags&1,1);assert.equal(green.model!.flags&1,0);
+     assert.equal(emitters.at(-1)?.id,45);
+    }
+    assert.ok(emitters.at(-1)?.handle?.alive());
+    pool.lifecycle.releaseAll();
+    assert.equal(pool.lifecycle.size,0);assert.equal(pool.modelBusy.some(Boolean),false);assert.equal(pool.bodyBusy.some(Boolean),false);
+    for(let tick=0;tick<120&&particles.pools.emitterCount;tick++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}
+    assert.equal(particles.pools.emitterCount,0);
+   }
+  }finally{pool.lifecycle.releaseAll();await contexts.pop();resources.dispose();}
+ }finally{await reader.close();}
+});
+
 test('Steam 7045 registers real POST_OBJ interaction blocks and decorative markers',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

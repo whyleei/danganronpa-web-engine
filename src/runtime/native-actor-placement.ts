@@ -1,4 +1,4 @@
-import {NativePoolActor,type NativeActorPool,type NativeActorBody} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorPool,type NativeActorBody,type NativeActorModel} from './native-actor-pool.ts';
 import type {Placement} from './scene-data.ts';
 import {NativeBodyFloorProbe,createNativeBodyFloorState,type NativeFloorBody} from './native-body-floor.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
@@ -13,6 +13,103 @@ import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-cont
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
 export const NATIVE_DETECT_REVEAL_CUE=656;
 export const NATIVE_FLAGGED_OBJECT_CUE=662;
+export const NATIVE_POWER_SWITCH_MODELS=[260,261] as const;
+export const NATIVE_POWER_SWITCH_EFFECTS=[44,45] as const;
+export const NATIVE_POWER_SWITCH_CUE=620;
+const powerFlash=[4,-15,2,-2,2,-2,2,-8,1000] as const; // Steam 2E4270.
+type PowerSwitchBindings={
+ readScales:()=>readonly [number,number,number];
+ setScales:(ambient:number,diffuse:number,fog:number)=>void;
+ setFlag:(id:number)=>void;
+ cue:(id:number)=>void;
+ bonePoint:(model:NativeActorModel,bone:number)=>[number,number,number];
+ effect:(id:number,point:[number,number,number],heading:number)=>NativeEmitterHandle|undefined;
+};
+
+/** 0488F0 binds the flag to the switch initialized by 048800. */
+export function configureNativePowerSwitch(actor:NativeWorldActor,flag:number,enabled:boolean){
+ if(!(actor instanceof NativePoolActor)||!(actor.flags8&2)||!actor.update||!actor.disposePlacement)
+  throw Error('Native 0488F0 switch callback unavailable');
+ const work=actor.workView;
+ work.setInt32(12,flag,true);work.setInt8(43,-1);
+ if(!enabled)return;
+ work.setUint8(44,3);work.setUint8(42,1);
+ actor.flags&=~0x1000;actor.flags8&=~2;
+}
+
+/** 048800/0484A0 own two pooled indicator models and at most one BPE emitter. */
+function bindPowerSwitch<T>(actor:NativePoolActor,pool:NativeActorPool<T>,bindings:PowerSwitchBindings){
+ const work=actor.workView,source=actor.model,body=actor.physics;
+ if(!source||!body)throw Error('Native 048800 switch model/body unavailable');
+ const indicators:{actor:NativePoolActor;generation:number}[]=[];
+ let emitter:NativeEmitterHandle|undefined;
+ actor.disposePlacement=()=>{
+  emitter?.stop();emitter=undefined;
+  for(const child of indicators)if(pool.lifecycle.owns(child.actor)&&child.actor.allocationGeneration===child.generation)
+   pool.lifecycle.release(child.actor);
+ };
+ for(const id of NATIVE_POWER_SWITCH_MODELS){
+  const child=pool.allocate(id,1);
+  if(!child)throw Error('Native 048800 indicator actor unavailable');
+  indicators.push({actor:child,generation:child.allocationGeneration});
+  if(!child.model)throw Error('Native 048800 indicator model unavailable');
+  child.model.flags|=1;
+ }
+ body.flags|=0x8000;
+ actor.update=(_actor,clock)=>{
+  if(actor.i16(1368)>0){
+   if(actor.u16(1370)===6){
+    const original=bindings.readScales();
+    const settled=original[0]===100&&original[1]===100;
+    work.setUint8(44,settled?3:1);
+    work.setUint8(45,0);work.setInt32(4,0,true);work.setInt32(8,0,true);
+    original.forEach((value,index)=>work.setUint16(36+2*index,value,true));
+    if(settled){work.setUint8(42,1);work.setInt8(43,-1);}
+    actor.flags&=~0x1080;actor.flags8&=~2;
+    bindings.cue(NATIVE_POWER_SWITCH_CUE);bindings.setFlag(work.getInt32(12,true));
+   }
+   actor.word(1368,0);
+  }
+  const phase=work.getUint8(44),remaining=work.getInt32(4,true);
+  if(phase===1){
+   const index=work.getUint8(45);
+   if(remaining){
+    const next=Math.max(0,remaining-clock.integerDelta);
+    work.setInt32(4,next,true);
+    if(!next)work.setUint8(45,index+1);
+   }else{
+    const frames=powerFlash[index];
+    if(frames===undefined)throw Error('Native 0484A0 switch flash index unavailable');
+    if(frames===1000){
+     work.setUint8(44,2);work.setUint8(42,1);
+    }else{
+     work.setInt32(4,Math.abs(frames)*32,true);
+     if(frames>0)bindings.setScales(90,90,90);
+     else bindings.setScales(work.getUint16(36,true),work.getUint16(38,true),work.getUint16(40,true));
+    }
+   }
+  }else if(phase===2){
+   const percent=Math.trunc(remaining/32);
+   bindings.setScales(percent,percent,percent);
+   if(percent>=100)work.setUint8(44,3);
+   else work.setInt32(4,Math.min(3200,remaining+8*clock.integerDelta),true);
+  }
+  const index=work.getUint8(42),selected=indicators[index],other=indicators[1-index];
+  if(!pool.lifecycle.owns(selected.actor)||selected.actor.allocationGeneration!==selected.generation||
+     !pool.lifecycle.owns(other.actor)||other.actor.allocationGeneration!==other.generation)
+   throw Error('Native 0484A0 switch lost an indicator actor');
+  const model=selected.actor.model!;
+  if(index!==work.getInt8(43)){
+   emitter?.stop();emitter=undefined;
+   model.flags=(model.flags&~0x1001)|0x10;other.actor.model!.flags|=1;
+   for(let axis=0;axis<3;axis++)model.position[axis]=source.position[axis];
+   model.groundHeight=source.position[2];model.heading=source.heading;model.placementRevision++;
+   work.setUint8(43,index);
+  }
+  if(!emitter&&(model.flags&0x1000))
+   emitter=bindings.effect(NATIVE_POWER_SWITCH_EFFECTS[index],bindings.bonePoint(model,2),model.heading);
+ };
+}
 
 /** 044980 installs 0448C0 on the existing POST_OBJ actor. */
 export function bindNativeDetectObject(actor:NativeWorldActor,radius:number,flag:number,bindings:{
@@ -332,7 +429,8 @@ export function sequenceNativeObjectMotion(actor:NativePoolActor,clips:Int32Arra
 export class NativeActorPlacement {
  private collision:()=>NativeMapCollision|null;private padding:()=>number;private edgeSpacing:()=>number;
  private breakables?:BreakableBindings;
- constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;}
+ private powerSwitches?:PowerSwitchBindings;
+ constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings,powerSwitches?:PowerSwitchBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;this.powerSwitches=powerSwitches;}
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
  /** 06CA83..06CAD5, called only AFTER024A10 returns in normal dispatch. */
  playerRecord(actor:NativePoolActor,record:Uint8Array){if(record.length!==2604)throw Error('Native POST_PLY2604 required');const v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;this.place(actor,[v.getFloat32(80,true),v.getFloat32(84,true),v.getFloat32(88,true)],record[2602]&1?0:2);if(actor.model)this.heading(actor,f(f(v.getInt16(2592,true)*f(6.2831855))/360));}
@@ -344,7 +442,7 @@ export class NativeActorPlacement {
   const actor=pool.allocate(modelId);
   if(!actor)return null;
   try{
-   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x2157)
+   if(actor.characterId===81||actor.flags&0x100||actor.flags8&0x2155)
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -369,6 +467,10 @@ export class NativeActorPlacement {
     }
    }
    this.place(actor,placement.position,record[2644]&1?0:2);
+   if(actor.flags8&2){
+    if(!this.powerSwitches)throw Error('Native 048800 power-switch owner unavailable');
+    bindPowerSwitch(actor,pool,this.powerSwitches);
+   }
    if(actor.flags8&8){
     if(!this.breakables)throw Error('Native 043480 breakable object owner unavailable');
     bindBreakable(pool,actor,this.breakables);

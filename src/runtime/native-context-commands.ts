@@ -10,7 +10,7 @@ import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
 import type {NativeEventPoint} from './scene-data.ts';
-import {nativeBreakableImpact,type NativeStoryObjectEntry} from './native-actor-placement.ts';
+import {configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
@@ -354,6 +354,28 @@ export class NativeContextCommands {
    throw error;
   }
  }
+ /** 09F380/06C330 assign consecutive flags only to live POST_OBJ IDs 1–99. */
+ private async placePowerSwitches(c:LinInstruction){
+  const p=c.operands,id=word(p),group=word(p,2),firstFlag=word(p,4);
+  if(this.contexts.globals.world.flags&0x100000){
+   const objects=this.objectResources,effects=this.particleResources;
+   if(!objects||!effects)throw Error('Native 09F380 switch resource owner unavailable');
+   await this.preloadObjects(id,group);
+   for(const model of NATIVE_POWER_SWITCH_MODELS)if(!objects.models.has(model))await objects.model(model);
+   for(const effect of NATIVE_POWER_SWITCH_EFFECTS)if(!effects.effects.has(effect))await effects.effect(effect);
+   return;
+  }
+  return this.placeObjects(id,group,()=>{
+   let flag=firstFlag;
+   for(let record=1;record<100;record++){
+    const actor=this.objectActor(id,group,record);
+    if(!actor)continue;
+    if(flag>=this.scan.flags.length*32)throw Error('Native 0488F0 switch flag outside the save bitmap');
+    configureNativePowerSwitch(actor,flag,!!(this.scan.flags[flag>>>5]&(1<<(flag&31))));
+    flag++;
+   }
+  });
+ }
  /** A0850 allocates the POST_OBJ group and selects one live alternative. */
  private placeDetectObject(c:LinInstruction){
   const p=c.operands,event=word(p),group=word(p,2),selected=word(p,4),flag=word(p,8);
@@ -544,6 +566,7 @@ export class NativeContextCommands {
   if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
   if(selector===0xf)return this.pointDrop(c,m);
   if(selector===0x14)return this.enemyGenerator(c,m);
+  if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
   if(selector===0||selector===1||selector===2||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
@@ -702,7 +725,7 @@ export class NativeContextCommands {
   const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   return this.waitForCommand(c,execution);
  }
- readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x703c,c=>this.preloadParticles(c)],[0x703d,c=>this.placeDetectObject(c)],[0x703f,c=>this.prepareTypedResource(c)],[0x7045,async c=>{await this.placeStoryObject(c,this.contexts.file);}],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,async c=>{
+ readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x702e,c=>this.placePowerSwitches(c)],[0x703c,c=>this.preloadParticles(c)],[0x703d,c=>this.placeDetectObject(c)],[0x703f,c=>this.prepareTypedResource(c)],[0x7045,async c=>{await this.placeStoryObject(c,this.contexts.file);}],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,async c=>{
   if(!isNativeArchivePlacement(c.opcode))throw Error('Native archive prepass command mismatch');
   await this.placeArchive(c,c.opcode);
  }])]);
