@@ -231,7 +231,15 @@ export class NativePlayerShots<T>{
   this.spawnImpact(NATIVE_RESCUE_HIT_EFFECT,origin,.5);
   this.playPositionedCue(NATIVE_RESCUE_HIT_CUES[0],[...origin]);
  }
- enemyImpact(origin:readonly [number,number,number],selection=0){
+ enemyImpact(origin:readonly [number,number,number],selection=0,damaging=true){
+  if(!damaging){
+   if(!this.playPositionedCue)throw Error('Native0321E0 positioned guard sound unavailable');
+   const [effect,cue]=selection===3?[spreadObjectImpact,spreadObjectCue]:selection===2?[shockObjectImpact,shockObjectCue]:
+    selection===1?[rapidObjectImpact,rapidObjectCue]:[objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE];
+   this.spawnImpact(effect,origin);
+   this.playPositionedCue(cue,[...origin]);
+   return;
+  }
   if(selection===1||selection===2||selection===3){
    if(!this.playPositionedCue)throw Error('Native 0321E0 positioned hit sound unavailable');
    this.spawnImpact(selection===3?spreadEnemyImpact:selection===2?shockEnemyImpact:rapidEnemyImpact,origin);

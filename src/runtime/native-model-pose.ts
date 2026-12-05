@@ -35,7 +35,7 @@ function blendRotation(a:Float32Array,b:Float32Array,t:number,out:Float32Array){
 }
 
 type Joint={offset:number;applied:Float32Array;target:Float32Array;appliedRotation:Float32Array;
- targetRotation:Float32Array;matrix:Float32Array;basis?:Float32Array};
+ targetRotation:Float32Array;matrix:Float32Array;basis?:Float32Array;worldBasis?:Float32Array};
 type Pose={generation:number;skeleton:BncAnimation;joints:Joint[];children:number[][];order:number[];visited:Uint8Array};
 
 /** 1082E0/1073B0 writes the allocated joint records. The same matrix views
@@ -132,6 +132,10 @@ export class NativeModelPose {
     const ticks=this.bytes.getInt16(offset,true);
     const parentIndex=skeleton.parentNode(i);
     const parentMatrix=parentIndex<0?root:joints[parentIndex].matrix;
+    if(joint.worldBasis){
+     joint.matrix.set(joint.worldBasis);
+     continue;
+    }
     if(joint.basis){
      multiplyAffine(joint.basis,parentMatrix,joint.matrix);
      continue;
@@ -188,7 +192,16 @@ export class NativeModelPose {
   const {skeleton,joints}=this.state(model);
   const node=skeleton.partNode(part);
   if(!joints[node])throw Error('Native107A30 joint outside pose');
+  joints[node].worldBasis=undefined;
   joints[node].basis=basis;
+ }
+ /** 1079A0 / 106810(-4) uses a borrowed world matrix for a detached part. */
+ freezeJointFrom(model:NativeActorModel,part:number,source:NativeActorModel,sourcePart:number){
+  const {skeleton,joints}=this.state(model),node=skeleton.partNode(part);
+  if(!joints[node])throw Error('Native1079A0 joint outside pose');
+  joints[node].basis=undefined;
+  joints[node].worldBasis=this.matrix(source,sourcePart).slice();
+  model.flags&=~valid;
  }
  /** 107EF0 writes joint+2 at the selected part and every descendant. The
   * committed matrices keep their normal validity until the next pose update. */

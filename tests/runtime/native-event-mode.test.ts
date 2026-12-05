@@ -1150,6 +1150,141 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
  }finally{await reader.close();}
 });
 
+test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original attachment on knockback',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [maps,events,chars,models,effects,tuning,params,choice,aiChar,action]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','params'].map(name=>`data/_dat/${name}64.bnd`),
+   ...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,chars,models);
+  const [ev,mapBytes]=await Promise.all([read('data/_evt/'+tables.event(746).file),read('data/_map/'+tables.map(46).file)]);
+  const paths=new Set(reader.index.assets.map(a=>a.path)),map=new NativeMapCollision(mapBytes,1000);
+  for(const prepared of [false,true]){
+   const {b,g,contexts}=fixture(1,0);
+   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const unexpected=()=>assert.fail('Unexpected player callback');
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),
+    attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
+   const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+    preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   const selection=new NativeAiSelection(choice,aiChar,action);
+   let nextAttack=15;
+   selection.select=(_input,emit)=>{
+    if(nextAttack){const id=nextAttack;nextAttack=0;emit?.({id,argument:0,stage:'choice'});}
+    return null;
+   };
+   const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const cues:number[]=[],impacts:[number,boolean|undefined][]=[],dropRows:(readonly [number,number]|null)[]=[];
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
+    surfaceGlobals,impact:(_position,kind,damaging)=>impacts.push([kind,damaging]),playAttackCue:(cue,kind)=>{assert.equal(kind,4);cues.push(cue);},
+    prepareDrops:async(record,kind)=>{assert.equal(kind,4);dropRows.push(nativeEnemyDropGroups(record,kind));},
+    loadAi:async()=>({selection,random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async()=>prepared?prepareEventArtifact(ev):ev,{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+   try{
+    b.world.flags=0x100000;
+    await commands.event(746);
+    await Promise.all([preloader.prepare(1),preloader.prepare(17)]);
+    b.world.flags=0;
+    await commands.characters(746,2,1);
+    const actor=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor,model=actor.model!,body=actor.physics!,shield=actor.attachments[2]!;
+    const player=(await factory.createCharacter(1))!,owners=pool.lifecycle.players;
+    owners.player=player;
+    b.game.nativeBoot.playerModelId=1;
+    bindNativePlayerMotionBanks(pool,player,chars,1);
+    player.workView.setInt32(248,-1,true);
+    assert.equal(actor.characterId,17);assert.equal(shield.id,49);
+    const [x,y,z]=model.position;
+    placement.place(player,[x+1,y,z],0);
+    const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    const bone=new Float32Array(3),hp=()=>actor.workView.getInt16(80,true),command=()=>actor.workView.getInt16(190,true);
+    const actions=new Set<number>(),clips=new Set<number>(),markers=new Set<number>();
+    const tick=(hitPlayer=false)=>{
+     const sample={...clock};
+     solver.advance(body,[],sample);for(let i=0;i<3;i++)model.position[i]=body.position[i];
+     enemies.updateControllers(0,sample,pose,motion);
+     for(const a of pool.lifecycle.ordered())if(a instanceof NativePoolActor&&a.model&&a!==player){
+      a.model.flags&=~0x1000;motion.update(a.model,sample);pose.evaluate(a.model,sample);
+     }
+     if(hitPlayer&&model.channels[0]!.clip===183&&(model.channels[0]!.commands&0xe00000)){
+      pose.bonePosition(model,55,bone,0);
+      placement.place(player,[bone[0],bone[1],bone[2]],0);
+      player.bytes[68]=1;player.float(72,.2);
+      bone.forEach((n,i)=>{player.float(256+4*i,n);player.float(268+4*i,n);});
+     }
+     enemies.updateControllers(1,sample,pose,motion);
+     enemies.updateControllers(2,sample,pose,motion);
+     actions.add(command());clips.add(model.channels[0]!.clip);markers.add(model.channels[0]!.commands);
+    };
+    tick();
+    assert.equal(shield.model!.u16(136),2047);
+    assert.equal(shield.model!.parent,model);assert.equal(shield.model!.i16(224),45);
+    assert.equal(dropRows.length,1);
+    for(let i=0;i<180&&!player.u16(1368);i++)tick(true);
+    assert.equal(command(),12,JSON.stringify({actions:[...actions],clips:[...clips],markers:[...markers],cues,bone:[...bone],targetBits:player.flags,cap:player.bytes[68]}));
+    assert.equal(model.channels[0]!.clip,183);
+    assert.equal(player.u16(1370),8);assert.equal(player.u16(1368),actor.workView.getInt16(202,true));
+    assert.equal(player.hitSource?.actor,actor);
+    assert.ok(cues.includes(81));
+    const maximum=nativeMaximumHealth(params,b.game),playerDamage=player.u16(1368);
+    b.game.changePlayerHealth(maximum,maximum);
+    const playerUpdate=new NativePlayerUpdate(surfaceGlobals,b.game,params,NativeRandom.seeded(0),undefined,{actors:pool.lifecycle,motion,collision:()=>map,
+     playHitVoice:()=>{},updateWeaponCounter:()=>{}});
+    playerUpdate.bindPose(pose);
+    playerUpdate.update(player,clock);
+    assert.equal(b.game.playerHealth,Math.max(0,maximum-playerDamage));
+    const origin:WorldPoint=[...model.position],source:WorldPoint=[origin[0]+2,origin[1],origin[2]],health=hp();
+    assert.ok(enemies.offerStandardHit(actor,source,origin,3,25,false,0));
+    enemies.updateControllers(2,clock,pose,motion);
+    assert.equal(command(),20);
+    assert.equal(model.channels[0]!.clip,171);
+    tick();
+    assert.equal(hp(),health);assert.equal(shield.model!.parent,model);
+    assert.deepEqual(impacts,[[0,false]]);assert.ok(cues.includes(218));
+    for(let i=0;i<4;i++)tick();
+    assert.ok(enemies.offerStandardHit(actor,source,origin,4,25,false,2));
+    enemies.updateControllers(2,clock,pose,motion);
+    assert.equal(command(),20);
+    tick();
+    assert.equal(hp(),health);
+    assert.deepEqual(impacts,[[0,false],[2,false]]);
+
+    surfaceGlobals.float(0x3173dc,source[0]);surfaceGlobals.float(0x3173e0,source[1]);
+    const attachmentBasis=new Float32Array(16);
+    pose.evaluate(model,clock);pose.renderPalette(model,[45],attachmentBasis);
+    assert.ok(enemies.offerStandardHit(actor,source,origin,3,20,false,3));
+    enemies.updateControllers(2,clock,pose,motion);
+    assert.equal(command(),47);assert.equal(shield.model!.parent,null);
+    assert.equal(shield.model!.i16(224),-1);assert.ok([1,2].includes(shield.model!.channels[0]!.clip));
+    const detachedBasis=new Float32Array(16);
+    pose.evaluate(shield.model!,clock);pose.renderPalette(shield.model!,[0],detachedBasis);
+    assert.deepEqual(detachedBasis,attachmentBasis);
+    nextAttack=15;
+    for(let i=0;i<520&&command()!==12;i++)tick();
+    assert.ok(hp()<health);
+    assert.equal(command(),12);
+    for(let i=0;i<150&&!pool.actors.some(a=>a.id===303&&a.model?.parent===model);i++)tick();
+    const swing=pool.actors.find(a=>a.id===303&&a.model?.parent===model);
+    assert.ok(swing);
+    assert.equal(model.channels[0]!.clip,21);
+    enemies.discard(actor);
+    assert.equal(pool.lifecycle.owns(shield),false);
+    assert.equal(pool.lifecycle.owns(swing),false);
+   }finally{
+    for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
+    for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
+    await contexts.pop();resources.dispose();
+   }
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attached health model',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

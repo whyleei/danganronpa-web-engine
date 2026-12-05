@@ -446,7 +446,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return particleRuntime.start(effect,position,heading);
    },
    prepareDrops:shots?prepareDrops:undefined,
-   impact:shots?(position,selection)=>shots.enemyImpact(position,selection):undefined,
+   impact:shots?(position,selection,damaging)=>shots.enemyImpact(position,selection,damaging):undefined,
    rescueImpact:shots?position=>shots.rescueImpact(position):undefined,
    playRescueVoice(id,position){
     if(!sound)throw Error('Native042A90 sound owner unavailable');
@@ -488,7 +488,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }:undefined,
    playAttackCue(id,kind,position){
     const resolved=nativePlacedEnemyCue(combatParams,combatParamBase,id,kind);
-    if(resolved>=0){if(kind===2||kind===3)playPositionedEffect(resolved,position);else playEffect(resolved);}
+    if(resolved>=0){if(kind)playPositionedEffect(resolved,position);else playEffect(resolved);}
    },
    loadAi:async()=>{
     const tables=await Promise.all(['Choice','Char','Action'].map(kind=>bytes('data/_dat/AIData'+kind+'Tbl64.bnd')));

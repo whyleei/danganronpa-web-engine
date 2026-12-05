@@ -47,6 +47,7 @@ export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:nu
 export type NativeAiSequenceBackend={
  motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;
  setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;
+ faceTarget?:()=>void;
  moveFacing?:(mode:number)=>void;
  trackTarget?:(source:number,mode:number)=>void;
  setImpulse?:(vector:number)=>void;clearImpulse?:()=>void;ascending?:()=>boolean;enableBounce?:()=>void;
@@ -75,6 +76,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===8||op===9){let delay=op===8?word(pc+1):variable(pc+1);if(delay>0)delay=(2*delay)|0;s.delay=s.initialDelay=delay;s.pc+=2;s.lastOpcode=op;return false;}
   if(op===10){if(!Number.isInteger(s.timerIndex)||s.timerIndex<0||s.timerIndex>=8)throw new Error('Native AI timer index invalid');if(s.timers[s.timerIndex]>0){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===11){const flags=backend.motionFlags(word(pc+1));if(!Number.isInteger(flags))throw new Error('Native AI motion flags missing');if(!(flags&0x801)&&((flags&0x20)||!(flags&2))){s.lastOpcode=op;return false;}s.pc+=2;continue;}
+  if(op===19){if(!backend.faceTarget)throw Error('Native02BCD0 AI facing owner unavailable');backend.faceTarget();s.pc++;continue;}
   if(op===21){if(!backend.moveFacing)throw Error('Native02BCA0 AI facing movement owner unavailable');backend.moveFacing(word(pc+1));s.pc+=2;continue;}
   if(op===24){if(!backend.playCue)throw Error('Native 041380 AI audio owner unavailable');backend.playCue(word(pc+1));s.pc+=2;continue;}
   if(op===25){if(!backend.setCue)throw Error('Native02BEC0 AI cue owner unavailable');backend.setCue(word(pc+1),word(pc+2));s.pc+=3;continue;}
