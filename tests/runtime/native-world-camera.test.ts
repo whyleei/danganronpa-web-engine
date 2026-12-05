@@ -25,6 +25,7 @@ import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import type {WorldPoint} from '../../src/runtime/native-world-state.ts';
+import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 
 test('actual EVENT209 opens the world camera, pans, releases its UI and restores the camera',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
@@ -157,7 +158,8 @@ test('Steam standard shot contacts an EVENT209 console without releasing its WCM
    consoleActor.bytes[68]=volumes.count;
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const cues:number[]=[],impacts:{id:number;position:WorldPoint}[]=[];
-   const shots=new NativePlayerShots(pool,g,data,particles,placement,id=>cues.push(id),(id,position)=>impacts.push({id,position}));
+   const shots=new NativePlayerShots(pool,g,data,particles,placement,id=>cues.push(id),(id,position)=>impacts.push({id,position}),
+    flag=>writeNativeScriptFlag(state.game.flags,flag,1));
    await shots.prepare();
    const probe=g.aimingBody=pool.allocateBody()!;
    probe.halfX=.1;
@@ -166,6 +168,7 @@ test('Steam standard shot contacts an EVENT209 console without releasing its WCM
    muzzle.forEach((value,i)=>g.float(0x317350+4*i,value+(i===0?2:0)));
    g.byte(0x317360,1);g.dword(0x313cf0,data.value(384));g.float(0x317370,data.value(64)*.01);g.float(0x317390,data.value(128)*.001);
    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   g.word(0x769df0,411);g.word(0x769df4,0x102);
    const shoot=()=>{
     shots.fire(weapon,false,poses,clock);
     const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
@@ -180,13 +183,18 @@ test('Steam standard shot contacts an EVENT209 console without releasing its WCM
    assert.equal(consoleActor.u16(36),1);
    assert.equal(consoleActor.u16(1368),data.damage(state.game,0));
    assert.equal(consoleActor.stageFlags&8,8);
+   assert.equal((state.game.flags[411>>>5]>>>(411&31))&1,1);
+   writeNativeScriptFlag(state.game.flags,411,0);
+   g.word(0x769df4,0x103);
    consoleActor.stageFlags=(consoleActor.stageFlags&~8)|1;
    consoleActor.word(36,12);
    shoot();
+   assert.equal((state.game.flags[411>>>5]>>>(411&31))&1,0);
    assert.equal(consoleActor.u16(36),12);
    assert.equal(consoleActor.stageFlags&8,0);
    assert.deepEqual(cues,[84,84]);
    assert.deepEqual(impacts.map(hit=>hit.id),[102,102]);
+   assert.equal(g.readDword(0x3173d4),0);
    assert.ok(impacts.every(hit=>Math.hypot(...hit.position.map((value,i)=>value-pos[i]))<2));
    assert.ok(particles.uses(resources.effects.get(13)!));
    assert.equal(consoleActor.serial,serial);

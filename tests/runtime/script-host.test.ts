@@ -11,12 +11,15 @@ function state(): ScriptHostState {
 const initial = () => ({ work: new Int32Array(48), flags: new Uint32Array(64) });
 const first = () => decodeLin(syntheticLin([...op(0x701a, 4, 0, 0, 101), ...op(0x700e, 0, 40, 0, 0, 0, 0), ...op(0x701a, 4, 0, 0, 99)]));
 test('700E preparation holds the VM, preserves work and replaces the context once', async () => {
-  const s = state(), host = new ScriptTransitionHost(s); let calls = 0, finish!: (b: Uint8Array) => void;
+  const s = state();let replacements=0;s.afterReplacement=()=>{replacements++;};
+  const host = new ScriptTransitionHost(s); let calls = 0, finish!: (b: Uint8Array) => void;
   const session = new ScriptSession(first(), initial(), host, async (name) => { calls++; assert.equal(name, 'e40_000_000.lin'); return new Promise(resolve => {finish = resolve;}); });
   const old = session.machine; assert.equal(session.update()?.kind, 'transition');
   const before = s.globals.slice(); for (let i = 0; i < 5; i++) assert.equal(session.update(), undefined);
+  assert.equal(replacements,0);
   assert.deepEqual(s.globals, before); assert.equal(calls, 1); assert.equal(old.work[4], 101);
   finish(syntheticLin([...op(0x701a, 5, 0, 0, 7), ...op(0x7025)], [null, '한글'])); await session.settled();
+  assert.equal(replacements,1);
   assert.notEqual(session.machine, old); assert.equal(host.depth, 7); assert.equal(session.machine.pc, 16); assert.deepEqual(session.machine.file.texts, [null, '한글']); assert.equal(session.machine.work[4], 101);
   assert.equal(session.machine.work[5], 0); assert.equal(session.update()?.kind, 'boundary'); assert.equal(session.machine.work[5], 7);
   assert.equal(old.work[4], 101); assert.deepEqual([...s.pool], [0x1008, 0x1008, 0x1009, 0x1009, 0x100a, 0xffffffff]);

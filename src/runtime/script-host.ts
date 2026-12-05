@@ -12,7 +12,7 @@ export type ScriptContainer = { capacity: number; count: number; cursor: bigint;
 export type ScriptHostState = {
   globals: Uint8Array; pool: Uint32Array; poolIndices: [number, number, number, number, number];
   ownerFlags: Uint8Array; ownerWord: number; containers: [ScriptContainer, ScriptContainer];
-  singleton: null; worldConfig: number;
+  singleton: null; worldConfig: number; afterReplacement?:()=>void;
 };
 export function scriptName(ids: readonly number[]): string {
   if (ids.length !== 3 || ids.some(n => !Number.isInteger(n) || n < 0 || n > 65535)) throw new Error('Invalid script coordinates');
@@ -107,7 +107,7 @@ export class ScriptTransitionHost {
     if(purpose==='replace')this.finishReplacement();
   }
   /** 09CD20 postlude, deliberately absent from A5DC0/A5590 reload. */
-  finishReplacement(){this.u32(0x7b983c,this.u32(0x7b983c)&~0x20000);for(let i=0;i<8;i++){this.u16(0x76a610+i*0x150,0);this.zero(0x76a618+i*0x150,8);}}
+  finishReplacement(){this.u32(0x7b983c,this.u32(0x7b983c)&~0x20000);for(let i=0;i<8;i++){this.u16(0x76a610+i*0x150,0);this.zero(0x76a618+i*0x150,8);}this.state.afterReplacement?.();}
 }
 
 /** Executes LIN across files. Loading holds simulation; a commit yields one update.

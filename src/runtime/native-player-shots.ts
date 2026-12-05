@@ -33,9 +33,10 @@ export class NativePlayerShots<T>{
  private readonly placement:NativeActorPlacement;
  private readonly playCue:(id:number)=>void;
  private readonly playPositionedCue?: (id:number,position:WorldPoint)=>void;
+ private readonly setScriptFlag?: (flag:number)=>void;
  constructor(pool:NativeActorPool<T>,globals:NativePlayerStartupGlobals,data:NativeKotodamaReset,
-  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void){
-  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;this.playPositionedCue=playPositionedCue;
+  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void,setScriptFlag?: (flag:number)=>void){
+  this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;this.playPositionedCue=playPositionedCue;this.setScriptFlag=setScriptFlag;
  }
  get active(){return this.liveCount>0;}
  async prepare(){
@@ -81,8 +82,11 @@ export class NativePlayerShots<T>{
    this.playCue(84);
    return;
   }
-  if(g.readByte(0x769df5)&&g.readWord(0x769df0,true)>0&&!(g.readByte(0x769df4)&1))
-   throw Error('Native A54F0 shot-triggered script callback unavailable');
+  const flag=g.readWord(0x769df0,true);
+  if(g.readByte(0x769df5)&&flag>0&&!(g.readByte(0x769df4)&(1<<weapon.i16(1370)))){
+   if(!this.setScriptFlag)throw Error('Native A54F0 shot-triggered flag owner unavailable');
+   this.setScriptFlag(flag);
+  }
   const probe=g.aimingBody;
   if(!probe)throw Error('Native 033510 shared aim probe unavailable');
   const muzzle:WorldPoint=[g.readFloat(0x317340),g.readFloat(0x317344),g.readFloat(0x317348)];
@@ -177,17 +181,20 @@ export class NativePlayerShots<T>{
      const contacts=[...nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,0x1400,0,0x31)];
      if(contacts.length){
       if(!owners)throw Error('Native 0323E0 projectile hit owner unavailable');
-      // 017C10 intercepts tutorial targets before the ordinary enemy dispatch.
+      // 017C10 intercepts boss targets before the ordinary enemy dispatch.
       for(const {actor:target} of contacts){
-       if([118,119,121,122].includes(target.id))throw Error('Native 017C10 tutorial target dispatch unavailable');
+       if([118,119,121,122].includes(target.id))throw Error('Native 017C10 boss target dispatch unavailable');
        if(target.flags&(0x400|0x800|0x4000)||target.flags8&8)
         throw Error('Native 0323E0 specialized projectile target unavailable');
        if(!(target.flags&4)&&!this.playPositionedCue)throw Error('Native 0321E0 positional sound owner unavailable');
       }
       const powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,0);
+      let accepted=false;
       for(const {actor:target,region} of contacts){
-       if(target.flags&4&&!(target.stageFlags&1))owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered);
+       if(target.flags&4&&!(target.stageFlags&1)&&owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered))accepted=true;
       }
+      // 03FC20@3FEB7 increments once for the entire accepted contact list.
+      if(accepted)this.g.dword(0x3173d4,this.g.readDword(0x3173d4)+1);
       const visited=new Set<NativePoolActor>();
       for(const {actor:target,impact} of contacts){
        if(visited.has(target))continue;

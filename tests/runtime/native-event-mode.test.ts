@@ -56,6 +56,34 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
 
+test('Steam 7030/3A executes the actual rule blocks and clears activation on an owned LIN load',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const cases=[['e50_011_001.lin',2,0,411],['e51_003_001.lin',3,1,412],['e52_003_001.lin',7,1,415]] as const;
+  const scripts=await Promise.all(cases.map(([name])=>reader.bytes('data/_scr/ha/'+name)));
+  for(const [index,source] of scripts.entries())for(const prepared of [false,true]){
+   const {b,g,h,contexts,v,at}=fixture(1,0,{},async()=>source);
+   await contexts.pop();
+   const file=prepared?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   h.commit([50,11,1],file);contexts.attachCurrent(file);
+   const commands=new NativeContextCommands(contexts,{} as NativeSceneTables,
+    {work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},async()=>source,
+    {create:()=>{throw Error('Unexpected placement');},tag:()=>{}},null);
+   const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+   vm.enterBorrowed(30);vm.step();
+   assert.equal(vm.pc,108);
+   const [,mask,detail,flag]=cases[index];
+   assert.equal(v.getInt16(at(0x769df0),true),flag);
+   assert.equal(v.getInt16(at(0x769df2),true),detail);
+   assert.equal(v.getUint16(at(0x769df4),true),0x100|mask);
+   await contexts.pushOwned([51,3,1]);
+   assert.equal(v.getUint16(at(0x769df4),true),mask);
+   await contexts.pop();await contexts.pop();
+   assert.equal(h.depth,8);
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 700F waits at the original PC for portrait close and both picture stacks before clearing LIN',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
@@ -179,6 +207,11 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    await commands.characters(654,2,1);
    const enemy=pool.lifecycle.players.controllers[0]!.actor as NativePoolActor;
    assert.equal(enemy.characterId,6);
+   enemies.publishScriptCounts(b.game.work);
+   assert.deepEqual([...b.game.work.subarray(10,13)],[0,0,1]);
+   const origin=[...enemy.model!.position] as [number,number,number];
+   assert.equal(enemies.offerStandardHit(enemy,origin,origin,0,100,false),true);
+   assert.equal(enemies.offerStandardHit(enemy,origin,origin,0,100,false),false);
    const maximum=enemy.workView.getInt16(82,true);
    assert.ok(maximum>1);
    assert.deepEqual(commands.execute(health),{yield:false});
@@ -187,6 +220,8 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    assert.deepEqual(commands.execute(health),{yield:false});
    assert.equal(b.game.work[6],Math.trunc(100*(maximum-1)/maximum));
    pool.lifecycle.releaseController(0);
+   enemies.publishScriptCounts(b.game.work);
+   assert.deepEqual([...b.game.work.subarray(10,13)],[0,0,0]);
    commands.execute(health);assert.equal(b.game.work[6],0);
 
    map=new NativeMapCollision(await read('data/_map/'+tables.map(114).file),1000);
@@ -227,6 +262,8 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
    enemies.updateControllers(0,clock,new NativeModelPose(pool),new NativeModelMotion());
    assert.equal(work.getInt16(190,true),60);
+   enemies.publishScriptCounts(b.game.work);
+   assert.deepEqual([...b.game.work.subarray(10,13)],[0,1,1]);
    assert.equal(pool.lifecycle.players.controllers[0],controller);
    assert.equal(pool.lifecycle.players.controllers[0]!.actor,actor);
    assert.throws(()=>commands.execute(section),/action transition unavailable/);

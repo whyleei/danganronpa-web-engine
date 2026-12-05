@@ -124,7 +124,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   // The desktop session is configured with Steam input type 0. LIN queries
   // the same configured profile as HUD preparation and the player camera.
   const deviceMode=()=>nativeUiDeviceMode(0);
-  const host=new ScriptTransitionHost({globals:binding.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(),records:new Uint8Array()}))}),globals=host.bindGlobals({...binding,gameFlags:binding.game.gameFlags,platformQuery:deviceMode,random:NativeRandom.seeded(0)});
+  const host=new ScriptTransitionHost({globals:binding.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,afterReplacement:()=>playerStartup?.dword(0x3173d4,0),containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(),records:new Uint8Array()}))}),globals=host.bindGlobals({...binding,gameFlags:binding.game.gameFlags,platformQuery:deviceMode,random:NativeRandom.seeded(0)});
   const kotodamaData=new NativeKotodamaReset(kotodama);resetNativeGameStorage(binding.game,binding.aux,{params,level,kotodama:kotodamaData,settings:{word:0}},{unlockTrophy:id=>externalCalls.push('trophy:'+id),hideHealthHud:()=>externalCalls.push('hide-health-hud')});
   const defaultFlags=Array.from({length:2048},(_,i)=>i).filter(i=>binding.game.flags[i>>>5]>>>(i&31)&1),ids=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,0),file=await loadLin(scriptName(ids));
   const releaseBitmap=bitmap=>{bitmaps.delete(bitmap);bitmap.close();};
@@ -298,7 +298,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },clear:()=>pickupNotice?.clear()},
    collectFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals)
   });
-  const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect,playPositionedEffect):null;
+  const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect,playPositionedEffect,
+   flag=>writeNativeScriptFlag(binding.game.flags,flag,1,globals)):null;
   const activateWorldCamera=(actor,shortcut)=>{
    if(shortcut)shots?.clearWorldCameraShots();
    actorPool.requestWorldCamera(actor);

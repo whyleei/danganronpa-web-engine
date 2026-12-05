@@ -409,6 +409,22 @@ export class NativeContextCommands {
   start(actor,clips);
   return {yield:false,nextOffset:label.nextOffset};
  }
+ /** B3360 scans active 7039 rows with the same conditions as other LIN blocks. */
+ private shotRules(c:LinInstruction,m:LinMachine){
+  const {jump,label}=readLinArgumentBlock(m.file,c);
+  let mask=0,detail=-1,flag=0;
+  for(let pc=jump.nextOffset;pc<label.offset;){
+   const row=nativeScanLin(m.file,0x7039,pc,this.scan,label.offset);
+   if(!row)break;
+   const field=word(row.operands),value=word(row.operands,2);
+   if(field<8&&value)mask|=1<<field;
+   if(field===10&&value<8)detail=value;
+   if(field===11)flag=value;
+   pc=row.nextOffset;
+  }
+  this.contexts.installShotRules(mask,detail,flag);
+  return {yield:false,nextOffset:label.nextOffset};
+ }
  get hasPendingCommand(){return !!this.pending;}
  get preparationPending(){return !!this.pending&&!this.pending.ready&&!this.pending.failed;}
  get preparationError(){return this.pending?.failed?(this.pending.error??Error('Native context preparation failed')):null;}
@@ -463,6 +479,7 @@ export class NativeContextCommands {
   const selector=c.opcode===0x7030?word(c.operands):-1;
   if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
   if(selector===0xf)return this.pointDrop(c,m);
+  if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
   if(selector===0x10){
    if(!this.pointDrops)throw Error('Native 09F7BD point drop capacity owner unavailable');
    this.pointDrops.owner.configure(word(c.operands,2),word(c.operands,4));

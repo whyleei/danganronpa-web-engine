@@ -32,6 +32,12 @@ export class NativeScriptContexts {
  get events():readonly NativeContextEvent[]{return this.frame().events;}
  get callbacks():readonly WorldTrigger[]{return this.frame().callbacks??[];}
  get worldCallback(){return this.host.depth<8?this.frame().worldCallback:undefined;}
+ /** B3360 publishes the puzzle rule and the A54F0 firing flag in shared memory. */
+ installShotRules(mask:number,detail:number,flag:number){
+  this.view.setUint16(0x769df0-BASE,flag,true);
+  this.view.setUint16(0x769df2-BASE,detail,true);
+  this.view.setUint16(0x769df4-BASE,0x100|mask,true);
+ }
  /** A7DD0 at the parked 7025. Store the callback resource on the same
   * borrowed slot as the current VM, without extending its EV ownership. */
  callWorldCallback(trigger:WorldTrigger){
@@ -112,6 +118,7 @@ export class NativeScriptContexts {
  }
  async pushOwned(ids:[number,number,number]){const generation=this.loadGeneration,previousDepth=this.host.depth,previous=this.frames[previousDepth],file=loadedLin(await this.load(scriptName(ids)));if(generation!==this.loadGeneration||this.host.depth!==previousDepth||this.frames[previousDepth]!==previous||previous?.closing)throw Error('Native script load cancelled by context change');if(this.host.depth===8){this.host.commit(ids,file,'load');this.attachCurrent(file);return;}
   const depth=this.host.depth-1;if(depth<0)throw Error('Native script context stack overflow');const at=this.at(depth);this.setDepth(depth);this.host.state.globals.fill(0,at,at+STRIDE);ids.forEach((id,i)=>{this.view.setUint16(at+2*i,id,true);this.view.setUint16(0x7b972c-BASE+2*i,id,true);});this.view.setUint32(at+12,file.bytecodeOffset,true);this.view.setUint32(at+16,file.bytecodeOffset,true);this.view.setUint32(at+24,file.textOffset,true);this.view.setUint32(0x76a400-BASE,0,true);this.frames[depth]={file,events:Array.from({length:4},()=>({id:0,flags:0}))};initializeNativeLinLoad(this.globals);
+  this.view.setUint8(0x769df5-BASE,0); // A5DC0@A5E53, only on a new owned load.
  }
  /** 09CD20 replaces the whole LIN stack, including active borrowed callbacks.
   * The ScriptSession survives its own replacement, but other pops stop it. */

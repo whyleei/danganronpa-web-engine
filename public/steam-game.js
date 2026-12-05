@@ -341,6 +341,11 @@ export async function prepareSteamGame(canvas,controller,notify){
    session.gameUi.advanceHelp();
    session.advanceOneShot(clock.integerDelta);
    updateMainLin();
+   if(session.host.depth<8&&!g.readByte(0x760755)){
+    session.placedEnemies.publishScriptCounts(binding.game.work);
+    binding.game.work[25]=g.readDword(0x3173d4,true);
+    binding.game.work[32]=g.readByte(0x7eaac4)<<24>>24;
+   }
    phase3Count++;
    return;
   }

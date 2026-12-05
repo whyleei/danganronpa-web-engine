@@ -138,15 +138,18 @@ class PlacedEnemyController {
   });
  }
  placeHeading(heading:number){this.heading=this.smoothedHeading=heading;}
+ get targetingPlayer(){return this.state===3;}
  /** 037900/0385E0/0376A0. A priority-zero offer may be recorded, but
   * cannot become a reaction. A stronger contact can replace it that tick. */
  offerStandardHit(source:Position,origin:Position,region:number,damage:number,powered:boolean){
   const model=this.actor.model,profile=this.profile[region];
   if(!model||!profile)throw Error('Native 037900 hit region unavailable');
   const priority=nativeClassZeroHitPriority(profile,model.heading,nativeBearing([...model.position],[...origin]),this.actor.workView.getInt16(210,true));
-  if((this.pendingHit?.priority??-1)>=priority)return;
+  if((this.pendingHit?.priority??-1)>=priority)return false;
+  const first=this.pendingHit===null;
   const bearing=source[0]===origin[0]&&source[1]===origin[1]?0:nativeBearing([...source],[...origin]);
   this.pendingHit={priority,damage,bearing,origin:[...origin],powered};
+  return first;
  }
  private consumeStandardHit(frame:ClassZeroFrame){
   const hit=this.pendingHit;
@@ -804,7 +807,25 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
-  controller.offerStandardHit(source,origin,region,damage,powered);
+  return controller.offerStandardHit(source,origin,region,damage,powered);
+ }
+ /** 0401E0/040160/040250. The supported class 0 controllers register as
+  * enabled at 03E790 and remain counted until removed from the live pool. */
+ publishScriptCounts(work:Int32Array){
+  const actors=this.factory.pool.lifecycle;
+  let turning=0,targeting=0,active=0;
+  for(const controller of actors.players.controllers){
+   if(!controller)continue;
+   if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor))
+    throw Error('Native A3DB0 controller count owner unavailable');
+   const {actor}=controller,action=actor.workView.getInt16(190,true);
+   if(action===73||action===6)turning++;
+   if(controller.targetingPlayer)targeting++;
+   if((actor.flags&4)&&(!(actor.flags&0x810)||(actor.flags&8)))active++;
+  }
+  work[10]=turning;
+  work[11]=targeting;
+  work[12]=active;
  }
  /** 040340/0A1EE0 reads the same signed work words the controller updates. */
  conditionPercent(actor:NativeWorldActor,record:Uint8Array,secondary:boolean){
