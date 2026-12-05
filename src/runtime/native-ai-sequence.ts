@@ -48,7 +48,10 @@ export type NativeAiSequenceBackend={
  motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;
  setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;
  faceTarget?:()=>void;
+ stopLocomotion?:()=>void;
  moveFacing?:(mode:number)=>void;
+ lockFacing?:()=>void;
+ locomotionScale?:(ratio:number)=>void;
  trackTarget?:(source:number,mode:number)=>void;
  setImpulse?:(vector:number)=>void;clearImpulse?:()=>void;ascending?:()=>boolean;enableBounce?:()=>void;
  landed?:()=>boolean;noFloor?:()=>boolean;refreshGround?:()=>void;
@@ -77,6 +80,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===8||op===9){let delay=op===8?word(pc+1):variable(pc+1);if(delay>0)delay=(2*delay)|0;s.delay=s.initialDelay=delay;s.pc+=2;s.lastOpcode=op;return false;}
   if(op===10){if(!Number.isInteger(s.timerIndex)||s.timerIndex<0||s.timerIndex>=8)throw new Error('Native AI timer index invalid');if(s.timers[s.timerIndex]>0){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===11){const flags=backend.motionFlags(word(pc+1));if(!Number.isInteger(flags))throw new Error('Native AI motion flags missing');if(!(flags&0x801)&&((flags&0x20)||!(flags&2))){s.lastOpcode=op;return false;}s.pc+=2;continue;}
+  if(op===18){if(!backend.stopLocomotion)throw Error('Native02BCD0 AI stop owner unavailable');backend.stopLocomotion();s.pc++;continue;}
   if(op===19){if(!backend.faceTarget)throw Error('Native02BCD0 AI facing owner unavailable');backend.faceTarget();s.pc++;continue;}
   if(op===21){if(!backend.moveFacing)throw Error('Native02BCA0 AI facing movement owner unavailable');backend.moveFacing(word(pc+1));s.pc+=2;continue;}
   if(op===24){if(!backend.playCue)throw Error('Native 041380 AI audio owner unavailable');backend.playCue(word(pc+1));s.pc+=2;continue;}
@@ -87,6 +91,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===34){if(!backend.trackTarget)throw Error('Native02BAB0 AI tracking owner unavailable');backend.trackTarget(word(pc+1),word(pc+2));s.pc+=3;continue;}
   if(op===44){if(!backend.setImpulse)throw Error('Native 02A9D0 AI impulse owner unavailable');backend.setImpulse(word(pc+1));s.pc+=2;continue;}
   if(op===45){if(!backend.clearImpulse)throw Error('Native02AA60 AI impulse owner unavailable');backend.clearImpulse();s.pc++;continue;}
+  if(op===46){if(!backend.lockFacing)throw Error('Native02AA70 AI facing lock owner unavailable');backend.lockFacing();s.pc++;continue;}
   if(op===47){if(!backend.ascending)throw Error('Native02BFE0 AI vertical velocity owner unavailable');if(backend.ascending()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===49){if(!backend.landed)throw Error('Native 02BFE0 AI landing owner unavailable');if(!backend.landed()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===50){if(!backend.noFloor)throw Error('Native02BFE0 AI floor probe unavailable');if(backend.noFloor()){s.lastOpcode=op;return false;}s.pc++;continue;}
@@ -99,6 +104,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===62){if(!backend.animateModel)throw Error('Native02BE10 AI model motion owner unavailable');backend.animateModel(word(pc+1),word(pc+2),word(pc+3)===1);s.pc+=4;continue;}
   if(op===63){if(!backend.releaseModel)throw Error('Native02AA20 AI model release owner unavailable');backend.releaseModel(word(pc+1));s.pc+=2;continue;}
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
+  if(op===69){if(!backend.locomotionScale)throw Error('Native02AA70 AI speed multiplier owner unavailable');backend.locomotionScale(word(pc+1)/100);s.pc+=2;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }
  throw new Error('Native AI sequence failed to yield within bounded source');

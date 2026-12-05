@@ -53,6 +53,17 @@ export function nativeEnemyTargetReachable(actor:NativeWorldActor,target:NativeW
    return !!findNativeCameraWorldActor(actors(),target,point,0x180,0x2f,Math.fround(.4),true);
   })===distance;
 }
+/** 067ED8/067FF4 use a lower, finer 027C90 probe than ordinary perception. */
+export function nativeRampageChargeReachable(actor:NativeWorldActor,target:NativeWorldActor,collision:NativeMapCollision,
+ actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample){
+ const f=Math.fround,from=actor.model!.position,to=target.model!.position,point:WorldPoint=[0,0,0];
+ const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]),distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+ return nativeFloorSegmentDistance(from,to,{height:from[2],step:f(.1),ignoreMask:0x08400000,start:1.25,below:100,above:f(.65)},
+  collision.noFloor,(x,y,z,mask)=>collision.sampleFloor(x,y,z,mask,false,sample).height,(x,y,z)=>{
+   point[0]=x;point[1]=y;point[2]=z;
+   return !!findNativeCameraWorldActor(actors(),target,point,-1,-1,f(.4),true);
+  })===distance;
+}
 /** 039480 with ordinary/cautious tuning and 003C90's narrow scan. */
 export function nativeAiTargetVisible(actor:NativeWorldActor,heading:number,target:NativeWorldActor,collision:NativeMapCollision,
  actors:()=>Iterable<NativeWorldActor>,sample:NativeFloorSample,coneDegrees:number,rangeHundredths:number,cautious=false,nearHundredths?:number){
@@ -92,6 +103,30 @@ export function dispatchNativeAiAction(s:NativeAiQueueState,action:number,argume
  else if(action>=38&&action<=45)s.variables[action-38]=argument;
  // Native default also records history; IDs28/29 are not fabricated commands.
  for(let i=0;i<7;i++)s.history[i]=s.history[i+1];s.history[7]=action;
+}
+/** 067710 queues full class6 combinations. The fallback is the shared 0363A0. */
+export function dispatchNativeRampageAction(s:NativeAiQueueState,action:number,argument:number,extra:number,distance:number,
+ randomInclusive:(min:number,max:number)=>number){
+ if(action<15||action>18){dispatchNativeAiAction(s,action,argument,extra,randomInclusive);return;}
+ valid(s);
+ const append=(command:number,arg=0,aux=0)=>{
+  if(s.count>=64)return;
+  const n=s.count++;s.commands[n]=command;s.arguments[n]=arg;s.extras[n]=aux;
+ };
+ if(action===15){
+  append(54,argument);append(12,40);append(41);
+ }else if(action===16){
+  append(54,20,extra);append(13,60);append(41,1);
+ }else if(action===17){
+  append(54,20,extra);
+  const swap=randomInclusive(0,1)!==0,first=swap?56:57,second=swap?57:56;
+  const wholeDistance=Math.trunc(distance),repeats=Math.trunc(wholeDistance/6)+randomInclusive(1,3);
+  let duration=randomInclusive(18,24)+2*wholeDistance;
+  for(let i=0;i<repeats&&duration>=0;i++){
+   append(13,duration);append(randomInclusive(0,3)===0?first:second);
+   duration-=randomInclusive(4,6);
+  }
+ }else append(15,argument,extra);
 }
 /** Increment BEFORE virtual+136, as03CF00 does. No implicit dequeue loop. */
 export function consumeNativeAiCommand(s:NativeAiQueueState,execute:(command:NativeAiCommand)=>void){

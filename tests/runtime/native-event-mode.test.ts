@@ -38,7 +38,7 @@ import type {NativeWorldActor,WorldPoint} from '../../src/runtime/native-world-s
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
-import {nativeAiTargetVisible} from '../../src/runtime/native-enemy-ai.ts';
+import {nativeAiTargetVisible,nativeRampageChargeReachable} from '../../src/runtime/native-enemy-ai.ts';
 import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
@@ -1465,6 +1465,78 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
       }finally{
        selection.select=select;enemies.discard(striker);
        pool.lifecycle.players.player=null;factory.releaseAttachments(hero);pool.lifecycle.release(hero);
+      }
+
+      const charger=await enemies.create(record,row.chunk) as NativePoolActor;
+      const chargeTarget=factory.createResidentCharacter(1)!;
+      pool.lifecycle.players.player=chargeTarget;
+      try{
+       const model=charger.model!,body=charger.physics!,origin:WorldPoint=[...model.position];
+       const floor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+       let heading:number|undefined,openTarget:WorldPoint|undefined,blockedTarget:WorldPoint|undefined;
+       for(let i=-16;i<16;i++){
+        const angle=Math.fround(i*Math.PI/16),x=origin[0]+5*Math.cos(angle),y=origin[1]+5*Math.sin(angle);
+        const ground=map.sampleFloor(x,y,origin[2],0,false,floor).height;
+        if(ground===map.noFloor)continue;
+        placement.place(chargeTarget,[x,y,ground],0);
+        if(nativeRampageChargeReachable(charger,chargeTarget,map,()=>pool.lifecycle.ordered(),floor)){
+         heading??=angle;openTarget??=[...chargeTarget.model!.position];
+        }else blockedTarget??=[...chargeTarget.model!.position];
+        if(openTarget&&blockedTarget)break;
+       }
+       assert.notEqual(heading,undefined,JSON.stringify({origin,flags:charger.flags,box:[body.halfX,body.halfY,body.flags,chargeTarget.physics!.flags]}));
+       assert.ok(openTarget&&blockedTarget);
+       placement.place(chargeTarget,openTarget,0);
+       placement.heading(charger,heading!);charger.workView.setFloat32(68,heading!,true);
+       selection.select=(_input,emit)=>{emit?.({id:prepared?16:15,argument:8,stage:'choice'});return null;};
+       const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+       const tickCombat=()=>{
+        solver.advance(body,[],{...clock});
+        for(let a=0;a<3;a++)model.position[a]=body.position[a];
+        frame();
+       };
+       const chargeAction=prepared?13:12,target:[number,number,number]=[...chargeTarget.model!.position],cuesFrom=rampageCues.length;
+       let charged=false,moved=false;
+       for(let i=0;i<360&&reaction(charger)!==41;i++){
+        tickCombat();
+        if(reaction(charger)!==chargeAction)continue;
+        const clip=model.channels[0]!.clip;
+        if(clip!==(prepared?22:21))continue;
+        assert.equal(charger.stageFlags&1,1);
+        if(!charged){
+         charged=true;
+         if(!prepared)placement.place(chargeTarget,[target[0]+.75,target[1]-.75,target[2]],0);
+        }
+        moved||=Math.hypot(model.position[0]-origin[0],model.position[1]-origin[1])>.25;
+       }
+       assert.ok(charged&&moved);
+       assert.equal(reaction(charger),41);
+       assert.equal(charger.stageFlags&1,0);
+       if(!prepared)assert.ok(Math.abs(model.heading-heading!)<.00001,'the straight charge holds its original heading');
+       frame();
+       assert.equal(model.channels[0]!.clip,prepared?24:23);
+       assert.deepEqual(rampageCues.slice(cuesFrom),[[264,6],[50027,6]]);
+       placement.place(charger,origin,0);
+       placement.place(chargeTarget,prepared?openTarget:blockedTarget,0);
+       const nextFrom=rampageCues.length;
+       if(prepared){
+        selection.select=(_input,emit)=>{emit?.({id:17,argument:0,stage:'choice'});return null;};
+        for(let i=0;i<360&&reaction(charger)!==56&&reaction(charger)!==57;i++)tickCombat();
+        assert.ok([56,57].includes(reaction(charger)));
+        tickCombat();
+        assert.equal(charger.stageFlags&1,1);
+        assert.equal(model.channels[0]!.clip,reaction(charger)===56?17:16);
+        assert.ok(rampageCues.slice(nextFrom).some(([id])=>id===257));
+       }else{
+        for(let i=0;i<360&&reaction(charger)!==12;i++)tickCombat();
+        assert.equal(reaction(charger),12);
+        assert.equal(charger.stageFlags&1,0);
+        tickCombat();assert.equal(reaction(charger),41);
+        assert.deepEqual(rampageCues.slice(nextFrom),[[264,6]]);
+       }
+      }finally{
+       selection.select=select;enemies.discard(charger);
+       pool.lifecycle.players.player=null;factory.releaseAttachments(chargeTarget);pool.lifecycle.release(chargeTarget);
       }
      }
      await commands.characters(event,2,0);
