@@ -188,7 +188,7 @@ export class NativeGameState {
   this.view.setInt16(14,maximumHealth,true);checkpoint.setInt16(14,maximumHealth,true);
  }
  /** 09F570 reads the saved defeat list or publishes checkpoint/HP state. */
- executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number,machine?:Pick<LinMachine,'file'|'labelOffset'>,globals?:NativeScriptGlobals){
+ executeScriptSave(command:LinInstruction,worldFlags:number,secondaryFlags:number,machine?:Pick<LinMachine,'file'|'labelOffset'>,globals?:NativeScriptGlobals,recordTrophy?:(id:number)=>void){
   const p=command.operands;
   if(command.opcode!==0x7030||p[0]!==0)return undefined;
   if(p[1]===0x11){
@@ -209,6 +209,15 @@ export class NativeGameState {
    const id=p[2]*256+p[3],arg=p[4]*256+p[5];
    if(p[1]===0x33)this.assignSaveGate(arg,this.hasAcquiredSkill(id),globals);
    else this.setScriptFile(id,arg!==0,globals);
+   return {yield:false};
+  }
+  // 09F570 -> BE1A0 / 09A330. The latter uses raw script awards,
+  // without the equipped pickup bonus applied to dropped medals.
+  if(p[1]===0x34||p[1]===0x36){
+   if(!recordTrophy)throw Error('Native BE1A0 trophy owner unavailable');
+   const value=p[2]*256+p[3];
+   const trophies=p[1]===0x34?[value]:this.awardMedals(value).trophies;
+   for(const trophy of trophies)recordTrophy(trophy);
    return {yield:false};
   }
   if(p[1]!==0x16)return undefined;

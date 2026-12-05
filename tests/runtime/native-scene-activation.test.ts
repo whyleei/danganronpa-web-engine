@@ -33,6 +33,24 @@ test('A5590 uses native opcode pass order and reloads owned context, preserving 
 test('A5590 stops at missing handler and retains native prefix effects',async()=>{const {ctx,b,scan}=fixture([...op(0x7030,0,0x1f,0,2,0,0,0,0),...op(0x7027,0,1,1),...op(0x7025)]);await assert.rejects(()=>new NativeScenePrepass(ctx,b.game,scan,{handlers:new Map()}).run(),/7027/);assert.equal(b.game.nativeBoot.playerModelId,5);assert.equal(ctx.host.depth,7);});
 test('A5590 world100 skips player initialization but world100000 forces command placement',async()=>{for(const flags of [0x100,0x100100]){const {ctx,b,g,scan}=fixture([...op(0x7026,0,2,0,3,0,4),...op(0x7025)]),calls:unknown[]=[];g.world.flags=flags;await new NativeScenePrepass(ctx,b.game,scan,{handlers:new Map(),player:ids=>{calls.push(ids);}}).run();assert.deepEqual(calls,flags&0x100000?[[2,3,4]]:[]);assert.deepEqual(b.game.placementCoordinates,[0,0,0]);}});
 test('A5590 selector14 resolves EV from second argument and group from third',async()=>{const {ctx,b,g,scan}=fixture([...op(0x7030,0,0x14,0,99,0,7,0,13),...op(0x7025)]);g.world.flags=0x100000;await ctx.loadEvent(7,async()=>({flags:0,prepare:async()=>{},dispose:()=>{}}));const seen:unknown[]=[];await new NativeScenePrepass(ctx,b.game,scan,{handlers:new Map(),characters:(e,group)=>{seen.push([e.id,group]);}}).run();assert.deepEqual(seen,[[7,13]]);});
+test('A5590 reserves one song gauge, rolls back a failed load, and A3130 releases it',async()=>{
+ const {ctx,b,g,scan}=fixture([0,1,0,2].flatMap(value=>op(0x7030,0,0x39,0,value,0,0,0,0)).concat(op(0x7025)));
+ let starts=0;
+ const prepass=new NativeScenePrepass(ctx,b.game,scan,{handlers:new Map(),prepareSongGauge:async()=>{
+  assert.equal(g.scriptFlags&0x800000,0x800000);
+  if(++starts===1)throw Error('atlas failed');
+ }});
+ await assert.rejects(prepass.run(),/atlas failed/);
+ assert.equal(g.scriptFlags&0x800000,0);
+ await prepass.run();
+ assert.equal(starts,2);
+ assert.equal(g.scriptFlags&0x800000,0x800000);
+ const calls:number[]=[];
+ const unexpected=()=>assert.fail('Unexpected resource owner');
+ await ctx.clearForMode({texture:unexpected,ui:unexpected,io:unexpected,call:a=>{calls.push(a);},mode:1,modeFlags:0});
+ assert.equal(calls.filter(a=>a===0xf2020).length,1);
+ assert.equal(g.scriptFlags&0x800000,0);
+});
 function players():NativePlayerOwners{return {player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:1};}
 const actor=(id:number):NativeWorldActor=>({id,flags:15,flags8:9,stageFlags:4,model:null,physics:null});
 test('BA850 releases same shared actor and circular nodes without skipping neighbors',()=>{const actors=[actor(1),actor(2),actor(3)],active=new Uint8Array([1,1,1]),order:number[]=[],lifecycle=new NativeActorLifecycle(active,actors.map((actor,poolIndex)=>({actor,poolIndex,stateId:0,work:{pooled:false,dispose:()=>{order.push(poolIndex);}}})),players(),{stateExit:new Map()});for(const a of lifecycle.ordered())lifecycle.release(a);assert.deepEqual(order,[0,1,2]);assert.equal(lifecycle.size,0);assert.deepEqual([...active],[0,0,0]);assert.ok(actors.every(a=>a.id===0&&a.flags===0&&a.stageFlags===0&&a.flags8===9));});

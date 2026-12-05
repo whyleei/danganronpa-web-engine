@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
-import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';
+import {decodeLin,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResourcePath,nativeUiChildShapeCount,type NativeUiResourceBackend} from '../../src/runtime/native-ui-resource.ts';
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
@@ -16,6 +16,58 @@ import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('B6C20 separates relative language kind28 from fixed resource kinds',()=>{assert.equal(nativeFlashResourcePath('a.pak',28,3),'data/_flash/ha/a.pak');assert.equal(nativeFlashResourcePath('a.pak',28,0),'data/_flash/jp/a.pak');assert.equal(nativeFlashResourcePath('a.pak',27,3),'data/_flash/a.pak');assert.equal(nativeFlashResourcePath('a.pak',29,3),'data/_flash/en/a.pak');assert.throws(()=>nativeFlashResourcePath('a',26,0));assert.throws(()=>nativeFlashResourcePath('a',28,4));});
+test('Steam 7030/39 reuses one song gauge timeline and releases its actual atlas',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [params,script,pakBytes]=await Promise.all(['data/_dat/params64.bnd','data/_scr/ha/e65_005_003.lin','data/_flash/act_song_gauge.pak'].map(path=>reader.bytes(path)));
+  for(const file of [decodeLin(script),readPreparedLin(prepareLinArtifact(script))]){
+   const commands=new Map(decodeLinInstructions(file).filter(c=>c.opcode===0x7030&&c.operands[1]===0x39).map(c=>[c.operands[3],c]));
+   const {memory}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   let decoded=0;
+   const {owner,freed}=backend({load:async path=>{assert.equal(path,'data/_flash/act_song_gauge.pak');return pakBytes;},
+    texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};}});
+   const flash=new NativeLinFlash(owner,g,params,async()=>false);
+   try{
+    g.dword(0x76075c,0x800000);
+    assert.throws(()=>flash.execute(commands.get(1)!),/owner unavailable/);
+    const pending=flash.prepareSongGauge();
+    assert.equal(flash.prepareSongGauge(),pending);
+    await pending;
+    const resource=owner.get(owner.trace[0].id);
+    assert.equal(owner.trace.length,1);assert.equal(resource.v.getInt16(56,true),-4);
+    for(let i=0;i<3;i++){
+     const {v}=resource.names.get('p_act_song_note_'+i)!;
+     assert.equal(v.getInt16(16,true),resource.textureSlot(0));
+     assert.deepEqual([v.getUint16(28,true),v.getUint16(30,true)],[92*i,420]);
+    }
+    for(const [mode,command] of [...commands].filter(([mode])=>mode>0)){
+     assert.deepEqual(flash.execute(command),{yield:false});
+     const at=resource.movie.frames.findIndex(frame=>frame.label==='fl_in_'+(mode-1));
+     assert.equal(resource.v.getUint32(128,true),at);
+     let packets=0;
+     for(let i=0;i<40;i++)packets+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;
+     assert.ok(packets>0);
+     const current=resource.v.getUint32(128,true);
+     flash.execute(command);
+     assert.equal(resource.v.getUint32(128,true),current);
+     flash.setSongGaugeVisible(false);
+     assert.equal(owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length,0);
+     flash.setSongGaugeVisible(true);
+     flash.execute(commands.get(0)!);
+     assert.equal(resource.movie.frames[resource.v.getUint32(128,true)].label,'fl_out_'+(mode-1));
+    }
+    g.dword(0x76075c,0);
+    flash.releaseSongGauge();
+    assert.equal(owner.textures.size,0);assert.equal(owner.records[resource.id],null);
+    const cancelled=flash.prepareSongGauge()!;
+    flash.releaseSongGauge();
+    await assert.rejects(cancelled,/cancelled/);
+    assert.equal(owner.textures.size,0);assert.equal(freed.length,decoded);
+   }finally{flash.releaseSongGauge();owner.dispose();}
+  }
+ }finally{await reader.close();}
+});
 test('07E420 retains physical row count and uses LLFS count only without images',()=>{const one=new NativeUiResource(1,llfs(),100,1),none=new NativeUiResource(2,llfs(),100,0);assert.equal(one.movie.textureSizes.length,4);assert.equal(one.textureBindings.length,10);assert.equal(none.textureBindings.length,40);assert.equal(one.v.getUint16(40,true),1);assert.equal(none.v.getUint16(40,true),4);assert.deepEqual([...one.textureBindings],[255,255,16,0,32,0,0,0,0,0]);});
 test('CF460 adjacent read requires allocation evidence and never creates texture rows',()=>{const r=new NativeUiResource(1,llfs(),100,1);r.phase='ready';assert.throws(()=>r.readTextureWord(10),/memory unavailable/);r.allocationPolicy={heapTag:32,forcePool:false};assert.throws(()=>r.readTextureWord(10),/memory unavailable/);r.allocationPolicy={heapTag:-1,forcePool:false};assert.throws(()=>r.readTextureWord(10),/memory unavailable/);r.allocationPolicy={heapTag:29,forcePool:false};assert.equal(r.readTextureWord(10),0x656d);assert.equal(r.textureBindings.length,10);assert.throws(()=>r.textureSlot(1),/outside source/);assert.throws(()=>r.readTextureWord(18),/memory unavailable/);r.allocationPolicy={heapTag:32,forcePool:true};assert.equal(r.readTextureWord(10),0x656d);});
 test('UI preparation owns four actual images, skips occupied slots and releases in member order',async()=>{const {owner,freed}=backend({load:async()=>pak(4),occupied:n=>n===12});const id=await owner.load('a.pak',27),r=owner.get(id);assert.deepEqual(r.textures.map(t=>t.slot),[13,14,15,16]);assert.ok(r.textures.every(t=>t.references===1&&t.addressU===3&&t.addressV===3));assert.equal(r.textures[0].name,'flash_tex1_001_013');owner.release(id);owner.dispose();assert.deepEqual(freed,[1,2,3,4]);assert.equal(owner.textures.size,0);assert.throws(()=>owner.get(id));});

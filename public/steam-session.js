@@ -89,6 +89,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
       if(playerStartup?.cameraBody){actorPool.releaseBody(playerStartup.cameraBody);playerStartup.cameraBody=null;}
       gameOver?.dispose();
       linFlash?.clear();
+      linFlash?.releaseSongGauge();
       portraits?.clear();
       pictures?.clear();
       gameUi?.dispose();
@@ -187,7 +188,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(!pickups)throw Error('Native 06EFF0 world pickup owner unavailable');
    return pickups.create(row,item,flag);
   }});
-  const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false)});
+  playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
+   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode
+  });
+  const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,
+   player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false),
+   prepareSongGauge:()=>linFlash.prepareSongGauge()
+  });
   onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
   const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();
   let mapTexturesLoaded=0;
@@ -216,7 +224,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindParticleWorld({runtime:particleRuntime,collision:()=>publisher.active?.collision??null});
   disposeActors=()=>{placedEnemies?.clearFloorShocks();releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
-  playerStartup=new NativePlayerStartupGlobals(binding.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
+  initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd')),deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
+  const recordTrophy=id=>playerStartup.recordTrophy(id);
   const itemGrantBindings={kotodama:kotodamaData,maximumHealth:()=>nativeMaximumHealth(params,binding.game,skillRows)<<16>>16,
    maximumBattery:()=>nativeMaximumBattery(params,binding.game,skillRows)<<16>>16,
    healthChanged:()=>{if(healthHud.prepared)healthHud.refreshPlayerHealth(!!playerStartup.readByte(0x786609));},
@@ -261,7 +270,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   });
   const worldCamera=new NativeWorldCamera({pool:actorPool,placement,ui:uiResources,globals:playerStartup,game:binding.game,
    fade:binding.fade,palette:readFadePalette(params),device:deviceMode,promptFinished:()=>gameUi.actionAnimationFinished(),
-   hidePrompt:()=>gameUi.showInteractionPrompt(-1),hud:visible=>gameUi.showWorldCameraHud(visible),playCue:playEffect});
+   hidePrompt:()=>gameUi.showInteractionPrompt(-1),hud:visible=>{gameUi.showWorldCameraHud(visible);linFlash.setSongGaugeVisible(visible);},playCue:playEffect});
   actorPool.bindWorldCamera(worldCamera);
   const pointDrops=new NativePointDrops(host.state.globals,globals.random);
   const advancePointDrops=delta=>{if(!commands.hasPendingCommand&&!mapTransition.hasPendingCommand)pointDrops.advance(delta);};
@@ -284,7 +293,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(kind>=16&&kind<=18){
      if(!skills)throw Error('Native 09A750 pickup skill table unavailable');
      const result=binding.game.awardPickupMedals(amount,skills);
-     for(const id of result.trophies)playerStartup.recordTrophy(id);
+     for(const id of result.trophies)recordTrophy(id);
      return result.applied;
     }
     if(kind===1){
@@ -429,11 +438,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     },
     experience(amount,weak){
      const result=binding.game.awardEnemyExperience(amount,weak,binding.world.flags,level,skills);
-     for(const id of result.trophies)playerStartup.recordTrophy(id);
+     for(const id of result.trophies)recordTrophy(id);
      if(result.advanced){gameUi.showLevelUp();playEffect(35);playEffect(790);}
     },
     record(actor){
-     for(const id of binding.game.recordEnemyDefeat(0,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))playerStartup.recordTrophy(id);
+     for(const id of binding.game.recordEnemyDefeat(0,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags))recordTrophy(id);
     },
    }:undefined,
    playAttackCue(id){
@@ -557,9 +566,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return handle;
    }
   }:undefined;
-  linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
-   interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode
-  });
+  cleanup.releaseSongGauge=()=>linFlash.releaseSongGauge();
   cleanup.clearScriptUi=()=>{linFlash.clear();portraits.clear();pictures.clear();gameUi.releaseHelp();dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
@@ -640,7 +647,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   const teardownLin=()=>modeCall(0xa3130);
   const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))

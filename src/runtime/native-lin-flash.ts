@@ -16,6 +16,8 @@ type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiRes
 type CutInBindings={interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;deviceMode?:()=>number};
 type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUiResource<T>;resource?:NativeUiResource<T>;closing:number};
 type ResultGroup<T>={tier:number;style:number;members:ResultMember<T>[];loading:boolean;error?:unknown};
+type SongGauge<T>={pending?:Promise<void>;resource?:NativeUiResource<T>;variant:number};
+export const NATIVE_SONG_GAUGE_FILE='act_song_gauge.pak';
 const isCutIn=(id:number)=>id===1000||id===1001;
 export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
 const KOTODAMA_CUT_IN_ATLASES=[
@@ -111,8 +113,55 @@ export class NativeLinFlash<T>{
  private readonly exists:(path:string)=>Promise<boolean>;
  private readonly cutIn?:CutInBindings;
  private kotodamaUv?:Promise<readonly Uint8Array[]>;
+ private songGauge?:SongGauge<T>;
  constructor(ui:NativeUiResources<T>,globals:NativePlayerStartupGlobals,params:Uint8Array,exists:(path:string)=>Promise<boolean>,cutIn?:CutInBindings){
   this.ui=ui;this.globals=globals;this.table=new NativeLinFlashTable(params);this.exists=exists;this.cutIn=cutIn;
+ }
+ /** A5590 -> F1E50/F1E90. The gauge shares the regular LLFS display pass. */
+ prepareSongGauge(){
+  if(this.songGauge)return this.songGauge.pending;
+  const state:SongGauge<T>={variant:-1};
+  this.songGauge=state;
+  state.pending=this.ui.load(NATIVE_SONG_GAUGE_FILE,27).then(id=>{
+   const resource=this.ui.get(id);
+   try{
+    if(this.songGauge!==state)throw Error('Native F1E90 song gauge preparation cancelled');
+    const texture=resource.textureSlot(0);
+    resource.texture('p_act_song_gauge',texture);resource.uv('p_act_song_gauge',0,0);
+    for(let i=0;i<3;i++){
+     const name='p_act_song_note_'+i;
+     resource.texture(name,texture);resource.uv(name,92*i,420);
+    }
+    resource.order(-4);
+    state.resource=resource;
+   }catch(error){this.ui.release(id);throw error;}
+  }).catch(error=>{
+   if(this.songGauge===state)this.songGauge=undefined;
+   throw error;
+  });
+  return state.pending;
+ }
+ setSongGaugeVisible(visible:boolean){
+  const resource=this.songGauge?.resource;
+  if(resource&&this.ui.records[resource.id]===resource)resource.visible(visible);
+ }
+ releaseSongGauge(){
+  const resource=this.songGauge?.resource;
+  this.songGauge=undefined;
+  if(resource&&this.ui.records[resource.id]===resource)this.ui.release(resource.id);
+ }
+ /** F1D90/F1DD0 retain the selected variation while it is playing. */
+ private executeSongGauge(value:number){
+  const state=this.songGauge,resource=state?.resource;
+  if(!resource||this.ui.records[resource.id]!==resource){
+   if(this.globals.readDword(0x76075c)&0x800000)throw Error('Native F1D90 song gauge owner unavailable');
+  }else if(value===0&&state.variant>=0){
+   resource.seekLabel('fl_out_'+state.variant);
+   state.variant=-1;
+  }else if(value>=1&&value<=4&&state.variant!==value-1){
+   resource.seekLabel('fl_in_'+(value-1));
+   state.variant=value-1;
+  }
  }
  /** A3530 loads four localized UV tables. A9A00 reads a 16-byte row
   * indexed by the acquired weapon, independently of the HUD order. */
@@ -153,6 +202,10 @@ export class NativeLinFlash<T>{
  }
  execute(command:LinInstruction){
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x47)return this.executeResultGroup(command);
+  if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x39){
+   this.executeSongGauge(command.operands[2]*256+command.operands[3]);
+   return {yield:false};
+  }
   if(command.opcode!==0x7006)return;
   const p=command.operands,slot=p[0],id=p[1]*256+p[2],mode=p[3],at=BASE+16*slot;
   if(slot>=this.slots.length)throw Error('Native 09C410 flash work slot unavailable');

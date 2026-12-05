@@ -20,6 +20,7 @@ export class NativeModeCleanup<T,C=T>{
  private ptr(p:number){const n=this.sound.getBigUint64(p,true);if(n>BigInt(this.sound.byteLength))throw Error('Native SOUND pointer outside source');return Number(n);}
  platform:NativePlayerStartupGlobals|null=null;
  clearScriptUi?:()=>void;
+ releaseSongGauge?:()=>void;
  bgmPlaying(){return this.audioEnabled()&&new DataView(this.soundWork.buffer).getUint16(472,true)!==0;}
  stopBgm(_rate:number){if(this.bgmPlaying())throw Error('Native12C190 live audio fade/stop backend unavailable');}
  /** BD820 metadata prefix, including BDA10 bank ID publication even when
@@ -35,6 +36,10 @@ export class NativeModeCleanup<T,C=T>{
   if(address===0xbd650){if(this.seCount<=1026)throw Error('Native BD650 SOUND effect1026 missing');const sheet=this.sound.getInt16(this.seBase+24*1026,true),bank=[v.getInt32(at(0x7862ac),true),v.getInt32(at(0x7862b0),true)].indexOf(sheet);if(bank<0)return;let free=false;for(let p=0x7862dc;p<0x7863dc;p+=8)if(v.getInt32(at(p),true)===-1){free=true;break;}if(!free)return;if(this.audioEnabled())throw Error('Native12C610 live sound start unavailable');return;/*12C610 returns[-1,0]; no handle published.*/}
   if(address===0xe3210){this.ui.setGlobalVisible(3,false);return;}if(address===0xe3260){this.ui.setGlobalVisible(4,false);return;}if(address===0xe3390){this.ui.setGlobalVisible(1,false);return;}if(address===0xe34f0){this.ui.setGlobalVisible(this.contexts.globals.gameFlags!.flags&2?2:0,false);return;}
   if(address===0x7e890){this.ui.releaseTemporaryName();return;}
+  if(address===0xf2020){
+   if(!this.releaseSongGauge)throw Error('Native F2020 song gauge owner unavailable');
+   this.releaseSongGauge();return;
+  }
   if(address===0xbb950){
    const count=v.getInt32(at(0x78623c),true);
    if(count<0||count>2)throw Error('Native BB950 map sound marker count unavailable');

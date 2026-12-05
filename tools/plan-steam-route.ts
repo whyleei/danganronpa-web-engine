@@ -10,7 +10,7 @@ import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
@@ -323,6 +323,7 @@ try{
     if(!observedScripts.has(target))externalScripts.add(target);
    }
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
+   if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x7030&&word(p)===0xf){
     await event(word(p,2));
     itemTable??=new NativeItemTable(await readTable('item'));

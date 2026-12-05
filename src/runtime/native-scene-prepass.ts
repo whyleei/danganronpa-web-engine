@@ -6,7 +6,7 @@ export type NativePrepassBindings={
  handlers:ReadonlyMap<number,(command:LinInstruction,context:NativeScriptContexts)=>Promise<void>|void>;
  player?:(coordinates:[number,number,number])=>Promise<void>|void;
  characters?:(event:NativeContextEvent,group:number)=>Promise<void>|void;
- initializeDialogue?:()=>Promise<void>|void;extended25?:(command:LinInstruction)=>Promise<void>|void;extended2b?:(command:LinInstruction)=>Promise<void>|void;
+ prepareSongGauge?:()=>Promise<void>|void;extended25?:(command:LinInstruction)=>Promise<void>|void;extended2b?:(command:LinInstruction)=>Promise<void>|void;
 };
 /** A5590 ordered native resource/placement prepass. Unsupported handlers stop
  * where called; they are not skipped just because a decoder recognizes them.
@@ -23,7 +23,12 @@ export class NativeScenePrepass {
    if((g.world.flags&0x500)&&location.every(Boolean)){if(!this.bindings.player)throw Error('Native A7AF0 player owner unavailable');this.trace.push({stage:'saved-player'});await this.bindings.player(location);}
    else await this.each(0x7026,'player',async c=>{if(!(g.world.flags&0x100000)&&(g.world.flags&0x100))return;const coordinates:[number,number,number]=[word(c.operands),word(c.operands,2),word(c.operands,4)];if(!this.bindings.player)throw Error('Native A7AF0 player owner unavailable');if(!(g.world.flags&0x100000))game.setPlacementCoordinates(coordinates);await this.bindings.player(coordinates);});
    await this.each(0x7030,'final-selectors',async c=>{const p=c.operands,selector=word(p);if(selector===0x14){const event=ctx.events.find(e=>e.id===word(p,4));if(event?.resource){if(!this.bindings.characters)throw Error('Native prepass B06C5D0 character owner unavailable');await this.bindings.characters(event,word(p,6));}}
-    else if(selector===0x39&&!(g.scriptFlags&0x800000)){if(!this.bindings.initializeDialogue)throw Error('Native F1E50/F1E90 dialogue initialization owner unavailable');g.scriptFlags=(g.scriptFlags|0x800000)>>>0;await this.bindings.initializeDialogue();}
+    else if(selector===0x39&&!(g.scriptFlags&0x800000)){
+     if(!this.bindings.prepareSongGauge)throw Error('Native F1E50/F1E90 song gauge owner unavailable');
+     g.scriptFlags=(g.scriptFlags|0x800000)>>>0;
+     try{await this.bindings.prepareSongGauge();}
+     catch(error){g.scriptFlags=(g.scriptFlags&~0x800000)>>>0;throw error;}
+    }
     else if(selector===0x25){if(!this.bindings.extended25)throw Error('Native B1000 prepass owner unavailable');await this.bindings.extended25(c);}else if(selector===0x2b){if(!this.bindings.extended2b)throw Error('Native B1A40 prepass owner unavailable');await this.bindings.extended2b(c);}
    });
    slots[0]=saved[0];slots[1]=saved[1];game.nativeBoot.playerModelId=saved[2];this.trace.push({stage:'restore-party'});await ctx.pop(0);await ctx.pushOwned(ids);this.trace.push({stage:'reload-script'});

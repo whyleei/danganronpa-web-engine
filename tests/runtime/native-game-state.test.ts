@@ -5,6 +5,7 @@ import {NativeGameState,NativeKotodamaReset,NativeSkillValues,NATIVE_GAME_STATE_
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {ScriptTransitionHost} from '../../src/runtime/script-host.ts';
 import {LinMachine} from '../../src/runtime/lin-machine.ts';
+import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {decodeLin,decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
 const aux=()=>({sentinelByte:0,modeByte:5,auxiliaryByte:9,optionsTag:0});
 const create=()=>{const a=aux(),world={flags:0x100},s=new NativeGameState(new Uint8Array(NATIVE_GAME_STATE_BYTES),new Uint8Array(NATIVE_GAME_STATE_BYTES),world,a);return {s,a,world};};
@@ -65,6 +66,43 @@ test('Steam file and skill selectors update the save flags used by later LIN',{s
    s.executeScriptSave(skill,0,0);assert.equal(bit(1255),0);
    v.setUint32(0x8c,1<<15,true);v.setUint32(0x94,0,true);
    s.executeScriptSave(skill,0,0);assert.equal(bit(1255),1);assert.ok(s.hasAcquiredSkill(15));
+  }
+ }finally{await reader.close();}
+});
+test('Steam 7030/34 and /36 share the trophy bitmap and medal balance in both LIN formats',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [chapter,rewards]=await Promise.all(['e44_000_000.lin','e00_000_102.lin'].map(name=>reader.bytes('data/_scr/ha/'+name)));
+  for(const prepared of [false,true]){
+   const read=prepared?(bytes:Uint8Array)=>readPreparedLin(prepareLinArtifact(bytes)):decodeLin;
+   const {memory,game}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const globals=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const bitmap=()=>globals.readDword(0x7b930c);
+   const step=(file:ReturnType<typeof decodeLin>,at:number,selector:number)=>{
+    const command=decodeLinInstructionAt(file,at);
+    assert.equal(command.opcode,0x7030);assert.equal(command.operands[1],selector);
+    const vm=new LinMachine(file,{work:game.work,flags:game.flags,stateOwnership:'shared',
+     host:{execute:(c,m)=>game.executeScriptSave(c,0,0,m,undefined,id=>globals.recordTrophy(id))}});
+    vm.enterBorrowed(at);
+    assert.deepEqual(vm.step(),{kind:'continue',offset:at,opcode:0x7030});
+    assert.equal(vm.pc,command.nextOffset);
+   };
+   globals.recordTrophy(31);
+   step(read(chapter),198,0x34);
+   assert.equal(bitmap(),2);
+   assert.equal(globals.readDword(0x7b9310),1);
+   const script=read(rewards);
+   step(script,1986,0x36);
+   assert.equal(game.medalBalance,50);assert.equal(game.medalsEarned,50);assert.equal(bitmap(),2);
+   step(script,1543,0x36);
+   assert.equal(game.medalBalance,150);assert.equal(bitmap(),2|1<<20);
+   game.awardMedals(9550);
+   step(script,1087,0x36);
+   assert.equal(game.medalBalance,10000);assert.equal(bitmap(),2|1<<20|1<<21);
+   game.awardMedals(89998);
+   step(script,631,0x36);
+   assert.equal(game.medalBalance,99999);assert.equal(game.medalsEarned,99999);
+   assert.equal(bitmap(),2|1<<20|1<<21);
   }
  }finally{await reader.close();}
 });
