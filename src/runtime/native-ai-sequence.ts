@@ -56,6 +56,7 @@ export type NativeAiSequenceBackend={
  startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void;
  attachModel?:(id:number,slot:number,bank:number,bone:number)=>void;
  animateModel?:(clip:number,slot:number,reuse:boolean)=>void;
+ releaseModel?:(slot:number)=>void;
 };
 /** Recovered02BFE0 clock, motion opcodes26..31, waits8..11, yield2 and
  * terminators0/75. This executes native command WORDS, separately from LIN.
@@ -96,6 +97,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===59){if(!backend.startEffect)throw Error('Native02BAD0 AI effect owner unavailable');backend.startEffect(word(pc+1),word(pc+2),word(pc+3));s.pc+=4;continue;}
   if(op===61){if(!backend.attachModel)throw Error('Native02BCE0 AI model owner unavailable');backend.attachModel(word(pc+1),word(pc+2),word(pc+3),word(pc+4));s.pc+=5;continue;}
   if(op===62){if(!backend.animateModel)throw Error('Native02BE10 AI model motion owner unavailable');backend.animateModel(word(pc+1),word(pc+2),word(pc+3)===1);s.pc+=4;continue;}
+  if(op===63){if(!backend.releaseModel)throw Error('Native02AA20 AI model release owner unavailable');backend.releaseModel(word(pc+1));s.pc+=2;continue;}
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }

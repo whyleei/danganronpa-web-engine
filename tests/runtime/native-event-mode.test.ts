@@ -1155,6 +1155,8 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const [maps,events,characters,models,effects,tuning,params,kotodama]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,characters,models),{b,g,contexts}=fixture(1,0),game=b.game;
+  const saveView=new DataView(game.bytes.buffer,game.bytes.byteOffset,game.bytes.byteLength);
+  for(let at=0x634;at<0xe34;at+=4)saveView.setInt16(at,-1,true);
   let map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},available=new Set(reader.index.assets.map(a=>a.path));
@@ -1173,6 +1175,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
   const rampageCues:[number,number][]=[];
+  const rampageDrops:(readonly[number,number]|null)[]=[],rampageExp:number[]=[],rampageDefeatFx:number[]=[];
   const aiData=await Promise.all(['Choice','Char','Action'].map(kind=>read('data/_dat/AIData'+kind+'Tbl64.bnd')));
   const selection=new NativeAiSelection(aiData[0],aiData[1],aiData[2]);
   let callbacksEnabled=true;
@@ -1186,6 +1189,12 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    callbacksEnabled:()=>callbacksEnabled,
    loadAi:async()=>({selection,random:NativeRandom.seeded(2),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    playAttackCue:(id,kind)=>{if(kind===6)rampageCues.push([id,kind]);},
+   defeat:{
+    effect:(_position,kind)=>rampageDefeatFx.push(kind),
+    drop:(actor,_weak,kind)=>rampageDrops.push(nativeEnemyDropGroups(actor.eventPlacement!,kind)),
+    experience:amount=>rampageExp.push(amount),
+    record:(actor,kind)=>{game.recordEnemyDefeat(kind,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags);},
+   },
    impact:(_position,selection)=>impacts.push(selection),shock:{...timing,cue:id=>cues.push(id),
     floorSparks:(surface,delta,emit)=>publisher.advanceConductiveSparks(surface,delta,{inclusive:min=>min},emit),
     effect:(id,position,heading)=>{
@@ -1398,12 +1407,65 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.deepEqual(rampageCues.at(-1),[50024,6]);
        frame();
        assert.equal(sleeper.workView.getInt16(80,true),hp-14);
+       assert.ok(enemies.offerStandardHit(sleeper,[p[0]+1,p[1],p[2]],p,0,hp,false,0));
+       enemies.updateControllers(2,clock,poses,motion);
+       frame();
+       assert.equal(sleeper.workView.getInt16(80,true),0);
+       assert.equal(reaction(sleeper),25);
+       for(let i=0;i<1200&&pool.lifecycle.owns(sleeper);i++)frame();
+       assert.equal(pool.lifecycle.owns(sleeper),false);
+       assert.deepEqual(rampageDrops,[[8,8]]);
+       assert.deepEqual(rampageExp,[300]);
+       assert.deepEqual(rampageDefeatFx,[0]);
+       assert.equal(game.isEnemyDefeated(881,2,2),true);
+       assert.equal(game.bytes[0xe36],0x40);
       }else{
        for(let i=0;i<24&&pool.lifecycle.owns(prop);i++)frame();
        assert.equal(sleeper.workView.getInt16(80,true),hp);
+       enemies.discard(sleeper);
       }
       assert.equal(pool.lifecycle.owns(prop),false);
-      enemies.discard(sleeper);
+
+      // Enter combat at the existing action queue boundary, keeping the
+      // Steam actor, its motion bank and the attached model assets intact.
+      const record=placementRows.find(p=>p.type==='character'&&p.group===2&&p.id===2)!.data.slice();
+      new DataView(record.buffer,record.byteOffset,record.byteLength).setInt16(2602,21,true);
+      const striker=await enemies.create(record,row.chunk) as NativePoolActor;
+      const hero=factory.createResidentCharacter(1)!;
+      pool.lifecycle.players.player=hero;
+      const [x,y,z]=striker.model!.position,side=prepared?1:-1;
+      placement.heading(striker,0);striker.workView.setFloat32(68,0,true);
+      placement.place(hero,[x+.75,y+side,z],0);
+      const select=selection.select,firstCue=rampageCues.length;
+      try{
+       selection.select=(_input,emit)=>{emit?.({id:14,argument:0,stage:'choice'});return null;};
+       frame();assert.equal(reaction(striker),60);
+       frame();assert.equal(reaction(striker),11);
+       frame();assert.equal(striker.model!.channels[0]!.clip,prepared?19:18);
+       const claw=pool.actors.find(a=>pool.lifecycle.owns(a)&&a.id===299&&a.model?.parent===striker.model)!;
+       assert.ok(claw);
+       assert.equal(claw.model!.channels[0]!.clip,prepared?1:0);
+       const charTable=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
+       const bone=charTable.getInt16(Number(charTable.getBigUint64(24,true))+72*striker.characterId+28,true),point=new Float32Array(3);
+       for(let i=0;i<240&&pool.lifecycle.owns(claw);i++){
+        frame();
+        if(!hero.hitSource&&(striker.model!.channels[0]!.commands&0xe00000)){
+         const sample={...clock};
+         poses.evaluate(striker.model!,sample);poses.bonePosition(striker.model!,bone,point,0);
+         placement.place(hero,[point[0],point[1],point[2]],0);
+         hero.bytes[68]=1;hero.float(72,.2);
+         point.forEach((n,i)=>{hero.float(256+4*i,n);hero.float(268+4*i,n);});
+         enemies.updateControllers(1,sample,poses,motion);
+        }
+       }
+       assert.equal(pool.lifecycle.owns(claw),false);
+       assert.equal(hero.hitSource?.actor,striker);
+       assert.equal(hero.u16(1370),7);assert.equal(hero.u16(1368),0);
+       assert.deepEqual(rampageCues.slice(firstCue).map(([id])=>id).sort((a,b)=>a-b),[81,50002,50027]);
+      }finally{
+       selection.select=select;enemies.discard(striker);
+       pool.lifecycle.players.player=null;factory.releaseAttachments(hero);pool.lifecycle.release(hero);
+      }
      }
      await commands.characters(event,2,0);
      const group=pool.lifecycle.players.controllers.filter(c=>c!==null).map(c=>c.actor as NativePoolActor);
