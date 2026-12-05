@@ -2486,12 +2486,16 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
-   const selection=new NativeAiSelection(choice,aiChar,action),samples:number[][]=[];
+   const selection=new NativeAiSelection(choice,aiChar,action),samples:number[][]=[],random=NativeRandom.seeded(19);
    // Keep the selected actions controlled for this target-priority check.
    // The mode/distance queried by the live controller are measured below.
-   let swing=false;
+   let swing=false,useRescueAiTable=false;
+   const originalSelect=selection.select.bind(selection),rescueAiActions:Array<[number,number]>=[];
    selection.select=(input,emit)=>{
     samples.push([input.targetMode,input.distanceSquared]);
+    if(useRescueAiTable&&input.characterId===93)return originalSelect(input,action=>{
+     rescueAiActions.push([action.id,action.argument]);emit?.(action);
+    });
     if(swing&&input.targetMode===4){swing=false;emit?.({id:15,argument:0,stage:'choice'});}
     return null;
    };
@@ -2502,7 +2506,7 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
     rescueImpact:position=>impacts.push([...position]),
     impact:position=>impacts.push([...position]),
     playRescueVoice:id=>{voices.push(id);return {done:Promise.resolve(),stop:()=>{}};},
-    playAttackCue:()=>{},loadAi:async()=>({selection,random:NativeRandom.seeded(19),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
+    playAttackCue:()=>{},loadAi:async()=>({selection,random,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false})});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>{const raw=await read(path);return prepared?prepareEventArtifact(raw):raw;},
     {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
@@ -2655,6 +2659,54 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
        assert.ok(Math.abs(body.pendingMovement[1])<1e-5);
        assert.equal(model.position[0],Math.fround(center[0]+offset));
       }
+      const destination:WorldPoint=[100,104,108].map(at=>row.getFloat32(at,true)) as WorldPoint;
+      placement.place(npc,destination,0);
+      const tick=()=>enemies.updateControllers(0,{...clock},pose,motion);
+      tick();
+      assert.equal(npc.workView.getInt16(190,true),60);
+      const replay=new NativeRandom(random.words.slice(),random.index),angle=replay.float(-3.1241393,Math.PI),f=Math.fround;
+      const patrolPoint:WorldPoint=[f(center[0]+f(f(Math.cos(angle))*12)),f(center[1]+f(f(Math.sin(angle))*12)),center[2]];
+      tick();
+      assert.equal(npc.workView.getInt16(190,true),30);
+      assert.equal(model.channels[0]!.clip,160); // Native rescue semantic 17.
+      assert.equal(random.index,replay.index);
+      placement.place(npc,center,0);
+      placement.heading(npc,angle);
+      npc.workView.setFloat32(68,angle,true);
+      body.pendingMovement.fill(0);
+      tick();
+      assert.ok(body.pendingMovement[0]*Math.cos(angle)+body.pendingMovement[1]*Math.sin(angle)>0);
+      await commands.characters(912,20,1);
+      const opponent=owners.controllers[1]!.actor as NativePoolActor;
+      placement.place(opponent,[center[0]+.5,center[1],center[2]],0);
+      placement.place(npc,patrolPoint,0);
+      tick();
+      assert.equal(npc.workView.getInt16(190,true),30);
+      samples.length=0;
+      useRescueAiTable=true;
+      tick();
+      useRescueAiTable=false;
+      const dx=f(opponent.model!.position[0]-model.position[0]),dy=f(opponent.model!.position[1]-model.position[1]);
+      assert.deepEqual(samples[0],[4,f(f(dx*dx)+f(dy*dy))]);
+      assert.deepEqual(rescueAiActions,[[14,0]]);
+      assert.equal(npc.workView.getInt16(190,true),11);
+      assert.equal(npc.flags&0x10000,0);
+      const facing=f(Math.atan2(dy,dx));
+      placement.place(npc,patrolPoint,0);
+      placement.heading(npc,facing);
+      npc.workView.setFloat32(68,facing,true);
+      body.pendingMovement.fill(0);
+      tick();
+      assert.ok(body.pendingMovement[0]*dx+body.pendingMovement[1]*dy>0);
+      placement.place(npc,center,0);
+      tick();
+      useRescueAiTable=true;
+      tick();
+      useRescueAiTable=false;
+      assert.deepEqual(rescueAiActions,[[14,0],[7,-1]]);
+      assert.equal(npc.workView.getInt16(190,true),30);
+      assert.equal(npc.flags&0x10000,0x10000);
+      enemies.discard(opponent);
      }
      const hit:WorldPoint=[...npc.model!.position],origin:WorldPoint=[hit[0]+1,hit[1],hit[2]];
      if(characterId===123)assert.ok(enemies.offerStandardHit(npc,origin,hit,0,10000,false,1));

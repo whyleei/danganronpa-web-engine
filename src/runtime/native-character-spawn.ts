@@ -141,6 +141,7 @@ const rescueIdle=Int32Array.of(27,0,0,0,11,0,75); // 02A300(3)
 const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,75); // 02A300(60)
 const scoutAlert=Int32Array.of(29,92,0,1,11,0,75); // 06AA40(31) → 0294A0(0) → sequence 18.
 const npcCharacters=new Map([[0,1],[1,4],[2,5],[18,84],[19,85],[12,93],[77,94],[6,119],[15,123],[10,122]]); // B2990 table at 2344D0.
+const rescueTargetDeferredActions=new Set([25,26,27,28,29,39,43,44,47,49]); // 042B40's 0x298803E000000 mask.
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 const classThreeRecoilActions=[2,4,7,8,9,10,18,19,23,53]; // 0698DB mask 0x200000008C0794.
@@ -153,7 +154,6 @@ class PlacedEnemyController {
  readonly actor:NativePoolActor;
  readonly cameraEnabled=true;
  readonly profile:ControllerProfile[];
- readonly origin:Position;
  heading:number;
  updates=0;
  private readonly turn=f(Math.PI/4);
@@ -169,6 +169,8 @@ class PlacedEnemyController {
  private waitTicks:number|null=null;
  private scriptPoint:{position:Position;action:33|34|72}|null=null;
  private patrolBoundary:{center:Position;radius:number}|null=null;
+ private patrolOrigin:Position=[0,0,0];
+ private patrolDestination:Position|null=null;
  private state=1;
  private target:NativePoolActor|null=null;
  private targetGeneration=0;
@@ -205,6 +207,7 @@ class PlacedEnemyController {
  private readonly shockAssets?:ShockAssets;
  private shockVisuals?:{pendingEmitter?:number;primary?:NativeEmitterHandle;attached?:NativeEmitterHandle;voice?:{stop():void};child?:{actor:NativePoolActor;generation:number};};
  private readonly approachRadius:number;
+ private readonly rescueApproachRadius:number;
  private readonly targetRadius:number;
  private readonly weakPointDamage:number;
  private readonly defeatExperience:number;
@@ -265,11 +268,11 @@ class PlacedEnemyController {
   this.sightNear=tuning.getInt16(24,true);
   this.alertSightRange=tuning.getInt16(26,true);
   this.approachRadius=f(tuning.getInt16(30,true)/105);
+  this.rescueApproachRadius=f(tuning.getInt16(30,true)/125);
   this.targetRadius=f(tuning.getInt16(30,true)/100);
   this.weakPointDamage=tuning.getInt16(34,true);
   this.noticeRadius=f(tuning.getInt16(20,true)/100);
   this.defeatExperience=tuning.getInt16(56,true);
-  this.origin=[...actor.model!.position];
   this.heading=actor.model!.heading;
   this.smoothedHeading=this.heading;
   this.profile=Array.from({length:46},(_,index)=>{
@@ -279,6 +282,7 @@ class PlacedEnemyController {
   });
  }
  placeHeading(heading:number){this.heading=this.smoothedHeading=heading;}
+ setPatrolOrigin(x:number,y:number){this.patrolOrigin=[x,y,0];}
  get targetingPlayer(){return this.state===3;}
  get targetDisabled(){return this.rescueRetired||!!this.rescue&&this.actor.workView.getInt16(190,true)===29;}
  private motionClip(semantic:number){return nativeEnemyMotionClip(this.rampage?6:this.rescue?.kind??this.kind,semantic,!this.shieldAttached);}
@@ -684,7 +688,7 @@ class PlacedEnemyController {
   if(this.decoy){this.decoy=null;this.state=1;this.useTarget(null);}
   this.releaseShock();
   this.clearSequenceAction();
-  this.swinging=false;this.approach=null;this.facingTarget=null;this.repeats=0;
+  this.swinging=false;this.approach=null;this.patrolDestination=null;this.facingTarget=null;this.repeats=0;
   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=false;this.grenadeReserveTicks=-1;
   this.queue.readIndex=this.queue.count=0;
   this.scoutAlertQueued=false;
@@ -1120,9 +1124,7 @@ class PlacedEnemyController {
   this.state=4;
   this.useTarget(decoy);
   this.decoy={actor:decoy,generation:decoy.allocationGeneration,position,remaining:180,started:false};
-  const near=1.5,outer=f(near*f(2.2));
-  this.approach={left:-1,repath:24,nearLeft:5400,nearSquared:f(near*near),outerSquared:f(outer*outer),
-   goal:position,gain:1,fast:true,lastX:x,lastY:y};
+  this.beginApproach(position,1.5,-1,5400,true);
   work.setInt16(190,73,true);
  }
  /** 038F60 services actions 73 and 6 until a visible decoy stops refreshing +4852. */
@@ -1234,7 +1236,6 @@ class PlacedEnemyController {
  private startScriptAction(frame:ClassZeroFrame,cmd:{command:number;argument:number;extra:number}|undefined){
   const state=this.sequence,work=this.actor.workView;
   if(cmd?.command===-1)throw Error('Native038050 POST_ENM action unavailable: '+cmd.argument);
-  if(this.rescue&&cmd?.command===60)throw Error('Native042B40 rescue counterattack mode unavailable');
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   if(this.rescue){
@@ -1308,10 +1309,9 @@ class PlacedEnemyController {
    // 039AC0(60) -> 037F80(0) / 03DE50(0,1): publish the target and
    // defer attached effects until the later controller phase.
    this.state=3;
-   this.enteredPlayerCombat=true;
+   this.enteredPlayerCombat=!this.rescue;
    this.useTarget(frame.player);
-   this.setScoutAlarm(true);
-   this.effectPending=true;
+   if(!this.rescue){this.setScoutAlarm(true);this.effectPending=true;}
    this.actor.workView.setInt16(190,60,true);
   }
   return true;
@@ -1348,9 +1348,50 @@ class PlacedEnemyController {
   this.restoreDefaultTarget(player);
   return player;
  }
+ /** 042B40 → 040460 ranks reachable, live enemies by distance from the authored center. */
+ private selectRescueTarget(frame:ClassZeroFrame){
+  const center=this.patrolBoundary?.center??this.patrolOrigin,radius=this.patrolBoundary?.radius??10;
+  // The native probe uses +3196, the default zero-height AI parameter, after the center's XY.
+  const origin:[number,number,number]=[center[0],center[1],0],limit=f(radius*radius);
+  let fallback:NativePoolActor|null=null,target:NativePoolActor|null=null,closest=limit,best=limit;
+  for(const controller of frame.controllers){
+   if(!(controller instanceof PlacedEnemyController))continue;
+   const candidate=controller.actor;
+   if(!candidate.serial||!candidate.model||!(candidate.flags&4)||!candidate.workView.getInt16(80,true))continue;
+   const dx=f(candidate.model.position[0]-origin[0]),dy=f(candidate.model.position[1]-origin[1]);
+   const squared=f(f(dx*dx)+f(dy*dy));
+   if(squared>=limit||!nativeEnemyTargetReachable(this.actor,candidate,frame.collision,frame.actors,this.floor,f(Math.sqrt(squared)),origin))continue;
+   if(squared<closest){closest=squared;fallback=candidate;}
+   const action=candidate.workView.getUint16(190,true);
+   if(squared<best&&!rescueTargetDeferredActions.has(action)){
+    best=squared;target=candidate;
+   }
+  }
+  return target??fallback;
+ }
+ /** 0423E0(30) uses one shared RNG draw and movement program 104. */
+ private startRescuePatrol(frame:ClassZeroFrame){
+  const center=this.patrolBoundary?.center??this.patrolOrigin,radius=this.patrolBoundary?.radius??10;
+  const angle=this.aiOwner!.random.float(-3.1241393,Math.PI);
+  const goal:Position=[f(center[0]+f(f(Math.cos(angle))*radius)),f(center[1]+f(f(Math.sin(angle))*radius)),this.actor.model!.position[2]];
+  this.clearSequenceAction();
+  this.patrolDestination=goal;
+  this.beginApproach(goal,1.5,60,300,false);
+  this.actor.flags|=0x10000;
+  this.actor.stageFlags&=~1;
+  this.actor.physics!.flags&=0xdfef;
+  this.actor.workView.setInt16(190,30,true);
+  this.targetMotion(frame,17);
+ }
  private updateTargetAction(frame:ClassZeroFrame){
   const {model,workView:work}=this.actor,ai=this.aiOwner;
   if(!model||!ai)throw Error('Native03CF60 class0 target selection owner unavailable');
+  if(this.patrolDestination){
+   this.advanceApproach(frame,this.patrolDestination);
+   if(!this.approach)this.patrolDestination=null;
+   return;
+  }
+  if(this.rescue&&this.approach&&!this.liveTarget)this.approach=null;
   if(this.grenadeAim===null&&this.sequence.words){
    const channel=model.channels[0],attack=this.attack;
    if(!channel||this.swinging&&!attack)throw Error('Native02A300 class0 sequence owner unavailable');
@@ -1366,8 +1407,13 @@ class PlacedEnemyController {
    if(complete){this.swinging=false;this.throwingGrenade=false;this.sequence.words=null;}
    return;
   }
-  if(this.grenadeAim===null&&!this.facingTarget&&!this.approach&&this.queue.readIndex>=this.queue.count)
-   this.useTarget(this.selectCombatTarget(frame));
+  if(this.grenadeAim===null&&!this.facingTarget&&!this.approach&&this.queue.readIndex>=this.queue.count){
+   if(this.rescue){
+    const target=this.selectRescueTarget(frame);
+    this.useTarget(target);
+    if(!target){this.startRescuePatrol(frame);return;}
+   }else this.useTarget(this.selectCombatTarget(frame));
+  }
   const targetActor=this.liveTarget;
   if(!targetActor?.model)throw Error('Native03CF60 class0 target selection owner unavailable');
   const target=targetActor.model,dx=f(target.position[0]-model.position[0]),dy=f(target.position[1]-model.position[1]);
@@ -1429,6 +1475,7 @@ class PlacedEnemyController {
   consumeNativeAiCommand(this.queue,command=>this.startTargetAction(command,frame));
  }
  private startTargetAction(command:NativeAiCommand,frame:ClassZeroFrame){
+  if(this.rescue&&command.command===30){this.startRescuePatrol(frame);return;}
   if(this.grenades){
    if(command.command===55||(command.command===2&&(!this.grenades.has(0)||!this.grenades.has(1)))){this.startGrenadeReload();return;}
    if(command.command>=11&&command.command<=13){
@@ -1450,12 +1497,22 @@ class PlacedEnemyController {
   if(this.kind===4&&command.command===14&&!this.shieldAttached)throw Error('Native039AC0 unshielded bind attack unavailable');
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command.command);
   const shieldAction=this.kind===4&&[11,13,14].includes(command.command);
-  if(!wait&&!classThreeIdle&&!classThreeAction&&!shieldAction&&!trackingStep&&command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 target action unavailable: '+command.command);
-  const model=this.actor.model!,target=this.liveTarget!.model!,work=this.actor.workView;
+  const rescueApproach=this.rescue&&command.command===11;
+  if(!wait&&!classThreeIdle&&!classThreeAction&&!shieldAction&&!trackingStep&&!rescueApproach&&command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 target action unavailable: '+command.command);
+  const target=this.liveTarget!.model!,work=this.actor.workView;
   this.clearSequenceAction();
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   work.setInt16(190,command.command,true);
+  if(rescueApproach){
+   this.actor.flags&=~0x10000;
+   if(frame.player){
+    this.beginApproach([...target.position],this.rescueApproachRadius,180,300,false);
+    this.targetMotion(frame,17);
+   }
+   return;
+  }
+  if(this.rescue)this.actor.flags|=0x10000;
   if(command.command===0){
    // 03CF00 still dispatches action 0 when selection only writes AI work.
    // 039AC0's default task runs 02A300(1) before the next selection.
@@ -1512,10 +1569,7 @@ class PlacedEnemyController {
    return;
   }
   // 03A642 divides the same ENEMY64 +30 short by 105 for the approach radius.
-  const near=this.approachRadius,outer=f(near*f(2.2));
-  this.approach={left:command.argument>0?command.argument*2:command.argument,
-   repath:24,nearLeft:300,nearSquared:f(near*near),outerSquared:f(outer*outer),goal:[...target.position],
-   gain:1,fast:command.command===9,lastX:model.position[0],lastY:model.position[1]};
+  this.beginApproach([...target.position],this.approachRadius,command.argument>0?command.argument*2:command.argument,300,command.command===9);
   this.targetMotion(frame,13);
  }
  private startShieldAttack(command:number){
@@ -1563,6 +1617,10 @@ class PlacedEnemyController {
   work.setFloat32(72,goal,true);
   model.heading=body.heading=next;
   return turn;
+ }
+ private beginApproach(goal:Position,near:number,left:number,nearLeft:number,fast:boolean){
+  const [lastX,lastY]=this.actor.model!.position,outer=f(near*f(2.2));
+  this.approach={left,repath:24,nearLeft,nearSquared:f(near*near),outerSquared:f(outer*outer),goal,gain:1,fast,lastX,lastY};
  }
  private advanceApproach(frame:ClassZeroFrame,target:Position){
   const a=this.approach!,[x,y]=this.actor.model!.position,dx=f(target[0]-x),dy=f(target[1]-y);
@@ -1740,7 +1798,8 @@ class PlacedEnemyController {
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!(this.rescue&&command===20)&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  const rescueAction=this.rescue&&(command===11||command===20||command===30);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -2142,6 +2201,7 @@ export class NativePlacedEnemies<T> {
   placement.place(actor,position,2);
   placement.heading(actor,heading);
   controller.placeHeading(heading);
+  controller.setPatrolOrigin(model.position[0],model.position[1]);
   controller.setEffectBone(tuning.getInt16(58,true));
   work.setFloat32(68,heading,true);
   work.setFloat32(72,heading,true);

@@ -7,6 +7,7 @@ class Reader{
  b:Uint8Array;v:DataView;constructor(b:Uint8Array){this.b=b;this.v=new DataView(b.buffer,b.byteOffset,b.byteLength);}
  need(o:number,n:number){if(!Number.isSafeInteger(o)||o<0||n<0||o+n>this.b.length)throw new Error('AI table outside source');}
  u32(o:number){this.need(o,4);return this.v.getUint32(o,true);}i16(o:number){this.need(o,2);return this.v.getInt16(o,true);}
+ i32(o:number){this.need(o,4);return this.v.getInt32(o,true);}
  ptr(o:number){this.need(o,8);const n=this.v.getBigUint64(o,true);if(n>BigInt(this.b.length))throw new Error('AI pointer outside source');return Number(n);}
  table(index:number,stride:number){if(!Number.isInteger(index)||index<0||index>=this.u32(0))throw new Error('Invalid AI subtable');const base=this.ptr(24+16*index),count=this.u32(32+16*index);this.need(base,count*stride);return {base,count};}
 }
@@ -32,7 +33,7 @@ export class NativeAiSelection{
   const roll=()=>{const n=input.roll();if(!Number.isInteger(n)||n<1||n>100)throw new Error('AI roll must be in 1..100');return n;};
   // Native dispatch is synchronous: an action can consume RNG before the
   // next selection roll. Executing the whole returned plan later changes AI.
-  const action=(at:number,stage:AiAction['stage'])=>{const entry={id:this.actions.i16(at),argument:this.actions.u32(at+8),stage};out.push(entry);emitAction?.(entry);};
+  const action=(at:number,stage:AiAction['stage'])=>{const entry={id:this.actions.i16(at),argument:this.actions.i32(at+8),stage};out.push(entry);emitAction?.(entry);};
   for(let j=0;j<3;j++){const at=base+j*12;if(this.actions.i16(at+2+2*input.difficulty)>=roll())action(at,'before');}
   const pick=roll();let sum=0;for(let j=0;j<5;j++){const at=base+36+j*12;sum+=this.actions.i16(at+2+2*input.difficulty);if(sum>=pick){action(at,'choice');break;}}
   for(let j=0;j<3;j++){const at=base+96+j*12;if(this.actions.i16(at+2+2*input.difficulty)>=roll())action(at,'after');}
