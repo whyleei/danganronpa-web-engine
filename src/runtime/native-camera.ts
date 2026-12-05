@@ -109,25 +109,37 @@ export function publishNativeCameraFrame(p:NativeCameraFrame){
  const inverse=div(1,length),direction:NativeVector=Math.abs(length)>=f(.000001)?[mul(raw[0],inverse),mul(raw[1],inverse),mul(raw[2],inverse)]:[0,0,1];
  return {eye:[p[0],p[1],p[2]] as NativeVector,target:[p[3],p[4],p[5]] as NativeVector,yaw:p[6],pitch:p[7],zoom:p[8],distance:p[9],horizontalDistance:horizontal,verticalDistance:vertical,direction};
 }
-export type NativeCameraMatrixInput={eye:NativeVector;target:NativeVector;yaw:number;pitch:number;roll:number;zoom:number;near:number;far:number;fov:number;logicalWidth:number;logicalHeight:number;specialUp:boolean;shakeTicks:number};
+export type NativeCameraMatrixInput={eye:NativeVector;target:NativeVector;yaw:number;pitch:number;roll:number;zoom:number;near:number;far:number;fov:number;logicalWidth:number;logicalHeight:number;specialUp:boolean;shakeTicks:number;shakeZ?:number;backgroundShakeZ?:number};
+/** 124B80 samples from accumulated native seconds, then ages the timer.
+ * rAF reuses the sampled offset and never consumes the timer. */
+export function nativeViewShake(seconds:number,frequency:number,amplitude:number,ticks:number,total:number,delta:number){
+ if(ticks===0)return {z:0,ticks};
+ if(!Number.isFinite(seconds)||!Number.isFinite(frequency)||!Number.isFinite(amplitude)||total<=0)
+  throw Error('Invalid native camera shake state');
+ const envelope=Math.min(1,mul(div(ticks,total),2));
+ const phase=f(mul(mul(seconds,64),frequency)%TAU);
+ return {z:mul(sin(phase),mul(amplitude,envelope)),ticks:Math.max(0,ticks-delta)};
+}
 function dot(a:NativeVector,b:NativeVector){return add(add(mul(a[0],b[0]),mul(a[1],b[1])),mul(a[2],b[2]));}
 function cross(a:NativeVector,b:NativeVector):NativeVector{return [sub(mul(a[1],b[2]),mul(a[2],b[1])),sub(mul(a[2],b[0]),mul(a[0],b[2])),sub(mul(a[0],b[1]),mul(a[1],b[0]))];}
 function normalized(v:NativeVector):NativeVector{const length=f(Math.sqrt(dot(v,v)));if(!(length>0)||!Number.isFinite(length))throw new Error('Unrecovered singular native camera matrix input');return [div(v[0],length),div(v[1],length),div(v[2],length)];}
 function product(a:Float32Array,b:Float32Array){const out=new Float32Array(16);for(let r=0;r<4;r++)for(let c=0;c<4;c++)out[r*4+c]=add(add(mul(a[r*4+3],b[12+c]),mul(a[r*4+1],b[4+c])),add(mul(a[r*4+2],b[8+c]),mul(a[r*4],b[c])));return out;}
-/** 124B80 + 1209F0, finite/non-singular no-shake branch. Matrices use
+/** 124B80 + 1209F0, finite/non-singular inputs. Matrices use
  * native row-vector row-major storage. nativeView already accepts native
  * Z-up model coordinates: do not perform another Y/Z conversion upstream.
  * WebGL projection changes clip depth [0,1]→[-1,1] only. */
 export function nativeCameraMatrices(input:NativeCameraMatrixInput){
- const i=input;if(i.shakeTicks!==0)throw new Error('Native camera active shake branch not recovered');
- if(![...i.eye,...i.target,i.yaw,i.pitch,i.roll,i.zoom,i.near,i.far,i.fov,i.logicalWidth,i.logicalHeight].every(Number.isFinite)||i.logicalWidth<=0||i.logicalHeight<=0||i.near<=0||i.far<=i.near||i.fov<=0||i.fov>=PI)throw new Error('Invalid native camera matrix input');
+ const i=input,shake=i.shakeZ??0;
+ if(i.shakeTicks!==0&&i.shakeZ===undefined)throw Error('Native camera active shake branch requires a sampled offset');
+ if(![...i.eye,...i.target,i.yaw,i.pitch,i.roll,i.zoom,i.near,i.far,i.fov,i.logicalWidth,i.logicalHeight,shake].every(Number.isFinite)||i.logicalWidth<=0||i.logicalHeight<=0||i.near<=0||i.far<=i.near||i.fov<=0||i.fov>=PI)throw new Error('Invalid native camera matrix input');
  const target:[number,number,number]=[...i.target];
  if(!i.specialUp&&i.eye[0]===target[0]&&i.eye[1]===target[1])target[1]=add(i.eye[1],i.eye[2]===target[2]?1:f(.001));
- const eye:[number,number,number]=[f(i.eye[0]),f(i.eye[2]),f(i.eye[1])],at:NativeVector=[f(target[0]),f(target[2]),f(target[1])];
+ const eye:[number,number,number]=[f(i.eye[0]),f(i.eye[2]),f(i.eye[1])],at:[number,number,number]=[f(target[0]),f(target[2]),f(target[1])];
  // Native compares the packed render coordinates bitwise. Common finite
  // inputs have identical numeric and bitwise comparison except signed zero.
  const packed=new Float32Array([...eye,...at]),bits=new Uint32Array(packed.buffer);
  if(bits[0]===bits[3]&&bits[1]===bits[4]&&bits[2]===bits[5])eye[1]=add(eye[1],3);
+ if(shake){eye[1]=add(eye[1],shake);at[1]=add(at[1],shake);}
  const up:NativeVector=i.specialUp?normalized([-mul(cos(i.yaw),sin(i.pitch)),cos(i.pitch),-mul(sin(i.yaw),sin(i.pitch))]):[0,1,0];
  const forward=normalized([sub(at[0],eye[0]),sub(at[1],eye[1]),sub(at[2],eye[2])]),right=normalized(cross(up,forward)),vertical=cross(forward,right);
  const look=new Float32Array([right[0],vertical[0],forward[0],0,right[1],vertical[1],forward[1],0,right[2],vertical[2],forward[2],0,-dot(eye,right),-dot(eye,vertical),-dot(eye,forward),1]);

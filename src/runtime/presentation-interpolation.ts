@@ -10,7 +10,8 @@ const position=(a:Vec3,b:Vec3,t:number):[number,number,number]=>[lerp(a[0],b[0],
 export function interpolateDisplayCamera(a:NativeCameraMatrixInput,b:NativeCameraMatrixInput,t:number):NativeCameraMatrixInput{
  if(a.specialUp!==b.specialUp||t===1)return b;
  return {...b,eye:position(a.eye,b.eye,t),target:position(a.target,b.target,t),yaw:angle(a.yaw,b.yaw,t),
-  pitch:angle(a.pitch,b.pitch,t),roll:angle(a.roll,b.roll,t),zoom:lerp(a.zoom,b.zoom,t),fov:lerp(a.fov,b.fov,t)};
+  pitch:angle(a.pitch,b.pitch,t),roll:angle(a.roll,b.roll,t),zoom:lerp(a.zoom,b.zoom,t),fov:lerp(a.fov,b.fov,t),
+  shakeZ:lerp(a.shakeZ??0,b.shakeZ??0,t),backgroundShakeZ:lerp(a.backgroundShakeZ??0,b.backgroundShakeZ??0,t)};
 }
 
 /** The joint palette already contains world coordinates. Transform the resulting

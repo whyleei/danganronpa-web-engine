@@ -1,8 +1,42 @@
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime} from './native-bpe-runtime.ts';
+import type {NativePlayerStartupGlobals} from './native-player-state.ts';
+import type {NativeRandom} from './native-random.ts';
 
 const f=Math.fround;
+/** 09E330 selects portrait (1), world (2), both (3), or off (time 0).
+ * The high bits of the intensity byte are discarded by the native handler. */
+export function executeNativeScriptShake(command:LinInstruction,g:NativePlayerStartupGlobals){
+ if(command.opcode!==0x7020)return;
+ const [mode,time,strength]=command.operands;
+ g.dword(0x769dc4,mode);g.dword(0x769dc0,time*32);
+ g.dword(0x769dc8,2*(strength&7)+2);
+ g.byte(0x769dd4,Number(time>0));g.byte(0x769dd5,Number(time===255));
+ return {yield:false};
+}
+
+/** The A3DB0 update precedes VM dispatch and portrait work. The shared
+ * 1044B0 RNG is consumed twice only for the portrait-axis branch. */
+export function advanceNativeScriptShake(g:NativePlayerStartupGlobals,delta:number,rng:NativeRandom){
+ if(!g.readByte(0x769dd4))return;
+ const ticks=g.readDword(0x769dc0,true);
+ if(ticks>0&&!g.readByte(0x769dd5)){
+  g.dword(0x769dc0,ticks-delta);
+  if(ticks<=delta){g.byte(0x769dd4,0);return;}
+ }
+ const mode=g.readDword(0x769dc4),strength=g.readDword(0x769dc8);
+ if(mode===1||mode===3){
+  const radius=Math.min(8,strength);
+  g.dword(0x769dcc,rng.inclusive(0,2*radius)-radius);
+  g.dword(0x769dd0,rng.inclusive(0,2*radius)-radius);
+ }
+ if(mode===2||mode===3){
+  g.dword(0x802d24,100);g.dword(0x802d28,100);
+  g.float(0x802d1c,f(strength/100));
+ }
+}
+
 export const NATIVE_SCREEN_SPARKS_ID=120;
 export class NativeScreenEffects<T>{
  private resources:NativeCharacterResources<T>;

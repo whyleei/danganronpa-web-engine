@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {advanceNativeCamera,decodeNativeCameraParameters,interpolateNativeCamera,nativeCameraMatrices,nativeCameraParameterIndex,nativeCameraResetInputs,nativeDegreesToRadians,publishNativeCameraFrame,type NativeCameraState,type NativeCameraMatrixInput} from '../../src/runtime/native-camera.ts';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';
+import {advanceNativeCamera,decodeNativeCameraParameters,interpolateNativeCamera,nativeCameraMatrices,nativeCameraParameterIndex,nativeCameraResetInputs,nativeDegreesToRadians,nativeViewShake,publishNativeCameraFrame,type NativeCameraState,type NativeCameraMatrixInput} from '../../src/runtime/native-camera.ts';
+import {advanceNativeScriptShake,executeNativeScriptShake} from '../../src/runtime/native-screen-effects.ts';
+import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
+import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
+import {NativeRandom} from '../../src/runtime/native-random.ts';
+import {interpolateDisplayCamera} from '../../src/runtime/presentation-interpolation.ts';
 const close=(a:number,b:number,tolerance=1e-5)=>assert.ok(Math.abs(a-b)<tolerance,`${a} != ${b}`);
 const pose=()=>new Float32Array([-4,0,0,0,0,0,0,0,1,4]);
 function state():NativeCameraState{return {current:pose(),goal:pose(),resolved:pose(),output:pose(),smoothingScale:.4,inertia:0,skipFirstCollision:true,skipSecondCollision:true,resetCount:0,forceReset:false,previousCorrection:0};}
@@ -48,4 +56,60 @@ test('native projection maps near/far to 0/1; backend adaptation maps to -1/1',(
  // Native aspect comes from logical render dimensions, not a browser CSS box.
  close(m.nativeProjection[5]/m.nativeProjection[0],960/544);
  assert.throws(()=>nativeCameraMatrices({...i,shakeTicks:1}),/shake branch/);
+});
+test('124B80 shake shifts the render eye and target by the same amount and ages only in the simulation sample',()=>{
+ const input=matrixInput(),elapsed=Math.PI/128;
+ const a=nativeViewShake(elapsed,1,.12,100,100,32),b=nativeViewShake(elapsed,1,.12,36,100,32);
+ close(a.z,.12);close(b.z,.0864);assert.equal(a.ticks,68);assert.equal(b.ticks,4);
+ const shown=interpolateDisplayCamera({...input,shakeTicks:100,shakeZ:a.z,backgroundShakeZ:a.z},
+  {...input,shakeTicks:36,shakeZ:b.z,backgroundShakeZ:b.z},.5);
+ const m=nativeCameraMatrices(shown),offset=(a.z+b.z)/2;
+ close(shown.backgroundShakeZ!,offset);
+ close(transform([...input.eye,1],m.nativeView)[1],-offset);
+ close(transform([...input.target,1],m.nativeView)[1],-offset);
+ assert.deepEqual(m.adjustedTarget,input.target);
+ assert.equal(shown.shakeTicks,36);
+ assert.equal(nativeViewShake(elapsed,1,.12,4,100,32).ticks,0);
+});
+test('7020 runs the 33 original Steam commands through portrait and world shake samples',{skip:!existsSync('dataset.local.json')},async()=>{
+ const paths=['e01_069_000','e01_093_000','e02_015_000','e02_087_001','e03_036_000','e04_088_000','e04_095_000',
+  'e04_195_000','e05_114_001','e42_000_000','e43_001_000','e53_001_001','e56_001_002','e74_002_004'];
+ const reader=await localCpkReader();
+ const g=new NativePlayerStartupGlobals(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ const rng=NativeRandom.seeded(12),control=NativeRandom.seeded(12);
+ const modes=new Set<number>();
+ let count=0,persistent=0;
+ try{
+  for(const path of paths){
+   const lin=decodeLin(await reader.bytes('data/_scr/ha/'+path+'.lin'));
+   for(const command of decodeLinInstructions(lin)){
+    if(command.opcode!==0x7020)continue;
+    const [mode,time,strength]=command.operands,radius=(strength&7)*2+2;
+    modes.add(mode);count++;
+    g.dword(0x802d24,0);g.dword(0x769dcc,127);g.dword(0x769dd0,127);
+    assert.deepEqual(executeNativeScriptShake(command,g),{yield:false});
+    assert.equal(g.readDword(0x769dc8),radius);
+    const advance=()=>{
+     advanceNativeScriptShake(g,32,rng);
+     const range=Math.min(8,radius),offset=(mode&1)?[control.inclusive(0,2*range)-range,control.inclusive(0,2*range)-range]:[127,127];
+     assert.deepEqual([g.readDword(0x769dcc,true),g.readDword(0x769dd0,true)],offset);
+     assert.equal(rng.index,control.index);
+     assert.equal(g.readDword(0x802d24),mode&2?100:0);
+     if(mode&2)close(g.readFloat(0x802d1c),radius/100);
+    };
+    if(time===0){advanceNativeScriptShake(g,32,rng);assert.equal(g.readByte(0x769dd4),0);assert.equal(rng.index,control.index);}
+    else {
+     advance();
+     if(time===255){persistent++;assert.equal(g.readDword(0x769dc0),time*32);advance();}
+     else {
+      assert.equal(g.readDword(0x769dc0),32*(time-1));
+      const draws=rng.index;
+      advanceNativeScriptShake(g,32*(time-1),rng);
+      assert.equal(g.readByte(0x769dd4),0);assert.equal(rng.index,draws);
+     }
+    }
+   }
+  }
+  assert.deepEqual([count,[...modes].sort(),persistent],[33,[0,2,3],9]);
+ }finally{await reader.close();}
 });

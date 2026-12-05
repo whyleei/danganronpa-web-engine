@@ -10,7 +10,7 @@ import {identityMatrix} from './runtime/model-transform.js';
 import {writeBnbTransform} from './runtime/bnb-map.js';
 import {scriptName} from './runtime/script-host.js';
 import {nativeTriggerContains} from './runtime/world-interaction.js';
-import {nativeCameraMatrices} from './runtime/native-camera.js';
+import {nativeCameraMatrices,nativeViewShake} from './runtime/native-camera.js';
 import {RenderIndependentClock} from './runtime/native-clock.js';
 import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/presentation-interpolation.js';
 import {createRenderScheduler,renderSize,resizeDrawingBuffer} from './performance.js';
@@ -407,6 +407,10 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.dword(0x802c9c,sample.integerDelta);
    g.float(0x802ca0,sample.floatingDelta);
    g.float(0x802ca4,sample.normalizedDelta);
+   if(!(g.readByte(0x802be7)&0xc)){
+    g.float(0x802c88,g.readFloat(0x802c88)+Math.fround(sample.floatingDelta/1920));
+    g.dword(0x802c8c,g.readDword(0x802c8c)+sample.integerDelta);
+   }
    const input=session.gameInput.sample(0,!(binding.world.flags&0x18800000));
    const pointer=session.cameraInput.mouse;
    const [lookX,lookY]=input.enabled&&binding.modeState.submode===0?input.look:[0,0];
@@ -468,11 +472,16 @@ export async function prepareSteamGame(canvas,controller,notify){
   },
   prepareView(){
    const target=[0x802cd0,0x802cd4,0x802cd8];
+   const shakeTicks=g.readDword(0x802d24,true);
+   const shake=nativeViewShake(g.readFloat(0x802c88),g.readFloat(0x802d20),g.readFloat(0x802d1c),
+    shakeTicks,g.readDword(0x802d28,true),clock.integerDelta);
+   if(shakeTicks){g.dword(0x802d24,shake.ticks);g.float(0x802d2c,shake.z);}
    const input={
     eye:[0x802cc4,0x802cc8,0x802ccc].map(a=>g.readFloat(a)),target:target.map(a=>g.readFloat(a)),
     yaw:g.readFloat(0x802cdc),pitch:g.readFloat(0x802ce0),roll:g.readFloat(0x802cc0),
     zoom:g.readFloat(0x802cbc),near:g.readFloat(0x802cb0),far:g.readFloat(0x802cb4),fov:g.readFloat(0x802cf0),
-    logicalWidth:960,logicalHeight:544,specialUp:!!(g.readWord(0x802be4)&0x20),shakeTicks:g.readDword(0x802d24)
+    logicalWidth:960,logicalHeight:544,specialUp:!!(g.readWord(0x802be4)&0x20),shakeTicks,
+    shakeZ:shake.z,backgroundShakeZ:g.readFloat(0x802d2c)
    };
    const matrices=nativeCameraMatrices(input);
    matrices.adjustedTarget.forEach((value,i)=>g.float(target[i],value));
@@ -533,7 +542,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
     if(showOverlay){
      const camera=interpolatedInput??displayCamera.input;
-     writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,0);
+     writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ);
     }
     const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined);
     mapFrameDraws=draws.mapDraws;characterFrameDraws=draws.skinnedDraws;

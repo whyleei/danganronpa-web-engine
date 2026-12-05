@@ -26,6 +26,7 @@ export class NativeMapPublisher<T> {
   this.u32(0x7ebbc0,0);
   this.u32(0x7ee7e0,0);
   for(const at of [0x802c88,0x802c8c,0x802c90,0x802c94,0x802c98])this.u32(at,0);
+  this.fl(0x802d1c,.05);this.fl(0x802d20,1);this.u32(0x802d24,0);
  }
  /** 073690 → 075240/B4CA0 → B4B90 uses the existing collision publisher. */
  async prepareEventMap(cache:NativeMapCache<PreparedNativeMap<T>>,name:string,current:()=>boolean){

@@ -8,7 +8,7 @@ import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost} from './runtime/gameplay-host.js';
 import {NativeBpeRuntime} from './runtime/native-bpe-runtime.js';
-import {NativeScreenEffects} from './runtime/native-screen-effects.js';
+import {NativeScreenEffects,advanceNativeScriptShake,executeNativeScriptShake} from './runtime/native-screen-effects.js';
 import {startFadeFromColor,startFadeToColor} from './runtime/fade.js';
 import {NativeModeQueue} from './runtime/native-mode-queue.js';
 import {NativeEventModeCommand} from './runtime/native-event-mode.js';
@@ -288,6 +288,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gameUi.showInteractionPrompt(-1);
    if(shortcut)playEffect(2);
   };
+  // 104C00 / 1054C0 initialize the shared world shake oscillator.
+  playerStartup.float(0x802d20,1);
   const playerHitEffect=()=>{
    const resource=characterResources.effects.get(NATIVE_PLAYER_HIT_EFFECT);
    if(!resource)throw Error('Native06AFE0 player hit effect is not prepared');
@@ -354,7 +356,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }
   portraits=new NativePortraits(uiResources,playerStartup,globals,params,()=>bytes('data/_dat/bustupanm64.bnd'),loadUiAtlas);
   pictures=new NativeLinPictures(uiResources,3,deviceMode,assetExists,loadUiAtlas);
-  const advanceScriptUi=delta=>{portraits.advance(delta);linFlash.advance();pictures.advance(delta);};
+  const advanceScriptUi=delta=>{advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);};
   let oneShotLayout,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;
   function oneShotGeometry(){
@@ -517,7 +519,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return cleanup.call(address,...args);
   }
   const executeGameplay=(c,m)=>linFlash.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m)??dialogue.executeOneShot(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))
