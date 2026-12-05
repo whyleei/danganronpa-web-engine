@@ -349,6 +349,8 @@ export class NativeKotodamaReset {
  maximum(state:NativeGameState,id:number){this.validateWeapon(id);return state.work[22]&4?-1:(this.primary.i32(id*4)+this.modifier(state,id,4))|0;}
  /** 05E210/0991A0, before target-specific defense and powered-shot overrides. */
  damage(state:NativeGameState,id:number){this.validateWeapon(id);return (this.primary.i32(32+id*4)+this.modifier(state,id,0))|0;}
+ /** 056F56 reads the same weapon-five base and equipment modifier as 05E210. */
+ controlDuration(state:NativeGameState){return Math.trunc(this.damage(state,5)/10);}
  /** 054A94 adds the original base 32 in AL before 022E20 takes a byte. */
  shotMotionRate(state:NativeGameState,id:number){this.validateWeapon(id);return (32+this.modifier(state,id,8))&0xff;}
  reset(state:NativeGameState){const table=this.primary;

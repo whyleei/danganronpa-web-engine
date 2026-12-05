@@ -799,8 +799,18 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    prepareHitEffect:async()=>{await resources.effect(20);particles.prepare(resources.effects.get(20)!);},
    hitEffect:position=>particles.start(resources.effects.get(20)!,position)});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   surfaceGlobals:globals,beginControl:style=>controlledPlayer.beginEnemyControl(style),
+   async loadAi(){
+    const inputs=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
+    return {selection:new NativeAiSelection(inputs[0],inputs[1],inputs[2]),random,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false};
+   },
    playAttackCue:id=>enemyCues.push(id),impact:(origin,kind,damaging)=>shots.enemyImpact(origin,kind,damaging)});
   const data=new NativeKotodamaReset(kotodama);data.reset(game);
+  const controlStages:(number|string)[]=[];
+  const controlledPlayer=new NativePlayerUpdate(globals,game,params,random,undefined,{actors,motion,collision:()=>map,kotodama:data,
+   playAimCue:id=>controlStages.push(id),updateWeaponCounter:()=>{},playFootstep:()=>{},
+   controlledEnemy:{start:style=>controlStages.push(`portrait:${style}`),update:elapsed=>controlStages.push(elapsed),stop:()=>controlStages.push('HUD restored'),release:enemies.releaseControl}});
+  controlledPlayer.bindPose(pose);
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>shotCues.push(id));
   const aiming=new NativePlayerAiming(pool,globals),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
   try{
@@ -916,6 +926,84 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    assert.equal(actors.players.selectedController,-1);assert.equal(shotCues.at(-1),107);
    assert.ok(particles.uses(resources.effects.get(109)!));
    near.workView.setInt16(220,resistance,true);
+
+   // The same installed capsule takes a real control round and publishes its existing controller.
+   const hero=factory.createResidentCharacter(1)!;
+   for(let i=0;i<4;i++)enemies.updateControllers(2,{...clock},pose,motion);
+   bindNativePlayerMotionBanks(pool,hero,characters,1);
+   hero.workView.setInt32(248,-1,true);actors.players.player=hero;game.nativeBoot.playerModelId=1;
+   placement.place(hero,origin,2);
+   globals.word(0x7b92cc,64);globals.word(0x7b92ec,16);globals.word(0x7b92f0,128);
+   const controlWeapon=pool.allocate(4,1)!;controlWeapon.word(1370,5);
+   globals.float(0x317384,data.value(84)*.01);globals.float(0x3173a4,data.value(148)*.001);
+   shots.fire(controlWeapon,false,pose,clock);
+   const controlRound=pool.actors.find(a=>actors.owns(a)&&a.id===256)!;
+   controlRound.update!(controlRound,clock);
+   shots.collide(solver,[nearBody],clock,{game,enemies});
+   assert.equal(controlRound.serial,0);
+   enemies.updateControllers(2,{...clock},pose,motion);
+   assert.equal(hero.u16(36),22);
+   assert.equal(actors.players.controllers[actors.players.selectedController]?.actor,near);
+   assert.equal(shotCues.at(-1),99);
+   assert.deepEqual(controlStages,['portrait:0']);
+   controlledPlayer.update(hero,{...clock});
+   assert.equal(hero.model!.channels[0]!.clip,150);
+   assert.equal(hero.workView.getInt32(96,true),30);
+   assert.equal(hero.workView.getInt32(92,true),32);
+   assert.deepEqual(controlStages,['portrait:0',33,32]);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(nearModel.channels[0]!.clip,0);
+   globals.float(0x80351c,Math.PI/2);globals.float(0x803520,128);
+   nearBody.pendingMovement.fill(0);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(nearModel.channels[0]!.clip,3);
+   assert.ok(Math.hypot(...nearBody.pendingMovement)>0);
+   globals.word(0x80352c,64);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(nearModel.channels[0]!.clip,13);
+   globals.word(0x80352c,0);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(nearModel.channels[0]!.clip,13);
+   globals.word(0x80352e,128);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(danceAction(),12);
+   globals.word(0x80352e,0);
+   enemies.updateControllers(0,{...clock},pose,motion);
+   assert.equal(nearModel.channels[0]!.clip,21);
+   const heldTool=pool.actors.find(a=>actors.owns(a)&&a.id===303&&a.model?.parent===nearModel)!;
+   assert.ok(heldTool);
+   const charRows=new DataView(characters.buffer,characters.byteOffset,characters.length);
+   const boneIndex=charRows.getInt16(Number(charRows.getBigUint64(24,true))+72*near.characterId+28,true);
+   const bonePoint=new Float32Array(3);
+   let struck=false;
+   for(let i=0;i<120&&!struck;i++){
+    const sample={...clock};
+    enemies.updateControllers(0,sample,pose,motion);
+    nearModel.flags&=~0x1000;motion.update(nearModel,sample);
+    const attackChannel=nearModel.channels[0]!;
+    if(!(attackChannel.commands&0xe00000))continue;
+    pose.evaluate(nearModel,sample);pose.bonePosition(nearModel,boneIndex,bonePoint,0);
+    const point:WorldPoint=[bonePoint[0],bonePoint[1],bonePoint[2]];
+    placement.place(far,point,0);
+    far.bytes[68]=1;far.float(72,.2);
+    for(let axis=0;axis<3;axis++){far.float(256+4*axis,point[axis]);far.float(268+4*axis,point[axis]);}
+    enemies.updateControllers(1,sample,pose,motion);
+    enemies.updateControllers(2,sample,pose,motion);
+    assert.equal(far.workView.getInt16(190,true),23);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.ok(far.workView.getInt16(80,true)<farHP);
+    struck=true;
+   }
+   assert.ok(struck,'The installed controlled attack clip must expose a hit marker');
+   globals.word(0x80352e,16);
+   controlledPlayer.update(hero,{...clock});
+   assert.equal(hero.u16(36),0);assert.equal(heldTool.serial,0);
+   assert.equal(actors.players.selectedController,-1);
+   assert.deepEqual(controlStages.slice(-2),['HUD restored',34]);
+   actors.release(controlWeapon);factory.releaseAttachments(hero);actors.release(hero);
+   actors.players.player=player;
+   game.nativeBoot.playerModelId=4;
+   globals.word(0x80352e,0);globals.float(0x803520,0);
 
    const health=game.playerHealth,body=chaser.physics!;
    const hit=(type:number,front:boolean)=>{

@@ -12,7 +12,7 @@ test('cancellation while BCT is pending cannot resume into later root registrati
 test('Steam weapon HUD changes selection data in place and releases the rapid fire label',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader(),state=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
  const g=new NativePlayerStartupGlobals(state.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
- const ui=new NativeUiResources({worldFlags:()=>0,allocationPolicy:()=>({heapTag:29,forcePool:false}),
+ const ui=new NativeUiResources({textureLifetime:'managed',worldFlags:()=>0,allocationPolicy:()=>({heapTag:29,forcePool:false}),
   resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path,{maxBytes:64*1024*1024}),
   texture:async bytes=>{const texture=decodeNativeUiTexture(bytes);return {...texture,resource:texture};},
   releaseTexture:()=>{},occupied:()=>false});
@@ -43,6 +43,23 @@ test('Steam weapon HUD changes selection data in place and releases the rapid fi
    g.word(0x7ec260,map);hud.showInteractionPrompt(1);hud.showInteractionPrompt(variant);
    assert.equal(g.readDword(0x301988),variant);assert.deepEqual(coordinates(),[84,y]);
   }
+  const initialTextures=ui.textures.size,mono=new DataView(hud.monokuma.buffer);
+  const timer=ui.get(mono.getInt32(28,true)),portrait=ui.get(mono.getInt32(32,true));
+  const portraitSlot=()=>portrait.names.get('p_act_mnkm_name_en00')!.v.getInt16(16,true);
+  const original=portraitSlot();
+  await hud.startControlledEnemy(24);
+  assert.equal(hud.monokuma[85],1);
+  assert.equal(root.bytes[3],0);
+  assert.equal(ui.textures.get(portraitSlot())?.name,'data/_cg/ha/act_mnkm_en01_metal_uv.btx');
+  hud.updateControlledEnemy(28800,30,32);
+  assert.equal(timer.v.getUint32(128,true),101);
+  hud.stopControlledEnemy();
+  assert.equal(portraitSlot(),original);
+  assert.equal(ui.textures.size,initialTextures);
+  const cancelled=hud.startControlledEnemy(0);
+  hud.stopControlledEnemy();await cancelled;
+  assert.equal(hud.monokuma[85],0);
+  assert.equal(ui.textures.size,initialTextures);
   hud.dispose();assert.equal(ui.textures.size,0);
  }finally{ui.dispose();await reader.close();}
 });

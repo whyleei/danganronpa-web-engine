@@ -37,6 +37,11 @@ export function decodeNativeCameraParameters(bytes:Uint8Array,index:number):Nati
  const a=Array.from({length:8},(_,i)=>f(view.getInt32(Number(base)+(index+i)*4,true)));
  return {pitchDegrees:a[0],distance:mul(a[1],f(.01)),lateralOffset:mul(a[2],f(.01)),heightOffset:mul(a[3],f(.01)),inputSpeed:mul(a[4],f(.01)),minPitchDegrees:a[5],maxPitchDegrees:a[6],zoom:mul(a[7],f(.01))};
 }
+export function applyNativeCameraParameters(globals:NativePlayerStartupGlobals,bytes:Uint8Array,index:number){
+ const p=decodeNativeCameraParameters(bytes,index);
+ [p.pitchDegrees,p.distance,p.lateralOffset,p.heightOffset,p.inputSpeed,p.minPitchDegrees,p.maxPitchDegrees,p.zoom].forEach((value,i)=>globals.float(0x7ebbd0+4*i,value));
+ globals.float(0x2e44f0,nativeDegreesToRadians(p.pitchDegrees));
+}
 export const nativeDegreesToRadians=(degrees:number)=>div(mul(f(degrees),TAU),360);
 /** 103B80's bounded, float32 wrapping (four groups of four adjustments). */
 export function normalizeNativeCameraAngle(value:number):number{

@@ -3,7 +3,7 @@ import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import {nativeMotionClipDurationFrames} from './native-motion.ts';
-import {nativeDegreesToRadians} from './native-camera.ts';
+import {applyNativeCameraParameters,nativeDegreesToRadians} from './native-camera.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import {requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
 import {applyNativeActorMotion,applyNativePlayerSurface} from './native-player-post-motion.ts';
@@ -53,7 +53,8 @@ export type NativePlayerUpdateOwners={
  requestGameOver?:(actor:NativePoolActor,withoutAttacker:boolean)=>void;
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
- kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'>;
+ kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'> & Partial<Pick<NativeKotodamaReset,'controlDuration'>>;
+ controlledEnemy?:{start:(style:number)=>void;update:(elapsed:number,seconds:number,delta:number)=>void;stop:()=>void;release:()=>void};
  showShot?:(selection:number)=>void;
  endRapidShot?:()=>void;
  aimInput?:Pick<NativeCameraInput,'poll'|'rawType'>;
@@ -337,7 +338,10 @@ export class NativePlayerUpdate{
   const handler=this.states.get(state);
   if(handler)handler(actor);
   else if(state===0)this.idle(actor,hero,clock.integerDelta);
-  else if(state===1)this.damageReaction(actor,hero,clock.integerDelta);
+  else if(state===1){
+   if(this.owners&&this.owners.actors.players.selectedController!==-1)this.releaseEnemyControl(actor);
+   this.damageReaction(actor,hero,clock.integerDelta);
+  }
   else if(state===2)this.walk(actor,hero,clock);
   else if(state===3)this.rectDoor(actor,hero);
   else if(state>=5&&state<=8)this.rectTraversal(actor,state,hero,clock);
@@ -349,6 +353,7 @@ export class NativePlayerUpdate{
   else if(state===16&&!hero&&this.owners?.scissors&&this.pose)this.owners.scissors.chargedAttack(actor,this.pose,clock);
   else if(state===18&&!hero&&this.owners?.scissors)this.owners.scissors.dodge(actor,clock);
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
+  else if(state===22)this.updateEnemyControl(actor,clock);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -366,6 +371,59 @@ export class NativePlayerUpdate{
   }
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners,clock);
+ }
+ /** 058B90 hands camera and UI to the player and publishes state 22. */
+ beginEnemyControl(style:number){
+  const actor=this.owners?.actors.players.player,control=this.owners?.controlledEnemy;
+  if(!(actor instanceof NativePoolActor)||!control||!this.owners?.kotodama?.controlDuration||!this.owners.playAimCue)
+   throw Error('Native058B90 player control owner unavailable');
+  if(actor.u16(36)===1)throw Error('Native058B90 control entry during a player hit unavailable');
+  const tasks=this.g.actionTasks?.task,menu=this.weaponMenu;
+  if(tasks?.count&&(!menu||menu.actor!==actor||menu.generation!==actor.allocationGeneration||!this.owners.weaponMenu))
+   throw Error('Native058B90 player action task owner unavailable');
+  applyNativeCameraParameters(this.g,this.params,167); // Supported enemy styles use the ordinary control camera.
+  actor.word(38,actor.u16(36));actor.word(36,22);
+  if(tasks?.count){
+   tasks.reset();
+   if(this.g.readWord(0x802be8)&2){
+    this.owners.weaponMenu!.close(null);
+    this.g.word(0x802be8,this.g.readWord(0x802be8)&~2);
+   }
+   this.releaseWeaponMenu(actor);
+  }
+  control.start(style);
+ }
+ releaseEnemyControl(actor:NativePoolActor){
+  const control=this.owners?.controlledEnemy;
+  if(!control||!this.owners?.playAimCue)throw Error('Native0419C0 player control owner unavailable');
+  control.release();
+  applyNativeCameraParameters(this.g,this.params,actor.characterId===1?120:134);
+  control.stop();
+  this.owners.playAimCue(34);
+ }
+ /** 056EE0 initializes the timer in the clip-150 branch missing from Hex-Rays. */
+ private updateEnemyControl(actor:NativePoolActor,clock:NativeWorldClock){
+  const owners=this.owners,control=owners?.controlledEnemy,model=actor.model!,work=actor.workView,g=this.g;
+  if(!owners||!control||!this.pose||!owners.playAimCue||!owners.kotodama?.controlDuration)
+   throw Error('Native056EE0 player control update unavailable');
+  if(model.channels[0]?.clip!==150){
+   if(!owners.motion.findClip(model,150))throw Error('Native056F39 control clip unavailable');
+   this.pose.clearJointTimer(model,3);this.pose.setMotionChannel(model,4,0);
+   requestNativeActorMotion(actor,1,1);
+   requestNativePlayerMotion(actor,150,0,false,false,owners.motion);
+   work.setInt32(92,0,true);work.setInt32(96,owners.kotodama.controlDuration(this.game),true);
+   owners.playAimCue(33);
+  }
+  const elapsed=work.getInt32(92,true),seconds=work.getInt32(96,true);
+  const cancel=!(g.readDword(0x7ebba0)&0x18800000)&&!!(g.readWord(0x80352e)&g.readWord(0x7b92ec));
+  if(!cancel&&owners.actors.players.selectedController!==-1&&elapsed<1920*seconds){
+   const next=elapsed+clock.integerDelta;
+   work.setInt32(92,next,true);control.update(next,seconds,clock.integerDelta);
+  }else{
+   this.releaseEnemyControl(actor);
+   actor.word(38,actor.u16(36));actor.word(36,0);
+  }
+  g.dword(0x2e4504,1);
  }
 
  /** 0526C0 / 052AD0 and 052EE0 / 053180 use the existing pose and body. */

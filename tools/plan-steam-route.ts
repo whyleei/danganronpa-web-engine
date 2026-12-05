@@ -27,7 +27,8 @@ import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_DOOR_CUES,NATIVE_CHASER_GAS_EFFECT,N
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
-import {nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
+import {nativeControlEnemyStyle,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE} from '../src/runtime/native-character-spawn.ts';
+import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NATIVE_HIDDEN_KID_PAK,NATIVE_HIDDEN_KID_EFFECTS,NATIVE_HIDDEN_KID_CUES,nativeHiddenKidIcon} from '../src/runtime/native-hidden-kids.ts';
@@ -118,7 +119,7 @@ try{
   for(const name of recipe.names)texture(name);
  }
  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS,...NATIVE_DANCE_SHOT_EFFECTS,...NATIVE_CONTROL_SHOT_EFFECTS,...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT,NATIVE_PLAYER_HIT_EFFECT])effect(id);
- for(const id of [0,2,4,5,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,...NATIVE_SPREAD_SHOT_CUES,...NATIVE_DETECT_SHOT_CUES,...NATIVE_DANCE_SHOT_CUES,...NATIVE_CONTROL_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,...NATIVE_PLAYER_SHOCK_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028,50030].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [0,2,4,5,33,34,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,...NATIVE_SPREAD_SHOT_CUES,...NATIVE_DETECT_SHOT_CUES,...NATIVE_DANCE_SHOT_CUES,...NATIVE_CONTROL_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,...NATIVE_PLAYER_SHOCK_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028,50030].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
@@ -247,6 +248,11 @@ try{
     motionFiles(tables.motions(character.id));
     const enemyType=characterRows.getInt16(characterRowsStart+72*character.id+2,true);
     const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType);
+    const controlStyle=nativeControlEnemyStyle(enemyType);
+    if(placement.type==='character'&&controlStyle>=0){
+     add(nativeUiResourcePath(nativeControlledPortrait(controlStyle),23,3),{format:'bin'});
+     for(const id of NATIVE_GUARD_ATTACK_MODELS)model(id);
+    }
     if(placement.type==='character'&&!authoredWaitPlanned){
      const row=new DataView(placement.data.buffer,placement.data.byteOffset,placement.data.byteLength);
      for(let i=0;i<64;i++)if(row.getInt16(2602+8*i,true)===10){

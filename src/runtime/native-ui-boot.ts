@@ -8,7 +8,7 @@ import type {LinMachine} from './lin-machine.ts';
 import type {NativeRandom} from './native-random.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {nativeSpeakerRect,type NativeFontRules} from './dialogue-window.ts';
-import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS} from './native-ui-boot-tables.ts';
+import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS,nativeControlledPortrait} from './native-ui-boot-tables.ts';
 const view=(b:Uint8Array)=>new DataView(b.buffer,b.byteOffset,b.length);
 type ChoiceBindings={
  lock:()=>(cancelled:boolean)=>void;hud:(visible:boolean)=>void;interruptCamera:()=>void;
@@ -39,6 +39,8 @@ export class NativeGameUi<T>{
  readonly ui:NativeUiResources<T>;readonly health:NativeHealthHud<T>;readonly game:NativeGameState;readonly globals:NativePlayerStartupGlobals;readonly flash:NativeFlashTable;
  readonly trace:string[]=[];readonly jeno=new Uint8Array(56);readonly level=new Uint8Array(16);readonly monokuma=new Uint8Array(88);readonly handles=new Int32Array(7).fill(-1);
  jenoUv:Uint8Array|null=null;monokumaUv:Uint8Array|null=null;buttonUv:Uint8Array|null=null;ready=false;
+ private monokumaRevision=0;
+ private monokumaBasePortrait=-1;
  kotodamaData:NativeKotodamaReset|null=null;
  private closed=false;private owned:number[]=[];private pending?:Promise<void>;private device:()=>number;
  constructor(ui:NativeUiResources<T>,game:NativeGameState,globals:NativePlayerStartupGlobals,flash:NativeFlashTable,device:()=>number){this.ui=ui;this.game=game;this.globals=globals;this.flash=flash;this.device=device;this.health=new NativeHealthHud(ui,game);}
@@ -355,7 +357,7 @@ export class NativeGameUi<T>{
  /** 07F540 ->CE0E0/D0800/D1CC0/F5EE0. Uses existing root views and bank.
   * File IO handles at+4 are zero in the restored synchronous load path;
   * live unmodelled IO or sound IDs remain required dependencies. */
- releaseForModeExit(){this.resetLevelForModeExit();this.releaseHelp();this.releaseChoice();this.ui.synchronizeTextureDestruction();this.ui.sweepForModeExit();const release=(bytes:Uint8Array,io:number,handle:number)=>{const v=view(bytes);if(v.getInt32(io,true)>0)throw Error('Native10D800 UI root IO owner unavailable');if(v.getInt32(handle,true)>0)this.ui.releaseWithProtection(v.getInt32(handle,true));};for(let i=0;i<3;i++)release(this.jeno,4+4*i,16+4*i);this.jeno.fill(0);this.jenoUv=null;this.trace.push('CE0E0-root-release');this.health.releaseForModeExit();this.trace.push('D0800-root-release');release(this.level,4,8);this.level.fill(0);this.trace.push('D1CC0-root-release');for(let i=0;i<4;i++)release(this.monokuma,4+4*i,20+4*i);const auxiliary=view(this.monokuma).getInt32(80,true);if(auxiliary>=0)this.ui.releaseNativeTexture(auxiliary);this.monokuma.fill(0);this.monokumaUv=null;this.trace.push('F5EE0-root-release');this.ready=false;this.pending=undefined;this.owned=[];this.handles.fill(-1);this.buttonUv=null;}
+ releaseForModeExit(){this.stopControlledEnemy(false);this.resetLevelForModeExit();this.releaseHelp();this.releaseChoice();this.ui.synchronizeTextureDestruction();this.ui.sweepForModeExit();const release=(bytes:Uint8Array,io:number,handle:number)=>{const v=view(bytes);if(v.getInt32(io,true)>0)throw Error('Native10D800 UI root IO owner unavailable');if(v.getInt32(handle,true)>0)this.ui.releaseWithProtection(v.getInt32(handle,true));};for(let i=0;i<3;i++)release(this.jeno,4+4*i,16+4*i);this.jeno.fill(0);this.jenoUv=null;this.trace.push('CE0E0-root-release');this.health.releaseForModeExit();this.trace.push('D0800-root-release');release(this.level,4,8);this.level.fill(0);this.trace.push('D1CC0-root-release');for(let i=0;i<4;i++)release(this.monokuma,4+4*i,20+4*i);const auxiliary=view(this.monokuma).getInt32(80,true);if(auxiliary>=0)this.ui.releaseNativeTexture(auxiliary);this.monokuma.fill(0);this.monokumaUv=null;this.trace.push('F5EE0-root-release');this.ready=false;this.pending=undefined;this.owned=[];this.handles.fill(-1);this.buttonUv=null;}
  prepare(){if(this.closed)return Promise.reject(Error('Native UI boot disposed'));if(this.ready)return Promise.resolve();return this.pending??=this.boot();}
  private async boot(){try{
   await this.health.prepareHealthPrefix();this.live();this.trace.push('079AC2-CFA80-CFED0');
@@ -450,6 +452,38 @@ export class NativeGameUi<T>{
   if(!(this.game.work[22]&2))for(const handle of [this.handles[0],this.handles[4]])this.r(handle).visible(visible);
   for(const handle of [this.handles[3],this.handles[5]])this.r(handle).visible(visible);
   this.health.showForWorldCamera(visible,!!g.readByte(0x786609));
+ }
+ /** F5D80 borrows one named texture for the resident four Monokuma movies. */
+ async startControlledEnemy(style:number){
+  this.requireReady();
+  this.stopControlledEnemy(false);
+  const revision=++this.monokumaRevision,v=view(this.monokuma);
+  const portrait=this.r(v.getInt32(32,true));
+  this.monokumaBasePortrait=portrait.names.get('p_act_mnkm_name_en00')!.v.getInt16(16,true);
+  this.monokuma[85]=1;
+  for(let i=0;i<4;i++)this.r(v.getInt32(20+4*i,true)).seekLabel('fl_in');
+  this.showWorldCameraHud(false);
+  const slot=await this.ui.loadTexture(nativeControlledPortrait(style),23);
+  if(revision!==this.monokumaRevision){this.ui.releaseNativeTexture(slot);return;}
+  v.setInt32(80,slot,true);
+  for(const [name,destination] of MONO_BINDINGS)if(destination===3)portrait.texture(name,slot);
+ }
+ /** F5F90 maps the next native clock sample onto frames 1..202. */
+ updateControlledEnemy(elapsed:number,seconds:number,delta:number){
+  if(!this.monokuma[85]||seconds<=0)return;
+  const f=Math.fround,frame=f(f(f(f(f(elapsed+delta)/60)*f(.03125))*f(201/seconds))+1);
+  this.r(view(this.monokuma).getInt32(28,true)).seekFrame(Math.trunc(Math.min(202,Math.max(1,frame))));
+ }
+ stopControlledEnemy(restoreHud=true){
+  ++this.monokumaRevision;
+  if(!this.monokuma[85])return;
+  const v=view(this.monokuma),slot=v.getInt32(80,true);
+  const portrait=this.r(v.getInt32(32,true));
+  for(const [name,destination] of MONO_BINDINGS)if(destination===3)portrait.texture(name,this.monokumaBasePortrait);
+  for(let i=0;i<4;i++)this.r(v.getInt32(20+4*i,true)).seekLabel('fl_stop');
+  if(slot>=0){this.ui.synchronizeTextureDestruction();this.ui.releaseNativeTexture(slot);v.setInt32(80,-1,true);}
+  this.monokuma[85]=0;
+  if(restoreHud)this.showWorldCameraHud(true);
  }
  /** BED20 uses the resident act_get movie and the same inventory selection. */
  showPickupReward(kind:number,amount:number){
@@ -708,5 +742,5 @@ export class NativeGameUi<T>{
   }else this.setHealthMode(7);
   weapon.seekLabel('fl_in');number.seekLabel('fl_in');this.trace.push('BE560');
  }
- dispose(){if(this.closed)return;this.releaseHelp();this.releaseChoice();this.closed=true;this.ready=false;this.health.dispose();for(const id of this.owned)this.ui.release(id);this.owned=[];this.handles.fill(-1);this.jenoUv=null;this.monokumaUv=null;this.buttonUv=null;}
+ dispose(){if(this.closed)return;this.stopControlledEnemy(false);this.releaseHelp();this.releaseChoice();this.closed=true;this.ready=false;this.health.dispose();for(const id of this.owned)this.ui.release(id);this.owned=[];this.handles.fill(-1);this.jenoUv=null;this.monokumaUv=null;this.buttonUv=null;}
 }
