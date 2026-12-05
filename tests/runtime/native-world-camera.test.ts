@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam standard, rapid, shock and spread shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam standard, rapid, shock, spread and detect shots contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -314,6 +314,23 @@ test('Steam standard, rapid, shock and spread shots contact an EVENT209 console 
     assert.equal(impacts.at(-1)!.id,105);assert.ok(particles.uses(resources.effects.get(70)!));
     shots.clear();assert.ok(rounds.every(round=>!pool.lifecycle.owns(round)));
    }
+   weapon.word(1370,6);
+   g.byte(0x317360,0);
+   shots.fire(weapon,false,poses,clock);
+   assert.equal(shots.active,false);
+   assert.equal(cues.at(-1),91);
+   g.byte(0x317360,1);
+   g.float(0x317388,data.value(88)*.01);g.float(0x3173a8,data.value(152)*.001);
+   for(const [responsive,impactCue,impactId] of [[false,108,16],[true,100,15]] as const){
+    // The console normally lacks this bit. Its alternate impact is a controlled contact case.
+    consoleActor.flags8=responsive?consoleActor.flags8|2:consoleActor.flags8&~2;
+    shoot();
+    assert.equal(consoleActor.u16(1368),data.damage(state.game,6));
+    assert.equal(consoleActor.u16(1370),6);
+    assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[91,impactCue]);
+    for(const id of [14,impactId])assert.ok(particles.uses(resources.effects.get(id)!));
+   }
+   consoleActor.flags8&=~2;
    assert.equal(consoleActor.serial,serial);
    assert.equal(consoleActor.physics,target);
    assert.equal(pool.lifecycle.interactionCandidate().kind,'live');

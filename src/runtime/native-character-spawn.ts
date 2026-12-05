@@ -273,7 +273,7 @@ class PlacedEnemyController {
  offerStandardHit(source:Position|null,origin:Position,region:number,damage:number,powered:boolean,selection=0){
   const model=this.actor.model,profile=this.profile[region];
   if(!model||!profile)throw Error('Native 037900 hit region unavailable');
-  if(selection!==0&&selection!==1&&selection!==2&&selection!==3&&selection!==8)throw Error('Native 037900 attack kind unavailable: '+selection);
+  if(![0,1,2,3,6,8].includes(selection))throw Error('Native 037900 attack kind unavailable: '+selection);
   const resistance=this.actor.workView.getInt16(210+2*selection,true);
   const priority=this.shieldAttached&&(region===3||region===4)?resistance?profile.action:0:
    nativeClassZeroHitPriority(profile,model.heading,nativeBearing([...model.position],[...origin]),resistance);
@@ -316,6 +316,16 @@ class PlacedEnemyController {
   if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.rescueRetired)return;
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
   if(!hit.priority){this.pendingHit=null;return;}
+  if(hit.selection===6){
+   // 041D00 rejects the detect round as damage; 0379A0 still emits its contact.
+   if(!this.hitEffectCooldown){
+    if(!frame.impact)throw Error('Native0379A0 detect effect owner unavailable');
+    frame.impact(hit.origin,6,false);
+    this.hitEffectCooldown=4;
+   }
+   this.pendingHit=null;
+   return;
+  }
   if(this.kind===4&&!hit.powered&&hit.priority===3&&
    (hit.selection===2||this.shieldAttached&&hit.selection<=1&&work.getInt16(190,true)!==23)){
    if(hit.selection!==2){

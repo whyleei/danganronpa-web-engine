@@ -30,6 +30,10 @@ const [spreadEnemyImpact,spreadObjectImpact,spreadDefeat]=[69,70,103] as const;
 const [spreadFireCue,spreadEnemyCue,spreadObjectCue]=[88,97,105] as const;
 export const NATIVE_SPREAD_SHOT_EFFECTS=[...spreadTrails,...alternateSpreadTrails,spreadEnemyImpact,spreadObjectImpact,spreadDefeat] as const;
 export const NATIVE_SPREAD_SHOT_CUES=[spreadFireCue,spreadEnemyCue,spreadObjectCue] as const;
+export const NATIVE_DETECT_SHOT_EFFECTS=[14,15,16] as const;
+export const NATIVE_DETECT_SHOT_CUES=[91,100,108] as const;
+const [detectTrail,detectRevealImpact,detectObjectImpact]=NATIVE_DETECT_SHOT_EFFECTS;
+const [detectFireCue,detectRevealCue,detectObjectCue]=NATIVE_DETECT_SHOT_CUES;
 const f=Math.fround;
 const difference=(a:WorldPoint,b:WorldPoint)=>a.map((n,i)=>f(n-b[i])) as WorldPoint;
 const cross=(a:WorldPoint,b:WorldPoint):WorldPoint=>[
@@ -65,7 +69,7 @@ export class NativePlayerShots<T>{
  }
  get active(){return this.liveCount>0;}
  async prepare(){
-  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS]){
+  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS]){
    if(!this.pool.resources.effects.has(id))await this.pool.resources.effect(id);
    this.effects.prepare(this.resource(id));
   }
@@ -76,7 +80,7 @@ export class NativePlayerShots<T>{
   return effect;
  }
  validateEntry(selection:number){
-  if(!Number.isInteger(selection)||selection<0||selection>3)throw Error('Native 033510 weapon branch unavailable: '+selection);
+  if(![0,1,2,3,6].includes(selection))throw Error('Native 033510 weapon branch unavailable: '+selection);
   for(let i=0;i<this.slots.length;i++){
    const address=registryBase+i*registryStride,flight=this.slots[i];
    if(this.g.readDword(address+4)||this.g.readDword(address)!==(flight?flight.actor.poolIndex+1:0))
@@ -92,6 +96,10 @@ export class NativePlayerShots<T>{
    if(!this.playPositionedCue)throw Error('Native 033510 positioned sound owner unavailable');
    this.resource(flashId);
    for(const id of NATIVE_SPREAD_SHOT_EFFECTS)this.resource(id);
+  }else if(selection===6){
+   if(!this.playPositionedCue)throw Error('Native 033510 positioned detect sound owner unavailable');
+   this.resource(flashId);
+   for(const id of NATIVE_DETECT_SHOT_EFFECTS)this.resource(id);
   }else{this.resource(flashId);this.resource(trailId);}
  }
  /** 0349D0 kind 5 shifts the origin around the aim axis while retaining its direction. */
@@ -136,7 +144,7 @@ export class NativePlayerShots<T>{
   const flashPosition:WorldPoint=[coordinates[0],coordinates[1],coordinates[2]];
   if(!g.readByte(0x317360)){
    this.effects.start(flash,flashPosition,0);
-   this.playCue(shock?shockFireCue:rapid?rapidFireCue:selection===3?spreadFireCue:84);
+   this.playCue(shock?shockFireCue:rapid?rapidFireCue:selection===3?spreadFireCue:selection===6?detectFireCue:84);
    return;
   }
   const flag=g.readWord(0x769df0,true);
@@ -193,6 +201,9 @@ export class NativePlayerShots<T>{
     trailEmitter=this.effects.start(this.resource(firstRapidTrail+variant),[...body.position],round.heading);
     this.playPositionedCue!(rapidFireCue,[...round.position]);
     this.trailChoices=[0,1,2,3].filter(value=>value!==variant);
+   }else if(selection===6){
+    trailEmitter=this.effects.start(this.resource(detectTrail),[...body.position],0);
+    this.playPositionedCue!(detectFireCue,[...round.position]);
    }else{
     const size=f((powered?this.data.value(388):g.readDword(0x313cf0,true))*f(.01));
     trailEmitter=this.effects.start(this.resource(trailId),[...body.position],round.heading,size);
@@ -235,7 +246,7 @@ export class NativePlayerShots<T>{
   if(!damaging){
    if(!this.playPositionedCue)throw Error('Native0321E0 positioned guard sound unavailable');
    const [effect,cue]=selection===3?[spreadObjectImpact,spreadObjectCue]:selection===2?[shockObjectImpact,shockObjectCue]:
-    selection===1?[rapidObjectImpact,rapidObjectCue]:[objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE];
+    selection===1?[rapidObjectImpact,rapidObjectCue]:selection===6?[detectObjectImpact,detectObjectCue]:[objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE];
    this.spawnImpact(effect,origin);
    this.playPositionedCue(cue,[...origin]);
    return;
@@ -310,8 +321,11 @@ export class NativePlayerShots<T>{
         target.word(1368,damage);
         target.word(1370,actor.u16(1370));
        }
-       this.spawnImpact(selection===3?spreadObjectImpact:selection===2?shockObjectImpact:selection===1?rapidObjectImpact:objectImpactId,impact);
-       this.playPositionedCue!(selection===3?spreadObjectCue:selection===2?shockObjectCue:selection===1?rapidObjectCue:NATIVE_STANDARD_OBJECT_HIT_CUE,impact);
+       if(selection===6&&!(target.stageFlags&1)&&(target.flags8&2)){
+        // 03297B picks the reveal impact only for the target's reaction bit.
+        this.spawnImpact(detectRevealImpact,impact);
+        this.playPositionedCue!(detectRevealCue,impact);
+       }else this.enemyImpact(impact,selection,false);
        if(!(target.stageFlags&1)){
         target.hitSource=null;
         target.word(38,previousState);

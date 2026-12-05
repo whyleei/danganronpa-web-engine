@@ -1254,6 +1254,12 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     tick();
     assert.equal(hp(),health);
     assert.deepEqual(impacts,[[0,false],[2,false]]);
+    assert.equal(actor.workView.getInt16(222,true),0,'the installed ENEMY64 row is immune to detect damage');
+    assert.ok(enemies.offerStandardHit(actor,source,origin,3,25,false,6));
+    enemies.updateControllers(2,clock,pose,motion);
+    tick();
+    assert.equal(command(),20);assert.equal(hp(),health);
+    assert.deepEqual(impacts,[[0,false],[2,false]]);
 
     surfaceGlobals.float(0x3173dc,source[0]);surfaceGlobals.float(0x3173e0,source[1]);
     const attachmentBasis=new Float32Array(16);
