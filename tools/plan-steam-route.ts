@@ -1,6 +1,6 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import {parseArgs} from 'node:util';
-import {decodeLin,decodeLinInstructions,linPointDropItems} from '../src/formats/lin.ts';
+import {decodeLin,decodeLinInstructions,linGachaItems,linPointDropItems} from '../src/formats/lin.ts';
 import {NativeEventFile,NativeItemTable,NativeSceneTables,type NativeItemRecipe} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
@@ -34,7 +34,7 @@ import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/nativ
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
-import {nativeBreakableImpact,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
+import {nativeBreakableImpact,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
 
@@ -491,10 +491,16 @@ try{
     add(NATIVE_COUNTDOWN_ATLAS,{format:'png'});
     for(const id of NATIVE_COUNTDOWN_CUES)await cue(resolveNativeSe(sound,id),true);
    }
-   if(opcode===0x7030&&word(p)===0xf){
+   if(opcode===0x7030&&(word(p)===0xf||word(p)===0x25)){
     await event(word(p,2));
     itemTable??=new NativeItemTable(await readTable('item'));
-    for(const id of linPointDropItems(file,command))await planPickup(itemTable.recipe(id));
+    const items=word(p)===0xf?linPointDropItems(file,command):linGachaItems(file,command);
+    for(const id of items){
+     const item=itemTable.recipe(id);
+     await planPickup(item);
+     if(item.kind===11)await cue(resolveNativeSe(sound,894),true);
+    }
+    if(word(p)===0x25)for(const id of NATIVE_GACHA_CUES)await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x42&&word(p,4)){
     const number=String(word(p,2)).padStart(3,'0');

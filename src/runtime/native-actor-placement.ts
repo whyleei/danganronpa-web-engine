@@ -111,6 +111,40 @@ function bindPowerSwitch<T>(actor:NativePoolActor,pool:NativeActorPool<T>,bindin
  };
 }
 
+export const NATIVE_GACHA_CUES=[643,644] as const;
+
+/** 044810/044630 bind a Detect reaction and one pickup to a live POST_OBJ. */
+export function bindNativeGachaBox(actor:NativePoolActor,itemId:number,flag:number,bindings:{
+ flagged:(flag:number)=>boolean;setFlag:(flag:number)=>void;play:(id:number)=>void;drop:()=>NativePoolActor|null;
+}){
+ const channel=actor.model?.channels[0],body=actor.physics,work=actor.workView;
+ if(!channel||!body)throw Error('Native 044810 gacha box body or motion unavailable');
+ if(flag&&bindings.flagged(flag)){
+  actor.flags&=~0x1000;actor.flags8&=~0x80;actor.update=null;
+  requestNativeActorMotion(actor,2);
+  return;
+ }
+ body.flags|=0x8000;
+ actor.flags|=0x1000;actor.flags8=0x80;
+ work.setInt32(0,itemId,true);work.setInt32(4,flag,true);
+ actor.update=()=>{
+  if(actor.flags8&0x80){
+   if(actor.u16(36)!==1)return;
+   if(actor.u16(1370)!==6){actor.word(36,0);return;}
+   requestNativeActorMotion(actor,1);
+   actor.flags8=(actor.flags8&~0x80)|0x8000;actor.flags&=~0x1080;
+   bindings.play(NATIVE_GACHA_CUES[0]);work.setUint8(8,0);
+   if(flag)bindings.setFlag(flag);
+  }
+  if(channel.clip!==1)return;
+  if(!work.getUint8(8)&&(channel.flags&4)&&channel.remainingTicks>=40){
+   if(bindings.drop())bindings.play(NATIVE_GACHA_CUES[1]);
+   work.setUint8(8,1);
+  }
+  if(channel.flags&1)requestNativeActorMotion(actor,2);
+ };
+}
+
 /** 044980 installs 0448C0 on the existing POST_OBJ actor. */
 export function bindNativeDetectObject(actor:NativeWorldActor,radius:number,flag:number,bindings:{
  writeFlag:(id:number)=>void;play:(cue:number)=>void;observe:(decoy:NativePoolActor,radius:number)=>void;

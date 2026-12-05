@@ -300,6 +300,18 @@ export function linPointDropItems(file:LinFile,command:LinInstruction){
  }
  return items;
 }
+/** B1000 can draw from any of the three weighted 7039 pools. */
+export function linGachaItems(file:LinFile,command:LinInstruction){
+ const {jump,label}=readLinArgumentBlock(file,command);
+ const items=new Set<number>();
+ for(let pc=jump.nextOffset;pc<label.offset;){
+  const row=decodeLinInstructionAt(file,pc);
+  pc=row.nextOffset;
+  if(row.opcode===0x7039&&(row.operands[0]*256+row.operands[1])%1000)
+   items.add(row.operands[2]*256+row.operands[3]);
+ }
+ return items;
+}
 /** B34B0 reads 7039 selectors inside the following bounded jump block. */
 export function readLinChoice(file:LinFile,command:LinInstruction){
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];

@@ -67,7 +67,7 @@ export function rollNativeEnemyDrops(table:NativeItemTable,groups:readonly [numb
 const pickupLaunchSpeed=(height:number,gravity:number)=>f(Math.sqrt(f(f(height*2)*gravity)));
 const planarDistance=(x:number,y:number)=>f(Math.sqrt(f(f(x*x)+f(y*y))));
 type PickupPoint=readonly [number,number,number];
-type PickupFlight={verticalSpeed:number;spread:number}|{destination:PickupPoint;spread:number;collision:NativeMapCollision;visibility:number};
+type PickupFlight={verticalSpeed?:number;spread:number;heading?:number}|{destination:PickupPoint;spread:number;collision:NativeMapCollision;visibility:number};
 function distanceSquared(a:NativePoolActor,b:NativePoolActor,vertical:boolean){
  const p=a.model!.position,q=b.model!.position,x=f(p[0]-q[0]),y=f(p[1]-q[1]),z=vertical?f(p[2]-q[2]):0;
  return f(f(f(x*x)+f(y*y))+f(z*z));
@@ -133,6 +133,11 @@ export class NativeWorldPickups<T>{
   const [x,y,z]=source.model.position;
   return this.launch(item,[x,y,f(z+f(.1))],{verticalSpeed:pickupLaunchSpeed(1.5,source.physics.gravity),spread:count>1?f(.4):0},random);
  }
+ /** 044630 uses the box body's position and its model heading with 045610. */
+ dropFromGacha(item:NativeItemRecipe,source:NativePoolActor,random:NativeRandom){
+  if(!source.model||!source.physics)throw Error('Native 044630 gacha drop source unavailable');
+  return this.launch(item,[...source.physics.position],{spread:.5,heading:source.model.heading},random);
+ }
 
  /** B06B2 uses the selected PLIST origin and destination through 0454D0. */
  throwFromPoint(item:NativeItemRecipe,point:NativeEventPoint,random:NativeRandom,collision:NativeMapCollision,visibility:number){
@@ -149,12 +154,12 @@ export class NativeWorldPickups<T>{
    if(!model.channels[0])throw Error('Native 0454D0 pickup motion channel unavailable');
    const scripted='destination' in flight,[x,y,z]=scripted?flight.destination:origin;
    actor.word(64,item.id);
-   this.placement.place(actor,origin,1);
+   this.placement.place(actor,origin,!scripted&&flight.heading!==undefined?0:1);
    body.flags|=scripted?0x8000:0x8010;
    body.ignoreMask|=0x01000000;
    const radius=random.float(0,flight.spread),angle=f(f(random.inclusive(-180,180)*f(2*Math.PI))/360);
    const destination:PickupPoint=[f(x+f(f(Math.cos(angle))*radius)),f(y+f(f(Math.sin(angle))*radius)),z];
-   model.heading=nativeBearing([...body.position],[...destination]);
+   model.heading=(scripted?undefined:flight.heading)??nativeBearing([...body.position],[...destination]);
    requestNativeActorMotion(actor,scripted?1:0);
    let phase=scripted?0:1,scaleTicks=0,speed=0,reboundHeight=0,bounces=0,remaining=0;
    let elapsed=0,curveSpeed=0,curveHalfGravity=0,curveCenter=0,curveHeight=0;
@@ -191,7 +196,7 @@ export class NativeWorldPickups<T>{
     }
     else if(phase===3){
      if(scripted)throw Error('Native 045610 ballistic phase on a scripted pickup');
-     phase=5;body.verticalVelocity=flight.verticalSpeed;
+     phase=5;body.verticalVelocity=flight.verticalSpeed??pickupLaunchSpeed(1.5,body.gravity);
      speed=f(f(random.inclusive(50,100)/1000)*flight.spread);
     }else if(phase===4&&scripted){
      const distance=f(f(elapsed)*curveSpeed),t=f(f(elapsed)+curveCenter);
@@ -300,7 +305,9 @@ export class NativeWorldPickups<T>{
   if(this.live(this.collected))throw Error('Native 058100 previous pickup still pending');
   const difficulty=this.bindings.difficulty();
   let kind=item.kind,amount=item.amounts[difficulty];
-  if(amount===undefined||!nativePickupSupported(kind))throw Error(`Native 05DCD0 pickup type ${kind} unavailable`);
+  if(amount===undefined||kind!==11&&!nativePickupSupported(kind))throw Error(`Native 05DCD0 pickup type ${kind} unavailable`);
+  // 05DCD0 assigns the collected actor and plays 894 without a stock or HUD award.
+  if(kind===11)kind=0;
   if(item.kind===1)this.bindings.validateRecovery();
   if(kind>=12&&kind<=14)[kind,amount]=this.resolveRandomAmmo(actor,item,difficulty);
   if(kind>=16&&!amount){

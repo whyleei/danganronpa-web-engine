@@ -224,7 +224,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   });
   const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,
    player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false),
-   prepareSongGauge:()=>linFlash.prepareSongGauge()
+   prepareSongGauge:()=>linFlash.prepareSongGauge(),extended25:c=>commands.placeGacha(c,contexts.file)
   });
   onProgress('초기 LIN과 캐릭터 자원을 준비하는 중입니다.');
   const initial=new LinMachine(file,{...scan,nativeBoot:binding.game.nativeBoot,chaserSlots:binding.game.chaserSlots,stateOwnership:'shared'}),reset=initial.run(2048).event,initialMapId=nativeInitialMapId(file,scan);contexts.pc=initial.pc;await prepass.run();const rootPrepass=prepass.trace.slice();
@@ -329,6 +329,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(!collision)throw Error('Native B02B0 pickup collision owner unavailable');
     return pickups.throwFromPoint(item,point,globals.random,collision,readFloat(0x802d60));
    }});
+  commands.bindGacha({difficulty:()=>playerStartup.readByte(0x7eaac4),play:playEffect,
+   drop:(actor,item)=>pickups.dropFromGacha(item,actor,globals.random)});
   pickups=new NativeWorldPickups(actorPool,placement,motionOwner,particleRuntime,{
    difficulty:()=>playerStartup.readByte(0x7eaac4),validateRecovery:()=>{
     const id=binding.game.nativeBoot.playerModelId;

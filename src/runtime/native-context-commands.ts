@@ -1,6 +1,6 @@
 import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
-import {linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
+import {linGachaItems,linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterPreloader,NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
@@ -10,7 +10,8 @@ import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
 import type {NativeEventPoint} from './scene-data.ts';
-import {configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,type NativeStoryObjectEntry} from './native-actor-placement.ts';
+import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,type NativeStoryObjectEntry} from './native-actor-placement.ts';
+import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
@@ -38,6 +39,7 @@ export class NativeContextCommands {
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
  private puzzleClear?:(actor:NativePoolActor,mode:0|1)=>void;
+ private gacha?:{difficulty:()=>number;play:(id:number)=>void;drop:(actor:NativePoolActor,item:NativeItemRecipe)=>NativePoolActor|null};
  private detectPlacement?:(actor:NativeWorldActor,radius:number,flag:number)=>void;
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
  private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
@@ -66,6 +68,10 @@ export class NativeContextCommands {
  bindPuzzleClear(start:NonNullable<NativeContextCommands['puzzleClear']>){
   if(this.puzzleClear)throw Error('Native A2080 puzzle owner already bound');
   this.puzzleClear=start;
+ }
+ bindGacha(bindings:NonNullable<NativeContextCommands['gacha']>){
+  if(this.gacha)throw Error('Native B1000 gacha owner already bound');
+  this.gacha=bindings;
  }
  bindDetectPlacement(bind:NonNullable<NativeContextCommands['detectPlacement']>){if(this.detectPlacement)throw Error('Native detect placement already bound');this.detectPlacement=bind;}
  bindFlaggedPlacement(bind:NonNullable<NativeContextCommands['flaggedPlacement']>){if(this.flaggedPlacement)throw Error('Native flagged placement already bound');this.flaggedPlacement=bind;}
@@ -359,6 +365,72 @@ export class NativeContextCommands {
    throw error;
   }
  }
+ /** B1000 draws a shared reward for all live objects in the selected group.
+  * The preparation pass loads the boxes and all potentially selected items. */
+ async placeGacha(c:LinInstruction,file:LinFile){
+  const {operands:p}=c,event=word(p,2),group=word(p,4),flag=word(p,6);
+  const g=this.contexts.globals,events=this.contexts.events,bindings=this.gacha,pickup=this.pickupOwner;
+  const prepass=!!(g.world.flags&0x100000),random=g.random,flags=this.scan.flags;
+  if(!pickup||!random||(!prepass&&!bindings)||flag>=flags.length*32)throw Error('Native B1000 gacha state or pickup owner unavailable');
+  const {jump,label}=readLinArgumentBlock(file,c);
+  const table=await this.prepareItems();
+  for(const id of linGachaItems(file,c)){
+   const item=table.recipe(id);
+   if(item.modelId<=0)throw Error('Native B1000 gacha item model unavailable: '+id);
+   if(!pickup.ready?.(item))await pickup.prepare(item);
+  }
+  if(this.contexts.events!==events)throw Error('Native B1000 gacha preparation cancelled');
+  if(prepass){await this.preloadObjects(event,group);return;}
+  const current=bindings!;
+  const rows=function*(scan:NativeLinScanState){
+   for(let pc=jump.nextOffset;pc<label.offset;){
+    const row=nativeScanLin(file,0x7039,pc,scan,label.offset);
+    if(!row)break;
+    pc=row.nextOffset;
+    yield [word(row.operands),word(row.operands,2)] as const;
+   }
+  };
+  const add=(items:number[],weight:number,id:number)=>{
+   const count=Math.min(weight%1000,100-items.length);
+   for(let i=0;i<count;i++)items.push(id);
+  };
+  const shuffle=(items:number[])=>{
+   const a=random.inclusive(0,items.length-1),b=random.inclusive(0,items.length-1);
+   [items[a],items[b]]=[items[b],items[a]];
+  };
+  await this.placeObjects(event,group,()=>{
+   const normal:number[]=[],difficulty=current.difficulty();
+   for(const [weight,id] of rows(this.scan)){
+    if(normal.length===100)break;
+    if(weight<1000)add(normal,weight,id);
+   }
+   if(!normal.length||![0,1,2].includes(difficulty))throw Error('Native B1000 weighted gacha pool unavailable');
+   const pools=[normal.slice(),normal.slice()];
+   for(let i=0;i<2000;i++)shuffle(normal);
+   let winner=normal[random.inclusive(0,normal.length-1)];
+   if(difficulty){
+    // Native makes a single second scan to build the two difficulty pools.
+    let medium:number[]=[],hard:number[]=[];
+    for(const [weight,id] of rows(this.scan))if(weight>=1000)add(weight<2000?medium:hard,weight,id);
+    if(!medium.length)medium=pools[0];
+    if(!hard.length)hard=pools[1];
+    for(let i=0;i<2000;i++){shuffle(medium);shuffle(hard);}
+    const selected=difficulty===1?medium:hard;
+    winner=selected[random.inclusive(0,selected.length-1)];
+   }
+   const item=table.recipe(winner);
+   for(let id=1;id<100;id++){
+    const actor=this.objectActor(event,group,id);
+    if(!actor)continue;
+    if(!(actor instanceof NativePoolActor))throw Error('Native 044810 gacha object owner unavailable');
+    bindNativeGachaBox(actor,item.id,flag,{
+     flagged:id=>!!(flags[id>>>5]&(1<<(id&31))),setFlag:id=>writeNativeScriptFlag(flags,id,1,g),
+     play:current.play,drop:()=>current.drop(actor,item),
+    });
+   }
+  });
+  return label.nextOffset;
+ }
  /** 09F380/06C330 assign consecutive flags only to live POST_OBJ IDs 1–99. */
  private async placePowerSwitches(c:LinInstruction){
   const p=c.operands,id=word(p),group=word(p,2),firstFlag=word(p,4);
@@ -495,7 +567,8 @@ export class NativeContextCommands {
  async settled(){await this.task;}
  private waitForCommand(c:LinInstruction,execution:Promise<unknown>){
   const p:NonNullable<NativeContextCommands['pending']>={offset:c.offset,opcode:c.opcode,ready:false,failed:false};this.pending=p;
-  this.task=execution.then(result=>{if(c.opcode===0x7045&&typeof result==='number')p.nextOffset=result;p.ready=true;},error=>{p.failed=true;p.error=error;});
+  const returnsOffset=c.opcode===0x7045||c.opcode===0x7030&&word(c.operands)===0x25;
+  this.task=execution.then(result=>{if(returnsOffset&&typeof result==='number')p.nextOffset=result;p.ready=true;},error=>{p.failed=true;p.error=error;});
   return {yield:true,nextOffset:c.offset};
  }
  /** A0B80 advances the normal VM without allocating. A5590 calls the
@@ -571,6 +644,10 @@ export class NativeContextCommands {
   if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
   if(selector===0xf)return this.pointDrop(c,m);
   if(selector===0x14)return this.enemyGenerator(c,m);
+  if(selector===0x25){
+   if(!m)throw Error('Native B1000 gacha LIN owner unavailable');
+   return this.waitForCommand(c,this.placeGacha(c,m.file));
+  }
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
