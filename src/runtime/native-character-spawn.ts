@@ -1759,6 +1759,13 @@ export class NativePlacedEnemies<T> {
   if(!(controller instanceof PlacedEnemyController))throw Error('Native 0410B0 enemy controller type unavailable');
   controller.selectScriptSection(section);
  }
+ /** B0030 reads the phase at controller +4764. A released placement is false. */
+ inScriptCombat(actor:NativeWorldActor,record:Uint8Array){
+  const actors=this.factory.pool.lifecycle;
+  if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||actor.eventPlacement!==record)return false;
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  return controller instanceof PlacedEnemyController&&controller.targetingPlayer;
+ }
  /** 0417B0 searches the canonical controller registry by source actor. */
  assignScriptTarget(source:NativeWorldActor,target:NativeWorldActor|null){
   const actors=this.factory.pool.lifecycle;

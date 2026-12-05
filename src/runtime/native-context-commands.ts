@@ -27,6 +27,7 @@ export class NativeContextCommands {
  private enemyCondition?:(actor:NativeWorldActor,record:Uint8Array,secondary:boolean)=>number;
  private enemyScriptSection?:(actor:NativeWorldActor,record:Uint8Array,section:number)=>void;
  private enemyScriptTarget?:(source:NativeWorldActor,target:NativeWorldActor|null)=>void;
+ private enemyCombatState?:(actor:NativeWorldActor,record:Uint8Array)=>boolean;
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
@@ -51,6 +52,7 @@ export class NativeContextCommands {
  bindEnemyCondition(read:NonNullable<NativeContextCommands['enemyCondition']>){if(this.enemyCondition)throw Error('Native enemy condition owner already bound');this.enemyCondition=read;}
  bindEnemyScriptSection(select:NonNullable<NativeContextCommands['enemyScriptSection']>){if(this.enemyScriptSection)throw Error('Native enemy script section owner already bound');this.enemyScriptSection=select;}
  bindEnemyScriptTarget(assign:NonNullable<NativeContextCommands['enemyScriptTarget']>){if(this.enemyScriptTarget)throw Error('Native enemy script target owner already bound');this.enemyScriptTarget=assign;}
+ bindEnemyCombatState(read:NonNullable<NativeContextCommands['enemyCombatState']>){if(this.enemyCombatState)throw Error('Native enemy combat state owner already bound');this.enemyCombatState=read;}
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
  bindEnemyGenerators(binding:NonNullable<NativeContextCommands['enemyGenerators']>){if(this.enemyGenerators)throw Error('Native B14F0 generator owner already bound');this.enemyGenerators=binding;}
@@ -538,6 +540,15 @@ export class NativeContextCommands {
   if(selector===0x14)return this.enemyGenerator(c,m);
   if(c.opcode===0x703d)return this.waitForCommand(c,this.placeDetectObject(c));
   if(selector===0x3a){if(!m)throw Error('Native B3360 LIN execution owner unavailable');return this.shotRules(c,m);}
+  if(selector===0x3e){
+   if(!m||!this.enemyCombatState)throw Error('Native B0030 LIN or enemy combat owner unavailable');
+   const p=c.operands,eventId=word(p,2),event=this.contexts.events.find(e=>e.id===eventId);
+   if(!(event?.resource instanceof NativeEventDataResource)||(event.flags&255))throw Error('Native B0030 POST_ENM resource unavailable');
+   const {jump,label}=readLinArgumentBlock(m.file,c);
+   const placed=event.resource.runtime.placedEnemy(eventId,word(p,4),word(p,6));
+   const inCombat=placed?.actor&&this.enemyCombatState(placed.actor,placed.record);
+   return {yield:false,nextOffset:inCombat?jump.nextOffset:label.nextOffset};
+  }
   if(selector===0x10){
    if(!this.pointDrops)throw Error('Native 09F7BD point drop capacity owner unavailable');
    this.pointDrops.owner.configure(word(c.operands,2),word(c.operands,4));

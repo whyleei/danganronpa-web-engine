@@ -892,6 +892,7 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    const targetPose=new NativeModelPose(pool),targetMotion=new NativeModelMotion();
    enemies.updateControllers(0,clock,targetPose,targetMotion);
    assert.equal(work.getInt16(190,true),60);
+   assert.equal(enemies.inScriptCombat(actor,actor.eventPlacement!),true);
    enemies.publishScriptCounts(b.game.work);
    assert.deepEqual([...b.game.work.subarray(10,13)],[0,1,1]);
    assert.equal(pool.lifecycle.players.controllers[0],controller);
@@ -1291,18 +1292,19 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
  }finally{await reader.close();}
 });
 
-test('Steam 703D reveals the two EVENT815 objects and routes their decoys through the live shield controller',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 703D decoys and 7030/3E combat conditions use the canonical POST_ENM state',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
-  const [maps,events,chars,models,effects,tuning,choice,aiChar,action,lin]=await Promise.all([
+  const [maps,events,chars,models,effects,tuning,choice,aiChar,action,lin,combatLin]=await Promise.all([
    ...['maps','event','character','pchr','ptcl','enemy'].map(name=>`data/_dat/${name}64.bnd`),
-   ...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),'data/_scr/ha/e60_002_002.lin',
+   ...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),'data/_scr/ha/e60_002_002.lin','data/_scr/ha/e99_000_001.lin',
   ].map(read));
   const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
-  const map=new NativeMapCollision(await read('data/_map/'+tables.map(66).file),1000);
+  const [decoyMap,combatMap]=await Promise.all([66,25].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   for(const prepared of [false,true]){
+   let map=decoyMap;
    const {b,g,contexts}=fixture(1,0x100000),cues:number[]=[];
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
@@ -1321,6 +1323,8 @@ test('Steam 703D reveals the two EVENT815 objects and routes their decoys throug
     async path=>{const source=await read(path);return prepared?prepareEventArtifact(source):source;},
     {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    const actors=pool.lifecycle;
+   let sampledCombatPhase:3|undefined;
+   commands.bindEnemyCombatState((actor,record)=>sampledCombatPhase===3||enemies.inScriptCombat(actor,record));
    commands.bindObjectResources(resources);
    commands.bindObjectPlacement({create:(row,model,bank)=>placement.createObject(pool,row,model,bank),release:a=>actors.release(a),motion:unexpected});
    commands.bindDetectPlacement((actor,radius,flag)=>bindNativeDetectObject(actor,radius,flag,{
@@ -1376,6 +1380,27 @@ test('Steam 703D reveals the two EVENT815 objects and routes their decoys throug
     for(let frame=0;frame<179;frame++)tick();
     assert.equal(command(),6);
     tick();assert.equal(command(),32);
+    enemies.discard(enemy);
+    map=combatMap;
+    b.world.flags=0x100000;
+    await commands.event(4);await preloader.prepare(6);
+    b.world.flags=0;
+    const combatFile=prepared?readPreparedLin(prepareLinArtifact(combatLin)):decodeLin(combatLin);
+    const combatBranch=()=>{
+     const combat=new LinMachine(combatFile,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+     combat.enterBorrowed(99);assert.equal(combat.step().kind,'continue');return combat.pc;
+    };
+    assert.equal(combatBranch(),160); // A valid EV with no live controller follows the jump.
+    await commands.characters(4,6,1);
+    assert.equal(combatBranch(),160);
+    const combatActor=actors.players.controllers[0]!.actor as NativePoolActor;
+    // Supply the comparator sample here. EVENT749 above exercises the same
+    // getter on a controller that actually enters phase 3 via action 60.
+    sampledCombatPhase=3;
+    assert.equal(combatBranch(),113);
+    sampledCombatPhase=undefined;
+    enemies.discard(combatActor);
+    assert.equal(combatBranch(),160);
    }finally{
     for(const [slot,controller] of actors.players.controllers.entries())if(controller)actors.releaseController(slot);
     for(const actor of actors.ordered())actors.release(actor);
