@@ -7,6 +7,8 @@ import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../src/runtime/native-character-preload.ts';
 import {NATIVE_FORM_CUES,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../src/runtime/native-player-form-change.ts';
 import {NATIVE_SCISSOR_CUES,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_MODELS} from '../src/runtime/native-player-scissors.ts';
+import {NATIVE_FINISHER_DOOR_UV,NATIVE_FINISHER_EYE_TEXTURES,NativeFinisherTable} from '../src/runtime/native-finisher-presentation.ts';
+import {NATIVE_FINISHER_MODELS,NATIVE_FINISHER_MOTIONS} from '../src/runtime/native-finisher-models.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
@@ -181,6 +183,24 @@ try{
  effect(NATIVE_SCISSOR_EFFECT);
  effect(NATIVE_CHARGED_SCISSOR_EFFECT);
  for(const id of NATIVE_SCISSOR_CHARGE_AURAS)effect(id);
+ const finisher=new NativeFinisherTable(await readTable('chokkin'));
+ for(const id of NATIVE_FINISHER_MODELS)model(id);
+ for(const id of NATIVE_FINISHER_MOTIONS)await typedResources.prepareDependency(id,4);
+ for(const file of NATIVE_FINISHER_EYE_TEXTURES)add(nativeUiResourcePath(file,22,3),{format:'bin'});
+ add(nativeUiResourcePath(NATIVE_FINISHER_DOOR_UV,18,3),{format:'bin'});
+ const finisherCues=new Set([143,144,840,862,866]);
+ for(let i=0;i<6;i++){
+  const style=finisher.style(i);
+  for(const {file} of style.backgrounds)add(nativeUiResourcePath(file,22,3),{format:'bin'});
+  for(const {file} of style.movies){
+   const common=nativeFlashResourcePath(file,27,3);
+   const path=assetPath(common)?common:nativeFlashResourcePath(file,28,3);
+   add(path,{format:'bin'});await flashAudio(path);
+  }
+  for(const id of style.cues.flat(2))finisherCues.add(id);
+  if(style.effect)effect(style.effect);
+ }
+ for(const id of finisherCues)await cue(resolveNativeSe(sound,id),true);
  for(const id of [1,4,5])await typedResources.prepare(id);
  for(const bank of [5,7,8])await typedResources.prepareMotionSet(bank);
  for(const id of NATIVE_DEATH_CHARACTERS)await typedResources.prepare(id);

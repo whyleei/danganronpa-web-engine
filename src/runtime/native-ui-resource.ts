@@ -218,7 +218,7 @@ export class NativeUiResource<T> {
  appendQuadWork(out:NativeUiGeometry<T>[],textures:ReadonlyMap<number,NativeUiTexture<T>>){
   this.live();
   if(this.bytes[3]!==1)return;
-  if(this.bytes[28]||this.bytes[292]||this.bytes[295])throw Error('Native transformed UI resource submission unavailable');
+  if(this.bytes[28]||this.bytes[295])throw Error('Native transformed UI resource submission unavailable');
   const push=(shape:DataView,clip?:DataView)=>{
    const mul=(a:number,b:number)=>Math.trunc(a*b/255);
    const tint=Array.from({length:4},(_,i)=>clip?mul(shape.getUint8(12+i),clip.getUint8(44+i)):shape.getUint8(12+i));
@@ -246,6 +246,8 @@ export class NativeUiResource<T> {
    const [left,top,right,bottom]=[76,78,80,82].map(at=>shape.getInt16(at,true));
    const quantize=(value:number)=>{
     if(!Number.isFinite(value))throw Error('Native UI packet coordinate invalid');
+    // 0789A0 selects integer pixels when 080CC0 passes the +292 flag.
+    if(this.bytes[292]&&slot!==-1)return Math.trunc(value)<<16>>16;
     return (Math.trunc(Math.fround(value*16))<<16>>16)/16;
    };
    const positions=[left,top,right,top,left,bottom,right,bottom];
