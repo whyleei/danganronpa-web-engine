@@ -18,6 +18,7 @@ import {NATIVE_ACTOR_USE_INDICATOR} from './actor-use.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativePasswordPanel} from './native-password-panel.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
+type ObjectPlacementRecord={task:NativeEventTask;index:number;placement:Placement;modelId:number;motionId:number|null};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
 type TbxPlacementOwner={prepare:(item:NativeItemRecipe)=>Promise<void>;ready?:(item:NativeItemRecipe)=>boolean;create:(row:Placement,item:NativeItemRecipe,flag:number)=>{actor:NativeWorldActor;discard:()=>void}|null};
@@ -327,6 +328,7 @@ export class NativeContextCommands {
  prepareEventPlacements(resource:NativeEventDataResource,task:NativeEventTask,current:()=>boolean){
   if(task.type===34)return this.prepareWcmRecords(this.wcmRecords(resource,0,task.chunk),current);
   if(task.type===35)return this.prepareTbxRecords(this.tbxRecords(resource,0,task.chunk),current);
+  if(task.type===38)return this.prepareObjectRecords(this.objectRecords(resource,0,task.chunk),current);
   if(task.type===39)return this.prepareParticleRecords(this.particleRecords(resource,0,task.chunk),current,true);
   throw Error('Native 086B50 expected a posted placement task');
  }
@@ -338,6 +340,14 @@ export class NativeContextCommands {
     if(!task.active||task.eventId!==resource.id)continue;
     if(task.type===34)this.startWcmRecords(this.wcmRecords(resource,0,task.chunk),work=>rollback.push(work));
     if(task.type===35)this.startTbxRecords(this.tbxRecords(resource,0,task.chunk),work=>rollback.push(work));
+    if(task.type===38){
+     const owner=this.objectPlacement;
+     if(!owner)throw Error('Native 070560 POST_OBJ placement owner unavailable');
+     for(const record of this.objectRecords(resource,0,task.chunk)){
+      const undo=this.createObjectRecord(owner,record);
+      if(undo)rollback.push(undo);
+     }
+    }
     if(task.type===39)this.startParticleRecords(this.particleRecords(resource,0,task.chunk),work=>rollback.push(work));
    }
   }catch(error){
@@ -345,11 +355,14 @@ export class NativeContextCommands {
    throw error;
   }
  }
- private *objectRecords(id:number,group:number){
+ private objectResource(id:number){
   const resource=this.contexts.events.find(e=>e.id===id)?.resource;
   if(!(resource instanceof NativeEventDataResource))throw Error('Native06C720 object event owner unavailable');
+  return resource;
+ }
+ private *objectRecords(resource:NativeEventDataResource,group:number,chunk?:number):Iterable<ObjectPlacementRecord>{
   for(const task of resource.runtime.tasks){
-   if(!task.active||task.type!==38||(id>0&&id!==task.eventId)||(group>0&&group!==task.group))continue;
+   if(!task.active||task.type!==38||(chunk!==undefined&&task.chunk!==chunk)||(group>0&&group!==task.group))continue;
    const count=task.records.length<<24>>24;
    const placements=resource.placements.filter(p=>p.chunk===task.chunk);
    if(placements.length!==task.records.length)throw Error('Native POST_OBJ placement table mismatch');
@@ -361,7 +374,7 @@ export class NativeContextCommands {
     const model=this.tables.objectModel(placement);
     if(!model)continue;
     const motion=this.tables.objectMotion(placement);
-    yield {task,index:i,placement,model,motion};
+    yield {task,index:i,placement,modelId:model.id,motionId:motion?.id??null};
    }
   }
  }
@@ -375,45 +388,59 @@ export class NativeContextCommands {
  /** A5590 → 09E120 → 06C720/06EA50. In world 0x100000, BA520
   * loads PCHR data without allocating an actor or publishing a task handle. */
  async preloadObjects(id:number,group:number){
+  if(!(this.contexts.globals.world.flags&0x100000))throw Error('Native06EA50 object prepass owner unavailable');
+  await this.prepareObjectRecords(this.objectRecords(this.objectResource(id),group));
+ }
+ /** 073820 prepares automatic event props before 070560 can allocate them. */
+ private async prepareObjectRecords(records:Iterable<ObjectPlacementRecord>,current=()=>true){
   const owner=this.objectResources;
-  if(!owner||!(this.contexts.globals.world.flags&0x100000))throw Error('Native06EA50 object prepass owner unavailable');
-  for(const {task,model,motion} of this.objectRecords(id,group)){
-    if(!owner.models.has(model.id)){
-     await owner.model(model.id);
-     if(!task.active)throw Error('Native object task disposed during preparation');
-     if(model.id===391&&!owner.models.has(419))await owner.model(419);
+  if(!owner)throw Error('Native POST_OBJ resource owner unavailable');
+  for(const {task,modelId,motionId} of records){
+    const check=()=>{if(!task.active||!current())throw Error('Native POST_OBJ preparation cancelled');};
+    check();
+    if(!owner.models.has(modelId)){
+     await owner.model(modelId);
+     check();
+     if(modelId===391&&!owner.models.has(419))await owner.model(419);
     }
-    if(!task.active)throw Error('Native object task disposed during preparation');
-    if(motion&&!owner.motions.has(motion.id))await owner.motion(motion.id);
-    const impact=this.prepareObjectImpact(model.id);
+    check();
+    if(motionId!==null&&!owner.motions.has(motionId))await owner.motion(motionId);
+    check();
+    const impact=this.prepareObjectImpact(modelId);
     if(impact)await impact;
-    if(!task.active)throw Error('Native object task disposed during preparation');
+    check();
   }
+ }
+ /** The world owns the actor after presentation. The task keeps the lookup slot. */
+ private createObjectRecord(owner:ObjectPlacementOwner,{task,index,placement,modelId,motionId}:ObjectPlacementRecord){
+  const handles=task.actors,serials=task.objectSerials;
+  if(!handles||!serials||!task.active)throw Error('Native POST_OBJ task handles unavailable');
+  const actor=owner.create(placement,modelId,motionId);
+  if(!actor)return;
+  const previous=handles[index],previousSerial=serials[index],serial=actor.serial??0;
+  const generation=actor instanceof NativePoolActor?actor.allocationGeneration:undefined;
+  handles[index]=actor;serials[index]=serial;
+  return ()=>{
+   if(handles[index]===actor&&serials[index]===serial&&(actor.serial??0)===serial&&
+      (!(actor instanceof NativePoolActor)||actor.allocationGeneration===generation))owner.release(actor);
+   handles[index]=previous;serials[index]=previousSerial;
+  };
  }
  private async placeObjects(id:number,group:number,afterPlace?:()=>void){
   if(this.contexts.globals.world.flags&0x100000)return this.preloadObjects(id,group);
   const owner=this.objectPlacement;
   if(!owner)throw Error('Native06EA50 object placement owner unavailable');
-  const created:{actor:NativeWorldActor;handles:(NativeWorldActor|null)[];serials:Uint16Array;index:number;previous:NativeWorldActor|null;previousSerial:number}[]=[];
+  const rollback:(()=>void)[]=[];
   try{
-   for(const {task,index,placement,model,motion} of this.objectRecords(id,group)){
-    const impact=this.prepareObjectImpact(model.id);
+   for(const record of this.objectRecords(this.objectResource(id),group)){
+    const impact=this.prepareObjectImpact(record.modelId);
     if(impact)await impact;
-    if(!task.active)throw Error('Native object task disposed during preparation');
-    const handles=task.actors,serials=task.objectSerials;
-    if(!handles||!serials)throw Error('Native06C7F0 object task handles unavailable');
-    const actor=owner.create(placement,model.id,motion?.id??null);
-    if(!actor)continue;
-    created.push({actor,handles,serials,index,previous:handles[index],previousSerial:serials[index]});
-    handles[index]=actor;
-    serials[index]=actor.serial??0;
+    const undo=this.createObjectRecord(owner,record);
+    if(undo)rollback.push(undo);
    }
    afterPlace?.();
   }catch(error){
-   for(const {actor,handles,index,previous,serials,previousSerial} of created.reverse()){
-    if(handles[index]===actor&&serials[index]===(actor.serial??0))owner.release(actor);
-    handles[index]=previous;serials[index]=previousSerial;
-   }
+   for(const undo of rollback.reverse())undo();
    throw error;
   }
  }

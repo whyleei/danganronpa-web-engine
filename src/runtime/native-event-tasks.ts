@@ -53,7 +53,7 @@ export class NativeEventTasks {
    if(type===25){v.setUint8(120,records.length);v.setInt32(124,2668,true);v.setInt32(128,-1,true);}
    if(type===26){v.setInt32(120,-1,true);v.setInt32(148,-2,true);v.setInt32(152,-1,true);}
    // 04F010 -> virtual48. POST counts are signed char at144.
-   if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33)v.setInt32(112,8*records.length+4,true);if(type===33||type===38)v.setInt32(120,records.length,true);}
+   if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33||type===38){v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}}
    if(type===35){v.setUint8(144,records.length);v.setInt32(148,2632,true);v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}
    if(type===38)task.objectSerials=new Uint16Array(records.length);
    // CEvtActPOSTWCM virtual48 (073B00) keeps records at +232/240/244.
