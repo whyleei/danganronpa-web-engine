@@ -2752,8 +2752,24 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+   const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[];
+   let aiChoice:number|undefined;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
-    surfaceGlobals:startup,beginControl:unexpected});
+    surfaceGlobals:startup,beginControl:unexpected,
+    loadAi:async()=>{
+     const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
+     const selection=new NativeAiSelection(choices,characters,actions);
+     // Focus the integrated test on the recovered action branches; normal
+     // gameplay continues to use the unmodified table selection.
+     selection.select=(_input,emit)=>{if(aiChoice!==undefined)emit?.({id:aiChoice,argument:0,stage:'choice'});return null;};
+     return {selection,random:NativeRandom.seeded(1),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false};
+    },
+    playAttackCue:(cue,kind)=>attackCues.push([cue,kind]),
+    enemyEffect:(id,position,heading)=>{explosions.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
+    defeat:{effect:unexpected,drop:(_actor,_weak,kind)=>assert.equal(kind,7),experience:amount=>experience.push(amount),
+     record:(actor,kind)=>{assert.equal(kind,7);recordedDefeats.push(actor.characterId);}},
+   });
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>path===eventPath?data:read(path),{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    const light=[0xa0806040,0xc0907050];startup.dword(0x802d68,light[0]);startup.dword(0x802d78,light[1]);
@@ -2831,9 +2847,65 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
       enemies.discard(metal);
       assert.equal(pool.lifecycle.players.controllerCount,0);assert.equal(pool.lifecycle.owns(metal),false);
      }
+     const wave=owned.placements.find(p=>p.type==='character'&&p.group===11&&p.id===1)!;
+     const create=await enemies.prepareGenerated(wave.data,wave.chunk,id=>preload.prepare(id));
+     await preload.prepare(1);
+     const defender=factory.createResidentCharacter(1)!,flyer=create();
+     assert.ok(flyer instanceof NativePoolActor);assert.equal(flyer.characterId,39);
+     try{
+      const actorOwners=pool.lifecycle.players,model=flyer.model!,parts=flyer.attachments.slice(2,4);
+      actorOwners.player=defender;defender.flags|=1;
+      const primary=model.channels[0],action=()=>flyer.workView.getInt16(190,true);
+      const frame=()=>{
+       enemies.updateControllers(0,clock,pose,motion);
+       for(const actor of pool.lifecycle.ordered())if(actor instanceof NativePoolActor&&actor.model&&actor!==defender){
+        actor.model.flags&=~0x1000;motion.update(actor.model,clock);
+       }
+       enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
+      };
+      for(let n=0;n<4&&action()!==60;n++)frame();
+      assert.equal(action(),60);assert.ok(parts.every(part=>part?.model?.parent===model));
+      const [x,y,z]=model.position;
+      placement.place(defender,[x+.5,y,z+1],0);
+      aiChoice=15;frame();aiChoice=undefined;
+      assert.equal(action(),12);assert.deepEqual(attackCues,[[50027,7]]);
+      frame();assert.equal(primary!.clip,19);assert.notEqual(model.f32(128),0);
+      for(let n=0;n<180&&!attackCues.some(([cue])=>cue===50003);n++)frame();
+      const cueMarker=motion.findClip(model,19)!.keys.some(key=>!!(key.commands&0x1000));
+      assert.equal(attackCues.some(([cue])=>cue===50003),cueMarker);
+      placement.place(defender,[x+.5,y,z],0);
+      defender.bytes[68]=refreshNativeActorBounds(defender,{shapes:()=>[],
+       volumes:()=>({count:0,ends:new Float32Array(defender.bytes.buffer,256,6),radii:new Float32Array(defender.bytes.buffer,72,1)}),
+       evaluatePose:unexpected,bonePosition:unexpected})!.count;
+      aiChoice=18;for(let n=0;n<180&&action()!==15;n++)frame();aiChoice=undefined;
+      assert.equal(action(),15);assert.deepEqual(explosions,[150]);
+      assert.equal(defender.u16(36),1);assert.equal(defender.u16(1370),8);
+      assert.equal(defender.u16(1368),flyer.workView.getUint16(208,true));
+      assert.equal(model.channels[0],primary);
+      frame();assert.equal(action(),29);assert.equal(experience.length,1);
+      for(let n=0;n<32&&pool.lifecycle.owns(flyer);n++)frame();
+      assert.deepEqual(recordedDefeats,[39]);assert.equal(pool.lifecycle.owns(flyer),false);
+      assert.ok(parts.every(part=>part&&!pool.lifecycle.owns(part)));
+
+      const next=create();assert.ok(next instanceof NativePoolActor);
+      try{
+       const nextAction=()=>next.workView.getInt16(190,true);
+       for(let n=0;n<4&&nextAction()!==60;n++)frame();
+       assert.equal(nextAction(),60);
+       aiChoice=17;frame();aiChoice=undefined;
+       assert.equal(nextAction(),14);
+       assert.deepEqual(next.attachments.slice(2,4).map(part=>part!.model!.channels[0]!.clip),[3,3]);
+       frame();assert.equal(next.model!.channels[0]!.clip,11);
+       // The callee remains an explicit boundary after the original clip.
+       assert.throws(()=>{for(let n=0;n<180;n++)frame();},/Native0691D0 flying approach or attached attack unavailable: 55/);
+      }finally{enemies.discard(next);}
+     }finally{
+      if(pool.lifecycle.owns(flyer))enemies.discard(flyer);
+      pool.lifecycle.players.player=null;factory.releaseAttachments(defender);pool.lifecycle.release(defender);
+     }
     }
     await contexts.releaseEvent(id);assert.equal(challenge.active,false);assert.equal(challenge.frameBeams.length,0);
-   }finally{pool.lifecycle.releaseAll();while(h.depth<8)await contexts.pop(0);resources.dispose();}
+   }finally{pool.lifecycle.releaseAll();while(h.depth<8)await contexts.pop(0);for(const effect of resources.effects.values())particles.retire(effect);resources.dispose();}
   }
  }finally{await reader.close();}
 });

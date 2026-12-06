@@ -29,7 +29,7 @@ import {NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from '../src/runti
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
-import {nativeControlEnemyStyle,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
+import {nativeControlEnemyStyle,nativeFlyingEnemy,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_FLYING_CUES,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
@@ -273,7 +273,7 @@ try{
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
     motionFiles(tables.motions(character.id));
     const enemyType=characterRows.getInt16(characterRowsStart+72*character.id+2,true);
-    const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType),ordinary=nativeOrdinaryEnemy(enemyType),grenade=nativeGrenadeEnemy(enemyType);
+    const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType),ordinary=nativeOrdinaryEnemy(enemyType),grenade=nativeGrenadeEnemy(enemyType),flying=nativeFlyingEnemy(enemyType);
     const controlStyle=nativeControlEnemyStyle(enemyType);
     if(placement.type==='character'&&controlStyle>=0){
      add(nativeUiResourcePath(nativeControlledPortrait(controlStyle),23,3),{format:'bin'});
@@ -349,9 +349,17 @@ try{
       catch(error){deferred.add('Shield enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
      }
     }
-    if(placement.type==='character'&&(ordinary||scout||grenade||enemyType===NATIVE_JUMP_ENEMY_TYPE||shield||enemyType===NATIVE_RAMPAGE_ENEMY_TYPE)){
+    if(placement.type==='character'&&flying){
+     effect(NATIVE_ENEMY_GRENADE_EXPLOSION);
+     for(const id of NATIVE_FLYING_CUES){
+      const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,7);
+      try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
+      catch(error){deferred.add('Flying enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
+     }
+    }
+    if(placement.type==='character'&&(ordinary||scout||grenade||flying||enemyType===NATIVE_JUMP_ENEMY_TYPE||shield||enemyType===NATIVE_RAMPAGE_ENEMY_TYPE)){
      add('data/_dat/skill64.bnd',{format:'bin'});
-     const groups=nativeEnemyDropGroups(placement.data,enemyType===NATIVE_RAMPAGE_ENEMY_TYPE?6:shield?4:scout?1:ordinary?0:grenade?2:3);
+     const groups=nativeEnemyDropGroups(placement.data,enemyType===NATIVE_RAMPAGE_ENEMY_TYPE?6:flying?7:shield?4:scout?1:ordinary?0:grenade?2:3);
      if(groups){
       itemTable??=new NativeItemTable(await readTable('item'));
       for(const item of nativeEnemyDropDependencies(itemTable,groups))await planPickup(item);
