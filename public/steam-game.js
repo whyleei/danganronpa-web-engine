@@ -542,7 +542,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    finisherFireEdge=input.firePressed||touchFinisher;
    if(touchFinisher)inputEdge=false;
    menuInput=input.menu;
-   choiceDirection=input.choiceDirection;
+   choiceDirection=input.choiceDirection||Number(!!(input.dpadPressed&0x2000))-Number(!!(input.dpadPressed&0x8000));
    archiveCancel=input.menuCancel;
    archivePadDirection=Number(!!(input.dpadPressed&0x2000))-Number(!!(input.dpadPressed&0x8000));
    movieSkip=input.movieSkip;
@@ -581,6 +581,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     runMask|input.dpad);
    const profileEdge=input.profilePressed&&binding.modeState.submode===1?0x80:0;
    g.word(0x80352e,actionMask|runEdge|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|controlEdge|profileEdge|
+    (input.startPressed&&binding.modeState.submode===1?0x200:0)|
     (input.firePressed?fireMask:0)|input.dpadPressed);
    passwordTick=session.advancePassword(sample.integerDelta);
   },
@@ -693,7 +694,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
      pendingUi.splice(index<0?pendingUi.length:index,0,quad);
     }else releaseMovieFrame();
    }
-   const captureBucket=choiceCapture?4104:puzzleCapture?33:Infinity;
+   const captureBucket=choiceCapture?session.gameUi.choiceCaptureBucket:puzzleCapture?33:Infinity;
    const captureLayers=capture?[[],[]]:undefined;
    if(captureLayers)for(const quad of pendingUi)captureLayers[Number((quad.bucket??0)>captureBucket)].push(quad);
    displayState={map,mode,submode,drawWorld,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),

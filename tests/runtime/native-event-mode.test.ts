@@ -65,7 +65,7 @@ import {NativeDeathCinematic} from '../../src/runtime/native-death-cinematic.ts'
 import {NativeDeathRescue} from '../../src/runtime/native-death-rescue.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
 import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
-import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
+import {advanceFade,readFadePalette,startFadeFromColor,startFadeToColor} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES,NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
 import {NativePlayerStateExit} from '../../src/runtime/native-player-state-exit.ts';
 import {prepareNativePlayerPrepass} from '../../src/runtime/native-player-prepass.ts';
@@ -8274,6 +8274,150 @@ test('086C40 prepares posted WCM before phase 2 and accepts it through the exist
  assert.throws(()=>mode.phase(2),/already started/);assert.deepEqual(calls,['prepare','start']);
  const task=mode.resource!.runtime.tasks[0];
  await mode.phase(6);assert.equal(task.active,false);
+});
+
+test('Steam event skip displays the CPK choice, preserves LIN and uses the common mode return', {skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),load=(path:string)=>reader.bytes(path);
+ let mode:NativeEventRuntimeMode|undefined;
+ try{
+  const [events,strings,flash,fonts,params]=await Promise.all(['event','strings','FlashTexUV','Font_Rule','params'].map(name=>load(`data/_dat/${name}64.bnd`)));
+  const localized=new NativeLocalizedTextTable(strings);
+  const [prompt,yes,no]=[267,268,269].map(id=>localized.read(id,3));
+  assert.ok(prompt&&yes&&no);
+  const {b,g,contexts,v,at}=fixture(1,0,{},name=>load('data/_scr/ha/'+name));
+  await contexts.pop(0);
+  v.setUint16(at(0x7ecad0),64,true);
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  initializeNativeUiStaticState(globals);
+  globals.byte(0x2fcf68,1);
+  const unused=new Uint8Array(),tables=new NativeSceneTables(unused,events,unused,unused),palette=readFadePalette(params);
+  const ui=new NativeUiResources({worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),load,
+   texture:async data=>{const decoded=decodeNativeUiTexture(data);return {width:decoded.width,height:decoded.height,resource:decoded};},
+   releaseTexture:()=>{},occupied:()=>false});
+  const gameUi=new NativeGameUi(ui,b.game,globals,new NativeFlashTable(flash),()=>2),rules=new NativeFontRules(fonts);
+  const fail=()=>assert.fail('Unrelated choice or LIN dispatch');
+  const cues:number[]=[],leaves:number[]=[],released:boolean[]=[],requests:number[][]=[];
+  let input:{advance?:boolean;choiceDirection?:number}={},finishes=0,opens=0;
+  let glyphs:ReturnType<typeof gameUi.choiceText>=[];
+  gameUi.bindChoice({lock:fail,hud:fail,interruptCamera:fail,captureReady:()=>{},sound:id=>cues.push(id)});
+  mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{
+   host:()=>({execute:fail}),dialogueBusy:()=>false,scriptUiPending:()=>true,takeDialogueInput:()=>input,
+   advanceUiPlayback:()=>{ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);},
+   loadUiSubmission:async()=>{
+    await gameUi.prepareChoice();
+    return {prepare:()=>{glyphs=gameUi.choiceText(rules);return {deferred:true,submit:()=>({prepared:glyphs.length,gpuDraws:0})};},dispose:()=>gameUi.releaseChoice()};
+   },
+   openEventSkip(){
+    opens++;
+    let result:0|1|undefined;
+    gameUi.openEventSkipChoice(prompt,[yes,no],selected=>{result=selected;});
+    return {ready:Promise.resolve(),advance(delta,sample){gameUi.updateChoice(delta,sample);return result;},close(skipped){
+     released.push(skipped);
+     if(!skipped)gameUi.resetChoice();
+    }};
+   },
+   call(address,rate,index){
+    leaves.push(address);
+    if(address===0x25d0)startFadeFromColor(b.fade,rate,index,palette);
+    if(address===0x2630)startFadeToColor(b.fade,rate,index,palette);
+    if(address===0xf24a0)gameUi.resetChoiceForEventExit();
+   },
+   async finishScripts(){finishes++;await contexts.pop(0);},
+   requestMode:(...args)=>requests.push(args),previous:()=>({mode:1,submode:0})
+  });
+  const ev=mode;
+  await ev.phase(0);ev.phase(2);
+  let frame=0;
+  const tick=async(start=false,sample:typeof input={})=>{
+   input=sample;
+   v.setUint32(at(0x80352c),start?0x2000000:0,true);
+   if(b.world.flags&0x400000)advanceFade(b.fade,32);
+   ev.setClock(32,++frame);ev.phase(3);await ev.settled();ev.phase(5);
+  };
+  const until=async(done:()=>boolean)=>{
+   for(let n=0;n<170&&!done();n++)await tick();
+   assert.ok(done());
+  };
+  await tick(true);await tick();
+  assert.equal(opens,0);
+  assert.equal(contexts.host.depth,7);
+  assert.ok(reader.sources.some(source=>source.path.endsWith('/e00_000_200.lin')));
+  // The actual MSCRIPT and LIN are installed. Hold LIN dispatch to exercise
+  // the mode's countdown and prompt without replaying the event dialogue.
+  const wait=new DataView(ev.memory.buffer);
+  await until(()=>ev.task.count===4&&wait.getInt32(32,true)===32);
+  await tick(true);
+  assert.equal(opens,0);
+  assert.equal(wait.getInt32(32,true),0);
+  const open=async()=>{
+   await tick(true);
+   assert.equal(opens,released.length);
+   await tick();
+   assert.equal(g.scriptFlags&0x40,0x40);
+   assert.equal(b.world.flags&0x8000,0x8000);
+   const time=ev.session!.timeline.tracks[0]!.ticks,pc=contexts.pc;
+   await until(()=>gameUi.choiceStatus?.phase==='waiting');
+   assert.equal(ev.session!.timeline.tracks[0]!.ticks,time);
+   assert.equal(contexts.pc,pc);
+   assert.equal(gameUi.choiceStatus?.selected,1);
+   assert.equal(gameUi.choiceCaptureBucket,4106);
+   assert.deepEqual(glyphs.map(text=>[text.sourceText,text.bucket]),[prompt,yes,no].map(text=>[text,4108]));
+  };
+  await open();
+  await tick(false,{advance:true});
+  await until(()=>released.length===1);
+  assert.deepEqual(released,[false]);
+  assert.equal(wait.getInt32(32,true),1920);
+  assert.equal(b.world.flags&0x8000,0);
+  assert.equal(g.scriptFlags&0x60,0x20);
+  assert.equal(contexts.host.depth,7);
+  assert.deepEqual(requests,[]);
+  await until(()=>wait.getInt32(32,true)===0);
+  await open();
+  await tick(false,{choiceDirection:-1});
+  await tick(false,{advance:true});
+  assert.deepEqual(released,[false,true]);
+  assert.equal(gameUi.choiceStatus?.phase,'accepted');
+  assert.equal(b.fade.rate,15);
+  assert.deepEqual(leaves.slice(-2),[0xbdc80,0x2630]);
+  await until(()=>requests.length===1);
+  assert.equal(finishes,1);
+  assert.equal(contexts.host.depth,8);
+  assert.equal(gameUi.choiceStatus,null);
+  assert.deepEqual(requests,[[1,0,1024]]);
+  assert.deepEqual(cues,[2,5,2]);
+ }finally{await mode?.dispose();await reader.close();}
+});
+
+test('Steam assisted skip clears input and advances the existing exit task without opening a choice',async()=>{
+ const {b,contexts,v,at}=fixture(1,0);
+ await contexts.pop(0);
+ const events=Buffer.alloc(80),unused=new Uint8Array(),calls:number[]=[];
+ events.writeBigUInt64LE(40n,24);events.writeUInt32LE(1,32);
+ events.writeBigUInt64LE(64n,40);events.write('fixture.ev8',64);
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(unused,events,unused,unused),b.game,async()=>mscriptEvent([{start:600,end:610,script:[1,2,3]}]),{
+  host:()=>({execute:()=>assert.fail('Unexpected LIN dispatch')}),dialogueBusy:()=>false,
+  openEventSkip:()=>assert.fail('Assisted skip must not acquire the modal owner'),
+  call:address=>{
+   calls.push(address);
+   if(address===0x2630)b.world.flags|=0x400000;
+  },requestMode:()=>{},previous:()=>({mode:1,submode:0})
+ });
+ try{
+  await mode.phase(0);mode.phase(2);
+  v.setUint32(at(0x7b9360),0x100,true);
+  for(let i=1;i<=126;i++){mode.setClock(32,i);mode.phase(3);}
+  v.setUint32(at(0x80352c),0x2000000,true);
+  mode.setClock(32,127);mode.phase(3);
+  assert.equal(mode.task.count,3);
+  assert.equal(mode.memory[37],1);
+  assert.equal(mode.memory[39],0);
+  assert.equal(b.world.flags&0x8000,0);
+  assert.deepEqual(calls,[0x25d0,0xbdc80]);
+  mode.setClock(32,128);mode.phase(3);
+  assert.equal(v.getUint32(at(0x80352c),true),0);
+  assert.deepEqual(calls,[0x25d0,0xbdc80,0x2630]);
+ }finally{await mode.dispose();}
 });
 
 test('event UI phase owns the signed opening timer and preserves the suspended phase 3 clock',async()=>{

@@ -788,6 +788,39 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     resume();
    };
   }
+  async function readSkipChoice(){
+   const [strings]=await Promise.all([bytes(noticeFiles.strings),gameUi.prepareChoice()]);
+   const text=new NativeLocalizedTextTable(strings);
+   const [prompt,yes,no]=[267,268,269].map(id=>text.read(id,3)||text.read(id,0));
+   if(!prompt||!yes||!no)throw Error('Native localized skip prompt unavailable');
+   return [prompt,[yes,no]];
+  }
+  function openEventSkip(){
+   let closed=false,opened=false,selected;
+   const restoreEffect=screenEffects.active;
+   const resumeSpeech=sound?.holdVoices(),resumeBgm=sound?.holdBgm(),resumeDialogue=pauseScriptDialogue();
+   sound?.pauseExistingEffects();
+   const indicator=()=>playerStartup.readByte(0x7670a4)||!(globals.gameFlags.flags&1)?4:3;
+   if(playerStartup.readByte(0x76709c))uiResources.setGlobalVisible(indicator(),false);
+   const ready=readSkipChoice().then(([prompt,options])=>{
+    if(closed)return;
+    gameUi.openEventSkipChoice(prompt,options,value=>{selected=value;});
+    opened=true;
+   });
+   return {ready,advance(delta,input){
+    gameUi.updateChoice(delta,input);
+    return selected;
+   },close(skipped){
+    if(closed)return;
+    closed=true;
+    try{if(opened&&!skipped)gameUi.resetChoice();}
+    finally{
+     if(!skipped&&opened&&restoreEffect)screenEffects.transition(1,true);
+     if(playerStartup.readByte(0x76709c))uiResources.setGlobalVisible(indicator(),true);
+     resumeDialogue();resumeSpeech?.();resumeBgm?.();sound?.pauseExistingEffects(false);
+    }
+   }};
+  }
   shop=new NativeShop(uiResources,{
    enter(){
     const original=binding.world.flags&0x8008010;
@@ -1169,6 +1202,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
    if(address===0xb67a0){characterResources.checkEventExit(effect=>particleRuntime.uses(effect),effect=>particleRuntime.retire(effect));return;}
    if(address===0xf24a0){gameUi.resetChoiceForEventExit();return;}
+   if(address===0xe31d0){uiResources.transitionDialogueIndicator(!!args[0],true);return;}
    if(address===0xb4f60){mapCache.pauseForMode(args[0]);return;}
    if(address===0x25d0){startFadeFromColor(binding.fade,args[0],args[1],readFadePalette(params));return;}
    if(address===0x2630){startFadeToColor(binding.fade,args[0],args[1],readFadePalette(params));return;}
@@ -1386,12 +1420,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      async prepare(){
       const entry={selected:undefined,resume:undefined};
       skipDialog=entry;
-      const [strings]=await Promise.all([bytes(noticeFiles.strings),gameUi.prepareChoice()]);
+      const [prompt,options]=await readSkipChoice();
       if(skipDialog!==entry)return;
-      const text=new NativeLocalizedTextTable(strings);
-      const [prompt,yes,no]=[267,268,269].map(id=>text.read(id,3)||text.read(id,0));
-      if(!prompt||!yes||!no)throw Error('Native 04CBA0 localized rescue skip prompt unavailable');
-      gameUi.openRescueSkipChoice(prompt,[yes,no],selected=>{entry.selected=selected;});
+      gameUi.openRescueSkipChoice(prompt,options,selected=>{entry.selected=selected;});
       const before=binding.world.flags&0x8000;
       binding.world.flags|=0x8000;
       globals.scriptFlags|=0x40;
@@ -1469,7 +1500,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return phase=>result.phase(phase);
    }
    if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');
-   const ev=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:advanceEventUi,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advanceScriptWorld,beforeScriptDispatch:advanceScriptTimers,scriptUiPending,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous},playback);
+   const ev=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:advanceEventUi,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advanceScriptWorld,beforeScriptDispatch:advanceScriptTimers,scriptUiPending,openEventSkip,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous},playback);
    installedMode=ev;
    modeStages.push({stage:'086C40-owner-created',depth:host.depth});
    return phase=>ev.phase(phase);

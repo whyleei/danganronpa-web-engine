@@ -311,6 +311,7 @@ test('BGM cancels a pending Continue cue and changes gain on the next live strea
  const assetRequested=new Promise<void>(resolve=>{seenUrl=resolve;});
  const url=new Promise<string>(resolve=>{releaseUrl=resolve;});
  let elements=0;
+ const transport:string[]=[];
  const nodes:TestGain[]=[];
  class TestGain {
   disconnected=false;
@@ -322,7 +323,7 @@ test('BGM cancels a pending Continue cue and changes gain on the next live strea
  }
  t.mock.method(globalThis,'fetch',async()=>Response.json({awbPath:'bank',waveId:63}));
  for(const [name,value] of [['AudioContext',class {state='running';currentTime=10;createGain(){const gain=new TestGain();nodes.push(gain);return gain;}createMediaElementSource(){return new TestGain();}close(){return Promise.resolve();}}],
-  ['Audio',class {ended=false;constructor(){elements++;}async play(){}pause(){}removeAttribute(){}load(){}}]] as const){
+  ['Audio',class {ended=false;id=++elements;async play(){transport.push('play '+this.id);}pause(){transport.push('pause '+this.id);}removeAttribute(){}load(){}}]] as const){
   const saved=Object.getOwnPropertyDescriptor(globalThis,name);
   Object.defineProperty(globalThis,name,{value,configurable:true});
   t.after(()=>{if(saved)Object.defineProperty(globalThis,name,saved);else Reflect.deleteProperty(globalThis,name);});
@@ -341,6 +342,11 @@ test('BGM cancels a pending Continue cue and changes gain on the next live strea
   await unsettled;
   assert.equal(elements,0);assert.equal(audio.playing(),false);
   await audio.playBgm(63,100,0);
+  const resume=audio.holdBgm(),resumeNested=audio.holdBgm();
+  resume();
+  assert.deepEqual(transport,['play 1','pause 1']);
+  resumeNested();resumeNested();
+  assert.deepEqual(transport,['play 1','pause 1','play 1']);
   const gain=nodes[0].gain;
   audio.changeBgmVolume(50,2);assert.equal(gain.value,1);
   audio.advanceBgmVolume(32);assert.equal(gain.value,.75);
@@ -354,7 +360,10 @@ test('BGM cancels a pending Continue cue and changes gain on the next live strea
   audio.changeBgmVolume(50,0);
   assert.equal(volume.gain.value,.5);
   assert.equal(envelope.schedules.length,2);
+  const resumeAfterStop=audio.holdBgm();
   await audio.stopBgm();
+  resumeAfterStop();
+  assert.deepEqual(transport.slice(3),['pause 1','play 2','pause 2','pause 2']);
   assert.ok(volume.disconnected&&envelope.disconnected);
  }finally{audio.dispose();}
 });

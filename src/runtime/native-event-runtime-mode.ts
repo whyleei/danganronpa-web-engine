@@ -7,6 +7,12 @@ type UiSubmission={prepared:number;gpuDraws:number};
 type PreparedUiSubmission={submit:()=>UiSubmission;glyphCursor?:readonly [number,number];deferred?:boolean};
 type PrepareUiSubmission=(clock:EventUiClock,glyphs:DialogueHost|null)=>PreparedUiSubmission;
 type UiSubmissionLease={prepare:PrepareUiSubmission;dispose:()=>void};
+type EventSkipChoice={
+ ready:Promise<void>;
+ advance:(delta:number,input:DialogueInput)=>0|1|undefined;
+ close:(skipped:boolean)=>void;
+};
+type EventSkipState={choice:EventSkipChoice;worldLock:number;ready?:true;failure?:{cause:unknown};loading?:Promise<void>};
 /** 086C40's48-byte installed mode owner. LIN execution and EV timing remain
  * in EventScriptSession/NativeScriptContexts/NativeEventTimeline; this class
  * only restores the original mode callbacks and their6-entry native stack. */
@@ -29,6 +35,9 @@ export class NativeEventRuntimeMode {
  private finishing?:Promise<void>;
  private finishReady=false;
  private finishError?:Error;
+ private readonly openEventSkip?:()=>EventSkipChoice;
+ private skip?:EventSkipState;
+ private endingSkip=false;
  private readonly playback:NativeEventPlayback;
  constructor(memory:Uint8Array,contexts:NativeScriptContexts,tables:NativeSceneTables,game:NativeGameState,load:(path:string)=>Promise<Uint8Array>,bindings:{
   host:()=>LinHost;
@@ -46,6 +55,7 @@ export class NativeEventRuntimeMode {
   loadUiSubmission?:()=>Promise<UiSubmissionLease>;
   call:(address:number,...args:number[])=>void;
   finishScripts?:()=>void|Promise<void>;
+  openEventSkip?:()=>EventSkipChoice;
   requestMode:(mode:number,submode:number,flags:number)=>void;
   previous:()=>{mode:number;submode:number};
  }&NativeEventPlaybackBindings,playback=new NativeEventPlayback(memory,contexts,tables,game,bindings)){
@@ -63,11 +73,12 @@ export class NativeEventRuntimeMode {
   this.loadUiSubmission=bindings.loadUiSubmission;
   this.call=bindings.call;this.requestMode=bindings.requestMode;this.previous=bindings.previous;
   this.finishScripts=bindings.finishScripts;
+  this.openEventSkip=bindings.openEventSkip;
   this.playback=playback;
  }
  setClock(delta:number,frame:number){if(!Number.isInteger(delta)||delta<0||delta>192||!Number.isSafeInteger(frame)||frame<0)throw Error('Native EV mode clock invalid');if(!this.suspended)this.clock={delta,frame};}
  get preparing(){return !!this.starting||this.session?.phase==='loading';}
- async settled(){await this.starting;await this.session?.settled();await this.finishing;}
+ async settled(){await this.starting;await this.session?.settled();await this.skip?.loading;await this.finishing;}
  private returnToPreviousMode(phase:number){
   if(phase===0){
    this.memory[39]=0;
@@ -112,11 +123,59 @@ export class NativeEventRuntimeMode {
   const r=this.runtime,d=(a:number)=>r.getUint32(a-0x760750,true);
   const delay=this.view.getInt32(32,true);
   if((d(0x80352c)&0x2000000)&&!this.memory[41]&&delay<=0){
-   if(d(0x7b9360)&0x100)throw Error('Native0869F0 assisted event skip owner unavailable');
+   if(d(0x7b9360)&0x100){
+    if(this.contexts.globals.scriptFlags&0x100)throw Error('Native0869F0 assisted movie skip owner unavailable');
+    this.call(0xbdc80);
+    this.task.pop();
+    return;
+   }
    const flags=this.contexts.globals.world.flags;
-   if(!(flags&0xc00000))throw Error('Native086D60 requested event skip owner unavailable');
+   if(!(flags&0xc00000))this.task.push(phase=>this.updateSkipChoice(phase));
   }else if(!this.memory[36]){this.task.pop();return;}
   if(delay>0)this.view.setInt32(32,delay-this.clock.delta,true);
+ }
+ /** 0866F0/086850 pause the installed mode without altering LIN or EV time. */
+ private updateSkipChoice(phase:number){
+  const globals=this.contexts.globals;
+  if(phase===0){
+   if(globals.scriptFlags&0x100)throw Error('Native086D60 movie event skip owner unavailable');
+   if(!this.openEventSkip)throw Error('Native086D60 requested event skip owner unavailable');
+   const state:EventSkipState={choice:this.openEventSkip(),worldLock:globals.world.flags&0x8000};
+   this.skip=state;
+   globals.world.flags|=0x8000;
+   globals.scriptFlags|=0x40;
+   this.memory[39]=1;
+   state.loading=state.choice.ready.then(()=>{state.ready=true;},cause=>{state.failure={cause};});
+  }else if(phase===1){
+   const state=this.skip!;
+   if(state.failure)throw Error('Native 0866F0 choice preparation failed',{cause:state.failure.cause});
+   if(!state.ready)return 0;
+   const selection=state.choice.advance(this.clock.delta,this.takeDialogueInput?.()??{});
+   if(selection===undefined)return 0;
+   const skipped=selection===0;
+   this.closeSkipChoice(skipped);
+   this.task.pop();
+   if(skipped){
+    this.endingSkip=true;
+    this.memory[37]=1;
+    this.call(0xbdc80);
+    this.task.pop();
+    this.call(0x2630,15,0);
+   }else{
+    this.view.setInt32(32,1920,true);
+   }
+  }
+  return 0;
+ }
+ private closeSkipChoice(skipped:boolean){
+  const state=this.skip;
+  if(!state)return;
+  this.skip=undefined;
+  if(!skipped)this.memory[39]=0;
+  const globals=this.contexts.globals;
+  globals.world.flags=(globals.world.flags&~0x8000)|state.worldLock;
+  globals.scriptFlags=(globals.scriptFlags&~0x60)|0x20;
+  state.choice.close(skipped);
  }
  phase(phase:number):void|Promise<void>{
   this.trace.push('086C40:'+phase);
@@ -127,7 +186,7 @@ export class NativeEventRuntimeMode {
    case 3:
     this.lastUiSubmission=undefined;
     this.dialogueUiClock=undefined;
-    if(!this.suspended)this.advanceScriptUi?.(this.clock.delta);
+    if(!this.suspended&&!this.skip&&!this.endingSkip)this.advanceScriptUi?.(this.clock.delta);
     this.update();
     if(!this.suspended)this.dialogueUiClock=this.clock;
     return;
@@ -135,9 +194,9 @@ export class NativeEventRuntimeMode {
    case 5:{
     const sample=this.takeDialogueUiClock();
     if(!sample)return;
-    if(this.memory[39])throw Error('Native F2500 event UI branch unavailable');
+    if(this.memory[39]&&!this.skip&&!this.endingSkip)throw Error('Native F2500 event UI branch unavailable');
     // A3A80 captures the current visible glyphs before 07F2D0 animates its records.
-    const glyphs=this.contexts.globals.textDelay===0&&this.dialogue?.active&&
+    const glyphs=!this.skip&&!this.endingSkip&&this.contexts.globals.textDelay===0&&this.dialogue?.active&&
       !this.runtime.getUint8(0x76a193-0x760750)&&!this.runtime.getUint8(0x76709a-0x760750)
       ?this.dialogue:null;
     const prepared=this.uiSubmission?this.uiSubmission.prepare(sample,glyphs):this.prepareUiSubmission?.(sample,glyphs);
@@ -214,7 +273,7 @@ export class NativeEventRuntimeMode {
  }
  private startTasks(){this.game.work[6]=0;this.call(0x25d0,60,0);this.memory[41]=Number(!!(this.runtime.getUint32(0x7ebbb4-0x760750,true)&0x800));this.runtime.setInt32(0x7ebbc0-0x760750,0,true);this.runtime.setInt32(0x802d44-0x760750,0,true);this.view.setUint32(36,65537,true);this.view.setInt32(24,1920,true);
   for(const address of [0x86d90,0x86e20,0x86d80,0x86da0,0x86e20])this.task.push(phase=>{if(address===0x86e20){if(phase===0)this.view.setInt32(28,this.view.getInt32(24,true),true);if(phase===1){const t=this.view.getInt32(28,true);if(t<=0)this.task.pop();else this.view.setInt32(28,Math.max(0,t-this.clock.delta),true);}return 0;}if(address===0x86da0){if(phase===0)this.view.setInt32(32,1920,true);if(phase===2)this.memory[37]=1;else if(phase===1)this.advanceEventSkipGate();return 0;}if(address===0x86d80){if(phase===0&&!(this.contexts.globals.world.flags&0xc00000))this.call(0x2630,15,0);if(phase===1&&!(this.contexts.globals.world.flags&0x400000))this.task.pop();if(phase===2){if(this.contexts.globals.gameFlags!.flags&1)this.call(0xe31d0,0);if(this.memory[40])this.call(0x12a380,1);for(const a of [0xe34f0,0xe3390,0xe3260])this.call(a,0);this.memory[38]=0;this.view.setInt32(24,320,true);this.call(0xf24a0);}return 0;}return this.returnToPreviousMode(phase);});this.trace.push('086FA0-086670-086F00-five-tasks');}
- private update(){const session=this.session;if(!session)throw Error('Native086BC0 session missing');if(session.preparing){this.suspended=true;return;}if(!this.suspended&&this.memory[37])new Uint8Array(this.runtime.buffer,this.runtime.byteOffset+0x803518-0x760750,0x214).fill(0);if(this.memory[36]===1&&this.memory[39]){this.task.pump();return;}this.lastEvent=session.update(this.clock.delta,this.clock.frame,{holdTimeline:this.memory[36]!==1,holdScript:this.scriptUiPending?.()});if(session.phase!=='faulted'&&this.resource)this.playback.publishCamera(this.resource);if(session.preparing){this.suspended=true;return;}this.suspended=false;if(session.phase==='blocked'||session.phase==='faulted')throw Error(session.error??'Native event LIN stopped');if(session.phase==='complete')this.memory[36]=0;this.task.pump();}
+ private update(){const session=this.session;if(!session)throw Error('Native086BC0 session missing');if(session.preparing){this.suspended=true;return;}if(!this.suspended&&this.memory[37])new Uint8Array(this.runtime.buffer,this.runtime.byteOffset+0x803518-0x760750,0x214).fill(0);if(this.skip||this.endingSkip||(this.memory[36]===1&&this.memory[39])){this.task.pump();return;}this.lastEvent=session.update(this.clock.delta,this.clock.frame,{holdTimeline:this.memory[36]!==1,holdScript:this.scriptUiPending?.()});if(session.phase!=='faulted'&&this.resource)this.playback.publishCamera(this.resource);if(session.preparing){this.suspended=true;return;}this.suspended=false;if(session.phase==='blocked'||session.phase==='faulted')throw Error(session.error??'Native event LIN stopped');if(session.phase==='complete')this.memory[36]=0;this.task.pump();}
  dispose(){this.dialogueUiClock=undefined;this.lastUiSubmission=undefined;return this.closing??=this.destroy();}
  private releaseUiSubmission(){
   const owner=this.uiSubmission;this.uiSubmission=undefined;
@@ -222,6 +281,7 @@ export class NativeEventRuntimeMode {
  }
  private async destroy(){
   ++this.generation;this.session?.stop();
+  this.closeSkipChoice(false);
   await this.starting?.catch(()=>{});
   await this.finishing;
   if(this.contexts.activeEvent===this.resource)this.contexts.activeEvent=null;

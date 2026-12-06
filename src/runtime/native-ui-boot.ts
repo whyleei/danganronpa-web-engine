@@ -14,7 +14,7 @@ type ChoiceBindings={
  lock:()=>(cancelled:boolean)=>void;hud:(visible:boolean)=>void;interruptCamera:()=>void;
  captureReady:()=>void;sound:(id:number)=>void;
 };
-type ChoicePhase='lock'|'hide-hud'|'delay'|'capture'|'opening'|'waiting'|'closing'|'finish'|'show-hud'|'unlock';
+type ChoicePhase='lock'|'hide-hud'|'delay'|'capture'|'opening'|'waiting'|'accepted'|'closing'|'finish'|'show-hud'|'unlock';
 type ChoiceText={prompt:string;options:readonly string[];flag:number|null};
 const uv=(b:Uint8Array,n:number):readonly[number,number]=>{if(n<0||16*n+4>b.length)throw Error('Native HUD BCT outside source');const v=view(b);return [v.getUint16(n*16,true),v.getUint16(n*16+2,true)];};
 const HELP_TEXTURES={
@@ -82,7 +82,7 @@ export class NativeGameUi<T>{
   choice:ChoiceText;machine?:LinMachine;
   onResult?:(selected:0|1)=>void;
   phase:ChoicePhase;wait:number;captureTicks:number;capture?:{opacity:number};selected:0|1;
-  unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;chapterSave:boolean;bucket:number;
+  unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;chapterSave:boolean;bucket:number;skipEvent:boolean;
  };
  private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
  private nextHelp:number|null=null;
@@ -175,6 +175,7 @@ export class NativeGameUi<T>{
  lastChoice:{selected:0|1;flag:number|null;value:number|null}|null=null;
  get choiceStatus(){const c=this.choice;return c?{phase:c.phase,selected:c.selected,flag:c.choice.flag}:null;}
  get choiceCapture(){return this.choice?.chapterSave?undefined:this.choice?.capture;}
+ get choiceCaptureBucket(){return this.choice?this.choice.bucket-1:undefined;}
  bindChoice(bindings:ChoiceBindings){
   if(this.choiceBindings)throw Error('Native F2DC0 choice owner already bound');
   this.choiceBindings=bindings;
@@ -219,6 +220,7 @@ export class NativeGameUi<T>{
  }
  /** F24A0 resets the display on event exit. The existing lease owns release. */
  resetChoiceForEventExit(){
+  if(this.choice?.phase==='accepted')this.resetChoice();
   if(this.choiceHandle<0||!this.globals.readByte(0x2fcf68))return;
   if(this.choice)throw Error('Native F24A0 event ended while a choice task was active');
   const r=this.r(this.choiceHandle);
@@ -248,17 +250,21 @@ export class NativeGameUi<T>{
  openRescueSkipChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
   this.openChoice({prompt,options,flag:null},1,undefined,onResult,false,4107);
  }
+ /** 0866F0's F2B90(1) hands an accepted choice directly to the mode fade. */
+ openEventSkipChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
+  this.openChoice({prompt,options,flag:null},1,undefined,onResult,false,4107,true);
+ }
  /** 0870E0 invokes F2DC0 with capture disabled and work bucket 4096. */
  openChapterSaveChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
   this.openChoice({prompt,options,flag:null},0,undefined,onResult,true);
  }
- private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false,bucket=chapterSave?4096:4105){
+ private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false,bucket=chapterSave?4096:4105,skipEvent=false){
   if(this.choiceHandle<0||!this.choiceBindings||this.choice)throw Error('Native F2DC0 choice owner is unavailable');
   const r=this.r(this.choiceHandle);
   r.v.setInt32(288,bucket,true);
   r.visible(false);r.seekLabel('fl_stop');
   this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:chapterSave?'opening':onResult?'capture':'lock',
-   capture:chapterSave?{opacity:0}:undefined,chapterSave,bucket,hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
+   capture:chapterSave?{opacity:0}:undefined,chapterSave,bucket,skipEvent,hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
   this.lastChoice=null;
  }
  private setChoiceFlag(active:boolean){
@@ -295,14 +301,20 @@ export class NativeGameUi<T>{
    case 'waiting':
     if(input.advance){
      if(c.choice.flag!==null)writeNativeScriptFlag(c.machine!.flags,c.choice.flag,Number(c.selected===0),c.machine!.nativeGlobals);
-     this.lastChoice={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
-     b.sound(2);c.phase='closing';
+     const result={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
+     b.sound(2);
+     this.lastChoice=result;
+     if(c.skipEvent&&c.selected===0){
+      c.phase='accepted';c.onResult!(0);break;
+     }
+     c.phase='closing';
     }else if(!one&&input.choiceDirection){
      const selected=input.choiceDirection<0?0:1;
      if(selected!==c.selected)b.sound(5);
      c.selected=selected;
     }
     break;
+   case 'accepted':break;
    case 'closing':
     if(c.alpha===4096&&enabled)r.seekLabel('fl_out');
     c.alpha=Math.max(0,c.alpha-8*delta);
