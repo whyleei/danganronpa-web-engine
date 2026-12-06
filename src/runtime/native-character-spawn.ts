@@ -2073,17 +2073,18 @@ class PlacedEnemyController {
   }
   return true;
  }
- /** B0B00 installs a timer read by 0398F0 only after a successful 039480 probe. */
- private advanceDelayedCombat(frame:ClassZeroFrame){
+ /** 03E790 initializes the class 6 sight timer to zero. B0B00 can delay
+  * 037E60, which consumes the timer only after 0398F0/039480 sees the player. */
+ private advanceSightCombat(frame:ClassZeroFrame){
   const {actor,aiOwner,attack,sequencePool,sightDelay}=this;
   const player=frame.player,model=actor.model!;
-  if(sightDelay===undefined||this.state!==1||this.sightWarmup||this.passThrough||!player?.model||
+  if(!this.rampage||this.state!==1||this.sightWarmup||this.passThrough||!player?.model||
    sightDeferredActions.has(actor.workView.getInt16(190,true)))return;
   if(!aiOwner)throw Error('Native039480 delayed combat sight owner unavailable');
   if(aiOwner.scanDisabled()||!nativeAiTargetVisible(actor,model.heading,player,frame.collision,frame.actors,this.floor,
    this.sightCone,this.sightRange,this.cautiousSight,this.sightNear))return;
-  if(sightDelay>0){this.sightDelay=sightDelay-frame.clock.integerDelta;return;}
-  if(!attack||!sequencePool||!frame.controlInput)throw Error('Native037E60 delayed combat owners unavailable');
+  if(sightDelay!==undefined&&sightDelay>0){this.sightDelay=sightDelay-frame.clock.integerDelta;return;}
+  if(!attack||!sequencePool||!frame.controlInput)throw Error('Native037E60 combat notice owners unavailable');
   attack.playCue(50023);
   const existing=this.notice,actors=sequencePool.lifecycle;
   const marker=existing&&actors.owns(existing.actor)&&existing.actor.allocationGeneration===existing.generation?
@@ -2239,7 +2240,7 @@ class PlacedEnemyController {
   if(command===47){if(!this.sequence.words)this.startRecovery();}
   else if(work.getInt16(80,true)>0&&!this.hitReaction){
    if(this.state===8)this.updateControlled(frame);
-   else{this.advanceDelayedCombat(frame);this.ai(frame);}
+   else{this.advanceSightCombat(frame);this.ai(frame);}
   }
   this.sightWarmup=false;
   this.updates++;

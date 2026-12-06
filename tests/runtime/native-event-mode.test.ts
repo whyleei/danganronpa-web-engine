@@ -2023,6 +2023,8 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.ok(palette.every(Number.isFinite));
        assert.ok(Math.abs(Math.hypot(palette[0],palette[1],palette[2])-6)<1e-4);
        if(prepared){
+        // Isolate the ally's notice response from its own later visual detection.
+        scanDisabled=true;
         let reacted=reaction(ally!)===70;
         for(let n=0;n<30;n++){frame();reacted||=reaction(ally!)===70;}
         assert.ok(reacted);
@@ -2044,6 +2046,31 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        enemies.discard(rampage);
        pool.lifecycle.players.player=null;
        factory.releaseAttachments(hero);pool.lifecycle.release(hero);
+      }
+      assert.equal(activeNotice(),undefined);
+      // The same placement has a zero sight delay before the script arms 7030/51.
+      await commands.characters(event,21,1);
+      const ordinary=actualEvent.runtime.placedEnemy(event,21,1)!;
+      const lookout=ordinary.actor as NativePoolActor,newHero=factory.createResidentCharacter(1)!;
+      const [ox,oy,oz]=lookout.model!.position;
+      const ordinaryCueStart=rampageCues.length;
+      pool.lifecycle.players.player=newHero;
+      lookout.physics!.contactFlags|=1;
+      placement.place(newHero,[ox,Math.fround(oy-.85),oz],0);
+      try{
+       selection.select=()=>null;
+       frame();
+       assert.equal(enemies.inScriptCombat(lookout,ordinary.record),false);
+       assert.equal(activeNotice(),undefined);
+       frame();
+       assert.equal(enemies.inScriptCombat(lookout,ordinary.record),true);
+       assert.deepEqual(rampageCues.slice(ordinaryCueStart),[[50023,6],[156,6]]);
+       assert.equal(activeNotice()?.model?.parent,lookout.model);
+      }finally{
+       selection.select=originalSelect;
+       enemies.discard(lookout);
+       pool.lifecycle.players.player=null;
+       factory.releaseAttachments(newHero);pool.lifecycle.release(newHero);
       }
       assert.equal(activeNotice(),undefined);
       await commands.characters(event,2,1);
