@@ -20,7 +20,7 @@ import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
+import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -59,7 +59,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;ballProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'>;flyingWindupTicks?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void;
  retainCue?:(id:number,position:()=>WorldPoint)=>{stop():void}|undefined};
@@ -316,6 +316,8 @@ class PlacedEnemyController {
  private predictiveAim?:{actor:NativePoolActor;generation:number;left:number;minimum:number;lead:number;speed:number;
   last:WorldPoint;point:WorldPoint;history:Float32Array;fixedDuration:boolean};
  private ballAimSpeed=1; // 03EA90, updated by the projectile launch at 0662F2.
+ private flyingAimSpeed=1; // 03EB40; 0685C0 publishes the attached projectile's launch speed.
+ private flyingProjectileMask=2049; // 03E790; 0691D0(53) narrows this to player targets.
  private readonly ballMotionRate:number;
  private ballWeakTicks=0;
  private ballRollQueued=false;
@@ -423,11 +425,11 @@ class PlacedEnemyController {
   const bearing=origin[0]===source[0]&&origin[1]===source[1]?0:nativeBearing([...origin],[...source]);
   this.pendingHit={priority:10,damage,bearing,origin,powered:false,selection:9};
  }
- offerBlast(source:Position,damage:number){
+ offerBlast(source:Position,damage:number,selection=8){
   if((this.pendingHit?.priority??-1)>=10)return;
   const origin:Position=[...this.actor.model!.position];
   const bearing=nativeBearing([...origin],[...source]);
-  this.pendingHit={priority:10,damage,bearing,origin,powered:false,selection:8};
+  this.pendingHit={priority:10,damage,bearing,origin,powered:false,selection};
  }
  /** 03FF60 → +176/0377E0 places melee contact in the shared priority queue. */
  offerEnemyMelee(source:Position,origin:Position,damage:number){
@@ -1956,7 +1958,8 @@ class PlacedEnemyController {
    if(command.command===53){
     const duration=frame.flyingWindupTicks,target=frame.player;
     if(!target?.model||duration===undefined)throw Error('Native0691D0 flying windup player or PARAMS64 unavailable');
-    this.startPredictiveAim(target,53,duration,8,2,true,flyingWindup);
+    this.startPredictiveAim(target,53,duration,8,f(this.flyingAimSpeed*2),true,flyingWindup);
+    this.flyingProjectileMask=1;
     this.sequence.variables[0]=duration;
     return;
    }
@@ -2612,6 +2615,33 @@ class PlacedEnemyController {
   const [x,y,z]=model.position,dx=f(target.position[0]-x),dy=f(target.position[1]-y);
   model.float(128,f(-Math.atan2(f(target.position[2]-z),f(Math.sqrt(f(f(dx*dx)+f(dy*dy)))))));
  }
+ /** 068FE0 grows the attached payload. 02AA70 → 068D50 consumes bits 24–26. */
+ private updateFlyingProjectile(frame:ClassZeroFrame){
+  const {actor}=this,model=actor.model!,projectiles=frame.contactProjectiles;
+  const bone=(index:number)=>{
+   frame.pose.evaluate(model,frame.clock);
+   return frame.pose.bonePoint(model,index,[0,0,0]);
+  };
+  if(projectiles?.hasFlyingCharge(actor)){
+   const origin=bone(19);
+   if(projectiles.advanceFlyingCharge(actor,origin))projectiles.detachFlying(actor,origin,bone(20),this.flyingAimSpeed,this.flyingProjectileMask);
+  }
+  this.updateFlyingPitch();
+  const primary=model.channels[0],markers=primary&&(primary.flags&4)?primary.commands&0x7000000:0;
+  if(!markers)return;
+  if(!projectiles)throw Error('Native068D50 flying attack pool unavailable');
+  const origin=bone(19),speeds=frame.flyingProjectileSpeeds,duration=frame.flyingWindupTicks;
+  if(markers&0x3000000){
+   if(!speeds||duration===undefined)throw Error('Native0685C0 flying projectile PARAMS64 unavailable');
+   const damage=actor.workView.getInt16(200,true);
+   if(markers&0x1000000){
+    if(projectiles.attachFlying(actor,false,damage,origin,duration))this.flyingAimSpeed=speeds[0];
+    projectiles.detachFlying(actor,origin,bone(20),this.flyingAimSpeed,this.flyingProjectileMask);
+   }
+   if(markers&0x2000000&&projectiles.attachFlying(actor,true,damage,origin,duration))this.flyingAimSpeed=speeds[1];
+  }
+  if(markers&0x4000000)projectiles.detachFlying(actor,origin,bone(20),this.flyingAimSpeed,this.flyingProjectileMask);
+ }
  /** 068DC0 updates the two accessory channels after the primary action. */
  refreshFlyingAttachments(){
   if(this.kind!==7)return;
@@ -2628,7 +2658,7 @@ class PlacedEnemyController {
  update(frame:ClassZeroFrame){
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
-  if(this.kind===7)this.updateFlyingPitch();
+  if(this.kind===7)this.updateFlyingProjectile(frame);
   if(this.reinforcementDefeat){this.startReinforcementDefeat(frame);this.updates++;return;}
   const shock=this.shockVisuals;
   if(shock?.pendingEmitter!==undefined){
@@ -2649,7 +2679,7 @@ class PlacedEnemyController {
   }
   if(this.kind===5){
    if(this.ballWeakTicks>0)this.ballWeakTicks--;
-   const projectiles=frame.ballProjectiles,primary=model.channels[0];
+   const projectiles=frame.contactProjectiles,primary=model.channels[0];
    projectiles?.detachBall(actor);
    // 02AA70 → virtual +520 dispatches the attack key by bit index.
    const markers=primary&&(primary.flags&4)?primary.commands&0x6000000:0;
@@ -2918,8 +2948,9 @@ type PlacedEnemyBindings={
  callbacksEnabled?:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
  grenadeEffects?:NativeGrenadeEffects;
- ballProjectileSpread?:number;
+ contactProjectileSpread?:number;
  flyingWindupTicks?:number;
+ flyingProjectileSpeeds?:readonly[number,number];
  prepareBallResidue?:()=>Promise<void>;
  enemyEffect?:ClassZeroFrame['enemyEffect'];
  projectileRandom?:NativeRandom;
@@ -2951,15 +2982,15 @@ export class NativePlacedEnemies<T> {
  constructor(factory:NativePlayerCreation<T>,bindings:PlacedEnemyBindings){
   this.factory=factory;
   this.bindings=bindings;
-  if(bindings.surfaceGlobals)this.projectiles=new NativeEnemyProjectilePool(factory.pool,bindings.placement,bindings.surfaceGlobals,(actor,origin,region,forced)=>{
+  if(bindings.surfaceGlobals)this.projectiles=new NativeEnemyProjectilePool(factory.pool,bindings.placement,bindings.surfaceGlobals,(actor,origin,region,forced,hitKind)=>{
    const target=factory.pool.lifecycle.players.controllers.find(c=>c?.actor===actor);
    if(!(target instanceof PlacedEnemyController))return; // 02F5F0 skips an absent work+264 controller.
    if(forced){
     if(!bindings.grenadeEffects)throw Error('Native02FA5D grenade enemy damage table unavailable');
-    target.offerBlast(origin,bindings.grenadeEffects.enemyDamage);
+    target.offerBlast(origin,bindings.grenadeEffects.enemyDamage,hitKind);
    }else target.offerStandardHit(null,origin,region,9999,false,8);
   },bindings.grenadeEffects,bindings.projectileRandom,
-   bindings.enemyEffect&&bindings.ballProjectileSpread!==undefined?{start:bindings.enemyEffect,spread:bindings.ballProjectileSpread}:undefined);
+   bindings.enemyEffect&&bindings.contactProjectileSpread!==undefined?{start:bindings.enemyEffect,spread:bindings.contactProjectileSpread}:undefined);
   const {characters}=bindings;
   this.chars=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  }
@@ -2991,6 +3022,7 @@ export class NativePlacedEnemies<T> {
   return new DataView(source.buffer,source.byteOffset+at,232);
  }
  private release(actor:NativePoolActor){
+  this.projectiles?.releaseFlyingCharge(actor);
   this.factory.releaseAttachments(actor);
   this.factory.pool.lifecycle.release(actor);
  }
@@ -3235,7 +3267,7 @@ export class NativePlacedEnemies<T> {
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
    const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,chasers,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
-    controllers,shotOrigin,propagateShock,notifyHit,claimControl:this.claimControl,releaseControl:this.releaseControl,controlInput:globals,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,ballProjectiles:projectiles,flyingWindupTicks:this.bindings.flyingWindupTicks,blast,defeat:this.bindings.defeat};
+    controllers,shotOrigin,propagateShock,notifyHit,claimControl:this.claimControl,releaseControl:this.releaseControl,controlInput:globals,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,contactProjectiles:projectiles,flyingWindupTicks:this.bindings.flyingWindupTicks,flyingProjectileSpeeds:this.bindings.flyingProjectileSpeeds,blast,defeat:this.bindings.defeat};
    if(phase===0){controller.update(frame);controller.refreshFlyingAttachments();}
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);
@@ -3387,6 +3419,8 @@ export class NativePlacedEnemies<T> {
    !rescue&&!passiveNpc&&this.bindings.prepareDrops?.(record,rampage?6:flying?7:ball?5:scout?1:grenade?2:jump?3:shield?4:0),
    grenade&&this.prepareGrenadeAssets(),!rescue&&!passiveNpc&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
    flying&&this.bindings.enemyEffect&&!this.factory.pool.resources.effects.has(NATIVE_ENEMY_GRENADE_EXPLOSION)&&this.factory.pool.resources.effect(NATIVE_ENEMY_GRENADE_EXPLOSION),
+   ...(flying?NATIVE_FLYING_PROJECTILE_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
+   ...(flying&&this.bindings.enemyEffect?NATIVE_FLYING_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),
    ...(ball?NATIVE_BALL_PROJECTILE_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
    ...(ball&&this.bindings.enemyEffect?NATIVE_BALL_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),
    ball&&this.bindings.prepareBallResidue?.(),

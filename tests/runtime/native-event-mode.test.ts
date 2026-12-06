@@ -2757,7 +2757,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
-   const projectileCues:number[]=[];
+   const projectileCues:number[]=[],projectileEffectStops:number[]=[];
    const ballRollCues:number[]=[],ballRollStops:number[]=[],ballHitEffects:number[]=[];
    const residueReleased:string[]=[];
    const residueUi=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
@@ -2768,8 +2768,9 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:unexpected,
     projectileRandom:g.random,
-    ballProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
+    contactProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
     flyingWindupTicks:params.readInt16LE(Number(params.readBigUInt64LE(24))+1308),
+    flyingProjectileSpeeds:[1300,1304].map(offset=>Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+offset)/100)) as [number,number],
     prepareBallResidue:()=>aiming.prepareBallResidue(),
     grenadeEffects:{sound:id=>projectileCues.push(id),explode:unexpected,enemyDamage:0},
     startScoutAlarm:()=>{scoutAlarms++;return {stop(){scoutAlarms--;}};},
@@ -2785,7 +2786,11 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
     retainAttackCue:(cue,kind)=>{assert.equal(kind,5);ballRollCues.push(cue);return {stop(){ballRollStops.push(cue);}};},
     impact:(_point,selection)=>ballHitEffects.push(selection),
     weakShot:{show:()=>ballHitEffects.push(128),charge:()=>ballHitEffects.push(129),spark:unexpected},
-    enemyEffect:(id,position,heading)=>{explosions.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
+    enemyEffect:(id,position,heading)=>{
+     explosions.push(id);const effect=particles.start(resources.effects.get(id)!,position,heading);
+     if(!effect)return effect;
+     return {...effect,stop:()=>{projectileEffectStops.push(id);effect.stop();}};
+    },
     defeat:{effect:(_position,selection)=>deathEffects.push(selection),drop:(_actor,_weak,kind)=>assert.ok(kind===0||kind===2||kind===5||kind===7),
      experience:amount=>experience.push(amount),record:actor=>recordedDefeats.push(actor.characterId)},
    });
@@ -3204,6 +3209,29 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        }
        enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
       };
+      const projectile=(id:number)=>[...pool.lifecycle.ordered()].find(a=>a instanceof NativePoolActor&&a.id===id) as NativePoolActor|undefined;
+      const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+      const collide=(shot:NativePoolActor,source:NativePoolActor,hitKind:number)=>{
+       defender.word(36,0);defender.stageFlags&=~9;
+       const origin=[...shot.model!.position];
+       let moved=false;
+       for(let n=0;n<10&&pool.lifecycle.owns(shot);n++){
+        solver.advance(shot.physics!,[],clock);
+        const position=shot.physics!.position;
+        moved||=position.some((value,axis)=>value!==origin[axis]);
+        for(let axis=0;axis<3;axis++)shot.model!.position[axis]=position[axis];
+        placement.place(defender,[position[0],position[1],position[2]-(defender.physics!.height+defender.physics!.below)*.5],0);
+        defender.bytes[68]=refreshNativeActorBounds(defender,{shapes:()=>[],
+         volumes:()=>({count:0,ends:new Float32Array(defender.bytes.buffer,256,6),radii:new Float32Array(defender.bytes.buffer,72,1)}),
+         evaluatePose:unexpected,bonePosition:unexpected})!.count;
+        frame();
+        if(n===0)assert.equal(defender.u16(36),0);
+       }
+       assert.ok(moved);assert.ok(!pool.lifecycle.owns(shot));
+       assert.equal(defender.u16(36),1);assert.equal(defender.u16(1370),hitKind);
+       assert.equal(defender.u16(1368),source.workView.getUint16(200,true));assert.equal(defender.hitSource,null);
+       assert.equal(projectileCues.at(-1),180);assert.equal(explosions.at(-1),46);
+      };
       for(let n=0;n<4&&action()!==60;n++)frame();
       assert.equal(action(),60);assert.ok(parts.every(part=>part?.model?.parent===model));
       const [x,y,z]=model.position;
@@ -3211,15 +3239,19 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       aiChoice=15;frame();aiChoice=undefined;
       assert.equal(action(),12);assert.deepEqual(attackCues,[[50027,7]]);
       frame();assert.equal(primary!.clip,19);assert.notEqual(model.f32(128),0);
-      for(let n=0;n<180&&!attackCues.some(([cue])=>cue===50003);n++)frame();
       const cueMarker=motion.findClip(model,19)!.keys.some(key=>!!(key.commands&0x1000));
+      for(let n=0;n<120&&!projectile(64);n++)frame();
+      const single=projectile(64)!;assert.ok(single);assert.equal(single.model!.parent,null);
       assert.equal(attackCues.some(([cue])=>cue===50003),cueMarker);
+      assert.equal(single.model!.i16(224),-1);assert.equal(projectileCues.at(-1),247);
+      assert.deepEqual(explosions.slice(-2),[86,89]);collide(single,flyer,7);
+      explosions.length=0;defender.word(36,0);defender.stageFlags&=~9;
       placement.place(defender,[x+.5,y,z],0);
       defender.bytes[68]=refreshNativeActorBounds(defender,{shapes:()=>[],
        volumes:()=>({count:0,ends:new Float32Array(defender.bytes.buffer,256,6),radii:new Float32Array(defender.bytes.buffer,72,1)}),
        evaluatePose:unexpected,bonePosition:unexpected})!.count;
       aiChoice=18;for(let n=0;n<180&&action()!==15;n++)frame();aiChoice=undefined;
-      assert.equal(action(),15);assert.deepEqual(explosions,[150]);
+      assert.equal(action(),15);assert.equal(explosions.at(-1),150);assert.equal(explosions.filter(id=>id===150).length,1);
       assert.equal(defender.u16(36),1);assert.equal(defender.u16(1370),8);
       assert.equal(defender.u16(1368),flyer.workView.getUint16(208,true));
       assert.equal(model.channels[0],primary);
@@ -3227,6 +3259,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       for(let n=0;n<32&&pool.lifecycle.owns(flyer);n++)frame();
       assert.deepEqual(recordedDefeats,[39]);assert.equal(pool.lifecycle.owns(flyer),false);
       assert.ok(parts.every(part=>part&&!pool.lifecycle.owns(part)));
+      enemies.clearProjectiles();explosions.length=0;
 
       const next=create();assert.ok(next instanceof NativePoolActor);
       try{
@@ -3239,13 +3272,26 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        const [tx,ty,tz]=next.model!.position;
        placement.place(defender,[tx+2,ty+2,tz+1],0);
        const windupTicks=params.readInt16LE(Number(params.readBigUInt64LE(24))+1308);
+       let held:NativePoolActor|undefined,grown=false;
        for(let n=0;n<windupTicks;n++){
         frame();assert.equal(nextAction(),53);clips.add(windup.clip);
+        const shot=projectile(684);
+        if(shot){
+         if(held)assert.equal(shot,held);else held=shot;
+         assert.equal(shot.model!.parent,next.model);assert.equal(shot.model!.i16(224),19);
+         grown||=shot.model!.f32(120)>.1;
+        }
        }
+       assert.ok(held&&grown);assert.equal(projectileCues.at(-1),248);
+       assert.deepEqual(explosions.slice(-2),[87,88]);
        assert.ok(clips.has(20)&&clips.has(21));assert.notEqual(next.model!.heading,fromHeading);
        frame();assert.equal(nextAction(),13);
        frame();assert.equal(windup.clip,22);
        assert.equal(next.model!.channels[0],windup);
+       for(let n=0;n<100&&held.model!.parent;n++)frame();
+       assert.equal(held.model!.parent,null);assert.equal(projectileCues.at(-1),247);
+       assert.equal(explosions.at(-1),89);collide(held,next,8);
+       assert.deepEqual(projectileEffectStops.slice(-2),[88,87]);
        for(let n=0;n<180&&nextAction()===13;n++)frame();
        assert.notEqual(nextAction(),13);
        aiChoice=17;for(let n=0;n<4&&nextAction()!==14;n++)frame();aiChoice=undefined;
@@ -3255,6 +3301,14 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        // The callee remains an explicit boundary after the original clip.
        assert.throws(()=>{for(let n=0;n<180;n++)frame();},/Native0691D0 flying approach or attached attack unavailable: 55/);
       }finally{enemies.discard(next);}
+      const retiring=create()!;
+      assert.ok(retiring instanceof NativePoolActor);
+      for(let n=0;n<4&&retiring.workView.getInt16(190,true)!==60;n++)frame();
+      aiChoice=16;frame();aiChoice=undefined;
+      for(let n=0;n<60&&!projectile(684);n++)frame();
+      const attached=projectile(684)!;assert.equal(attached?.model?.parent,retiring.model);
+      enemies.discard(retiring);
+      assert.ok(!pool.lifecycle.owns(attached));assert.deepEqual(projectileEffectStops.slice(-2),[88,87]);
      }finally{
       if(pool.lifecycle.owns(flyer))enemies.discard(flyer);
       pool.lifecycle.players.player=null;factory.releaseAttachments(defender);pool.lifecycle.release(defender);

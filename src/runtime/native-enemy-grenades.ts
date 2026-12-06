@@ -19,18 +19,21 @@ export const NATIVE_GRENADE_DEATH_EFFECTS=[30,23] as const;
 export const NATIVE_BALL_PROJECTILE_MODELS=[55,56,58] as const;
 export const NATIVE_BALL_PROJECTILE_EFFECTS=[180,46] as const;
 export const NATIVE_BALL_PROJECTILE_CUES=[179,235,236] as const;
+export const NATIVE_FLYING_PROJECTILE_MODELS=[64,684] as const;
+export const NATIVE_FLYING_PROJECTILE_EFFECTS=[46,86,87,88,89] as const;
+export const NATIVE_FLYING_PROJECTILE_CUES=[180,247,248] as const;
 const f=Math.fround,mul=(a:number,b:number)=>f(f(a)*f(b)),add=(a:number,b:number)=>f(f(a)+f(b)),sub=(a:number,b:number)=>f(f(a)-f(b)),div=(a:number,b:number)=>f(f(a)/f(b));
 type ActorRef={actor:NativePoolActor;generation:number};
 type ProjectileMomentum={lateral:number;forward:number;spinX:number;spinY:number};
 type GrenadeFlight=ProjectileMomentum&{lift:number;damage:number;mask:number;ticks:number;dropped:boolean};
 type EnemyGrenade={kind:'grenade';body:ActorRef;effect:ActorRef|null;thrower:ActorRef;holder:ActorRef|null;flight:GrenadeFlight|null};
-type EnemyBall=ProjectileMomentum&{kind:'ball';body:ActorRef;holder:ActorRef|null;trail:NativeEmitterHandle|undefined;
- lift:number;delay:number;left:number;
- damage:number;alternate:boolean;previous:WorldPoint};
-type EnemyProjectile=EnemyGrenade|EnemyBall;
+type FlyingCharge={ticks:number;duration:number;effect:NativeEmitterHandle|undefined};
+type EnemyContactProjectile=ProjectileMomentum&{kind:'contact';body:ActorRef;holder:ActorRef|null;trail:NativeEmitterHandle|undefined;
+ lift:number;delay:number;left:number;radius:number;hitKind:number;hitCue:number;damage:number;mask:number;previous:WorldPoint;charge?:FlyingCharge};
+type EnemyProjectile=EnemyGrenade|EnemyContactProjectile;
 export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;enemyDamage:number};
-export type NativeBallProjectileEffects={spread:number;start:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined};
-type GrenadeContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean)=>void;
+export type NativeContactProjectileEffects={spread:number;start:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined};
+type EnemyProjectileContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean,hitKind?:number)=>void;
 
 /** 030F30 and 031610 own the same projectile before and after 031120 detaches it. */
 export class NativeEnemyProjectilePool<T>{
@@ -42,15 +45,15 @@ export class NativeEnemyProjectilePool<T>{
  private readonly globals:NativePlayerStartupGlobals;
  private readonly effects?:NativeGrenadeEffects;
  private readonly random?:NativeRandom;
- private readonly ballEffects?:NativeBallProjectileEffects;
- private readonly enemyContact: GrenadeContact;
- constructor(pool:NativeActorPool<T>,placement:NativeActorPlacement,globals:NativePlayerStartupGlobals,enemyContact:GrenadeContact,effects?:NativeGrenadeEffects,random?:NativeRandom,ballEffects?:NativeBallProjectileEffects){
+ private readonly contactEffects?:NativeContactProjectileEffects;
+ private readonly enemyContact:EnemyProjectileContact;
+ constructor(pool:NativeActorPool<T>,placement:NativeActorPlacement,globals:NativePlayerStartupGlobals,enemyContact:EnemyProjectileContact,effects?:NativeGrenadeEffects,random?:NativeRandom,contactEffects?:NativeContactProjectileEffects){
   this.pool=pool;
   this.placement=placement;
   this.globals=globals;
   this.effects=effects;
   this.random=random;
-  this.ballEffects=ballEffects;
+  this.contactEffects=contactEffects;
   this.enemyContact=enemyContact;
  }
  live(ref:ActorRef){return ref.actor.allocationGeneration===ref.generation&&this.pool.lifecycle.owns(ref.actor);}
@@ -97,8 +100,8 @@ export class NativeEnemyProjectilePool<T>{
  /** 065EE0 uses the same 030F30 slots as grenades. The two bone positions are
   * sampled when the original motion key is consumed, before the next tick detaches. */
  attachBall(owner:NativePoolActor,alternate:boolean,damage:number,origin:WorldPoint,base:WorldPoint){
-  const {random,ballEffects,effects,pool}=this;
-  if(!random||!ballEffects||!effects||!owner.model?.psca)throw Error('Native065EE0 ball projectile owners unavailable');
+  const {random,contactEffects,effects,pool}=this;
+  if(!random||!contactEffects||!effects||!owner.model?.psca)throw Error('Native065EE0 ball projectile owners unavailable');
   const index=this.freeSlot();
   if(index<0)throw Error('Native030F30 projectile registry exhausted');
   const id=alternate?NATIVE_BALL_PROJECTILE_MODELS[random.inclusive(0,2)%2]:58;
@@ -107,11 +110,11 @@ export class NativeEnemyProjectilePool<T>{
   let trail:NativeEmitterHandle|undefined;
   try{
    const heading=nativeBearing(base,origin),parent=owner.model,body=actor.physics!,model=actor.model!;
-   trail=ballEffects.start(180,origin,parent.heading);
-   const lateral=mul(random.float(-.005,.005),ballEffects.spread);
+   trail=contactEffects.start(180,origin,parent.heading);
+   const lateral=mul(random.float(-.005,.005),contactEffects.spread);
    const dx=sub(origin[0],base[0]),dy=sub(origin[1],base[1]);
-   const forward=add(mul(random.float(-.01,.04),ballEffects.spread),mul(Math.sqrt(add(mul(dx,dx),mul(dy,dy))),.4));
-   const lift=add(add(mul(sub(origin[2],base[2]),3),.005),mul(random.float(-0,.015),ballEffects.spread));
+   const forward=add(mul(random.float(-.01,.04),contactEffects.spread),mul(Math.sqrt(add(mul(dx,dx),mul(dy,dy))),.4));
+   const lift=add(add(mul(sub(origin[2],base[2]),3),.005),mul(random.float(-0,.015),contactEffects.spread));
    const spinX=random.float(-.6,.6),spinY=random.float(-.4,.4);
    random.float(-.1,.1); // 065EE0 samples all three rotation components. 02DF80 consumes the first two.
    this.placement.place(actor,origin,0);
@@ -121,8 +124,9 @@ export class NativeEnemyProjectilePool<T>{
    if(!alternate)body.gravity=0;
    initializeNativeActorBounds(actor,parent.psca!,1);
    const holder={actor:owner,generation:owner.allocationGeneration};
-   this.entries[index]={kind:'ball',body:{actor,generation:actor.allocationGeneration},holder,trail,
-    lateral,forward,lift,spinX,spinY,damage,alternate,delay:2,left:150,previous:[...owner.model.position]};
+   this.entries[index]={kind:'contact',body:{actor,generation:actor.allocationGeneration},holder,trail,
+    lateral,forward,lift,spinX,spinY,damage,radius:alternate?.8:.4,hitKind:alternate?8:13,hitCue:alternate?236:235,
+    delay:2,left:150,mask:1,previous:[...owner.model.position]};
    this.next=(index+1)%this.entries.length;
    return forward;
   }catch(error){
@@ -133,19 +137,97 @@ export class NativeEnemyProjectilePool<T>{
  }
  /** 066870/0313F0 detaches before this actor's next controller action. */
  detachBall(owner:NativePoolActor){
-  const entry=this.entries.find((item):item is EnemyBall=>item?.kind==='ball'&&item.holder?.actor===owner&&item.holder.generation===owner.allocationGeneration);
-  if(!entry||!this.live(entry.body))return;
-  const actor=entry.body.actor,body=actor.physics!,model=actor.model!;
+  const entry=this.heldContact(owner);
+  if(!entry)return;
+  const actor=entry.body.actor;
   const parent=owner.model!;
-  this.placement.place(actor,[...body.position],0);
+  this.launchContact(entry,[...actor.physics!.position]);
+  this.effects!.sound(179,[...parent.position]);
+  // 0669D1 applies the first size step and retires the scale slot.
+  const scale=add(mul(div(1,8),.9),.1);
+  initializeNativeActorBounds(actor,parent.psca!,entry.hitKind===8?scale:mul(scale,3));
+ }
+ private heldContact(owner:NativePoolActor){
+  return this.entries.find((item):item is EnemyContactProjectile=>item?.kind==='contact'&&item.holder?.actor===owner&&item.holder.generation===owner.allocationGeneration&&this.live(item.body));
+ }
+ private launchContact(entry:EnemyContactProjectile,position:WorldPoint,heading?:number){
+  const actor=entry.body.actor,body=actor.physics!,model=actor.model!;
+  this.placement.place(actor,position,0);
+  if(heading!==undefined)this.placement.heading(actor,heading);
   model.parent=null;model.word(224,-1);
   body.verticalVelocity=mul(Math.sign(entry.lift),Math.sqrt(mul(mul(Math.abs(entry.lift),2),body.gravity)));
   body.contactFlags=0;body.flags=(body.flags|0x6010)&~1;
   entry.holder=null;
-  this.effects!.sound(179,[...parent.position]);
-  // 0669D1 applies the first size step and retires the scale slot.
-  const scale=add(mul(div(1,8),.9),.1);
-  initializeNativeActorBounds(actor,parent.psca!,entry.alternate?scale:mul(scale,3));
+ }
+ /** 0685C0 constructs the same 01FBF0 projectile as the ball, with a different body and radius. */
+ attachFlying(owner:NativePoolActor,charged:boolean,damage:number,origin:WorldPoint,duration:number){
+  const existing=this.heldContact(owner);
+  if(existing){
+   if(charged)existing.trail?.move(origin,undefined,.1);
+   return false;
+  }
+  const {pool,contactEffects,effects}=this,parent=owner.model!;
+  if(!contactEffects||!effects)throw Error('Native0685C0 flying projectile owners unavailable');
+  const index=this.freeSlot();
+  if(index<0)throw Error('Native030F30 projectile registry exhausted');
+  const actor=pool.allocate(NATIVE_FLYING_PROJECTILE_MODELS[Number(charged)],0);
+  if(!actor)throw Error('Native0685C0 flying projectile actor unavailable');
+  let trail:NativeEmitterHandle|undefined,chargeEffect:NativeEmitterHandle|undefined;
+  try{
+   this.placement.place(actor,origin,0);
+   this.placement.heading(actor,parent.heading);
+   const body=actor.physics!,model=actor.model!;
+   model.parent=parent;model.word(224,19);model.position.fill(0);
+   body.flags|=0x8000;body.gravity=mul(body.gravity,.025);
+   trail=contactEffects.start(charged?87:86,origin,parent.heading);
+   if(charged){
+    if(duration<=0)throw Error('Native068FE0 flying charge duration unavailable');
+    effects.sound(248,[...parent.position]);
+    trail?.move(origin,undefined,.1); // 06B3E0 → FD910
+    chargeEffect=contactEffects.start(88,origin,parent.heading);
+    initializeNativeActorBounds(actor,model.psca!,0);
+    body.flags|=0x81;
+   }
+   this.entries[index]={kind:'contact',body:{actor,generation:actor.allocationGeneration},holder:{actor:owner,generation:owner.allocationGeneration},
+    trail,lateral:0,forward:0,lift:0,spinX:0,spinY:0,damage,radius:charged?.85:.38,hitKind:charged?8:7,hitCue:180,
+    delay:2,left:150,mask:1,previous:[...parent.position],charge:charged?{ticks:0,duration,effect:chargeEffect}:undefined};
+   this.next=(index+1)%this.entries.length;
+   return true;
+  }catch(error){chargeEffect?.cancelBeforeUpdate();trail?.cancelBeforeUpdate();pool.lifecycle.release(actor);throw error;}
+ }
+ hasFlyingCharge(owner:NativePoolActor){return !!this.heldContact(owner)?.charge;}
+ /** 068FE0 updates the held model and its two emitters before the 02AA70 motion keys. */
+ advanceFlyingCharge(owner:NativePoolActor,origin:WorldPoint){
+  const entry=this.heldContact(owner),charge=entry?.charge;
+  if(!entry||!charge)return false;
+  const actor=entry.body.actor;
+  const size=add(.1,mul(2.9,Math.min(div(++charge.ticks,charge.duration),1)));
+  initializeNativeActorBounds(actor,actor.model!.psca!,size);
+  entry.trail?.move(origin);
+  charge.effect?.move(origin);
+  return charge.ticks>charge.duration;
+ }
+ /** 0688A0 detaches from bone 19, using the vector from bone 20 and the shared RNG. */
+ detachFlying(owner:NativePoolActor,origin:WorldPoint,base:WorldPoint,speed:number,mask:number){
+  const entry=this.heldContact(owner);
+  if(!entry)return;
+  const {random,contactEffects,effects}=this;
+  if(!random||!contactEffects||!effects)throw Error('Native0688A0 flying launch owners unavailable');
+  const jitter=contactEffects.spread,charged=!!entry.charge,heading=nativeBearing(base,origin);
+  entry.lateral=mul(random.float(-.01,.01),jitter);
+  entry.lift=add(speed,mul(random.float(-.1,.1),jitter));
+  entry.forward=add(add(mul(sub(origin[2],base[2]),6.25),.15),mul(random.float(-.02,.1),jitter));
+  if(charged){entry.lift=add(entry.lift,.75);entry.forward=mul(entry.forward,.85);}
+  entry.mask=mask;
+  this.launchContact(entry,origin,heading);
+  entry.body.actor.physics!.flags&=~0x80;
+  effects.sound(247,[...owner.model!.position]);
+  contactEffects.start(89,origin,owner.model!.heading);
+  entry.charge?.effect?.stop();entry.charge=undefined;
+ }
+ releaseFlyingCharge(owner:NativePoolActor){
+  const entry=this.heldContact(owner);
+  if(entry?.charge)this.release(entry);
  }
  /** 064A50(5)/02FB90 creates a short-lived projectile with no blast dispatch. */
  drop(owner:NativePoolActor,position:WorldPoint,heading:number,damage:number){
@@ -234,7 +316,7 @@ export class NativeEnemyProjectilePool<T>{
    if(!map)throw Error('Native031610 projectile collision owner unavailable');
    const actor=entry.body.actor,source=entry.holder?.actor??actor;
    applyNativeActorSurface(actor,source,this.globals,map,this.floor,clock.integerDelta);
-   if(entry.kind==='ball'){this.advanceBall(entry,clock);continue;}
+   if(entry.kind==='contact'){this.advanceContactProjectile(entry,clock);continue;}
    const flight=entry.flight;
    if(flight)this.advanceMomentum(actor,flight,clock.normalizedDelta);
    if(entry.effect&&this.live(entry.effect))applyNativeActorSurface(entry.effect.actor,entry.holder?.actor??entry.effect.actor,this.globals,map,this.floor,clock.integerDelta);
@@ -254,7 +336,7 @@ export class NativeEnemyProjectilePool<T>{
   model.float(128,nativeWrapAngle(add(model.f32(128),mul(motion.spinX,delta))));
   model.float(132,nativeWrapAngle(add(model.f32(132),mul(motion.spinY,delta))));
  }
- private advanceBall(entry:EnemyBall,clock:NativeWorldClock){
+ private advanceContactProjectile(entry:EnemyContactProjectile,clock:NativeWorldClock){
   const actor=entry.body.actor,model=actor.model!,body=actor.physics!;
   if(entry.holder)return;
   if(!entry.left){this.release(entry);return;}
@@ -263,14 +345,19 @@ export class NativeEnemyProjectilePool<T>{
   if(entry.delay)entry.delay--;
   else{
    entry.left--;
-   // 306C0 tests this travelled segment with the authored 0.4/0.8 radius and mask 1.
-   for(const {actor:target} of nativeCapsuleContacts(this.pool.actors,actor,current,entry.previous,entry.alternate?.8:.4,1,0,0)){
-    if(target.stageFlags&1||!(target.flags&1))continue;
-    entry.previous.forEach((value,index)=>target.float(40+4*index,value));
-    target.stageFlags|=8;target.word(1368,entry.damage);target.word(1370,entry.alternate?8:13);target.bytes[1372]=1;
-    target.hitSource=null;target.word(38,target.u16(36));target.word(36,1);
-    this.ballEffects!.start(46,current,model.heading);
-    this.effects!.sound(entry.alternate?236:235,current);
+   // 306C0 tests the travelled segment using the radius from 01FBF0 and the detach mask.
+   for(const {actor:target,impact,region} of nativeCapsuleContacts(this.pool.actors,actor,current,entry.previous,entry.radius,entry.mask,0,0)){
+    if(target.stageFlags&1)continue;
+    if(target.flags&1){
+     entry.previous.forEach((value,index)=>target.float(40+4*index,value));
+     target.stageFlags|=8;target.word(1368,entry.damage);target.word(1370,entry.hitKind);target.bytes[1372]=1;
+     target.hitSource=null;target.word(38,target.u16(36));target.word(36,1);
+    }else{
+     impact.forEach((value,index)=>target.float(40+4*index,value));
+     if((target.flags&4)&&!(target.flags&0x20))this.enemyContact(target,current,region,true,entry.hitKind);
+    }
+    this.contactEffects!.start(46,current,model.heading);
+    this.effects!.sound(entry.hitCue,current);
     this.release(entry);
     return;
    }
@@ -281,7 +368,7 @@ export class NativeEnemyProjectilePool<T>{
  release(entry:EnemyProjectile){
   const slot=this.entries.indexOf(entry);
   if(slot<0)return;
-  if(entry.kind==='ball')entry.trail?.stop();
+  if(entry.kind==='contact'){entry.charge?.effect?.stop();entry.trail?.stop();}
   else if(entry.effect&&this.live(entry.effect))this.pool.lifecycle.release(entry.effect.actor);
   if(this.live(entry.body))this.pool.lifecycle.release(entry.body.actor);
   this.entries[slot]=null;
