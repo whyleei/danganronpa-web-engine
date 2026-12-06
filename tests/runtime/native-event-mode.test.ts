@@ -4559,6 +4559,18 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     enemies.updateControllers(0,{...clock},pose,motion);
     assert.equal(sliced.workView.getInt16(80,true),slicedHp-27);
     enemies.discard(sliced);
+    const finished=await enemies.create(row.data,row.chunk) as NativePoolActor,finishedHp=finished.workView.getInt16(80,true);
+    const generation=finished.allocationGeneration;
+    assert.ok(enemies.offerFinisherHit(finished,generation,[sx,sy,sz],27));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(finished.workView.getInt16(190,true),39);
+    assert.equal(finished.model!.channels[0]!.clip,74);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(finished.workView.getInt16(80,true),finishedHp-27);
+    enemies.releaseFinisherTarget(finished,generation);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(finished.workView.getInt16(190,true),26);
+    enemies.discard(finished);
 
     const group=prepared?26:25;
     await preloader.prepare(6);
@@ -4816,6 +4828,21 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     enemies.updateControllers(0,{...clock},pose,motion);
     assert.equal(cut.workView.getInt16(80,true),cutHp-60);
     assert.equal(cut.physics!.verticalVelocity,Math.fround(.05));
+    enemies.discard(cut);
+    const finished=await enemies.create(row.data,row.chunk) as NativePoolActor,attachedShield=finished.attachments[2]!;
+    enemies.updateControllers(0,{...clock},pose,motion);
+    const finishedHp=finished.workView.getInt16(80,true),generation=finished.allocationGeneration;
+    assert.ok(enemies.offerFinisherHit(finished,generation,from,27));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(finished.workView.getInt16(190,true),39);
+    assert.equal(finished.model!.channels[0]!.clip,179);
+    assert.equal(attachedShield.model!.parent,finished.model);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(finished.workView.getInt16(80,true),finishedHp-27);
+    enemies.releaseFinisherTarget(finished,generation);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(finished.workView.getInt16(190,true),26);
+    assert.equal(attachedShield.model!.parent,finished.model);
    }finally{
     for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
     for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);

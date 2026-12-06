@@ -478,7 +478,7 @@ class PlacedEnemyController {
  }
  /** 04A170 → 03FF60(17) enters the same fixed-priority hit slot. */
  offerFinisherHit(source:Position,damage:number){
-  if((this.kind!==0&&!this.rampage)||this.rescue)throw Error('Native036A60 finisher reaction unavailable for enemy class '+this.nativeKind);
+  this.requireFinisherReaction();
   if((this.pendingHit?.priority??-1)>=10)return false;
   const origin:Position=[...this.actor.model!.position];
   const bearing=origin[0]===source[0]&&origin[1]===source[1]?0:nativeBearing([...origin],[...source]);
@@ -488,8 +488,13 @@ class PlacedEnemyController {
  }
  /** 03FB90 → 036AB0 runs on a separate player marker from the damage. */
  releaseFinisherTarget(){
-  if((this.kind!==0&&!this.rampage)||this.rescue)throw Error('Native036AB0 finisher release unavailable for enemy class '+this.nativeKind);
+  this.requireFinisherReaction();
   this.finisherRelease=true;
+ }
+ private requireFinisherReaction(){
+  // 20D188, 20F448, 20EF48 and 20F948 share the hit, release and death virtuals.
+  if(this.rescue||![0,3,4,6].includes(this.nativeKind))
+   throw Error('Native036A60/036AB0 finisher reaction unavailable for enemy class '+this.nativeKind);
  }
  /** 04DAF0 → 03FF60(12) queues a zero-damage interruption on the attacker. */
  offerDeathRescue(ticks:number){
