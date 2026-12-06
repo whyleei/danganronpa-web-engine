@@ -6148,6 +6148,7 @@ test('Steam form movies replace real player and companion parts at the native cu
    start:async id=>{music.push(id);playingCue=id;},stop:()=>assert.fail('Unexpected form transition stop')}});
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),attackCues:number[]=[];
   const hitKinds:number[]=[],effectsPlayed:number[]=[];
+  const finisherDefeats:NativePoolActor[]=[];
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const scissors=new NativePlayerScissors(pool,globals,params,characters,motion,NativeRandom.seeded(0),{
    cue:id=>attackCues.push(id),positioned:id=>attackCues.push(id),collision:()=>map,
@@ -6163,6 +6164,7 @@ test('Steam form movies replace real player and companion parts at the native cu
    },
    scissorCharge:()=>playerUpdate.rechargeAlternateGauge(),
    enemyEffect:(id,position,heading)=>{effectsPlayed.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
+   defeat:{effect:()=>{},drop:()=>{},experience:()=>{},record:enemy=>finisherDefeats.push(enemy)},
   });
   const auraChanges:number[]=[];
   const switchAt:number[]=[];
@@ -6405,6 +6407,50 @@ test('Steam form movies replace real player and companion parts at the native cu
      assert.equal(actor.u16(36),0);assert.equal(actor.workView.getInt16(154,true),0);
      assert.equal(actors.size,onlyPlayerParts);assert.ok(attackCues.includes(136));
      assert.ok(effectsPlayed.includes(NATIVE_CHARGED_SCISSOR_EFFECT));
+     const finisher=await read('data/_dat/chokkin64.bnd'),table=new DataView(finisher.buffer,finisher.byteOffset,finisher.byteLength);
+     const styleDamage=table.getInt32(Number(table.getBigUint64(24,true)),true);
+     for(const lethal of [false,true]){
+      const target=await enemies.create(point.data,point.chunk) as NativePoolActor;
+      const gen=target.allocationGeneration,work=target.workView;
+      const hp=lethal?styleDamage:styleDamage+20;
+      work.setInt16(80,hp,true);
+      target.stageFlags|=1; // 0371A0 explicitly clears protection for attack 17.
+      const position:WorldPoint=[...target.model!.position];
+      assert.equal(enemies.offerFinisherHit(target,gen-1,position,styleDamage),false);
+      assert.equal(enemies.offerFinisherHit(target,gen,position,styleDamage),true);
+      assert.equal(enemies.offerFinisherHit(target,gen,position,styleDamage),false);
+      enemies.updateControllers(2,{...clock},pose,motion);
+      assert.equal(target.stageFlags&1,0);
+      assert.equal(work.getInt16(190,true),39);
+      assert.equal(target.model!.channels[0]!.clip,74);
+      assert.equal(work.getInt16(80,true),hp);
+      for(let tick=0;tick<5;tick++){
+       const sample={...clock};
+       enemies.updateControllers(0,sample,pose,motion);
+       target.model!.flags&=~0x1000;motion.update(target.model!,sample);
+       enemies.updateControllers(2,sample,pose,motion);
+       assert.equal(work.getInt16(190,true),39);
+       assert.equal(work.getInt16(80,true),lethal?0:20);
+       assert.ok(actors.owns(target));
+      }
+      enemies.releaseFinisherTarget(target,gen-1);
+      enemies.updateControllers(0,{...clock},pose,motion);
+      assert.equal(work.getInt16(190,true),39);
+      enemies.releaseFinisherTarget(target,gen);
+      enemies.updateControllers(0,{...clock},pose,motion);
+      assert.equal(work.getInt16(190,true),lethal?28:26);
+      if(!lethal)enemies.discard(target);
+      else {
+       for(let tick=0;tick<180&&actors.owns(target);tick++){
+        const sample={...clock};
+        enemies.updateControllers(0,sample,pose,motion);
+        target.model!.flags&=~0x1000;motion.update(target.model!,sample);
+        enemies.updateControllers(2,sample,pose,motion);
+       }
+       assert.equal(actors.owns(target),false);
+       assert.deepEqual(finisherDefeats,[target]);
+      }
+     }
      const bloodLabel=hudLabel(24);
      hud.drainAlternateGauge(74);
      assert.equal(hudLabel(20),'fl_down_004');assert.equal(hudLabel(24),bloodLabel);

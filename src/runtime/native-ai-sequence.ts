@@ -59,6 +59,7 @@ export type NativeAiSequenceBackend={
  setBodyPassThrough?:(value:boolean)=>void;setDirectImpulse?:(value:boolean)=>void;
  impactReached?:()=>boolean;prepareLandingFloor?:()=>void;preserveImpulse?:()=>void;
  setActionFlag?:(bit:number)=>void;
+ suppressAutomaticActions?:()=>void;
  startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void;
  attachModel?:(id:number,slot:number,bank:number,bone:number)=>void;
  animateModel?:(clip:number,slot:number,reuse:boolean)=>void;
@@ -113,6 +114,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===62){if(!backend.animateModel)throw Error('Native02BE10 AI model motion owner unavailable');backend.animateModel(word(pc+1),word(pc+2),word(pc+3)===1);s.pc+=4;continue;}
   if(op===63){if(!backend.releaseModel)throw Error('Native02AA20 AI model release owner unavailable');backend.releaseModel(word(pc+1));s.pc+=2;continue;}
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
+  if(op===65){if(!backend.suppressAutomaticActions)throw Error('Native02BFE0 AI action selection owner unavailable');backend.suppressAutomaticActions();s.pc++;continue;}
   if(op===68){if(!backend.preserveImpulse)throw Error('Native02CB90 AI momentum owner unavailable');backend.preserveImpulse();s.pc++;continue;}
   if(op===69){if(!backend.locomotionScale)throw Error('Native02AA70 AI speed multiplier owner unavailable');backend.locomotionScale(word(pc+1)/100);s.pc+=2;continue;}
   if(op===70){if(!backend.setActionFlag)throw Error('Native02CC06 AI action flags owner unavailable');backend.setActionFlag(word(pc+1));s.pc+=2;continue;}

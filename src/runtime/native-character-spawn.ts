@@ -207,6 +207,7 @@ const authoredDropLeap=Int32Array.of(54,34,0,0,56,28,88,0,0,53,44,0,11,0,28,89,0
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
 const classZeroFalls=[new Int32Array([28,62,0,0,11,0,75]),new Int32Array([28,65,0,0,11,0,75])];
 const classZeroDeath=new Int32Array([28,63,0,0,11,0,75]);
+const classZeroFinisherHold=Int32Array.of(65,28,63,0,0,8,-1,75); // 039AC0(39) → 02A300(61)
 // 2E15C0/2E1550 launch and landing clips; 02A400 maps recovery 13/14.
 const classZeroLaunch=[[56,57,58],[59,60,61]].map(([launch,air,land])=>new Int32Array([
  24,50017,44,0,51,28,launch,0,0,11,0,28,air,0,1,8,1,49,24,50018,28,land,0,0,11,0,75]));
@@ -349,6 +350,8 @@ class PlacedEnemyController {
  private pendingHit:StandardHit|null=null;
  private pendingDamage=0;
  private reinforcementDefeat=false;
+ private finisherRelease=false;
+ private suppressAutomaticActions=false;
  private hitEffectCooldown=0;
  private hitReaction=false;
  private layeredReaction=false;
@@ -473,6 +476,21 @@ class PlacedEnemyController {
   this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:selection===16,selection};
   return first;
  }
+ /** 04A170 → 03FF60(17) enters the same fixed-priority hit slot. */
+ offerFinisherHit(source:Position,damage:number){
+  if(this.nativeKind!==0||this.rescue)throw Error('Native036A60 finisher reaction unavailable for enemy class '+this.nativeKind);
+  if((this.pendingHit?.priority??-1)>=10)return false;
+  const origin:Position=[...this.actor.model!.position];
+  const bearing=origin[0]===source[0]&&origin[1]===source[1]?0:nativeBearing([...origin],[...source]);
+  const first=this.pendingHit===null;
+  this.pendingHit={priority:10,damage,bearing,origin,powered:false,selection:17};
+  return first;
+ }
+ /** 03FB90 → 036AB0 runs on a separate player marker from the damage. */
+ releaseFinisherTarget(){
+  if(this.nativeKind!==0||this.rescue)throw Error('Native036AB0 finisher release unavailable for enemy class '+this.nativeKind);
+  this.finisherRelease=true;
+ }
  /** 04DAF0 → 03FF60(12) queues a zero-damage interruption on the attacker. */
  offerDeathRescue(ticks:number){
   if((this.pendingHit?.priority??-1)>=10)return;
@@ -494,7 +512,23 @@ class PlacedEnemyController {
   const hit=this.pendingHit;
   if(!hit)return;
   const {actor}=this,work=actor.workView;
-  if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.scriptRetired)return;
+  if(work.getInt16(80,true)<=0||this.scriptRetired)return;
+  if(hit.selection===17){
+   // 0371A0 clears protection for kind 17 before dispatch.
+   actor.stageFlags&=~1;
+   if(this.state===8)frame.releaseControl();
+   this.clearPrimaryActions();
+   this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
+   this.hitSelection=17;
+   this.weakDefeat=false;
+   work.setInt16(190,39,true);
+   this.hitReaction=true;
+   this.startSequence(classZeroFinisherHold);
+   this.pendingHit=null;
+   this.pendingDamage=Math.min(999999,this.pendingDamage+hit.damage);
+   return;
+  }
+  if(actor.stageFlags&1)return;
   if(hit.selection===12){
    this.pendingHit=null;
    if([49,92].includes(work.getInt16(190,true)))return;
@@ -994,6 +1028,7 @@ class PlacedEnemyController {
  }
  private clearSequenceAction(){
   this.stopSequenceCue();
+  this.suppressAutomaticActions=false;
   this.predictiveAim=undefined;
   this.targetPursuit=undefined;
   this.sampleLandingFloor=false;
@@ -1161,6 +1196,14 @@ class PlacedEnemyController {
   this.sequence.words=words;
   this.sequence.pc=this.sequence.lastOpcode=this.sequence.delay=this.sequence.initialDelay=0;
   this.landingQuietTicks=0;
+ }
+ private commitDamage(){
+  const work=this.actor.workView;
+  if(this.pendingDamage<=0)return false;
+  const hp=Math.max(0,((work.getInt16(80,true)-this.pendingDamage)<<16)>>16);
+  work.setInt16(80,hp,true);
+  this.pendingDamage=0;
+  return hp===0;
  }
  /** 0369E0 -> 037D40(0), 039AC0 case 25 and case 28. */
  private startFall(frame:ClassZeroFrame){
@@ -2874,6 +2917,15 @@ class PlacedEnemyController {
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
   if(this.kind===7)this.updateFlyingProjectile(frame);
   if(this.reinforcementDefeat){this.startReinforcementDefeat(frame);this.updates++;return;}
+  if(this.finisherRelease){
+   const defeated=work.getInt16(80,true)<=0;
+   this.clearPrimaryActions();
+   this.finisherRelease=false;
+   if(defeated)this.startDeathClip(frame); // 037D40 skips action 25 from the hold.
+   else this.startRecovery(frame);
+   this.updates++;
+   return;
+  }
   const shock=this.shockVisuals;
   if(shock?.pendingEmitter!==undefined){
    shock.primary=this.shockAssets!.effect(shock.pendingEmitter,this.shockPosition(frame),model.heading);
@@ -2934,7 +2986,7 @@ class PlacedEnemyController {
    this.advanceDeath(command,frame);this.updates++;return;
   }
   if(command===26){
-   if(work.getInt16(80,true)===0){this.startDeathClip(frame);return;}
+   if(this.commitDamage()||work.getInt16(80,true)===0){this.startDeathClip(frame);return;}
    if(this.sequence.words){
     if(this.sequence.words===hazardRecovery)this.advanceLandingFloor(frame,0,0);
     this.updates++;return;
@@ -2959,7 +3011,7 @@ class PlacedEnemyController {
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
   const sightRecovery=this.sight?.phase===5&&(command===48&&this.state===5||command===30&&this.state===6);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&!sightRecovery&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!flyingAttack&&!ballAttack&&!decoyAction&&command!==59&&command!==60&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==39&&command!==45&&command!==46&&command!==47&&!sightRecovery&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!flyingAttack&&!ballAttack&&!decoyAction&&command!==59&&command!==60&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -2990,13 +3042,9 @@ class PlacedEnemyController {
   this.advanceSequenceAction(frame);
   if(command===47&&this.launch?.active)this.advanceLaunch(frame);
   // 02AA70 consumes the damage queued by phase 4c on the preceding sample.
-  if(this.pendingDamage>0){
-   work.setInt16(80,Math.max(0,((work.getInt16(80,true)-this.pendingDamage)<<16)>>16),true);
-   this.pendingDamage=0;
-   if(work.getInt16(80,true)===0&&command!==47&&command!==49&&command!==92){
-    this.startFall(frame);
-    if(this.kind===7){this.updates++;return;}
-   }
+  if(this.commitDamage()&&command!==39&&command!==47&&command!==49&&command!==92){
+   this.startFall(frame);
+   if(this.kind===7){this.updates++;return;}
   }
   if(this.rescue)this.updateRescueHealth();
   if(command===47){
@@ -3007,7 +3055,7 @@ class PlacedEnemyController {
     }else this.startRecovery(frame);
    }
   }
-  else if(work.getInt16(80,true)>0&&!this.hitReaction){
+  else if(work.getInt16(80,true)>0&&!this.hitReaction&&!this.suppressAutomaticActions){
    if(this.state===8)this.updateControlled(frame);
    else if(!this.advanceBallRoll(frame)){this.advanceSightCombat(frame);this.ai(frame);}
   }
@@ -3027,6 +3075,7 @@ class PlacedEnemyController {
     const mask=id===50018?frame.collision.sampleFloor(x,y,z,0,false,this.floor).mask>>>28:0;
     this.attack.playCue(id+(mask===6||mask===10?1:0));
    },
+   suppressAutomaticActions:()=>{this.suppressAutomaticActions=true;},
    setImpulse:index=>{if(index!==0||!this.launch)throw Error('Native 02A9D0 class0 impulse vector unavailable');this.launch.active=true;},
    enableBounce:()=>{if(!this.launch)throw Error('Native 02BF30 class0 launch owner unavailable');this.launch.bounce=true;},
    landed:()=>this.launchLanded(frame),
@@ -3172,7 +3221,7 @@ class PlacedEnemyController {
    frame.pose.evaluate(model,frame.clock);
    frame.pose.bonePosition(model,this.effectBone,this.bone,0);
   }
-  if(this.actor.workView.getInt16(80,true)<=0&&command!==15&&command!==25&&command!==26&&command!==28&&command!==29&&command!==47&&command!==49&&command!==67&&command!==92)throw Error('Native0369E0 external enemy death source unavailable');
+  if(this.actor.workView.getInt16(80,true)<=0&&command!==15&&command!==25&&command!==26&&command!==28&&command!==29&&command!==39&&command!==47&&command!==49&&command!==67&&command!==92)throw Error('Native0369E0 external enemy death source unavailable');
   // 03D880 → virtual 616 / 039360 contributes XY correction to the next body solve.
   const boundary=this.patrolBoundary;
   if(boundary){
@@ -3330,6 +3379,19 @@ export class NativePlacedEnemies<T> {
   if(!controller)return false;
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FF60 enemy controller unavailable');
   return controller.offerScissorHit(source,origin,damage,selection);
+ }
+ private finisherRecipient(actor:NativePoolActor,generation:number){
+  const actors=this.factory.pool.lifecycle;
+  if(actor.allocationGeneration!==generation||!actors.owns(actor))return;
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  if(controller&&!(controller instanceof PlacedEnemyController))throw Error('Native 03FF60 finisher controller unavailable');
+  return controller;
+ }
+ offerFinisherHit(actor:NativePoolActor,generation:number,source:Position,damage:number){
+  return this.finisherRecipient(actor,generation)?.offerFinisherHit(source,damage)??false;
+ }
+ releaseFinisherTarget(actor:NativePoolActor,generation:number){
+  this.finisherRecipient(actor,generation)?.releaseFinisherTarget();
  }
  scissorLockLive(actor:NativePoolActor){
   const actors=this.factory.pool.lifecycle;
