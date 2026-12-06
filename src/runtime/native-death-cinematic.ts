@@ -13,21 +13,23 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 
 export const NATIVE_DEATH_EVENT_PAIRS=[[1134,1135],[1136,1137],[1138,1139],[1140,1141],[1144,1145],[1146,1147],[1142,1143],[1148,1149],[1150,1151],
  [1152,1153],[1154,1155],[1156,1157],[1158,1159],[1160,1161],[1162,1163]] as const;
-export const NATIVE_DEATH_RUNTIME_VARIANTS=[0,1,2,3,4,5,6,7,8,14] as const;
-export const NATIVE_DEATH_CHARACTERS=[6,30,31,32,34,48,49,9,35,17,37,71,16,19,38,70,20,81] as const;
+export const NATIVE_DEATH_RUNTIME_VARIANTS=[0,1,2,3,4,5,6,7,8,13,14] as const;
+export const NATIVE_DEATH_CHARACTERS=[6,30,31,32,34,48,49,9,35,17,37,71,16,19,38,70,20,76,81] as const;
 export const NATIVE_DEATH_ATTACHMENT=19;
 export const NATIVE_DEATH_EFFECTS={attachment:59,rampage:105} as const;
+export const NATIVE_DEATH_VARIANT_13={character:197,attachments:[[90,29],[95,98]]} as const;
 const basicAttackerCues=[151,1135,1137,1140,1141,1142,894];
 const shieldAttackerCues=[216,1135,1137,1140,1141,1142,894];
 // 04DC90's player clips and 04BC30's first nine sound marker rows.
-const playerClips=[86,88,86,88,86,88,86,104,106];
-const rescuedPlayerClips=[87,89,87,89,87,89,87,105,107];
+const playerClips=[86,88,86,88,86,88,86,104,106,90,90,90,90,90,100];
+const rescuedPlayerClips=[87,89,87,89,87,89,87,105,107,91,91,91,91,91,101];
 const attackerCues=[basicAttackerCues,basicAttackerCues,basicAttackerCues,basicAttackerCues,shieldAttackerCues,shieldAttackerCues,
  [188,1150,1152,1153,1155,1156],[-1,1143,1144,1145],[264,1146,1147,1149]];
 const bigBangCues=[-1,576];
+const variant13Cues=[-1,524];
 const heroCues=[-1,1136,78,1148],companionCues=[75,1124];
-export const NATIVE_DEATH_CUES=[...new Set([1118,788,789,...heroCues,...companionCues,...attackerCues.flat(),...bigBangCues])].filter(id=>id>=0);
-const classByCharacter=new Map([[9,1],[35,24],[17,4],[37,26],[71,35],[16,3],[19,5],[38,27],[70,34],[20,6]]);
+export const NATIVE_DEATH_CUES=[...new Set([1118,788,789,...heroCues,...companionCues,...attackerCues.flat(),...variant13Cues,...bigBangCues])].filter(id=>id>=0);
+const classByCharacter=new Map([[9,1],[35,24],[17,4],[37,26],[71,35],[16,3],[19,5],[38,27],[70,34],[20,6],[76,12]]);
 type Source={variant:number;characterType:number};
 type ActorLease={actor:NativePoolActor;generation:number};
 type CameraEvent={resource:NativeEventDataResource;timeline:NativeEventTimeline};
@@ -105,6 +107,14 @@ export class NativeDeathCinematic<T>{
     }
     await b.pool.resources.ensureEventModel(NATIVE_DEATH_ATTACHMENT);
     if(this.closed)return;
+    if(source.variant===13){
+     await b.preload.prepare(NATIVE_DEATH_VARIANT_13.character);
+     if(this.closed)return;
+     for(const [id] of NATIVE_DEATH_VARIANT_13.attachments){
+      await b.pool.resources.ensureEventModel(id);
+      if(this.closed)return;
+     }
+    }
     const effects=source.variant===8?Object.values(NATIVE_DEATH_EFFECTS):[NATIVE_DEATH_EFFECTS.attachment];
     for(const effect of effects){
      if(!b.pool.resources.effects.has(effect))await b.pool.resources.effect(effect);
@@ -145,7 +155,7 @@ export class NativeDeathCinematic<T>{
     actor.model.flags=(actor.model.flags|0x40)&~2;
     for(const child of actor.attachments)if(child?.model)child.model.flags|=0x40;
     bindNativePlayerMotionBanks(b.pool,actor,b.characters,banks[i]);
-    const idClip=i===2?clip:i===0?bigBang?100:playerClips[source.variant]:86;
+    const idClip=i===2?clip:i===0?playerClips[source.variant]:86;
     const channel=actor.model.channels[0];
     if(!channel||!b.motion.findClip(actor.model,idClip))throw Error('Native 04DC90 death motion missing '+id+'/'+idClip);
     requestNativePlayerMotion(actor,idClip,0,false,true,b.motion);
@@ -163,6 +173,7 @@ export class NativeDeathCinematic<T>{
     }
     return actor;
    });
+   if(source.variant===13)this.attachVariant13(this.actors[2]);
    this.player=this.actors[0];
    const companion=this.actors[1].model!;
    this.attachment=b.pool.allocate(NATIVE_DEATH_ATTACHMENT,1)??undefined;
@@ -176,6 +187,33 @@ export class NativeDeathCinematic<T>{
    if(!this.waitingForRescue)b.cue(788);
    this.motionCues(clock);
   }catch(error){this.dispose();throw error;}
+ }
+ /** 04F736–04F91A attaches the extra character to the attacker's accessory,
+  * then binds the other two model actors to the attacker's own bones. */
+ private attachVariant13(attacker:NativePoolActor){
+  const b=this.bindings,{character,attachments}=NATIVE_DEATH_VARIANT_13;
+  const extra=b.creation.createResidentCharacter(character);
+  if(extra){
+   this.save(extra);
+   const model=extra.model!;
+   if(extra.physics){b.pool.releaseBody(extra.physics);extra.physics=null;}
+   for(const part of [extra,...extra.attachments])if(part?.model)part.model.flags|=0x40;
+   if(extra.attachments[2])extra.attachments[2].stageFlags|=2;
+   bindNativePlayerMotionBanks(b.pool,extra,b.characters,this.banks(character));
+   if(!b.motion.findClip(model,150))throw Error('Native 04F5B0 attachment motion missing 197/150');
+   requestNativePlayerMotion(extra,150,0,true,true,b.motion);
+   const parent=attacker.attachments[2]?.model;
+   model.position.fill(0);
+   if(parent){model.parent=parent;model.word(224,2);}
+  }
+  for(const [id,bone] of attachments){
+   const part=b.pool.allocate(id,1);
+   if(!part)continue;
+   this.save(part);
+   const model=part.model!;
+   model.parent=attacker.model;model.word(224,bone);model.position.fill(0);
+   model.flags|=0x40;model.dword(248,model.u32(248)|0x80040000);
+  }
  }
  advance(clock:NativeWorldClock,frame:number){
   if(!this.playing)throw Error('Native 04C340 death scene is not running');
@@ -218,7 +256,7 @@ export class NativeDeathCinematic<T>{
    const kind=classByCharacter.get(enemy.characterId)??0;
    const bigBang=this.variant===14;
    const clip=bigBang?34:nativeEnemyMotionClip(kind,this.variant<6&&(this.variant&1)?72:70,false);
-   const motions=[bigBang?101:rescuedPlayerClips[this.variant],86,clip];
+   const motions=[rescuedPlayerClips[this.variant],86,clip];
    for(const [i,actor] of this.actors.entries()){
     if(!b.motion.findClip(actor.model!,motions[i]))throw Error('Native 04C6A0 missing rescue motion '+motions[i]);
     requestNativePlayerMotion(actor,motions[i],0,true,false,b.motion);
@@ -241,7 +279,8 @@ export class NativeDeathCinematic<T>{
  finishFade(){this.bindings.cue(789);}
  private motionCues(clock:NativeWorldClock){
   const b=this.bindings;
-  const markerCues=[heroCues,companionCues,this.variant===14?bigBangCues:attackerCues[this.variant]];
+  const attacker=this.variant===14?bigBangCues:this.variant===13?variant13Cues:attackerCues[this.variant];
+  const markerCues=[heroCues,companionCues,attacker];
   for(let i=0;i<markerCues.length;i++){
    const actor=i===0?this.player:this.actors[i],channel=actor?.model?.channels[0];
    if(!channel||!(channel.flags&4))continue;

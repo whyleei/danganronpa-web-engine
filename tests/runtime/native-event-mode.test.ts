@@ -937,7 +937,8 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
   globals.float(0x802ca0,32);globals.float(0x802ca4,1);
   const cases=[[6,0,82,1134,1135],[6,11,84,1136,1137],[9,0,82,1138,1139],[9,11,84,1140,1141],
-   [17,0,82,1144,1145],[17,11,84,1146,1147],[16,0,82,1142,1143],[19,0,82,1148,1149],[20,0,82,1150,1151],[81,0,33,1162,1163]] as const;
+   [17,0,82,1144,1145],[17,11,84,1146,1147],[16,0,82,1142,1143],[19,0,82,1148,1149],[20,0,82,1150,1151],
+   [76,0,23,1160,1161],[81,0,33,1162,1163]] as const;
   const sourceRuns=new Map<number,unknown>();
   try{
    const attackerId=tables.characterByName(row.name).id;
@@ -966,7 +967,7 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
     }
     player.hitSource={actor:attacker,generation:attacker.allocationGeneration};
     const cues:number[]=[],evReads:string[]=[],camera=new Set<string>(),motionFrames=new Set<number>(),emitted:number[]=[];
-    let menuPrepared=0,restored=0,maxParticles=0;
+    let menuPrepared=0,restored=0,maxParticles=0,attachedBossModels=false;
     const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
      async readEvent(path){evReads.push(path);const source=await read(path);return prepared?prepareEventArtifact(source):source;},
      work22:config.work22,cue:id=>cues.push(id),effect(id,actor,bone,sample){
@@ -999,6 +1000,17 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
        assert.equal(enemy.model.channels[0]?.clip,clip);
        assert.equal(enemy.model.position[2],500);
        if(character===17)assert.equal(enemy.attachments[2],null);
+       if(character===76&&!attachedBossModels){
+        const allocated=Array.from(actors.ordered()).filter(a=>!originals.includes(a)) as NativePoolActor[];
+        const extra=allocated.find(a=>a.characterId===197)!;
+        assert.equal(extra.model?.parent,enemy.attachments[2]?.model);
+        assert.equal(extra.model?.i16(224),2);assert.equal(extra.model?.channels[0]?.clip,150);
+        for(const [id,bone] of [[90,29],[95,98]]){
+         const model:NativeActorModel|null|undefined=allocated.find(a=>a.id===id&&a.model?.parent===enemy.model)?.model;
+         assert.ok(model);assert.equal(model.i16(224),bone);assert.equal(model.u32(248)&0x40000,0x40000);
+        }
+        attachedBossModels=true;
+       }
        if(character===81)for(const part of [enemy,...enemy.attachments])if(part?.model)assert.ok(part.model.flags&0x40);
        pose.evaluate(enemy.model,clock);
        if(enemy.model.channels[0])motionFrames.add(enemy.model.channels[0].frame);
@@ -1008,11 +1020,12 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
       maxParticles=Math.max(maxParticles,particles.pools.particleCount);
       if(gameOver.deathWorld&&!scene.active)await scene.settled();
      }
-     assert.ok(gameOver.continuing&&camera.size>(character===81?0:4)&&motionFrames.size>4,
+     assert.ok(gameOver.continuing&&camera.size>(character>=76?0:4)&&motionFrames.size>4,
       JSON.stringify({character,prepared,continuing:gameOver.continuing,camera:camera.size,motion:motionFrames.size,cues}));
      assert.ok(cues.includes(788)&&cues.includes(789));
      assert.ok(cues.some(id=>id!==788&&id!==789));
      if(character===20)assert.ok(emitted.includes(105)&&maxParticles>0);
+     if(character===76)assert.ok(attachedBossModels&&cues.includes(524));
      if(character===81)assert.ok(cues.includes(576));
      const trajectory={camera:[...camera],motion:[...motionFrames],cues,emitted};
      if(prepared)assert.deepEqual(trajectory,sourceRuns.get(first));
@@ -1078,8 +1091,9 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
     b.game.chaserSlots[0]=4;
     globals.float(0x802cbc,1);globals.float(0x802cf0,1);
     attacker.characterId=attackerId;player.word(1370,0);
-    for(const outcome of ['perfect','paid','empty','timeout','directed-rescue'] as const){
-     const directed=outcome==='directed-rescue',exact=outcome==='perfect'||directed;
+    for(const outcome of ['perfect','paid','empty','timeout','boss-parts','directed-rescue'] as const){
+     const directed=outcome==='directed-rescue',parts=outcome==='boss-parts',exact=outcome==='perfect'||directed||parts;
+     if(parts)attacker.characterId=76;
      if(directed){
       deathOutfit=1;attacker.flags|=8;globals.dword(0x7ebbc4,4);
       actors.players.controllers[0]={actor:attacker,cameraEnabled:true,cameraActor:()=>attacker,dispose:fail,releaseActor:fail};
@@ -1125,7 +1139,7 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
        gameOver.advance(32,{rescue:press,skipGuide,left,confirm:choice?.phase==='waiting'&&!left});
        if(rescueUi.choiceStatus){ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);}
        if(gameOver.rescuePresentation){const work=rescue.work();ringPackets=Math.max(ringPackets,work.length);}
-       for(const a of actors.ordered())if(!originals.includes(a)&&a.model&&(a.model as NativeActorModel).channels[0]?.clip===(directed?101:87))rescueMotion=true;
+       for(const a of actors.ordered())if(!originals.includes(a)&&a.model&&(a.model as NativeActorModel).channels[0]?.clip===(directed?101:parts?91:87))rescueMotion=true;
        if(b.world.flags&0x400000)advanceFade(b.fade,32);
        if(gameOver.deathWorld)await gameOver.settled();
       }
@@ -1145,11 +1159,12 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
       }
       assert.equal(globals.readFloat(0x7b93cc),success?initialSpeed+.5:initialSpeed);
       if(outcome==='perfect'||outcome==='paid')assert.equal(guideSkipResult,outcome==='perfect'?1:0);
-      assert.deepEqual(readEvents,(directed?[1162,1163]:[1134,1135]).map(id=>'data/_evt/'+tables.event(id).file));
+      assert.deepEqual(readEvents,(directed?[1162,1163]:parts?[1160,1161]:[1134,1135]).map(id=>'data/_evt/'+tables.event(id).file));
       assert.equal(actors.players.player,player);assert.equal(actors.size,originalCount);assert.deepEqual(allocations(),originalAllocations);
      }finally{
       gameOver.dispose();await gameOver.settled();rescueUi.releaseChoice();
       if(directed){actors.players.controllers[0]=null;attacker.flags&=~8;globals.dword(0x7ebbc4,0);deathOutfit=0;}
+      if(parts)attacker.characterId=attackerId;
      }
      assert.equal(ui.textures.size,0);b.world.flags=0;b.fade.rate=0;b.fade.progress=0;
     }
