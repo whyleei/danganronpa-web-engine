@@ -1,4 +1,4 @@
-import {loadedLin,type LinFile,type LinSource} from '../formats/lin.ts';
+import {decodeLinInstructionAt,loadedLin,type LinFile,type LinSource} from '../formats/lin.ts';
 import {ScriptTransitionHost,scriptName} from './script-host.ts';
 import {initializeNativeLinLoad,writeNativeScriptFlag,type NativeScriptGlobals} from './native-script-globals.ts';
 import type {WorldTrigger} from './world-interaction.ts';
@@ -6,7 +6,7 @@ import {NativeEventScriptRegistry} from './native-event-tasks.ts';
 import type {LinMachine,LinHost} from './lin-machine.ts';
 export type NativeContextResource={flags:number;prepare:()=>Promise<void>;dispose:()=>Promise<void>|void};
 export type NativeContextEvent={id:number;flags:number;resource?:NativeContextResource};
-type Frame={file:LinFile;events:NativeContextEvent[];io?:Promise<void>;callbacks?:readonly WorldTrigger[];worldCallback?:WorldTrigger;eventPending?:Set<number>;eventFailures?:Map<number,unknown>;eventReleases?:Map<number,Promise<void>>;closing?:boolean;execution?:{machine:LinMachine;host:LinHost;script:[number,number,number];released?:()=>void}};
+type Frame={file:LinFile;events:NativeContextEvent[];externalFile?:boolean;io?:Promise<void>;callbacks?:readonly WorldTrigger[];worldCallback?:WorldTrigger;eventPending?:Set<number>;eventFailures?:Map<number,unknown>;eventReleases?:Map<number,Promise<void>>;closing?:boolean;execution?:{machine:LinMachine;host:LinHost;script:[number,number,number];released?:()=>void}};
 const BASE=0x760750,CONTEXT=0x760760,STRIDE=0xc90;
 /** AFA80/A5B30(mode0)/A5DC0 logical ownership over the SAME script storage.
  * Native pointers use sidecars. A borrowed copy copies slot records but shares
@@ -27,7 +27,7 @@ export class NativeScriptContexts {
  private frame(depth=this.host.depth){const f=this.frames[depth];if(!f)throw Error('Native script context resource owner missing');return f;}
  private setDepth(n:number){this.view.setUint8(1,n);}
  get file(){return this.frame().file;}get pc(){return this.view.getUint32(this.at()+16,true);}set pc(n:number){if(!Number.isInteger(n)||n<this.file.bytecodeOffset||n>this.file.bytecodeEnd)throw Error('Native context PC outside code');this.view.setUint32(this.at()+16,n,true);}
- get borrowed(){return this.view.getUint8(this.at()+28)===1;}
+ get borrowed(){return this.view.getUint8(this.at()+28)===1&&!this.frame().externalFile;}
  get coordinates(){return this.host.coordinates;}
  get events():readonly NativeContextEvent[]{return this.frame().events;}
  /** 09EDB0 checks the current slot, installed event mode, then older frames. */
@@ -138,6 +138,23 @@ export class NativeScriptContexts {
   if(current!==owned)write(owned);
  }
  attachCurrent(file:LinFile){const at=this.at();if(this.view.getUint32(at+12,true)!==file.bytecodeOffset)throw Error('Native context file/start mismatch');if(this.frames[this.host.depth])throw Error('Native context already has a resource owner');this.frames[this.host.depth]={file,events:Array.from({length:4},()=>({id:0,flags:0}))};}
+ /** A5110 borrows bytes from the chapter PAK. The root VM still belongs to
+  * this frame and must be stopped when the frame is popped. */
+ installNovelMember(file:LinFile,entryOffset=file.bytecodeOffset){
+  if(this.host.depth!==8||this.frames.some(Boolean))throw Error('Native A5110 requires an empty LIN stack');
+  decodeLinInstructionAt(file,entryOffset);
+  const at=this.at(7);
+  this.host.state.globals.fill(0,at,at+STRIDE);
+  this.view.setUint32(at+12,file.bytecodeOffset,true);
+  this.view.setUint32(at+16,entryOffset,true);
+  this.view.setUint32(at+24,file.textOffset,true);
+  this.view.setUint8(at+28,1);
+  this.view.setUint32(0x76a400-BASE,0,true);
+  this.view.setUint8(0x7670a0-BASE,1);
+  this.globals.scanLimit=8;
+  this.frames[7]={file,externalFile:true,events:Array.from({length:4},()=>({id:0,flags:0}))};
+  this.setDepth(7);
+ }
  private writeEvent(depth:number,index:number,event:NativeContextEvent){const at=this.at(depth)+56+index*16;this.view.setUint16(at+8,event.id,true);this.view.setUint16(at+10,event.flags,true);this.frame(depth).events[index]={...event};}
  borrow(entryOffset:number){const parent=this.host.depth;if(parent<=0||parent>=8)throw Error('Native script context stack overflow');const frame=this.frame(),source=this.at(parent);if(entryOffset<frame.file.bytecodeOffset||entryOffset>frame.file.bytecodeEnd)throw Error('Invalid native borrowed entry');const depth=parent-1,target=this.at(depth);this.setDepth(depth);this.host.state.globals.copyWithin(target,source,source+STRIDE);this.frames[depth]={file:frame.file,events:frame.events.map(e=>({...e})),io:frame.io};this.view.setUint32(target+16,entryOffset,true);this.view.setUint32(target+3208,0,true);this.view.setUint8(target+28,1);}
  /** A03A0 borrows the parent file and VM execution with a distinct PC slot.
@@ -206,7 +223,7 @@ export class NativeScriptContexts {
   this.host.commit(ids,file);
   this.attachCurrent(file);
  }
- private ownerDepth(){const depth=this.host.depth;if(!this.borrowed)return depth;const ids=this.coordinates;for(let d=depth;d<8;d++){const at=this.at(d);if(!this.view.getUint8(at+28)&&ids.every((id,i)=>this.view.getUint16(at+2*i,true)===id)){this.frame(d);return d;}}throw Error('Native borrowed EV has no matching owned ancestor');}
+ private ownerDepth(){const depth=this.host.depth;if(!this.borrowed)return depth;const ids=this.coordinates;for(let d=depth;d<8;d++){const at=this.at(d);if((!this.view.getUint8(at+28)||this.frames[d]?.externalFile)&&ids.every((id,i)=>this.view.getUint16(at+2*i,true)===id)){this.frame(d);return d;}}throw Error('Native borrowed EV has no matching owned ancestor');}
  /** AF910 releases the EV of the matching owned LIN, including borrowed aliases. */
  releaseEvent(id:number):Promise<void>|undefined{
   if(id===0)return;

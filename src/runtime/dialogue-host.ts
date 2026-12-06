@@ -367,6 +367,20 @@ export class DialogueHost implements LinHost {
  private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.pageSource='';this.currentSource='';this.previousRuns=[];this.centered=false;this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.trailingRevealUnits=0;this.cursor=0;this.accumulated=0;this.line.revealTicks=this.line.dwellTicks=0;}
  /** B3230 replaces the active text buffer while keeping the message window lease. */
  clearActiveLine(){this.active=false;this.waiting=false;this.revealing=false;this.waitTicks=0;this.clearLine();this.revision++;}
+ /** A5110 reveals only the lines before the resumed wait on this page. */
+ restoreScriptPage(machine:LinMachine,lines:readonly {command:LinInstruction;counters:Uint8Array}[],delta:number){
+  if(!this.scriptOnly||this.waiting||this.revealing)throw Error('Native A5110 script page restore owner unavailable');
+  const state=this.scriptText();
+  this.clearActiveLine();
+  this.openingTicks=0;
+  for(const {command,counters} of lines){
+   if(command.opcode!==0x7001)throw Error('Native A5110 restore expected a text command');
+   state.counters.set(counters);
+   this.execute(command,machine);
+   this.updateScript(delta,{forceReveal:true},false);
+  }
+  state.counters.fill(0);
+ }
  /** ADFE0 closes the window before the child LIN takes it. AEEB0 force
   * reveals the previous line and re-arms its authored 700C after return. */
  takeProfileLine(owner:LinMachine){

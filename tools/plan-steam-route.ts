@@ -1,6 +1,6 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import {parseArgs} from 'node:util';
-import {decodeLin,decodeLinInstructions,linGachaItems,linPointDropItems} from '../src/formats/lin.ts';
+import {decodeLin,decodeLinInstructions,linGachaItems,linPointDropItems,type LinFile} from '../src/formats/lin.ts';
 import {NativeEventFile,NativeItemTable,NativeSceneTables,type NativeItemRecipe} from '../src/runtime/scene-data.ts';
 import {NativeMapTable,nativeEventMapName,nativeMapTextureNames} from '../src/runtime/native-map-table.ts';
 import {decodeBnbBackground} from '../src/runtime/bnb-map.ts';
@@ -18,6 +18,7 @@ import {NATIVE_SAVE_BACKGROUNDS,NATIVE_SAVE_SLOT_CUES} from '../src/runtime/nati
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
+import {NATIVE_NOVEL_CHAPTERS,NATIVE_NOVEL_ENTRY_VOICE,NATIVE_NOVEL_SE,NATIVE_NOVEL_UI} from '../src/runtime/native-novel-mode.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
 import {NATIVE_PASSWORD_CUES,NATIVE_PASSWORD_LAYOUT,nativePasswordTexture} from '../src/runtime/native-password-panel.ts';
@@ -54,10 +55,10 @@ import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
- scope:{type:'string'},base:{type:'string'},out:{type:'string'},audit:{type:'string'}
+ scope:{type:'string'},base:{type:'string'},out:{type:'string'},audit:{type:'string'},novel:{type:'boolean'}
 }});
-if(!values.scope||!values.out||!positionals.length)throw Error(
- 'Usage: node tools/plan-steam-route.ts --scope NAME --out PLAN [--base PLAN] [--audit REPORT] e40_001_000.lin e41_000_000.lin');
+if(!values.scope||!values.out||(!positionals.length&&!values.novel))throw Error(
+ 'Usage: node tools/plan-steam-route.ts --scope NAME --out PLAN [--base PLAN] [--audit REPORT] [--novel] [e40_001_000.lin ...]');
 const reader=await localCpkReader();
 try{
  const requests=new Map<string,Request>(),available=new Set(reader.index.assets.map(a=>a.path));
@@ -436,14 +437,34 @@ try{
  const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
  const linUiAtlases=new Set<string>();
  const addLinUiAtlas=(path:string)=>{linUiAtlases.add(path);add(path,{format:'png'});};
+ const bundledScripts=new Map<string,LinFile>();
+ if(values.novel){
+  for(const [file,kind] of NATIVE_NOVEL_UI){
+   const path=nativeFlashResourcePath(file,kind,3);add(path,{format:'bin'});await flashAudio(path);
+  }
+  for(const path of NATIVE_NOVEL_CHAPTERS){
+   add(path,{format:'bin'});
+   nativeUiPak(await reader.bytes(path)).forEach((member,index)=>{
+    const name=path+'#'+(index+1);bundledScripts.set(name,decodeLin(member));scriptQueue.push(name);
+   });
+  }
+  for(const id of Object.values(NATIVE_NOVEL_SE))await cue(resolveNativeSe(sound,id),true);
+  await cue(resolveNativeBgm(sound,0));await cue(resolveNativeVoice(sound,NATIVE_NOVEL_ENTRY_VOICE));
+  add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+  for(const font of NATIVE_DIALOGUE_FILES.fontNames){
+   add('data/_font/ha/'+font+'.table',{format:'bin'});add('data/_font/ha/'+font+'.btx',{format:'png'});
+  }
+ }
  let usesSepia=false,usesDialogueIndicator=false;
  for(const name of scriptQueue){
-  if(!/^e\d{2}_\d{3}_\d{3}\.lin$/.test(name))throw Error('Invalid Steam LIN filename '+name);
+  const bundled=bundledScripts.get(name);
+  if(!bundled&&!/^e\d{2}_\d{3}_\d{3}\.lin$/.test(name))throw Error('Invalid Steam LIN filename '+name);
   if(observedScripts.has(name))continue;
   if(observedScripts.size>=128)throw Error('Steam route script limit exceeded');
   observedScripts.add(name);externalScripts.delete(name);
-  const path='data/_scr/ha/'+name;add(path,{format:'lin'});
-  const file=decodeLin(await reader.bytes(path));
+  const path='data/_scr/ha/'+name;
+  if(!bundled)add(path,{format:'lin'});
+  const file=bundled??decodeLin(await reader.bytes(path));
   for(const command of decodeLinInstructions(file)){
    const {opcode,offset,operands:p}=command;
    if(opcode===0x700c)usesDialogueIndicator=true;

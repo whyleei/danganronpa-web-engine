@@ -16,7 +16,7 @@ export type LinEvent =
 export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():void;resetContexts?():void;teardown?():void|Promise<void> };
 type BorrowedWrapper={enter:()=>void;leave:()=>void;phase:'enter'|'body'|'leave'};
 type BorrowedFrame={returnOffset:number;wrapper?:BorrowedWrapper};
-export type LinInitialState = { work: Int32Array; flags: Uint32Array; chaserSlots?: Uint16Array; nativeBoot?: NativeBootState; nativeGlobals?:NativeScriptGlobals;stateOwnership?:'copy'|'shared';scriptHost?: boolean; host?: LinHost };
+export type LinInitialState = { work: Int32Array; flags: Uint32Array; chaserSlots?: Uint16Array; nativeBoot?: NativeBootState; nativeGlobals?:NativeScriptGlobals;stateOwnership?:'copy'|'shared';scriptHost?: boolean; host?: LinHost; entryOffset?:number };
 const be16 = (bytes: Uint8Array, p = 0) => bytes[p] * 256 + bytes[p + 1];
 
 /** Partial native-backed execution core. Unknown effects stop before state/PC changes.
@@ -44,7 +44,8 @@ export class LinMachine {
     if (!(initial.work instanceof Int32Array) || initial.work.length !== 48 || !(initial.flags instanceof Uint32Array) || initial.flags.length !== 64) throw new Error('Explicit state requires 48 int32 work values and 2048 flag bits');
     if (initial.chaserSlots !== undefined && (!(initial.chaserSlots instanceof Uint16Array) || initial.chaserSlots.length !== 2)) throw new Error('Chaser state requires exactly two uint16 slots');
     if(initial.stateOwnership!==undefined&&!['copy','shared'].includes(initial.stateOwnership))throw Error('Invalid LIN state ownership');const shared=initial.stateOwnership==='shared';
-    this.file = file; this.work = shared?initial.work:initial.work.slice(); this.flags = shared?initial.flags:initial.flags.slice(); this.#pc = file.bytecodeOffset;
+    this.file = file; this.work = shared?initial.work:initial.work.slice(); this.flags = shared?initial.flags:initial.flags.slice(); this.#pc = initial.entryOffset??file.bytecodeOffset;
+    if(initial.entryOffset!==undefined)decodeLinInstructionAt(file,this.#pc);
     this.chaserSlots = shared?initial.chaserSlots:initial.chaserSlots?.slice();
     if(initial.nativeBoot)copyBootState(initial.nativeBoot);
     this.nativeBoot = initial.nativeBoot === undefined ? undefined : shared?initial.nativeBoot:copyBootState(initial.nativeBoot);

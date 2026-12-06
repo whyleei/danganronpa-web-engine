@@ -104,25 +104,39 @@ export class NativeLinPictures<T>{
   const retry={yield:true,nextOffset:command.offset};
   if(mode===0)return slot.id>=0&&(slot.loading||slot.fading)?retry:{yield:false};
   if(slot.loading||slot.closing)return retry;
-  slot.stack.reset();
-  if(mode<=3){
-   if(mode===2){
-    if(slot.id===id){slot.visible=true;slot.alpha=FULL;return {yield:false};}
-    slot.stack.push(phase=>{if(phase===0){slot.visible=true;slot.alpha=FULL;}else if(phase===1)slot.stack.pop();return 0;});
-   }else if(mode===3)slot.stack.push(this.fade(slot,true));
-   if(mode===1||slot.id!==id){
-    slot.stack.push(this.load(slot));
-    if(slot.id>=0&&slot.id!==id){slot.stack.push(this.close(slot));slot.closing=true;}
-    slot.loading=true;
+  if(mode<=3)this.beginPicture(slot,id,mode);
+  else{
+   slot.stack.reset();
+   if(slot.id>=0){
+    slot.id=-1;
+    slot.stack.push(this.close(slot));
+    if(mode===4)slot.stack.push(this.fade(slot,false));
+    else slot.closing=true;
    }
-   slot.id=id;
-  }else if(slot.id>=0){
-   slot.id=-1;
-   slot.stack.push(this.close(slot));
-   if(mode===4)slot.stack.push(this.fade(slot,false));
-   else slot.closing=true;
   }
   return {yield:false};
+ }
+ private beginPicture(slot:PictureSlot<T>,id:number,mode:number){
+  slot.stack.reset();
+  if(mode===2){
+   if(slot.id===id){slot.visible=true;slot.alpha=FULL;return;}
+   slot.stack.push(phase=>{if(phase===0){slot.visible=true;slot.alpha=FULL;}else if(phase===1)slot.stack.pop();return 0;});
+  }else if(mode===3)slot.stack.push(this.fade(slot,true));
+  if(mode===1||slot.id!==id){
+   slot.stack.push(this.load(slot));
+   if(slot.id>=0&&slot.id!==id){slot.stack.push(this.close(slot));slot.closing=true;}
+   slot.loading=true;
+  }
+  slot.id=id;
+ }
+ /** A4F30 restores the first novel picture through the ordinary texture task. */
+ async restoreNovelBackdrop(id:number){
+  const slot=this.slots[0];
+  if(!Number.isInteger(id)||id<0||id>65535||slot.id>=0||slot.stack.count)
+   throw Error('Native A4F30 novel backdrop slot unavailable');
+  this.beginPicture(slot,id,2);
+  await this.settled();
+  if(slot.error)throw Error('Native A4F30 novel backdrop load failed',{cause:slot.error});
  }
  advance(delta:number){
   this.delta=delta;

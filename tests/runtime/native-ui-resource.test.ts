@@ -12,7 +12,7 @@ import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogu
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,NativeLinFlashTable,readNativeChapterSavePrompt,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
-import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
+import {advanceFade,readFadePalette,startFadeFromColor,startFadeToColor} from '../../src/runtime/fade.ts';
 import {NativeArchiveReader} from '../../src/runtime/native-archive-reader.ts';
 import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
@@ -20,6 +20,8 @@ import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeScriptCountdown,NATIVE_COUNTDOWN_LAYOUT,NATIVE_COUNTDOWN_ATLAS} from '../../src/runtime/native-script-countdown.ts';
 import {isNativeChapterJudgment,NativeChapterJudgment,NATIVE_CHAPTER_RESULT_RESOURCES,readNativeChapterJudgment} from '../../src/runtime/native-chapter-judgment.ts';
 import {NativeChapterResultMode} from '../../src/runtime/native-chapter-result-mode.ts';
+import {NativeNovelMode,type NativeNovelBookmark} from '../../src/runtime/native-novel-mode.ts';
+import {executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeSaveSlots,NATIVE_SAVE_BACKGROUNDS,restoreNativeSave,type NativeSaveRecord} from '../../src/runtime/native-save-slots.ts';
 import {SteamGameRoot} from '../../src/runtime/steam-game-root.ts';
 import type {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
@@ -177,6 +179,140 @@ test('Steam novel LIN keeps successive lines on the original page and animates t
    assert.equal(freed.length,uploads);
   }
   assert.deepEqual(snapshots[0],snapshots[1]);
+ }finally{await reader.close();}
+});
+test('Steam novel mode uses the shared mode queue, advances the actual PAK and resumes an authored wait',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [params,flash,chapter]=await Promise.all([
+   'data/_dat/params64.bnd','data/_dat/FlashTexUV64.bnd','data/_scr/ha/novel_ch01.pak',
+  ].map(read));
+  const [first,second]=nativeUiPak(chapter).map(decodeLin);
+  const bookmark:NativeNovelBookmark={chapter:1,member:0,page:3,line:2,picture:0,bgm:24};
+  for(const saved of [undefined,bookmark]){
+   const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   b.modeState.submode=1;initializeNativeScriptStorage(b.scriptGlobals);
+   const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   g.byte(0x7b931d,3);
+   [40,1,0].forEach((id,i)=>g.word(0x7b972c+2*i,id));
+   const transition=new ScriptTransitionHost({globals:b.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,
+    containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never});
+   const globals=transition.bindGlobals({...b,gameFlags:b.game.gameFlags}),contexts=new NativeScriptContexts(transition,globals,read);
+   let uploads=0,geometry=0,chapterReads=0;
+   const uiAudio:NativeUiAudioAction[]=[];
+   const {owner,freed}=backend({load:read,timelineAudio:action=>uiAudio.push(action),texture:async bytes=>{
+    const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++uploads};
+   }});
+   const gameUi=new NativeGameUi(owner,b.game,g,new NativeFlashTable(flash),()=>2);
+   const pictures=new NativeLinPictures(owner,3,()=>2,async()=>true,async path=>{
+    const {width,height}=decodeBtx(await read(path),path);return {width,height,resource:++uploads};
+   },globals);
+   const dialogue=new DialogueHost({nativeGlobals:globals,windowState:b.dialogueWindow,scriptText:b.scanMetadata,
+    scriptIndicator:{show:(...args)=>gameUi.showScriptDialogueIcon(...args),hide:()=>gameUi.hideScriptDialogueIcon()}
+   });
+   const palette=readFadePalette(params),fade=new NativeFadeHost(b.fade,palette,b.modeState,globals,()=>{});
+   const effects:number[]=[],voices:number[]=[];
+   const portraits=new NativePortraits(owner,g,globals,params,()=>read('data/_dat/bustupanm64.bnd'),async()=>assert.fail('Unexpected portrait load in novel'));
+   const gameplay=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>true,stop:()=>{},start:async()=>{}},
+    effects:{play:id=>effects.push(id),stop:()=>effects.push(255)},voice:async voice=>{voices.push(voice.line);}
+   });
+   const clearLin=()=>contexts.clearForMode({mode:b.modeState.mode,modeFlags:0,
+    releaseScriptUi:()=>{dialogue.reset();pictures.clear();portraits.clear();},texture:id=>owner.releaseNativeTexture(id),ui:id=>owner.releaseWithProtection(id),
+    io:()=>assert.fail('Unexpected native script I/O'),call:()=>{},
+   });
+   let menu:{up?:boolean;down?:boolean;confirm?:boolean}={};
+   const restored:NativeNovelBookmark[]=[],titlePhases:number[]=[],members:string[]=[];
+   const title=(phase:number)=>{titlePhases.push(phase);};
+   const mode=new NativeNovelMode(owner,gameUi,contexts,dialogue,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,metadata:b.scanMetadata},{
+    read:path=>{chapterReads++;return read(path);},delta:()=>32,gameFlags:b.game.gameFlags,readMenu:()=>{const input=menu;menu={};return input;},
+    readDialogue:()=>({forceReveal:true,skipWait:true}),
+    makeSession:entryOffset=>{
+     const position=mode.status!;
+     members.push(position.chapter+'/'+position.member);
+     return new ScriptSession(contexts.file,{entryOffset,work:b.game.work,flags:b.game.flags,nativeGlobals:globals,
+      host:{execute:(c,m)=>dialogue.execute(c,m)??pictures.execute(c)??portraits.execute(c)??fade.execute(c,m)??gameplay.execute(c,m)??
+       executeNativeLinTeardown(c,portraits,pictures),teardown:clearLin},
+     },transition,read);
+    },
+    clearLin,advanceScriptUi:delta=>{pictures.advance(delta);portraits.advance(delta);},advanceScriptTimers:()=>{},
+    stage:(delta,glyphs)=>{
+     if(glyphs)commitNativeDialogueCursor(new DataView(b.memory.buffer),[16,32],delta);
+     geometry+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length+pictures.work().length;
+    },
+    startFade:()=>startFadeToColor(b.fade,30,0,palette,true),reveal:()=>startFadeFromColor(b.fade,30,0,palette),
+    fadeBusy:()=>!!(b.world.flags&0x400000),fadedOut:()=>!!(b.world.flags&0x800000),cue:()=>{},menuMusic:()=>{},
+    stopMenuMusic:async()=>{},entryVoice:async()=>{},
+    requestTitle:()=>queue.request(0,1,6),bookmark:()=>saved,async restoreMedia(mark){
+     restored.push(mark);
+     await pictures.restoreNovelBackdrop(mark.picture);
+    },
+   });
+   const queue=new NativeModeQueue(b.memory,b.modeState,globals,title,true,{
+    call:address=>{if(address===0xa3130)return clearLin();},
+    callback:(modeId,submode)=>modeId===0&&submode===2?phase=>mode.phase(phase):title,
+    backgroundBusy:()=>false,fadeBusy:()=>false,soundOwnerPresent:()=>false,screenEffectActive:()=>false,retainedPlayerPresent:()=>false,
+    releaseActors:()=>{},releaseTemporarySound:()=>assert.fail('Unexpected sound teardown'),restorePlayer:()=>assert.fail('Unexpected player restore'),
+    drainMapJobs:()=>true,
+   });
+   const settleQueue=async()=>{
+    for(let tick=0;queue.pending&&tick<40;tick++){queue.pump(32);await queue.settled();}
+    assert.equal(queue.pending,false);
+   };
+   const frame=async()=>{
+    queue.dispatchPhase(3);queue.dispatchPhase(5);fade.advance(32);
+    await mode.settled();await pictures.settled();await mode.session?.settled();
+   };
+   try{
+    queue.request(0,2,0);await settleQueue();
+    assert.equal(b.game.gameFlags.flags&0x41,0x40);
+    for(let i=0;i<160&&mode.status?.stage==='menu';i++){menu={confirm:true};await frame();}
+    assert.equal(mode.status?.stage,'opening');
+    for(let i=0;i<160&&!mode.session;i++)await frame();
+    assert.equal(mode.status?.stage,'reading');
+    const initial=mode.session!;
+    assert.equal(contexts.execution?.machine,initial.machine);
+    assert.equal(initial.machine.file.bytecodeEnd,first.bytecodeEnd);
+    assert.deepEqual(b.game.scriptCoordinates,[40,1,0]);
+    assert.equal(chapterReads,1);
+    if(saved){
+     assert.equal(contexts.pc,372);
+     assert.equal(b.scanMetadata.page,3);
+     assert.ok(dialogue.sourceText===first.texts[3]!+first.texts[4]!);
+     assert.deepEqual(restored,[saved]);
+     await frame();
+     assert.equal(contexts.pc,372);
+     for(let i=0;i<36&&!dialogue.waiting;i++)await frame();
+     assert.equal(dialogue.waiting,true);
+     assert.equal(contexts.pc,374);
+    }else{
+     assert.equal(contexts.pc,first.bytecodeOffset);
+     for(let i=0;i<3000&&mode.status?.member===0;i++)await frame();
+     assert.equal(mode.status?.member,1);
+     assert.equal(initial.phase,'returned');
+     assert.equal(contexts.execution?.machine,mode.session?.machine);
+     assert.equal(mode.session?.machine.file.bytecodeEnd,second.bytecodeEnd);
+     assert.equal(contexts.pc,second.bytecodeOffset);
+     assert.equal(chapterReads,1);
+     assert.deepEqual(restored,[]);
+     assert.ok(effects.length>0);
+     for(let i=0;i<24000&&mode.status?.stage!=='menu';i++)await frame();
+     assert.equal(mode.status?.stage,'menu');
+     assert.deepEqual(members,['1/0','1/1','1/2','2/0','2/1','3/0','3/1','3/2','4/0','4/1','5/0','5/1','5/2']);
+     assert.equal(chapterReads,5);
+     assert.ok(voices.length>0);
+    }
+    assert.ok(geometry>0);
+    assert.ok(uiAudio.length>0);
+    queue.request(0,1,6);await settleQueue();
+    assert.deepEqual(titlePhases,[6,0,1,2]);
+    assert.equal(transition.depth,8);
+    assert.equal(b.game.gameFlags.flags&0x40,0);
+    assert.equal(owner.records.filter(Boolean).length,0);
+    assert.equal(owner.textures.size,0);
+    assert.equal(uploads,freed.length);
+   }finally{await mode.dispose();pictures.clear();gameUi.dispose();owner.dispose();}
+  }
  }finally{await reader.close();}
 });
 test('Steam chapter judgment uses PARAMS64, the saved grade and the actual LLFS task lifetime',{skip:!existsSync('dataset.local.json')},async()=>{
