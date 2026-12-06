@@ -54,7 +54,7 @@ const lines=['# LIN dispatcher 전체 구현 범위','',`생성: ${generatedAt}.
 for(const r of handlerAudit)lines.push(`|${r.opcode}|${r.steam.address??'null'}|${r.vita.address??'null'}|${counts(0,'opcodes')[r.opcode]?.count??0}|${counts(1,'opcodes')[r.opcode]?.count??0}|${r.framing}|${r.execution}|${r.implementation.join(', ')}: ${r.limits}|${r.directCallees.length}|`);
 lines.push('','## 7030 selector 전체 사용 목록','','아래 실행 범위는 보수적 분류다. 일부 분기라도 있는 경우 partial, 다른 모드/하위 시스템까지 성공을 뜻하지 않는다. 원작 handler09F570에 있는 미관측 selector도 별도 복원 대상이다.','','|selector(hex)|Steam 횟수|Vita 횟수|현재 실행 범위|원본 위치 예시|','|---|---:|---:|---|---|');
 const verifiedSelectorNotes:Record<string,string>={
- '27':'partial; Steam 평가 모드, 공통 큐와 결과 LIN 진입 Node 검증. 저장·다음 챕터 복귀 미구현',
+ '27':'partial; Steam 평가·결과 LIN 진입·저장 거절 후 다음 챕터 준비 Node 검증. 영구 저장 미구현',
  '3d':'partial; Steam 17건의 지속 감전·입자·해제 Node 검증',
 };
 for(const key of [...new Set([...Object.keys(counts(0,'selectors')),...Object.keys(counts(1,'selectors'))])].sort((a,b)=>parseInt(a,16)-parseInt(b,16))){

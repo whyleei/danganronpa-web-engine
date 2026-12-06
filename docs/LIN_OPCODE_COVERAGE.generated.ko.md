@@ -130,7 +130,7 @@
 |24|26|52|unimplemented; 실행 정지|data/_scr/ha/e02_058_004.lin@41|
 |25|152|304|unimplemented; 실행 정지|data/_scr/ha/e50_001_001.lin@876|
 |26|20|40|unimplemented; 실행 정지|data/_scr/ha/e59_000_002.lin@2144|
-|27|5|10|partial; Steam 평가 모드, 공통 큐와 결과 LIN 진입 Node 검증. 저장·다음 챕터 복귀 미구현|data/_scr/ha/e52_004_001.lin@1110|
+|27|5|10|partial; Steam 평가·결과 LIN 진입·저장 거절 후 다음 챕터 준비 Node 검증. 영구 저장 미구현|data/_scr/ha/e52_004_001.lin@1110|
 |28|3|6|unimplemented; 실행 정지|data/_scr/ha/e40_001_000.lin@99|
 |29|6|12|unimplemented; 실행 정지|data/_scr/ha/e03_003_000.lin@64|
 |2a|4|8|unimplemented; 실행 정지|data/_scr/ha/e65_001_003.lin@348|

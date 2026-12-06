@@ -55,7 +55,7 @@ export class NativeGameUi<T>{
   choice:ChoiceText;machine?:LinMachine;
   onResult?:(selected:0|1)=>void;
   phase:ChoicePhase;wait:number;captureTicks:number;capture?:{opacity:number};selected:0|1;
-  unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;
+  unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;chapterSave:boolean;
  };
  private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
  private nextHelp:number|null=null;
@@ -147,7 +147,7 @@ export class NativeGameUi<T>{
  }
  lastChoice:{selected:0|1;flag:number|null;value:number|null}|null=null;
  get choiceStatus(){const c=this.choice;return c?{phase:c.phase,selected:c.selected,flag:c.choice.flag}:null;}
- get choiceCapture(){return this.choice?.capture;}
+ get choiceCapture(){return this.choice?.chapterSave?undefined:this.choice?.capture;}
  bindChoice(bindings:ChoiceBindings){
   if(this.choiceBindings)throw Error('Native F2DC0 choice owner already bound');
   this.choiceBindings=bindings;
@@ -217,12 +217,17 @@ export class NativeGameUi<T>{
  openSystemChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
   this.openChoice({prompt,options,flag:null},0,undefined,onResult);
  }
- private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void){
+ /** 0870E0 invokes F2DC0 with capture disabled and work bucket 4096. */
+ openChapterSaveChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
+  this.openChoice({prompt,options,flag:null},0,undefined,onResult,true);
+ }
+ private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false){
   if(this.choiceHandle<0||!this.choiceBindings||this.choice)throw Error('Native F2DC0 choice owner is unavailable');
   const r=this.r(this.choiceHandle);
+  r.v.setInt32(288,chapterSave?4096:4105,true);
   r.visible(false);r.seekLabel('fl_stop');
-  this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:onResult?'capture':'lock',
-   hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
+  this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:chapterSave?'opening':onResult?'capture':'lock',
+   capture:chapterSave?{opacity:0}:undefined,chapterSave,hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
   this.lastChoice=null;
  }
  private setChoiceFlag(active:boolean){
@@ -289,17 +294,18 @@ export class NativeGameUi<T>{
   const r=this.r(this.choiceHandle);
   const prompt=c.choice.prompt.split('\n'),index=prompt.length===2?137:136;
   const buttonIndices=c.choice.options.length===1?[140]:[138,139];
+  const bucket=c.chapterSave?4097:4106;
   const opacity=Math.trunc(c.alpha/32)/128;
   const body=this.flash.textAnchor(index),position=r.clipPosition(body.name),work=[];
   if(position){
    const rule=rules.rule(body.rule),spacing=rule.lineGap+Math.trunc(40*Math.trunc(1000*rule.size/30)/1000);
    for(const [i,sourceText] of prompt.entries())work.push({sourceText,x:0,y:Math.trunc(position[1])+i*spacing,
-    width:960,height:body.height,bucket:4106,baseRule:body.rule,opacity});
+    width:960,height:body.height,bucket,baseRule:body.rule,opacity});
   }
   for(const [i,textIndex] of buttonIndices.entries()){
    const {name,rule,alignment,width,height}=this.flash.textAnchor(textIndex),pos=r.clipPosition(name);
    if(pos)work.push({sourceText:c.choice.options[i]!,x:Math.trunc(pos[0]),y:Math.trunc(pos[1]),width,height,
-    alignment,bucket:4106,baseRule:rule,opacity});
+    alignment,bucket,baseRule:rule,opacity});
   }
   return work;
  }

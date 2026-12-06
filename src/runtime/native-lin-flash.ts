@@ -30,6 +30,13 @@ export function readNativeSavePrompt(source:Uint8Array,language:number):SaveProm
  if(!first||!second||!yes||!no)throw Error('Native AF040 localized save prompt or options unavailable');
  return {prompt:first+'\n'+second,options:[yes,no]};
 }
+/** F2CB0/F2BA0 resolve STRINGS64 rows 17, 18 and 19 for 0870E0. */
+export function readNativeChapterSavePrompt(source:Uint8Array,language:number):SavePrompt{
+ const table=new NativeLocalizedTextTable(source);
+ const [prompt,yes,no]=[17,18,19].map(id=>table.read(id,language)||table.read(id,0));
+ if(!prompt||!yes||!no)throw Error('Native 0870E0 localized save prompt or options unavailable');
+ return {prompt,options:[yes,no]};
+}
 type SaveBindings={
  prepare:()=>Promise<SavePrompt>;
  open:(prompt:SavePrompt,result:(selected:0|1)=>void)=>void;

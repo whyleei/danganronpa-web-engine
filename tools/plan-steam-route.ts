@@ -598,11 +598,15 @@ try{
    }
    if(isNativeChapterJudgment(command)){
     scriptQueue.push(scriptName(NATIVE_CHAPTER_COMMENTARY));
+    add('data/_dat/strings64.bnd',{format:'bin'});
+    const prompt=nativeFlashResourcePath('sys_pl.pak',28,3);
+    add(prompt,{format:'bin'});await flashAudio(prompt);
     for(const [file,kind] of NATIVE_CHAPTER_RESULT_RESOURCES){
      const path=nativeFlashResourcePath(file,kind,3);
      add(path,{format:'bin'});await flashAudio(path);
     }
     for(const id of NATIVE_CHAPTER_JUDGMENT_CUES)await cue(resolveNativeSe(sound,id),true);
+    for(const id of [2,5])await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x35){
     const file=flash.file(1019),localized=nativeFlashResourcePath(file,28,3);

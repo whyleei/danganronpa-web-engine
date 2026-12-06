@@ -9,7 +9,9 @@ import type {ScriptSession} from './script-host.ts';
 type ResultModeBindings={
  delta:()=>number;createSession:()=>ScriptSession;advanceScriptUi:(delta:number)=>void;
  advanceScriptTimers:(delta:number,session:ScriptSession)=>void;stage:(delta:number,glyphs:boolean)=>void;
- startFade:(duration:number,palette:number)=>void;fadeBusy:()=>boolean;
+ startFade:(duration:number,palette:number)=>void;reveal:(duration:number,palette:number)=>void;fadeBusy:()=>boolean;
+ prepareSaveUi:()=>Promise<void>;openSaveUi:(complete:(selection:0|1)=>void)=>void;releaseSaveUi:()=>void;
+ publishCompletion:()=>void;beginSave:()=>void;requestPlay:()=>void;
 };
 
 /** 087230 runs EC500/EC770 before the 087340 fade and 0870E0 save flow. */
@@ -28,6 +30,7 @@ export class NativeChapterResultMode<T>{
  private failure?:{cause:unknown};
  private disposed=false;
  private releasingContext=false;
+ private ownsSaveUi=false;
  session?:ScriptSession;
  lastEvent?:LinEvent;
  constructor(judgment:NativeChapterJudgment<T>,contexts:NativeScriptContexts,flash:Pick<NativeLinFlash<T>,'borrowChapterResult'>,
@@ -48,12 +51,28 @@ export class NativeChapterResultMode<T>{
    await this.judgment.prepare();
    if(this.disposed)throw Error('Native 087230 chapter result preparation cancelled');
    this.releaseCommentaryUi=this.flash.borrowChapterResult(this.judgment.commentaryResources());
-  }catch(error){this.judgment.dispose();throw error;}
+   this.ownsSaveUi=true;
+   await this.bindings.prepareSaveUi();
+   if(this.disposed)throw Error('Native 087230 chapter save preparation cancelled');
+  }catch(error){this.dispose();throw error;}
  }
  private start(){
   const b=this.bindings;
   this.task.push(phase=>{
-   if(phase===0)throw Error('Native 0870E0 chapter completion save flow unavailable');
+   if(phase===0)b.requestPlay();
+   else if(phase===1)this.task.pop();
+   return 0;
+  });
+  let selection:0|1|undefined;
+  this.task.push(phase=>{
+   if(phase===0){
+    b.publishCompletion();
+    b.openSaveUi(selected=>{if(!this.disposed)selection=selected;});
+    b.reveal(30,0);
+   }else if(phase===1&&selection!==undefined){
+    if(selection===0)b.beginSave();
+    this.task.pop();
+   }
    return 0;
   });
   this.task.push(phase=>{
@@ -120,6 +139,7 @@ export class NativeChapterResultMode<T>{
   this.session?.stop();
   this.releaseGate();
   this.task.dispose();
-  try{this.releaseCommentaryUi?.();}finally{this.judgment.dispose();}
+  try{if(this.ownsSaveUi)this.bindings.releaseSaveUi();}
+  finally{try{this.releaseCommentaryUi?.();}finally{this.judgment.dispose();}}
  }
 }

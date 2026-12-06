@@ -2,6 +2,7 @@
  * recovered storage fields, not emulated pointers. Actor/render owners share
  * these same arrays; no per-LIN copies are needed. Full UI/mode boot is separate. */
 import type {NativeBootState} from './boot-state.ts';
+import {resetBootModeZero} from './boot-state.ts';
 import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
 import type {LinMachine} from './lin-machine.ts';
 import {writeNativeScriptFlag,type NativeFlagWord,type NativeScriptGlobals} from './native-script-globals.ts';
@@ -248,6 +249,33 @@ export class NativeGameState {
  setScriptCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native saved script coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3cc+i*2,id,true));}
  get placementCoordinates():[number,number,number]{return [this.view.getUint16(0x3d2,true),this.view.getUint16(0x3d4,true),this.view.getUint16(0x3d6,true)];}
  setPlacementCoordinates(ids:readonly[number,number,number]){if(ids.some(n=>!Number.isInteger(n)||n<0||n>65535))throw Error('Invalid native placement coordinates');ids.forEach((id,i)=>this.view.setUint16(0x3d2+i*2,id,true));}
+ /** 0870E0 prepares the next chapter even if the player declines the save prompt. */
+ prepareChapterCompletion(){
+  const chapter=this.work[7];
+  if(chapter<1||chapter>5)throw Error('Native 0870E0 chapter index unavailable');
+  this.setScriptCoordinates([0,0,0]);
+  this.setPlacementCoordinates([0,0,0]);
+  this.nativeBoot.modeByte=chapter+1;
+  this.view.setUint16(4,1,true);
+  if(this.view.getUint16(6,true))this.view.setUint16(6,4,true);
+ }
+ /** B0880 uses this branch for positive chapter resets with no prompt task. */
+ executeChapterReset(command:LinInstruction,difficulty:number){
+  const p=command.operands;
+  if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x2e)return;
+  const chapter=p[2]*256+p[3],prompt=p[4]*256+p[5];
+  if(!chapter)return;
+  if(chapter>6||prompt||!Number.isInteger(difficulty)||difficulty<0||difficulty>2)
+   throw Error('Native B0880 special chapter reset unavailable');
+  resetBootModeZero(this.nativeBoot,this.work,this.chaserSlots);
+  this.nativeBoot.modeByte=chapter;
+  if(chapter>=2&&chapter<=5)this.chaserSlots[0]=4;
+  for(let flag=2038;flag<2038+chapter;flag++)this.flags[flag>>>5]|=1<<(flag&31);
+  if(chapter===6)this.view.setUint32(0x594,this.view.getUint32(0x594,true)|[0x30000000,0x50000000,0x90000000][difficulty],true);
+  this.bytes.fill(0,0x634,0xe34);
+  for(let at=0x634;at<0xe34;at+=4)this.view.setInt16(at,-1,true);
+  return {yield:true};
+ }
  /** 09A3D0/09A1C0 copy data into existing storage; typed views stay valid. */
  snapshot(){this.checkpoint.set(this.bytes);}restore(){this.bytes.set(this.checkpoint);}
  /** C4700 → 098EC0/09A150. 085C10 later copies the updated checkpoint. */

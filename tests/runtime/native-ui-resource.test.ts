@@ -11,7 +11,7 @@ import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,Na
 import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
-import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,NativeLinFlashTable,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
+import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,NativeLinFlashTable,readNativeChapterSavePrompt,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativeArchiveReader} from '../../src/runtime/native-archive-reader.ts';
 import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
@@ -22,7 +22,12 @@ import {isNativeChapterJudgment,NativeChapterJudgment,NATIVE_CHAPTER_RESULT_RESO
 import {NativeChapterResultMode} from '../../src/runtime/native-chapter-result-mode.ts';
 import {NativeModeQueue} from '../../src/runtime/native-mode-queue.ts';
 import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';
-import {ScriptSession,ScriptTransitionHost} from '../../src/runtime/script-host.ts';
+import {scriptName,ScriptSession,ScriptTransitionHost} from '../../src/runtime/script-host.ts';
+import {nativeGameEntryScript} from '../../src/runtime/native-game-state.ts';
+import {NativeMapTable,nativeInitialMapId} from '../../src/runtime/native-map-table.ts';
+import {NativeMapCache,initializeNativeMapCache,initializeNativeMapWorker} from '../../src/runtime/native-map-cache.ts';
+import {NativeMapResources} from '../../src/runtime/native-map-resources.ts';
+import {NativeMapPublisher} from '../../src/runtime/native-map-publish.ts';
 import {NativeTaskStack} from '../../src/runtime/native-task-stack.ts';
 import {LinMachine} from '../../src/runtime/lin-machine.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
@@ -79,12 +84,12 @@ test('Steam chapter judgment uses PARAMS64, the saved grade and the actual LLFS 
   assert.equal(failed.freed.length,9);assert.equal(failed.owner.textures.size,0);assert.equal(game.work[31],0);
  }finally{await reader.close();}
 });
-test('Steam result mode enters actual commentary through the shared queue and LIN context',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam result mode runs actual commentary entry and returns through the chapter save prompt',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
   initializeNativeScriptStorage(b.scriptGlobals);b.modeState.mode=1;b.game.work[7]=1;
-  const params=await reader.bytes('data/_dat/params64.bnd');
+  const [params,strings,flashTable,fontRules,maps]=await Promise.all(['params64','strings64','FlashTexUV64','Font_Rule64','maps64'].map(file=>reader.bytes('data/_dat/'+file+'.bnd')));
   const host=new ScriptTransitionHost({globals:b.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,
    containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never});
   const load=(name:string)=>reader.bytes('data/_scr/ha/'+name),globals=host.bindGlobals({...b,gameFlags:b.game.gameFlags});
@@ -95,18 +100,53 @@ test('Steam result mode enters actual commentary through the shared queue and LI
    const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:width};
   }});
   const flash=new NativeLinFlash(owner,g,params,async path=>assets.has(path));
+  const gameUi=new NativeGameUi(owner,b.game,g,new NativeFlashTable(flashTable),()=>2);
+  initializeNativeUiStaticState(g);
+  gameUi.bindChoice({lock:()=>assert.fail('Chapter save must not pause play mode'),hud:()=>assert.fail(),interruptCamera:()=>assert.fail(),captureReady:()=>assert.fail(),sound:()=>{}});
+  const rules=new NativeFontRules(fontRules),savePrompt=readNativeChapterSavePrompt(strings,3);
+  const mapTable=new NativeMapTable(maps),mapTexture=async(file:string)=>{
+   const path='data/_tex_pc/'+file,t=decodeBtx(await reader.bytes(path),path);
+   return {width:t.width,height:t.height};
+  };
+  const resources=new NativeMapResources(path=>reader.bytes(path),row=>mapTexture(row.file),1000,undefined,mapTexture);
+  initializeNativeMapCache(b.mapCache);initializeNativeMapWorker(b.mapCache);
+  const mapCache=new NativeMapCache<Awaited<ReturnType<typeof resources.prepare>>>(b.mapCache,mapTable,{prepare:request=>resources.prepare(request)});
+  const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   let confirm=false,oldModeReleased=false,staged=0;
+  let move=0,nextMap:number|undefined;
   const judgment=new NativeChapterJudgment(owner,b.game,params,{
    difficulty:()=>0,device:()=>3,recordTrophy:id=>g.recordTrophy(id),cue:()=>{},delta:()=>32,confirm:()=>confirm,startFade:()=>{},fadeBusy:()=>false,
   });
   const result=new NativeChapterResultMode(judgment,contexts,flash,g,{
    delta:()=>32,createSession:()=>new ScriptSession(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,
     host:{execute:(c,m)=>flash.execute(c,m),suspended:()=>flash.blocksDispatch}},host,load),
-   advanceScriptUi:()=>flash.advance(),advanceScriptTimers:()=>{},stage:()=>{staged+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;},
-   startFade:()=>{},fadeBusy:()=>false,
+   advanceScriptUi:()=>{flash.advance();gameUi.updateChoice(32,{advance:confirm,choiceDirection:move});},
+   advanceScriptTimers:()=>{},stage:()=>{staged+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;},
+   startFade:()=>{},fadeBusy:()=>false,reveal:()=>{},
+   prepareSaveUi:()=>gameUi.prepareChoice(),openSaveUi:complete=>gameUi.openChapterSaveChoice(savePrompt.prompt,savePrompt.options,complete),
+   releaseSaveUi:()=>gameUi.releaseChoice(),publishCompletion:()=>b.game.prepareChapterCompletion(),
+   beginSave:()=>assert.fail('Declining saves must not enter 098300'),requestPlay:()=>queue.request(1,0,5),
   });
-  const queue=new NativeModeQueue(b.memory,b.modeState,globals,phase=>{if(phase===6)oldModeReleased=true;},true,{
-   call(address){if(address===0xa3130)assert.equal(host.depth,8);},callback(mode,submode){assert.deepEqual([mode,submode],[1,3]);return phase=>result.phase(phase);},
+  const queue:NativeModeQueue=new NativeModeQueue(b.memory,b.modeState,globals,phase=>{if(phase===6)oldModeReleased=true;},true,{
+   call(address){if(address===0xa3130)assert.equal(host.depth,8);},callback(mode,submode){
+    assert.equal(mode,1);
+    if(submode===3)return phase=>result.phase(phase);
+    assert.equal(submode,0);
+    return async phase=>{
+     if(phase===2){
+      const entry=mapCache.buffers[b.mapCache.activeSlot];assert.ok(entry);
+      publisher.publish(mapTable.record(entry.id),entry.value);
+     }
+     if(phase!==0)return;
+     assert.deepEqual(queue.previous,{mode:1,submode:3});
+     await contexts.pushOwned(nativeGameEntryScript(b.game.scriptCoordinates,b.aux.modeByte,0));
+     const init={work:b.game.work,flags:b.game.flags,nativeBoot:b.game.nativeBoot,chaserSlots:b.game.chaserSlots,nativeGlobals:globals};
+     const prelude=new ScriptSession(contexts.file,{...init,host:{execute:c=>b.game.executeChapterReset(c,0)}},host,load);
+     assert.equal(prelude.update(32)?.offset,5260);
+     nextMap=nativeInitialMapId(contexts.file,{...init,metadata:b.scanMetadata});
+     await mapCache.bootstrap(nextMap);
+    };
+   },
    backgroundBusy:()=>false,fadeBusy:()=>false,soundOwnerPresent:()=>false,screenEffectActive:()=>false,retainedPlayerPresent:()=>false,
    releaseActors:()=>{},releaseTemporarySound:()=>assert.fail(),restorePlayer:()=>assert.fail(),drainMapJobs:()=>true,
   });
@@ -124,7 +164,23 @@ test('Steam result mode enters actual commentary through the shared queue and LI
   queue.dispatchPhase(3);assert.equal(result.lastEvent?.kind,'yield');assert.equal(result.lastEvent?.offset,20);
   assert.equal(contexts.borrowed,true);
   queue.dispatchPhase(3);assert.equal(result.lastEvent?.offset,32);assert.equal(g.readDword(0x76a0f0),1014);
-  flash.clear();result.dispose();assert.equal(g.readByte(0x76a195),0);assert.equal(owner.textures.size,0);
+  // Supply the completed commentary boundary for this focused result-mode continuation check.
+  flash.clear();while(host.depth<8)await contexts.pop(0);
+  const tick=()=>{queue.dispatchPhase(3);queue.dispatchPhase(5);};
+  for(let i=0;i<180&&gameUi.choiceStatus?.phase!=='waiting';i++)tick();
+  assert.equal(gameUi.choiceStatus?.phase,'waiting');assert.equal(gameUi.choiceCapture,undefined);
+  assert.deepEqual(gameUi.choiceText(rules).map(row=>[row.sourceText,row.bucket]),[savePrompt.prompt,...savePrompt.options].map(source=>[source,4097]));
+  assert.equal(g.readByte(0x76a195),0);assert.deepEqual(b.game.scriptCoordinates,[0,0,0]);assert.equal(b.aux.modeByte,2);
+  move=1;tick();move=0;assert.equal(gameUi.choiceStatus?.selected,1);
+  confirm=true;tick();confirm=false;
+  for(let i=0;i<180&&!queue.pending;i++)tick();
+  assert.ok(queue.pending);
+  for(let i=0;i<20&&queue.pending;i++){queue.pump(32);await queue.settled();}
+  assert.ok(!queue.pending);assert.equal(owner.textures.size,0);
+  assert.equal(scriptName(contexts.coordinates),'e00_000_002.lin');assert.equal(nextMap,157);
+  assert.equal(publisher.active?.id,157);assert.ok(publisher.active.geometry.primitives.length>0);
+  assert.equal(b.game.work[7],2);assert.equal(b.game.nativeBoot.playerModelId,1);assert.deepEqual([...b.game.chaserSlots],[4,0]);
+  assert.equal(b.game.flags[63]>>>22&3,3);assert.equal(new DataView(b.game.bytes.buffer,b.game.bytes.byteOffset).getInt16(0x634,true),-1);
   while(host.depth<8)await contexts.pop(0);
  }finally{await reader.close();}
 });

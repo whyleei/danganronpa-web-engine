@@ -7,6 +7,7 @@ import {ScriptTransitionHost} from '../../src/runtime/script-host.ts';
 import {LinMachine} from '../../src/runtime/lin-machine.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {decodeLin,decodeLinInstructionAt,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
+import {nativeInitialMapId} from '../../src/runtime/native-map-table.ts';
 const aux=()=>({sentinelByte:0,modeByte:5,auxiliaryByte:9,optionsTag:0});
 const create=()=>{const a=aux(),world={flags:0x100},s=new NativeGameState(new Uint8Array(NATIVE_GAME_STATE_BYTES),new Uint8Array(NATIVE_GAME_STATE_BYTES),world,a);return {s,a,world};};
 function table(size:number){const b=Buffer.alloc(128+size);b.writeBigUInt64LE(128n,24);b.writeUInt32LE(Math.ceil(size/4),32);return b;}
@@ -16,6 +17,34 @@ test('save/work/flag and native boot views preserve identity across checkpoint r
  s.nativeBoot.mainFlags=0x12;assert.equal(world.flags,0x12);assert.equal(s.gameFlags.flags,0);s.gameFlags.flags=2;assert.equal(world.flags,0x12);s.nativeBoot.modeByte=0;assert.equal(a.modeByte,0);
  s.nativeBoot.counter1=99;assert.equal(new DataView(s.checkpoint.buffer).getUint32(0x88,true),99);assert.equal(s.nativeBoot.counter0,11);
  assert.throws(()=>new NativeGameState(s.bytes,s.bytes,world,a),/distinct/);
+});
+test('Steam B0880 resets the live state for all five authored chapter boot LINs',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  for(const [index,expectedMap] of [157,86,85,157,166].entries()){
+   const chapter=index+2,b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const file=readPreparedLin(prepareLinArtifact(await reader.bytes(`data/_scr/ha/e00_000_00${chapter}.lin`)));
+   const game=b.game,saved=new DataView(game.bytes.buffer,game.bytes.byteOffset,game.bytes.byteLength);
+   game.nativeBoot.counter0=90;game.nativeBoot.counter1=21;game.chaserSlots.set([17,19]);
+   game.work[5]=43;game.work[9]=32;b.world.flags=0x1100;
+   game.bytes.fill(0x7b,0x634,0xe34);saved.setUint32(0x594,2,true);
+   const state={work:game.work,flags:game.flags,nativeBoot:game.nativeBoot,chaserSlots:game.chaserSlots};
+   let recorded=0;
+   const vm=new LinMachine(file,{...state,stateOwnership:'shared',host:{execute:command=>{
+    recorded=saved.getUint32(0x594,true);return game.executeChapterReset(command,1);
+   }}});
+   const exit=vm.run(2048).event;assert.equal(exit.kind,'yield');
+   assert.deepEqual([...decodeLinInstructionAt(file,exit.offset).operands.slice(0,6)],[0,0x2e,0,chapter,0,0]);
+   assert.equal(nativeInitialMapId(file,{...state,metadata:b.scanMetadata}),expectedMap);
+   assert.equal(game.nativeBoot.modeByte,chapter);assert.equal(game.work[7],chapter);
+   assert.equal(game.nativeBoot.sentinelByte,255);assert.equal(game.nativeBoot.counter0,0);assert.equal(game.nativeBoot.counter1,0);
+   assert.equal(game.work[5],0);assert.equal(game.work[9],0);assert.equal(b.world.flags,0x1000);
+   assert.deepEqual([...game.chaserSlots],[chapter===6?0:4,0]);
+   assert.equal(game.flags[63]>>>22&63,(1<<chapter)-1);
+   for(let offset=0x634;offset<0xe34;offset+=4)assert.equal(saved.getUint32(offset,true),65535);
+   if(chapter===6)assert.equal(saved.getUint32(0x594,true),recorded|0x5fc00000);
+  }
+ }finally{await reader.close();}
 });
 test('LIN actor selection, event flag, auxiliary byte, and HP sample use the shared save',()=>{
  const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
