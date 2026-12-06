@@ -61,6 +61,7 @@ import {NativeTowerChallenge,nativeTowerSweepPath} from '../../src/runtime/nativ
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeDeathCinematic} from '../../src/runtime/native-death-cinematic.ts';
+import {NativeDeathRescue} from '../../src/runtime/native-death-rescue.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
 import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
@@ -917,7 +918,8 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
   const [maps,events,characters,models,effects,params]=await Promise.all(['maps','event','character','pchr','ptcl','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0);
+  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,h,contexts}=fixture(1,0,{},name=>read('data/_scr/ha/'+name));
+  g.platformQuery=()=>2;
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
@@ -1019,6 +1021,86 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
    await Promise.race([entered,cancelled.settled().then(()=>assert.fail('Cancelled EV read was never requested'))]);
    cancelled.dispose();allowRead();await cancelled.settled();
    assert.equal(cancelled.ready,false);assert.equal(cancelled.active,false);assert.equal(actors.size,originalCount);
+   const ui=new NativeUiResources({worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),load:read,
+    texture:async data=>{const decoded=decodeNativeUiTexture(data);return {width:decoded.width,height:decoded.height,resource:decoded};},
+    releaseTexture:()=>{},occupied:()=>false});
+   const palette=readFadePalette(params),rescueCues:number[]=[],hud:number[]=[],parent=contexts.file;
+   const nativeDialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow});
+   const fadeHost=new NativeFadeHost(b.fade,palette,b.modeState,g,()=>{});
+   const audio=new GameplayHost({effects:{play:id=>rescueCues.push(id),stop:()=>{}}});
+   const guidePcs=new Set<number>();let guideSession:ScriptSession|undefined,guideSeen=false;
+   const guide={needed:()=>!guideSeen,async prepare(){
+    await contexts.pushOwned([0,0,101]);
+    guideSession=new ScriptSession(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,
+     host:{execute:(c,m)=>nativeDialogue.execute(c,m)??audio.execute(c,m)??fadeHost.execute(c,m)}},h,async()=>{throw Error('Unexpected guide transition');});
+   },advance(delta:number){
+    const script=guideSession!;
+    if(nativeDialogue.update(delta,{advance:true,forceReveal:true,skipWait:true}).hold)return false;
+    script.update(delta);guidePcs.add(script.machine.pc);
+    if(script.phase==='blocked'||script.phase==='faulted')throw Error(script.error);
+    return script.phase==='returned';
+   },async dispose(){if(guideSession){guideSeen=guideSession.phase==='returned';await contexts.pop();guideSession=undefined;nativeDialogue.reset();}}};
+   try{
+    b.game.chaserSlots[0]=4;
+    globals.float(0x802cbc,1);globals.float(0x802cf0,1);
+    attacker.characterId=attackerId;player.word(1370,0);
+    for(const outcome of ['perfect','paid','empty','timeout'] as const){
+     const initialSpeed=outcome==='timeout'?1.5:1;
+     globals.float(0x7b93cc,initialSpeed);globals.word(0x7b936e,0);globals.word(0x7b93d0,outcome==='empty'?0:2);
+     let continued=false,revived=false,stops=0,ringPackets=0,rescueMotion=false,coveredRestore=false;
+     const readEvents:string[]=[];
+     const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
+      async readEvent(path){readEvents.push(path);return outcome==='paid'?prepareEventArtifact(await read(path)):read(path);},
+      work22:()=>0,cue:id=>rescueCues.push(id),effect:()=>undefined});
+     const rescue=new NativeDeathRescue(ui,b.game,globals,params,{cue:id=>rescueCues.push(id),startClock:()=>({stop(){stops++;}}),hud:id=>hud.push(id)});
+     const gameOver=new NativeGameOver(globals,actors,characters,b.fade,palette,fail,{
+      menu:{prepare:()=>{continued=true;},open:()=>true,advance:()=>undefined,dispose:()=>{}},
+      enter:()=>{b.world.flags|=0x20004010;for(const a of originals)a.stageFlags|=2;},
+      leave:()=>{b.world.flags&=~0x20004010;for(const a of originals)a.stageFlags&=~2;},select:fail,
+     });
+     gameOver.bindCinematic(scene);
+     gameOver.bindRescue({owner:rescue,guide,spendBattery:()=>{b.game.changePlayerBattery(-1,32767);},
+      revive(actual,source){
+       assert.equal(actual,player);assert.equal(source,attacker);
+       b.game.changePlayerHealth(1,1);revived=true;
+       coveredRestore=(b.world.flags&0xc00000)===0x800000&&actors.size===originalCount;
+      }});
+     try{
+      gameOver.request(player);
+      for(let frame=0;frame<1600&&!continued&&(!revived||gameOver.deathWorld);frame++){
+       if(!(globals.readWord(0x802be8)&2)){
+        globals.dword(0x802c90,globals.readDword(0x802c90)+1);
+        if(gameOver.deathWorld)world.updateWorld(clock);
+       }
+       const state=rescue.status,next=state.remaining-32;
+       const press=state.stage==='attempt'&&outcome!=='timeout'&&next<=(outcome==='perfect'?state.timing!.narrowStart:state.timing!.wideStart);
+       gameOver.advance(32,{rescue:press});
+       if(gameOver.rescuePresentation){const work=rescue.work();ringPackets=Math.max(ringPackets,work.length);}
+       for(const a of actors.ordered())if(!originals.includes(a)&&a.model&&(a.model as NativeActorModel).channels[0]?.clip===87)rescueMotion=true;
+       if(b.world.flags&0x400000)advanceFade(b.fade,32);
+       if(gameOver.deathWorld)await gameOver.settled();
+      }
+      const success=outcome==='perfect'||outcome==='paid';
+      assert.equal(revived,success,JSON.stringify({outcome,state:rescue.status,guidePcs:[...guidePcs],cues:rescueCues}));
+      assert.equal(continued,!success);
+      assert.equal(rescueMotion,success);assert.ok(ringPackets>=361);assert.equal(stops,1);
+      assert.equal(b.game.playerHealth,success?1:0);assert.equal(b.game.playerBattery,outcome==='paid'?1:outcome==='empty'?0:2);
+      if(success){
+       assert.equal(coveredRestore,true);assert.equal(gameOver.deathWorld,false);
+       assert.equal(player.i16(34),5760);assert.ok(player.stageFlags&1);
+       assert.ok(player.physics!.ignoreMask&0x1000000);
+       assert.equal(b.world.flags&0xc00000,0);assert.equal(globals.readWord(0x802be8)&2,0);
+      }
+      assert.equal(globals.readFloat(0x7b93cc),success?initialSpeed+.5:initialSpeed);
+      assert.deepEqual(readEvents,[1134,1135].map(id=>'data/_evt/'+tables.event(id).file));
+      assert.equal(actors.players.player,player);assert.equal(actors.size,originalCount);assert.deepEqual(allocations(),originalAllocations);
+     }finally{gameOver.dispose();await gameOver.settled();}
+     assert.equal(ui.textures.size,0);b.world.flags=0;b.fade.rate=0;b.fade.progress=0;
+    }
+    assert.ok(guideSeen&&guidePcs.has(226),JSON.stringify({guideSeen,guidePcs:[...guidePcs]}));assert.equal(contexts.file,parent);
+    assert.ok([0,1,2,3,4].every(stage=>hud.includes(stage)));
+    assert.ok([1120,1121,1122,1129].every(id=>rescueCues.includes(id)));
+   }finally{ui.dispose();}
   }finally{actors.releaseAll();resources.dispose();}
  }finally{await reader.close();}
 });
@@ -2224,6 +2306,13 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    for(let i=0;i<120&&action()===67;i++)frame();
    assert.notEqual(action(),67);assert.equal(pool.lifecycle.owns(enemy),true);
    assert.equal(hp(),initial);
+   enemies.offerDeathRescue(enemy,64);
+   frame();
+   assert.equal(action(),49);assert.equal(enemy.model.channels[0]!.clip,51);assert.equal(hp(),initial);
+   for(let i=0;i<140&&action()===49;i++)frame();
+   assert.equal(action(),67);assert.equal(enemy.model.channels[0]!.clip,52);
+   for(let i=0;i<120&&action()===67;i++)frame();
+   assert.notEqual(action(),67);assert.equal(hp(),initial);
 
    const near=await enemies.create(row.data,row.chunk) as NativePoolActor,far=await enemies.create(row.data,row.chunk) as NativePoolActor;
    const x=enemy.model.position[0],y=enemy.model.position[1],z=enemy.model.position[2];

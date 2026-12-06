@@ -34,6 +34,7 @@ import {NativePlayerScissors,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT
 import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './runtime/native-camera.js';
 import {NativeGameOver} from './runtime/native-game-over.js';
 import {NativeDeathCinematic} from './runtime/native-death-cinematic.js';
+import {NativeDeathRescue} from './runtime/native-death-rescue.js';
 import {NativeContinueMenu,NATIVE_CONTINUE_FILES,selectNativeContinueAdvice} from './runtime/native-continue-menu.js';
 import {NativeShop} from './runtime/native-shop.js';
 import {bindNativeActorDialogue,bindNativeShopActorUse} from './runtime/actor-use.js';
@@ -100,7 +101,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    sound?.dispose();
    session?.stop();
    await settle?.();
-   try{chapterResult?.dispose();await novelMode?.dispose();await installedMode?.dispose();}
+   try{
+    try{gameOver?.dispose();await gameOver?.settled();}
+    finally{chapterResult?.dispose();await novelMode?.dispose();await installedMode?.dispose();}
+   }
    finally{
     try{await disposeContexts?.();}
     finally{
@@ -113,8 +117,6 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      }finally{
       playerForm?.cancel();
       if(playerStartup?.cameraBody){actorPool.releaseBody(playerStartup.cameraBody);playerStartup.cameraBody=null;}
-      gameOver?.dispose();
-      await gameOver?.settled();
       linFlash?.clear();
       linFlash?.releaseSongGauge();
       linCutIn?.clear();
@@ -1316,9 +1318,18 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeStages.push({stage:'old-phase6-after',depth:host.depth});
   }
   let eventPose;
+  const deathRescue=input?new NativeDeathRescue(uiResources,binding.game,playerStartup,params,{
+   cue:playEffect,hud:stage=>gameUi.gameOverDanger(stage),
+   startClock(){
+    const handle=sound.startEffect(1119,100);
+    void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+    return handle;
+   },
+  }):undefined;
   if(input)gameOver.bindCinematic(new NativeDeathCinematic({
    memory:binding.memory,pool:actorPool,placement,creation:playerCreation,preload:characterPreloader,
    motion:motionOwner,characters,tables,readEvent:bytes,work22:()=>binding.game.work[22],cue:playEffect,
+   rescueVoice:()=>playEffect(binding.game.flags[474>>>5]&(1<<(474&31))?globals.random.inclusive(822,823):globals.random.inclusive(819,821)),
    effect(id,actor,bone,clock){
     const resource=characterResources.effects.get(id);
     if(!eventPose||!actor.model||!resource)throw Error('Native 04BC30 death effect owner unavailable');
@@ -1326,6 +1337,50 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return particleRuntime.start(resource,eventPose.bonePoint(actor.model,bone,[0,0,0]));
    },
   }));
+  if(deathRescue){
+   let tutorial;
+   gameOver.bindRescue({owner:deathRescue,guide:{
+    needed:()=>!(binding.game.flags[2037>>>5]&(1<<(2037&31))),
+    prepare(){
+     const entry={depth:host.depth-1,closed:false,complete:false,file:null,script:null};
+     tutorial=entry;
+     entry.job=(async()=>{
+      await contexts.pushOwned([0,0,101]);
+      entry.file=contexts.file;
+      if(!entry.closed)entry.script=makePlaySession();
+     })();
+     return entry.job;
+    },
+    advance(delta){
+     if(!tutorial?.script)throw Error('Native 04E890 rescue script context not ready');
+     const s=tutorial.script;
+     advanceScriptUi(delta);
+     s.update(delta,undefined,()=>advanceScriptTimers(delta,s.machine));
+     if(s.phase==='blocked'||s.phase==='faulted')throw Error(s.error);
+     return tutorial.complete=s.phase==='returned';
+    },
+    async dispose(){
+     const entry=tutorial;
+     if(!entry)return;
+     tutorial=undefined;entry.closed=true;
+     try{await entry.job;}
+     finally{
+      if(entry.file&&host.depth===entry.depth&&contexts.file===entry.file)await contexts.pop(0);
+      if(entry.complete)writeNativeScriptFlag(binding.game.flags,2037,1,globals);
+      dialogue.reset();
+     }
+    },
+   },
+    spendBattery:()=>binding.game.changePlayerBattery(-1,32767),
+    revive(_player,attacker){
+     binding.game.changePlayerHealth(1-binding.game.playerHealth,1);
+     gameUi.showWorldCameraHud(true);
+     gameUi.initializeKotodama(playerStartup.readWord(0x7b9372));
+     const bonus=(skills?.get(binding.game,24)??0)+(skills?.get(binding.game,25)??0);
+     if(attacker)placedEnemies.offerDeathRescue(attacker,combatParams.getInt32(combatParamBase+1316,true)+30*bonus);
+    },
+   });
+  }
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
   const playback=new NativeEventPlayback(binding.memory,contexts,tables,binding.game,{prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null}});
   function selectMode(mode,submode){
@@ -1447,6 +1502,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
     const receipt=prepared.submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;
+   },
+   stageDeathRescueUi(delta){
+    const geometry=uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1),deathRescue.work());
+    const glyphs=gameOver.rescueGuide&&dialogue.active&&globals.textDelay===0;
+    if(globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-delta);
+    const prepared=submitOneShot({delta,geometry,glyphs,portraitWork:portraits.work()});
+    if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
+    prepared.submit();
    },
    advanceShop(delta){
     if(!shop.running)return false;

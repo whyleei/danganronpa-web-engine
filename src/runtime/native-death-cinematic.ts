@@ -19,6 +19,7 @@ const basicAttackerCues=[151,1135,1137,1140,1141,1142,894];
 const shieldAttackerCues=[216,1135,1137,1140,1141,1142,894];
 // 04DC90's player clips and 04BC30's first nine sound marker rows.
 const playerClips=[86,88,86,88,86,88,86,104,106];
+const rescuedPlayerClips=[87,89,87,89,87,89,87,105,107];
 const attackerCues=[basicAttackerCues,basicAttackerCues,basicAttackerCues,basicAttackerCues,shieldAttackerCues,shieldAttackerCues,
  [188,1150,1152,1153,1155,1156],[-1,1143,1144,1145],[264,1146,1147,1149,290,292]];
 const heroCues=[-1,1136,78,1148],companionCues=[75,1124];
@@ -32,6 +33,7 @@ type Bindings<T>={
  creation:NativePlayerCreation<T>;preload:NativeCharacterPreloader;motion:NativeModelMotion;
  characters:Uint8Array;tables:NativeSceneTables;readEvent:(path:string)=>Promise<Uint8Array>;
  work22:()=>number;cue:(id:number)=>void;effect:(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock)=>NativeEmitterHandle|undefined;
+ rescueVoice?:()=>void;
 };
 
 /** 04DC90/04C340 keep their own actor leases on the common pool. 04F930
@@ -48,6 +50,8 @@ export class NativeDeathCinematic<T>{
  private closed=false;
  private player?:NativePoolActor;
  private variant=-1;
+ private waitingForRescue=false;
+ private rescueOutcome=false;
  private actors:NativePoolActor[]=[];
  private attachment?:NativePoolActor;
  private emitters:NativeEmitterHandle[]=[];
@@ -68,12 +72,24 @@ export class NativeDeathCinematic<T>{
  async settled(){await this.preparing;await this.ending;await this.retiring;}
  private save(actor:NativePoolActor){this.leases.push({actor,generation:actor.allocationGeneration});return actor;}
  private banks(id:number){return this.bytes.getInt16(Number(this.bytes.getBigUint64(24,true))+id*72+26,true);}
+ private cameraTimeline(resource:NativeEventDataResource){
+  const inactive=new Set<number>();
+  for(const task of resource.runtime.tasks){
+   if(task.type===23)inactive.add(task.chunk);
+   else if(task.type!==27&&task.type!==28)throw Error('Native 04F4B0 unexpected death EV task '+task.type);
+  }
+  return new NativeEventTimeline(resource.file,{staticChunks:inactive,dialogueBusy:()=>false,
+   script:()=>{throw Error('Native 04F4B0 death EV unexpectedly dispatched LIN');},
+   animation:(row,sample)=>resource.runtime.sampleCamera(row,sample),
+  },undefined,resource.timeControl);
+ }
  prepare(source:Source,companionOnAlternatePath:boolean){
   const events=NATIVE_DEATH_EVENT_PAIRS[source.variant];
-  if(!events||companionOnAlternatePath)throw Error('Native 04DC90 death scene variant/party branch unavailable');
+  if(!events)throw Error('Native 04DC90 death scene variant unavailable');
   if(this.preparing||this.staged||this.retiring)throw Error('Native 04DC90 death scene already owns resources');
   if(!NATIVE_DEATH_CHARACTERS.some(id=>id===source.characterType))throw Error('Native 04DC90 death character unsupported');
   this.closed=false;this.failure=undefined;
+  this.waitingForRescue=companionOnAlternatePath;this.rescueOutcome=false;
   const b=this.bindings,bits=b.work22(),playerBank=bits&1?5:bits&2?8:1;
   const ids=[1,4,source.characterType],banks=[playerBank,this.banks(4),this.banks(source.characterType)];
   this.preparing=(async()=>{
@@ -98,15 +114,7 @@ export class NativeDeathCinematic<T>{
       if(this.closed)return;
       await resource.prepare();
       if(this.closed)return;
-      const inactive=new Set<number>();
-      for(const task of resource.runtime.tasks){
-       if(task.type===23)inactive.add(task.chunk);
-       else if(task.type!==27&&task.type!==28)throw Error('Native 04F4B0 unexpected death EV task '+task.type);
-      }
-      const timeline=new NativeEventTimeline(resource.file,{staticChunks:inactive,dialogueBusy:()=>false,
-       script:()=>{throw Error('Native 04F4B0 death EV unexpectedly dispatched LIN');},
-       animation:(row,sample)=>resource.runtime.sampleCamera(row,sample),
-      },undefined,resource.timeControl);
+      const timeline=this.cameraTimeline(resource);
       this.cameraEvents.push({resource,timeline});
      }finally{if(!this.cameraEvents.some(event=>event.resource===resource))await resource.dispose();}
     }
@@ -160,17 +168,17 @@ export class NativeDeathCinematic<T>{
    this.attachment.model.position.fill(0);
    this.cameraEvents[0].timeline.start(0,frame,false);
    this.playing=true;
-   b.cue(788);
+   if(!this.waitingForRescue)b.cue(788);
    this.motionCues(clock);
   }catch(error){this.dispose();throw error;}
  }
  advance(clock:NativeWorldClock,frame:number){
   if(!this.playing)throw Error('Native 04C340 death scene is not running');
-  const first=this.cameraEvents[0];
-  first.timeline.update(clock.integerDelta,frame);
-  first.resource.runtime.publishCamera(this.cameraMemory,500);
+  const camera=this.cameraEvents[Number(this.rescueOutcome)];
+  camera.timeline.update(clock.integerDelta,frame);
+  camera.resource.runtime.publishCamera(this.cameraMemory,500);
   const b=this.bindings,player=this.player,channel=player?.model?.channels[0];
-  if(player&&channel&&(channel.flags&1)){
+  if(player&&channel&&(channel.flags&1)&&!this.waitingForRescue&&!this.rescueOutcome){
    b.creation.releaseAttachments(player);b.pool.lifecycle.release(player);
    this.leases=this.leases.filter(lease=>lease.actor!==player);
    this.player=undefined;
@@ -180,7 +188,45 @@ export class NativeDeathCinematic<T>{
   if(this.variant===8&&(attacker.flags&4)&&(attacker.commands&0x80000000))
    this.startEffect(NATIVE_DEATH_EFFECTS.rampage,enemy,25,clock);
   this.motionCues(clock);
+  if(this.waitingForRescue){
+   if(!channel)throw Error('Native 04C490 rescue player channel missing');
+   if(!(channel.flags&4)||!(channel.commands&0x2000000))return false;
+   for(const a of this.actors)a.model!.channels[0]!.speed=0;
+   return true;
+  }
+  if(this.rescueOutcome){
+   const companion=this.actors[1].model!.channels[0]!;
+   if((companion.flags&4)&&(companion.commands&0x1000))b.rescueVoice?.();
+   if(!channel)throw Error('Native 04C6A0 rescue player channel missing');
+   return !!((channel.flags&1)||((channel.flags&4)&&(channel.commands&0x1000000)));
+  }
   return !!((attacker.flags&1)||((attacker.flags&4)&&(attacker.commands&0x1000000)));
+ }
+ /** 04E4E0 resumes the original death finish on failure and selects EV #2
+  * with the authored follow-up clips on a successful rescue. */
+ resolveRescue(grade:0|1|2,frame:number){
+  if(!this.playing||!this.waitingForRescue)throw Error('Native 04E4E0 has no active rescue scene');
+  this.waitingForRescue=false;
+  this.rescueOutcome=!!grade;
+  const b=this.bindings,[player,companion,enemy]=this.actors;
+  if(this.rescueOutcome){
+   const kind=classByCharacter.get(enemy.characterId)??0;
+   const clip=nativeEnemyMotionClip(kind,this.variant<6&&(this.variant&1)?72:70,false);
+   const motions=[rescuedPlayerClips[this.variant],86,clip];
+   for(const [i,actor] of this.actors.entries()){
+    if(!b.motion.findClip(actor.model!,motions[i]))throw Error('Native 04C6A0 missing rescue motion '+motions[i]);
+    requestNativePlayerMotion(actor,motions[i],0,true,false,b.motion);
+    actor.model!.channels[0]!.speed=32;
+   }
+   companion.model!.flags|=0x10;
+   b.placement.place(companion,[0,0,500],0);
+  }else{
+   player.model!.channels[0]!.speed=32;enemy.model!.channels[0]!.speed=32;
+   b.cue(788);
+  }
+  const camera=this.cameraEvents[Number(this.rescueOutcome)];
+  camera.timeline=this.cameraTimeline(camera.resource);
+  camera.timeline.start(0,frame,false);
  }
  endPlayback(){
   this.playing=false;

@@ -20,6 +20,7 @@ import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_NOVEL_CHAPTERS,NATIVE_NOVEL_ENTRY_VOICE,NATIVE_NOVEL_SE,NATIVE_NOVEL_UI} from '../src/runtime/native-novel-mode.ts';
 import {NATIVE_DEATH_ATTACHMENT,NATIVE_DEATH_CHARACTERS,NATIVE_DEATH_CUES,NATIVE_DEATH_EFFECTS,NATIVE_DEATH_EVENT_PAIRS} from '../src/runtime/native-death-cinematic.ts';
+import {NATIVE_DEATH_RESCUE_CUES,NATIVE_DEATH_RESCUE_LIN,NATIVE_DEATH_RESCUE_UI} from '../src/runtime/native-death-rescue.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
 import {NATIVE_PASSWORD_CUES,NATIVE_PASSWORD_LAYOUT,nativePasswordTexture} from '../src/runtime/native-password-panel.ts';
@@ -187,6 +188,8 @@ try{
  model(NATIVE_DEATH_ATTACHMENT);
  for(const id of Object.values(NATIVE_DEATH_EFFECTS))effect(id);
  for(const id of NATIVE_DEATH_CUES)await cue(resolveNativeSe(sound,id),true);
+ for(const id of NATIVE_DEATH_RESCUE_CUES)await cue(resolveNativeSe(sound,id),true);
+ for(const file of NATIVE_DEATH_RESCUE_UI.flat())add(nativeUiResourcePath(file,22,3),{format:'bin'});
  async function map(id:number){
   if(seenMaps.has(id))return;
   seenMaps.add(id);
@@ -209,7 +212,7 @@ try{
     if(name)texture(name);
   }
  }
- const scriptQueue=positionals.slice();
+ const scriptQueue=[...positionals,NATIVE_DEATH_RESCUE_LIN];
  const characterRows=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  const characterRowsStart=Number(characterRows.getBigUint64(24,true));
  const plannedPickups=new Set<number>();

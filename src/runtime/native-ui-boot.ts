@@ -499,6 +499,20 @@ export class NativeGameUi<T>{
   for(const handle of [this.handles[3],this.handles[5]])this.r(handle).visible(visible);
   this.health.showForWorldCamera(visible,!!g.readByte(0x786609));
  }
+ /** BEAD0 uses the resident emergency and danger-loop HUD movies. */
+ gameOverDanger(stage:0|1|2|3|4){
+  const g=this.globals;
+  if(!g.readByte(0x2fcf68)||this.handles[1]<1)return;
+  const danger=this.r(this.handles[1]),loop=this.r(this.handles[6]);
+  if(stage===0){
+   this.showWorldCameraHud(false);
+   danger.visible(true);danger.seekLabel('fl_danger_ui_in');
+  }else if(stage===1){loop.visible(true);loop.seekLabel('fl_loop_000');}
+  else{
+   danger.seekLabel(stage===2?'fl_cut_50per':stage===3?'fl_cut_100per':'fl_danger_ui_out');
+   loop.seekLabel('fl_stop');
+  }
+ }
  /** F5D80 borrows one named texture for the resident four Monokuma movies. */
  async startControlledEnemy(style:number){
   this.requireReady();

@@ -6,6 +6,7 @@ import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
 import {NativeTaskStack} from './native-task-stack.ts';
 import type {NativeContinueInput,NativeContinueMenu} from './native-continue-menu.ts';
 import {NATIVE_DEATH_EVENT_PAIRS,type NativeDeathCinematic} from './native-death-cinematic.ts';
+import type {NativeDeathRescue} from './native-death-rescue.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 
 const cuePairs=[
@@ -20,6 +21,14 @@ type ContinueBindings={
  leave():void;
  select(choice:number):void;
 };
+type RescueGuide={needed():boolean;prepare():Promise<void>;advance(delta:number):boolean;dispose():void|Promise<void>};
+type RescueBindings={
+ owner:Pick<NativeDeathRescue<unknown>,'prepare'|'ready'|'showDanger'|'intro'|'start'|'advance'|'dispose'|'settled'>;
+ guide?:RescueGuide;
+ spendBattery():void;
+ revive(player:NativePoolActor,attacker:NativePoolActor|null):void;
+};
+export type NativeGameOverInput=NativeContinueInput&{rescue?:boolean};
 
 /** 04B410 selects the presentation from the attacker's CHARACTER64 row. */
 export function nativeGameOverPresentation(characters:Uint8Array,characterId:number|null,damageType:number):Presentation{
@@ -55,9 +64,16 @@ export class NativeGameOver {
  private previousPause?:boolean;
  private enteredContinue=false;
  private inDeathWorld=false;
- private cinematic?:Pick<NativeDeathCinematic<unknown>,'prepare'|'ready'|'start'|'advance'|'endPlayback'|'finishFade'|'dispose'|'settled'>;
+ private cinematic?:Pick<NativeDeathCinematic<unknown>,'prepare'|'ready'|'start'|'advance'|'resolveRescue'|'endPlayback'|'finishFade'|'dispose'|'settled'>;
+ private rescue?:RescueBindings;
+ private showingRescue=false;
+ private showingGuide=false;
+ private worldParked=false;
+ private guideJob?:Promise<void>;
+ private playerLease?:{actor:NativePoolActor;generation:number};
+ private attackerLease?:{actor:NativePoolActor;generation:number};
  private clock=0;
- private input:NativeContinueInput={};
+ private input:NativeGameOverInput={};
  private readonly globals:NativePlayerStartupGlobals;
  private readonly actors:NativeActorLifecycle;
  private readonly characters:Uint8Array;
@@ -74,12 +90,18 @@ export class NativeGameOver {
  get presentation(){return this.captured;}
  get continuing(){return this.enteredContinue;}
  get deathWorld(){return this.inDeathWorld;}
+ get rescuePresentation(){return this.showingRescue;}
+ get rescueGuide(){return this.showingGuide;}
  bindPresentationCleanup(cleanup:()=>void){this.presentationCleanup=cleanup;}
  bindCinematic(cinematic:NonNullable<NativeGameOver['cinematic']>){
   if(this.cinematic||this.stack)throw Error('Native 04DC90 death presentation owner is already bound');
   this.cinematic=cinematic;
  }
- settled(){return this.cinematic?.settled();}
+ bindRescue(rescue:RescueBindings){
+  if(this.rescue||this.stack)throw Error('Native 04C490 rescue owner is already bound');
+  this.rescue=rescue;
+ }
+ async settled(){await this.cinematic?.settled();await this.rescue?.owner.settled();await this.guideJob;}
  request(player:NativePoolActor,withoutAttacker=false){
   const g=this.globals;
   if(this.stack||(g.readDword(0x7ebba0)&0xc00000))return;
@@ -87,6 +109,8 @@ export class NativeGameOver {
   if(g.readDword(0x7ebbc4)&4)throw Error('Native04B410 special controller presentation unavailable');
   const ref=withoutAttacker||player.view.getUint8(1372)?null:player.hitSource;
   const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&this.actors.owns(ref.actor)?ref.actor:null;
+  this.playerLease={actor:player,generation:player.allocationGeneration};
+  this.attackerLease=attacker?{actor:attacker,generation:attacker.allocationGeneration}:undefined;
   this.schedule(nativeGameOverPresentation(this.characters,attacker?.characterId??null,player.u16(1370)));
  }
  /** 09F8CC: a scripted failure has no damage source or player argument.
@@ -130,14 +154,23 @@ export class NativeGameOver {
  private enterWorld(){
   if(this.inDeathWorld)return;
   this.inDeathWorld=true;
+  this.worldParked=true;
   this.continueMode!.enter();
+ }
+ private restoreWorld(){
+  if(!this.worldParked)return;
+  this.worldParked=false;
+  this.continueMode!.leave();
  }
  private openCinematic(queue:NativeTaskStack<NativeGameOver>,source:Presentation){
   const scene=this.cinematic,g=this.globals;
   if(!scene)throw Error('Native04DC90 death scene actor setup unavailable (variant '+source.variant+')');
   if(!this.continueMode)throw Error('Native04DC90/04E370 continue screen unavailable');
+  const party=g.readWord(0x7b9366)!==0;
+  if(party&&!this.rescue)throw Error('Native04C490 rescue owner unavailable');
   this.enterWorld();
-  scene.prepare(source,g.readWord(0x7b9366)!==0);
+  scene.prepare(source,party);
+  if(party)this.rescue!.owner.prepare();
   const sample=():NativeWorldClock=>({integerDelta:this.clock,floatingDelta:g.readFloat(0x802ca0),normalizedDelta:g.readFloat(0x802ca4)});
   let lastFrame=-1;
   queue.push(phase=>{
@@ -147,20 +180,113 @@ export class NativeGameOver {
     scene.start(source,sample(),lastFrame);
     g.word(0x802be8,g.readWord(0x802be8)&~2);
     startFadeFromColor(this.fade,0,0,this.palette);
+    if(party){this.showingRescue=true;this.rescue!.owner.showDanger();}
    }else if(phase===1){
     const frame=g.readDword(0x802c90);
     if(frame!==lastFrame){lastFrame=frame;if(scene.advance(sample(),frame))queue.pop();}
    }else if(phase===2){
-    scene.endPlayback();
-    queue.push(fadePhase=>{
-     if(fadePhase===0)startFadeToColor(this.fade,60,11,this.palette);
-     else if(fadePhase===1&&!(this.fade.worldFlags&0x400000))queue.pop();
-     else if(fadePhase===2){g.word(0x802be8,g.readWord(0x802be8)|2);scene.finishFade();scene.dispose();this.openContinue(queue);}
+    if(party)this.openRescue(queue,sample);
+    else this.finishDefeat(queue);
+   }
+   return 0;
+  });
+ }
+ private openRescue(queue:NativeTaskStack<NativeGameOver>,sample:()=>NativeWorldClock){
+  const {owner,guide}=this.rescue!,g=this.globals,scene=this.cinematic!;
+  let phase:'prepare'|'guide'|'guide-exit'|'attempt'='prepare';
+  let busy=false,failure:{cause:unknown}|undefined,grade:0|1|2|undefined;
+  const launch=(work:void|Promise<void>)=>{
+   busy=true;
+   this.guideJob=Promise.resolve(work).catch(cause=>{failure={cause};}).finally(()=>{busy=false;});
+  };
+  g.word(0x802be8,g.readWord(0x802be8)|2);
+  owner.intro();
+  queue.push(taskPhase=>{
+   if(taskPhase===1){
+    if(failure)throw Error('Native 04E890 rescue tutorial failed',{cause:failure.cause});
+    if(busy||!owner.ready&&phase!=='attempt')return 0;
+    if(phase==='prepare'&&guide?.needed()){
+     phase='guide';this.showingGuide=true;launch(guide.prepare());return 0;
+    }
+    if(phase==='guide'){
+     if(!guide!.advance(this.clock))return 0;
+     phase='guide-exit';this.showingGuide=false;launch(guide!.dispose());return 0;
+    }
+    if(phase!=='attempt'){owner.start();phase='attempt';return 0;}
+    grade=owner.advance(this.clock,!!this.input.rescue);
+    if(grade!==undefined)queue.pop();
+   }else if(taskPhase===2&&grade!==undefined){
+    if(grade===1)this.rescue!.spendBattery();
+    let lastFrame=g.readDword(0x802c90);
+    scene.resolveRescue(grade,lastFrame);
+    g.word(0x802be8,g.readWord(0x802be8)&~2);
+    queue.push(outcomePhase=>{
+     if(outcomePhase===1){
+      const frame=g.readDword(0x802c90);
+      if(frame!==lastFrame){lastFrame=frame;if(scene.advance(sample(),frame))queue.pop();}
+     }else if(outcomePhase===2){
+      if(grade)this.finishRescue(queue);
+      else this.finishDefeat(queue);
+     }
      return 0;
     });
    }
    return 0;
   });
+ }
+ private finishDefeat(queue:NativeTaskStack<NativeGameOver>){
+  const scene=this.cinematic!,g=this.globals;
+  scene.endPlayback();
+  queue.push(phase=>{
+   if(phase===0)startFadeToColor(this.fade,60,11,this.palette);
+   else if(phase===1&&!(this.fade.worldFlags&0x400000))queue.pop();
+   else if(phase===2){
+    g.word(0x802be8,g.readWord(0x802be8)|2);
+    scene.finishFade();scene.dispose();this.openContinue(queue);
+   }
+   return 0;
+  });
+ }
+ private finishRescue(queue:NativeTaskStack<NativeGameOver>){
+  const scene=this.cinematic!;
+  scene.endPlayback();
+  const g=this.globals;
+  // 04E4E0 stacks 04DA70, 04F450 and 04DAF0 in that order.
+  let delay=120,stage:'cover'|'hold'|'reveal'='cover';
+  queue.push(phase=>{
+   if(phase===0)startFadeToColor(this.fade,60,0,this.palette);
+   else if(phase===1){
+    if(stage==='cover'){
+     if(this.fade.worldFlags&0x400000)return 0;
+     const player=this.liveActor(this.playerLease);
+     if(!player||this.actors.players.player!==player)throw Error('Native 04DAF0 original player unavailable');
+     const attacker=this.liveActor(this.attackerLease);
+     g.word(0x802be8,g.readWord(0x802be8)|2);
+     scene.dispose();
+     this.restoreWorld();
+     this.showingRescue=false;
+     player.stageFlags|=1;player.word(34,5760);
+     player.word(38,player.u16(36));player.word(36,0);
+     player.workView.setUint32(100,player.workView.getUint32(100,true)|0x80000000,true);
+     this.rescue!.revive(player,attacker);
+     stage='hold';
+    }else if(stage==='hold'){
+     if(delay>0){delay-=this.clock;return 0;}
+     stage='reveal';startFadeFromColor(this.fade,30,0,this.palette);
+    }else if(!(this.fade.worldFlags&0x400000))queue.pop();
+   }else if(phase===2){
+    const player=this.liveActor(this.playerLease);
+    if(!player?.physics)throw Error('Native 04DA70 original player body unavailable');
+    this.dispose();
+    player.stageFlags|=1;player.word(34,5760);
+    player.physics.ignoreMask|=0x1000000;
+    g.word(0x802be8,g.readWord(0x802be8)&~2);
+   }
+   return 0;
+  });
+ }
+ private liveActor(lease?:{actor:NativePoolActor;generation:number}){
+  return lease&&this.actors.owns(lease.actor)&&lease.actor.allocationGeneration===lease.generation?lease.actor:null;
  }
  private openContinue(queue:NativeTaskStack<NativeGameOver>){
   const {menu}=this.continueMode!;
@@ -186,19 +312,23 @@ export class NativeGameOver {
    return 0;
   });
  }
- advance(delta=32,input:NativeContinueInput={}){
+ advance(delta=32,input:NativeGameOverInput={}){
   if(this.blocked)throw this.blocked;
   this.clock=delta;this.input=input;
   try{this.stack?.pump();}catch(error){this.blocked=error instanceof Error?error:Error(String(error));throw this.blocked;}
  }
  dispose(){
   this.stack?.dispose();this.stack=undefined;this.captured=undefined;this.blocked=undefined;
+  this.showingRescue=false;this.playerLease=undefined;this.attackerLease=undefined;
+  if(this.showingGuide){this.showingGuide=false;this.guideJob=Promise.resolve(this.rescue!.guide!.dispose());}
+  this.rescue?.owner.dispose();
   if(this.enteredContinue){
    this.enteredContinue=false;
    this.continueMode!.menu.dispose();
   }
   this.cinematic?.dispose();
-  if(this.inDeathWorld){this.inDeathWorld=false;this.continueMode!.leave();}
+  this.inDeathWorld=false;
+  this.restoreWorld();
   if(this.previousPause!==undefined){
    this.globals.word(0x802be8,(this.globals.readWord(0x802be8)&~2)|(this.previousPause?2:0));
    this.previousPause=undefined;

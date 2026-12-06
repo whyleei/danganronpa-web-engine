@@ -27,7 +27,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}={}){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
- let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueRevealHeld=false,dialogueSkipHeld=false;
+ let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueRevealHeld=false,dialogueSkipHeld=false,rescuePressed=false;
  let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false,passwordTick=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
@@ -422,9 +422,10 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    if(binding.world.flags&0x200000)return;
    if(session.advanceShop(clock.integerDelta)){phase5Count++;return;}
    if(session.gameOver.deathWorld){
-    session.gameOver.advance(clock.integerDelta,{...menuInput,confirm:inputEdge});
+    session.gameOver.advance(clock.integerDelta,{...menuInput,confirm:inputEdge,rescue:rescuePressed});
     inputEdge=false;
     if(session.gameOver.continuing)session.stagePlayUi(clock.integerDelta,session.continueMenu.displayWork(),true);
+    else if(session.gameOver.rescuePresentation)session.stageDeathRescueUi(clock.integerDelta);
     phase5Count++;
     return;
    }
@@ -531,6 +532,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    g.float(0x803528,0);
    inputSamples++;
    inputEdge=session.gameInput.takeAction();
+   rescuePressed=input.formPressed||inputEdge&&session.gameInput.device==='touch';
    dialogueAdvanceHeld=input.dialogueAdvanceHeld;
    dialogueAutoToggle=input.toggleDialogueAuto;
    dialogueRevealHeld=input.running;

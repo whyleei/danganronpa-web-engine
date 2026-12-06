@@ -59,7 +59,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
-type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
+type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number;deathRescueTicks?:number};
 type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind|15)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void;
@@ -467,6 +467,12 @@ class PlacedEnemyController {
   this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:selection===16,selection};
   return first;
  }
+ /** 04DAF0 → 03FF60(12) queues a zero-damage interruption on the attacker. */
+ offerDeathRescue(ticks:number){
+  if((this.pendingHit?.priority??-1)>=10)return;
+  if(!Number.isInteger(ticks)||ticks<=0)throw Error('Native03CC40 rescue stun duration unavailable');
+  this.pendingHit={priority:10,damage:0,bearing:0,origin:[0,0,0],powered:false,selection:12,deathRescueTicks:ticks};
+ }
  /** 038A60 subtracts queued damage before judging a held lock. The shared
   * virtual 608 rejects the two retired actions. */
  scissorLockLive(){
@@ -483,6 +489,19 @@ class PlacedEnemyController {
   if(!hit)return;
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.scriptRetired)return;
+  if(hit.selection===12){
+   this.pendingHit=null;
+   if([49,92].includes(work.getInt16(190,true)))return;
+   if(!this.shockAssets)throw Error('Native03CC40 rescue stun effect owner unavailable');
+   this.clearPrimaryActions();
+   this.hitReaction=true;
+   this.startSequence(classZeroShock);
+   this.sequence.variables[0]=hit.deathRescueTicks!;
+   work.setInt16(190,49,true);
+   if(this.state===3){this.state=1;this.useTarget(frame.player);}
+   this.shockVisuals={pendingEmitter:this.rampage||this.kind===3?NATIVE_JUMP_CHAIN_EFFECT:NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0]};
+   return;
+  }
   if(hit.selection===10){this.applyBallFallImpact(frame,hit);return;}
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
   if(this.kind===5&&(hit.selection===4||hit.selection===8)){this.applyBallHeavyHit(frame,hit);return;}
@@ -3268,6 +3287,12 @@ export class NativePlacedEnemies<T> {
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
   return controller.offerStandardHit(source,origin,region,damage,powered,selection);
+ }
+ offerDeathRescue(actor:NativePoolActor,ticks:number){
+  const actors=this.factory.pool.lifecycle;
+  if(!actors.owns(actor))return;
+  const controller=actors.players.controllers.find(entry=>entry?.actor===actor);
+  if(controller instanceof PlacedEnemyController)controller.offerDeathRescue(ticks);
  }
  offerScissorHit(actor:NativePoolActor,source:Position,origin:Position,damage:number,selection:15|16){
   const actors=this.factory.pool.lifecycle;
