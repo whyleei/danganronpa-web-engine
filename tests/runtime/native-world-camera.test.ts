@@ -167,7 +167,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  }finally{ui.dispose();await reader.close();}
 });
 
-test('Steam weapons 0–6 contact an EVENT209 console without releasing its WCM owner',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam weapons 0–6 contact an EVENT209 console and specialized targets',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [maps,events,chars,models,effects,kotodama]=await Promise.all(
@@ -383,10 +383,74 @@ test('Steam weapons 0–6 contact an EVENT209 console without releasing its WCM 
     for(const id of [14,impactId])assert.ok(particles.uses(resources.effects.get(id)!));
    }
    consoleActor.flags8&=~2;
+   consoleActor.flags|=0x400;
+   consoleActor.stageFlags=1;
+   consoleActor.word(36,12);
+   consoleActor.hitSource={actor:weapon,generation:weapon.allocationGeneration};
+   weapon.word(1370,0);
+   shoot();
+   assert.deepEqual(impacts.slice(-1).map(hit=>hit.id),[94]);
+   assert.ok(particles.uses(resources.effects.get(12)!));
+   assert.equal(consoleActor.stageFlags,9);
+   assert.equal(consoleActor.u16(38),12);
+   assert.equal(consoleActor.u16(1368),data.damage(state.game,0));
+   assert.equal(consoleActor.hitSource,null);
+   weapon.word(1370,6);
+   consoleActor.stageFlags=1;
+   shoot();
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[91,108]);
+   assert.equal(consoleActor.stageFlags,1);
+   assert.equal(consoleActor.u16(1370),0);
+   consoleActor.flags&=~0x400;
    assert.equal(consoleActor.serial,serial);
    assert.equal(consoleActor.physics,target);
    assert.equal(pool.lifecycle.interactionCandidate().kind,'live');
-   pool.releaseBody(probe);pool.lifecycle.release(weapon);pool.lifecycle.release(consoleActor);
+   pool.lifecycle.release(consoleActor);
+
+   // PCHR148 carries 0x1800 in the Steam table. Aim and placement are supplied by this test.
+   await resources.ensureEventModel(148);
+   const shiro=pool.allocate(148)!,shiroBody=shiro.physics!,shiroModel=shiro.model!;
+   assert.equal(shiro.flags,0x1800);
+   placement.place(shiro,pos,0);
+   const shiroShapes=Array.from({length:shiroBody.view.getInt32(1584,true)},(_,i)=>({
+    boneA:shiroBody.i16(112+4*i),boneB:shiroBody.i16(114+4*i),radius:shiroBody.f32(1400+4*i),
+    localA:shiroBody.point(296+24*i),localB:shiroBody.point(308+24*i),
+   }));
+   const shiroVolumes={count:0,ends:new Float32Array(shiro.bytes.buffer,256,46*6),radii:new Float32Array(shiro.bytes.buffer,72,46)};
+   refreshNativeActorBounds(shiro,{shapes:()=>shiroShapes,volumes:()=>shiroVolumes,evaluatePose:()=>poses.evaluate(shiroModel,clock),
+    bonePosition:(_model,bone,out,offset)=>poses.bonePosition(shiroModel,bone,out,offset)});
+   assert.ok(shiroVolumes.count);
+   shiro.bytes[68]=shiroVolumes.count;
+   const origin:WorldPoint=[shiroVolumes.ends[0]-.2,shiroVolumes.ends[1],shiroVolumes.ends[2]];
+   origin.forEach((value,i)=>g.float(0x317340+4*i,value));
+   origin.forEach((value,i)=>g.float(0x317350+4*i,value+(i===0?2:0)));
+   const hitShiro=(kind:number)=>{
+    weapon.word(1370,kind);
+    shots.fire(weapon,false,poses,clock);
+    const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
+    projectile.update!(projectile,clock);
+    shots.collide(solver,[shiroBody],clock,{game:state.game,enemies:{offerStandardHit:()=>assert.fail('PCHR148 entered enemy attack dispatch')}});
+    assert.equal(projectile.serial,0);
+   };
+   shiro.word(36,12);shiro.word(1368,123);
+   hitShiro(4);
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[89,98]);
+   assert.equal(shiro.stageFlags&8,8);
+   assert.equal(shiro.u16(36),1);assert.equal(shiro.u16(38),12);
+   assert.equal(shiro.u16(1368),0);assert.equal(shiro.u16(1370),4);
+   assert.deepEqual([...shiro.point(40)],origin.map(Math.fround));
+   shiro.stageFlags&=~8;
+   hitShiro(6);
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[91,108]);
+   assert.equal(shiro.stageFlags&8,0);assert.equal(shiro.u16(1370),4);
+   shiro.stageFlags|=1;
+   const impactCount=impacts.length;
+   const cueCount=cues.length;
+   hitShiro(0);
+   assert.deepEqual(cues.slice(cueCount),[84]);
+   assert.equal(impacts.length,impactCount);
+   assert.equal(shiro.stageFlags,1);assert.equal(shiro.physics,shiroBody);
+   pool.releaseBody(probe);pool.lifecycle.release(weapon);pool.lifecycle.release(shiro);
    for(const effect of resources.effects.values())particles.retire(effect);
    assert.equal(particles.pools.emitterCount,0);
    assert.equal(pool.lifecycle.size,0);

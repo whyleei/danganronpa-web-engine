@@ -43,6 +43,15 @@ export const NATIVE_DETECT_SHOT_EFFECTS=[14,15,16] as const;
 export const NATIVE_DETECT_SHOT_CUES=[91,100,108] as const;
 const [detectTrail,detectRevealImpact,detectObjectImpact]=NATIVE_DETECT_SHOT_EFFECTS;
 const [detectFireCue,detectRevealCue,detectObjectCue]=NATIVE_DETECT_SHOT_CUES;
+const contactEffects=[
+ [impactId,94,objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE],
+ [rapidEnemyImpact,rapidEnemyCue,rapidObjectImpact,rapidObjectCue],
+ [shockEnemyImpact,shockEnemyCue,shockObjectImpact,shockObjectCue],
+ [spreadEnemyImpact,spreadEnemyCue,spreadObjectImpact,spreadObjectCue],
+ [danceEnemyImpact,danceEnemyCue,danceObjectImpact,danceObjectCue],
+ [controlEnemyImpact,controlEnemyCue,controlObjectImpact,controlObjectCue],
+ [detectRevealImpact,detectRevealCue,detectObjectImpact,detectObjectCue],
+] as const;
 const f=Math.fround;
 const difference=(a:WorldPoint,b:WorldPoint)=>a.map((n,i)=>f(n-b[i])) as WorldPoint;
 const cross=(a:WorldPoint,b:WorldPoint):WorldPoint=>[
@@ -280,28 +289,29 @@ export class NativePlayerShots<T>{
   this.spawnImpact(NATIVE_RESCUE_HIT_EFFECT,origin,.5);
   this.playPositionedCue(NATIVE_RESCUE_HIT_CUES[0],[...origin]);
  }
+ private contactImpact(origin:readonly [number,number,number],selection:number,damaging:boolean,bias=.3){
+  if(!this.playPositionedCue)throw Error('Native 0321E0 positional sound owner unavailable');
+  const [hitEffect,hitCue,guardEffect,guardCue]=contactEffects[selection];
+  this.spawnImpact(damaging?hitEffect:guardEffect,origin,bias);
+  this.playPositionedCue(damaging?hitCue:guardCue,[...origin]);
+ }
  enemyImpact(origin:readonly [number,number,number],selection=0,damaging=true){
-  if(!damaging){
-   if(!this.playPositionedCue)throw Error('Native0321E0 positioned guard sound unavailable');
-   const [effect,cue]=selection===3?[spreadObjectImpact,spreadObjectCue]:selection===2?[shockObjectImpact,shockObjectCue]:
-    selection===1?[rapidObjectImpact,rapidObjectCue]:selection===4?[danceObjectImpact,danceObjectCue]:
-    selection===5?[controlObjectImpact,controlObjectCue]:selection===6?[detectObjectImpact,detectObjectCue]:[objectImpactId,NATIVE_STANDARD_OBJECT_HIT_CUE];
-   this.spawnImpact(effect,origin);
-   this.playPositionedCue(cue,[...origin]);
-   return;
-  }
-  if(selection===4||selection===5){
-   if(!this.playPositionedCue)throw Error('Native 0321E0 positioned hit sound unavailable');
-   this.spawnImpact(selection===4?danceEnemyImpact:controlEnemyImpact,origin);
-   this.playPositionedCue(selection===4?danceEnemyCue:controlEnemyCue,[...origin]);
-  }else if(selection===1||selection===2||selection===3){
-   if(!this.playPositionedCue)throw Error('Native 0321E0 positioned hit sound unavailable');
-   this.spawnImpact(selection===3?spreadEnemyImpact:selection===2?shockEnemyImpact:rapidEnemyImpact,origin);
-   this.playPositionedCue(selection===3?spreadEnemyCue:selection===2?shockEnemyCue:rapidEnemyCue,[...origin]);
-  }else{
+  // The enemy reaction path owns its standard non-positional cue.
+  if(damaging&&(selection===0||selection>=6||selection<0)){
    this.spawnImpact(impactId,origin);
    this.playCue(94);
+   return;
   }
+  this.contactImpact(origin,contactEffects[selection]?selection:0,damaging);
+ }
+ private publishObjectHit(target:NativePoolActor,selection:number,damage:number,sourcePosition?:WorldPoint){
+  target.stageFlags|=8;
+  target.word(1368,damage);
+  target.word(1370,selection);
+  target.hitSource=null;
+  if(sourcePosition)for(let i=0;i<3;i++)target.float(40+4*i,sourcePosition[i]);
+  target.word(38,target.u16(36));
+  target.word(36,1);
  }
  /** 03DC30 uses the contact origin directly for the weak-point particle. */
  weakImpact(origin:readonly [number,number,number]){this.effects.start(this.resource(weakId),[...origin],0);}
@@ -340,9 +350,11 @@ export class NativePlayerShots<T>{
       // 017C10 intercepts boss targets before the ordinary enemy dispatch.
       for(const {actor:target} of contacts){
        if([118,119,121,122].includes(target.id))throw Error('Native 017C10 boss target dispatch unavailable');
-       if(target.flags&(0x400|0x800|0x4000)||target.flags8&8)
+       if(!(target.flags&0x400)&&(target.flags&0x4000||(!(target.flags&0x800)&&target.flags8&8)))
         throw Error('Native 0323E0 specialized projectile target unavailable');
-       if(!(target.flags&4)&&!this.playPositionedCue)throw Error('Native 0321E0 positional sound owner unavailable');
+       const audible=!!(target.flags&0x400)||(target.flags&0x800?!(target.stageFlags&1):!(target.flags&4));
+       if(audible&&!this.playPositionedCue)
+        throw Error('Native 0321E0 positional sound owner unavailable');
       }
       const selection=actor.u16(1370),powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
       let accepted=false;
@@ -355,25 +367,25 @@ export class NativePlayerShots<T>{
       for(const {actor:target,impact} of contacts){
        if(visited.has(target))continue;
        if(visited.size<16)visited.add(target);
+       // 032722 handles these targets before the ordinary enemy flag check.
+       if(target.flags&0x400){
+        const damaging=selection<=3;
+        this.contactImpact(impact,selection,damaging);
+        if(damaging)this.publishObjectHit(target,selection,damage);
+        continue;
+       }
+       if(target.flags&0x800){
+        if(target.stageFlags&1)continue;
+        const damaging=selection<5;
+        this.contactImpact(impact,selection,damaging);
+        if(damaging)this.publishObjectHit(target,selection,0,from);
+        continue;
+       }
        if(target.flags&4)continue;
        // 032865–032904: non-enemy impacts still draw on an immune target.
-       // 0321E0 uses the capsule contact for both the spark and positional SE.
-       const previousState=target.u16(36);
-       if(!(target.stageFlags&1)){
-        target.stageFlags|=8;
-        target.word(1368,damage);
-        target.word(1370,actor.u16(1370));
-       }
-       if(selection===6&&!(target.stageFlags&1)&&(target.flags8&2)){
-        // 03297B picks the reveal impact only for the target's reaction bit.
-        this.spawnImpact(detectRevealImpact,impact);
-        this.playPositionedCue!(detectRevealCue,impact);
-       }else this.enemyImpact(impact,selection,false);
-       if(!(target.stageFlags&1)){
-        target.hitSource=null;
-        target.word(38,previousState);
-        target.word(36,1);
-       }
+       const receptive=!(target.stageFlags&1),reveal=receptive&&selection===6&&!!(target.flags8&2);
+       this.contactImpact(impact,selection,reveal,reveal ? .5 : .3);
+       if(receptive)this.publishObjectHit(target,selection,damage);
       }
       if(selection!==3){this.release(index,shot);break;}
      }
