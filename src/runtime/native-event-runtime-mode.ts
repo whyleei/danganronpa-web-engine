@@ -36,6 +36,7 @@ export class NativeEventRuntimeMode {
  private finishReady=false;
  private finishError?:Error;
  private readonly openEventSkip?:()=>EventSkipChoice;
+ private readonly stopEventMovie?:()=>void;
  private skip?:EventSkipState;
  private endingSkip=false;
  private readonly playback:NativeEventPlayback;
@@ -56,6 +57,7 @@ export class NativeEventRuntimeMode {
   call:(address:number,...args:number[])=>void;
   finishScripts?:()=>void|Promise<void>;
   openEventSkip?:()=>EventSkipChoice;
+  stopEventMovie?:()=>void;
   requestMode:(mode:number,submode:number,flags:number)=>void;
   previous:()=>{mode:number;submode:number};
  }&NativeEventPlaybackBindings,playback=new NativeEventPlayback(memory,contexts,tables,game,bindings)){
@@ -74,6 +76,7 @@ export class NativeEventRuntimeMode {
   this.call=bindings.call;this.requestMode=bindings.requestMode;this.previous=bindings.previous;
   this.finishScripts=bindings.finishScripts;
   this.openEventSkip=bindings.openEventSkip;
+  this.stopEventMovie=bindings.stopEventMovie;
   this.playback=playback;
  }
  setClock(delta:number,frame:number){if(!Number.isInteger(delta)||delta<0||delta>192||!Number.isSafeInteger(frame)||frame<0)throw Error('Native EV mode clock invalid');if(!this.suspended)this.clock={delta,frame};}
@@ -124,9 +127,13 @@ export class NativeEventRuntimeMode {
   const delay=this.view.getInt32(32,true);
   if((d(0x80352c)&0x2000000)&&!this.memory[41]&&delay<=0){
    if(d(0x7b9360)&0x100){
-    if(this.contexts.globals.scriptFlags&0x100)throw Error('Native0869F0 assisted movie skip owner unavailable');
-    this.call(0xbdc80);
-    this.task.pop();
+    if(this.contexts.globals.scriptFlags&0x100){
+     if(!this.stopEventMovie)throw Error('Native0869F0 assisted movie skip owner unavailable');
+     this.stopEventMovie();
+    }else{
+     this.call(0xbdc80);
+     this.task.pop();
+    }
     return;
    }
    const flags=this.contexts.globals.world.flags;

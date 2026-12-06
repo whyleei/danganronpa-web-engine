@@ -41,6 +41,14 @@ export function createGameMovie({surface,canvas,client,signal}){
  function onEnded(){if(current)update(current,'finished');}
  function onError(){if(current?.url)update(current,'failed',Error('브라우저 동영상 재생 실패 (MediaError '+(video.error?.code??0)+')'));}
  function requestSkip(){if(current?.skippable&&current.state==='playing')update(current,'skipped');}
+ // 10E060 stops an initialized, active movie through the mode task.
+ // Keep the decoded frame available until the LIN owner completes the request.
+ function stopNativePlayback(){
+  const record=current;
+  if(!record||!['playing','paused'].includes(record.state))return;
+  update(record,'skipped');
+  video.pause();
+ }
  function onPlay(){if(current?.state==='gesture')attemptPlay(current);}
  function snapshot(){
   return current?{path:current.path,state:current.state,skippable:current.skippable,
@@ -72,7 +80,7 @@ export function createGameMovie({surface,canvas,client,signal}){
  video.addEventListener('error',onError);
  play.addEventListener('click',onPlay);
  skip.addEventListener('click',requestSkip);
- return {start,snapshot,captureFrame,requestSkip,release,visibility,
+ return {start,snapshot,captureFrame,requestSkip,stopNativePlayback,release,visibility,
   get last(){return last;},get state(){return current?.state??null;},get error(){return current?.error;},
   dispose(){
    release();

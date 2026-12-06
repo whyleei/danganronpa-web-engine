@@ -31,6 +31,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false,passwordTick=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
+  stopEventMovie:()=>movie.stopNativePlayback(),
   takeDialogueInput:()=>{
    const advance=inputEdge;
    inputEdge=false;

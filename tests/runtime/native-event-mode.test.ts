@@ -8389,15 +8389,17 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
  }finally{await mode?.dispose();await reader.close();}
 });
 
-test('Steam assisted skip clears input and advances the existing exit task without opening a choice',async()=>{
- const {b,contexts,v,at}=fixture(1,0);
+test('Steam assisted skip stops only the live movie or advances the existing exit task without opening a choice',async()=>{
+ const {b,g,contexts,v,at}=fixture(1,0);
  await contexts.pop(0);
  const events=Buffer.alloc(80),unused=new Uint8Array(),calls:number[]=[];
  events.writeBigUInt64LE(40n,24);events.writeUInt32LE(1,32);
  events.writeBigUInt64LE(64n,40);events.write('fixture.ev8',64);
+ let movieStops=0;
  const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(unused,events,unused,unused),b.game,async()=>mscriptEvent([{start:600,end:610,script:[1,2,3]}]),{
   host:()=>({execute:()=>assert.fail('Unexpected LIN dispatch')}),dialogueBusy:()=>false,
   openEventSkip:()=>assert.fail('Assisted skip must not acquire the modal owner'),
+  stopEventMovie:()=>{movieStops++;},
   call:address=>{
    calls.push(address);
    if(address===0x2630)b.world.flags|=0x400000;
@@ -8407,14 +8409,22 @@ test('Steam assisted skip clears input and advances the existing exit task witho
   await mode.phase(0);mode.phase(2);
   v.setUint32(at(0x7b9360),0x100,true);
   for(let i=1;i<=126;i++){mode.setClock(32,i);mode.phase(3);}
+  g.scriptFlags|=0x100;
   v.setUint32(at(0x80352c),0x2000000,true);
   mode.setClock(32,127);mode.phase(3);
+  assert.equal(movieStops,1);
+  assert.equal(mode.task.count,4);
+  assert.equal(mode.memory[37],0);
+  assert.deepEqual(calls,[0x25d0]);
+  g.scriptFlags&=~0x100;
+  v.setUint32(at(0x80352c),0x2000000,true);
+  mode.setClock(32,128);mode.phase(3);
   assert.equal(mode.task.count,3);
   assert.equal(mode.memory[37],1);
   assert.equal(mode.memory[39],0);
   assert.equal(b.world.flags&0x8000,0);
   assert.deepEqual(calls,[0x25d0,0xbdc80]);
-  mode.setClock(32,128);mode.phase(3);
+  mode.setClock(32,129);mode.phase(3);
   assert.equal(v.getUint32(at(0x80352c),true),0);
   assert.deepEqual(calls,[0x25d0,0xbdc80,0x2630]);
  }finally{await mode.dispose();}
