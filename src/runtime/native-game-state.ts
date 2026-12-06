@@ -76,6 +76,18 @@ export class NativeGameState {
   for(let flag=1050;flag<1064;flag++)total+=this.flags[flag>>>5]>>>(flag&31)&1;
   return total===14?[0x15,0x16]:total?[0x15]:[];
  }
+ /** A25B0/A6BB0/A2610 keep selection and unread separate from acquisition. */
+ killListStatus(id:number){
+  const acquired=this.hasArchiveEntry(0x7047,id);
+  const flag=(offset:number)=>!!(this.flags[(offset+id)>>>5]&(1<<((offset+id)&31)));
+  return {acquired,selected:flag(1050),unread:flag(1065)};
+ }
+ selectKillList(id:number){
+  const {acquired,selected}=this.killListStatus(id);
+  if(!acquired||selected)throw Error('Native C9550 kill list selection unavailable');
+  this.assignSaveGate(1050+id,true);
+  this.assignSaveGate(1065+id,false);
+ }
  /** 09FD78 sets both file bitmaps and their associated LIN gate. */
  private setScriptFile(id:number,value:boolean,globals?:NativeScriptGlobals){
   const flag=id+1170;
@@ -256,8 +268,8 @@ export class NativeGameState {
     // entries already marked by the selection task at flags 1050–1063.
     let pending=0;
     for(let id=0;id<14;id++){
-     const selected=1050+id;
-     if(this.hasArchiveEntry(0x7047,id)&&!(this.flags[selected>>>5]&(1<<(selected&31))))pending++;
+     const {acquired,selected}=this.killListStatus(id);
+     if(acquired&&!selected)pending++;
     }
     this.work[slot]=pending;
    }

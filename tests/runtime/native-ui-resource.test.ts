@@ -13,6 +13,7 @@ import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/nati
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,NativeLinFlashTable,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
+import {NativeArchiveReader} from '../../src/runtime/native-archive-reader.ts';
 import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
@@ -22,6 +23,82 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
+test('Steam 7030/26 opens the authored kill list, scrolls, and commits its selection through the archive owner',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(name:string)=>reader.bytes(name);
+ const [lin,params,fontRules,metrics,atlas]=await Promise.all([
+  'data/_scr/ha/e59_000_002.lin','data/_dat/params64.bnd','data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx',
+ ].map(read));
+ const fontTexture=decodeBtx(atlas,'data/_font/ha/FontNormal.btx');
+ const fonts=new Map([[0,new NativeBitmapFont(metrics,fontTexture.width,fontTexture.height)]]),rules=new NativeFontRules(fontRules);
+ try{
+  for(const [i,file] of [decodeLin(lin),readPreparedLin(prepareLinArtifact(lin))].entries()){
+   const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const {owner,freed}=backend({load:read,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),texture:upload,textureLifetime:'managed'});
+   let serial=0,entered=false,pendingImage:Promise<void>|undefined;
+   async function upload(payload:Uint8Array){const {width,height}=decodeNativeUiTexture(payload);return {width,height,resource:++serial};}
+   const cue:number[]=[],phases:(number|null)[]=[],rewards:number[]=[];
+   const archive=new NativeArchiveReader(owner,b.game,3,{
+    read,texture:()=>Promise.reject(Error('Unexpected loose kill-list illustration')),
+    packedTexture:async source=>{await pendingImage;return upload(source);},
+    fade:b.fade,palette:readFadePalette(params),device:()=>2,cue:id=>cue.push(id),
+    enter:()=>{entered=true;return ()=>{entered=false;};},acquire:()=>assert.fail('Selection must not award an archive item'),
+    closeEntry:()=>rewards.push(...b.game.killListRewards()),selectionPhase:value=>phases.push(value),
+   });
+   const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:{execute:c=>archive.execute(c)}});
+   const pc=3928,command=decodeLinInstructionAt(file,pc);
+   const tick=(input={confirm:false,cancel:false,direction:0,up:false,down:false,downHeld:false})=>{
+    archive.advance(()=>input,32);advanceFade(b.fade,32);
+    return owner.advanceDisplayPass(0).concat(owner.advanceDisplayPass(1));
+   };
+   const flag=(id:number)=>{b.game.flags[id>>>5]|=1<<(id&31);};
+   for(let id=0;id<11;id++){flag(1080+id);flag(1065+id);}
+   flag(1050);b.game.work[6]=77;
+   const open=async()=>{
+    vm.enterBorrowed(pc);assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,command.nextOffset);
+    assert.equal(archive.blocksDispatch,true);assert.equal(b.game.work[6],77);
+    await archive.settled();
+    for(let n=0;n<90&&!owner.records.some(r=>r?.phase==='ready'&&r.bytes[3]&&r.names.has('p_file_img_kill'));n++){
+     tick();await archive.settled();
+    }
+    const window=archive.text();assert.equal(window.length,8);
+    assert.ok(window.every(row=>row.baseRule===61&&row.opacity===1&&layoutNativeDialogue(row.sourceText,rules,fonts,row).glyphs.length>0));
+    const geometry=tick();
+    assert.ok(geometry.some(q=>q.texture?.name?.endsWith('#0')));
+    assert.ok(entered);
+    return window;
+   };
+   try{
+    const original=await open();
+    if(i===0){
+     tick({confirm:true,cancel:false,direction:0,up:false,down:false,downHeld:false});
+     assert.equal(cue.at(-1),0);assert.equal(b.game.work[6],77);assert.equal(archive.pending,true);
+     for(let id=1;id<=9;id++){
+      tick({confirm:false,cancel:false,direction:0,up:false,down:true,downHeld:true});await archive.settled();
+      const work=tick();assert.ok(work.some(q=>q.texture?.name?.endsWith('#'+id)));
+     }
+     assert.notEqual(archive.text()[0].sourceText,original[0].sourceText);
+     tick({confirm:true,cancel:false,direction:0,up:false,down:false,downHeld:false});
+     assert.equal(b.game.work[6],9);assert.deepEqual(b.game.killListStatus(9),{acquired:true,selected:true,unread:false});
+    }else{
+     tick({confirm:false,cancel:true,direction:0,up:false,down:false,downHeld:false});
+     assert.equal(b.game.work[6],-1);assert.deepEqual(b.game.killListStatus(9),{acquired:true,selected:false,unread:true});
+    }
+    for(let n=0;n<60&&archive.blocksDispatch;n++)tick();
+    assert.equal(archive.blocksDispatch,false);assert.equal(owner.textures.size,0);assert.equal(entered,false);
+    assert.deepEqual(phases,[2,5]);assert.deepEqual(rewards,[0x15]);assert.equal(b.fade.direction,0);
+    b.game.work[6]=77;
+    b.fade.worldFlags=0;b.fade.rate=0;
+    await open();
+    let finishImage!:()=>void;
+    pendingImage=new Promise(resolve=>{finishImage=resolve;});
+    tick({confirm:false,cancel:false,direction:0,up:false,down:true,downHeld:true});
+    archive.clear();finishImage();await archive.settled();
+    assert.equal(owner.textures.size,0);assert.equal(entered,false);assert.equal(phases.at(-1),null);
+    assert.equal(b.game.work[6],77);assert.equal(freed.length,serial);
+   }finally{archive.clear();owner.dispose();}
+  }
+ }finally{await reader.close();}
+});
 test('Steam 700C submits both protected indicators and observes native auto timing and voice completion',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));

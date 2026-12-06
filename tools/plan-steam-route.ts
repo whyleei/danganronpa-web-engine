@@ -19,7 +19,7 @@ import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
 import {NATIVE_PASSWORD_CUES,NATIVE_PASSWORD_LAYOUT,nativePasswordTexture} from '../src/runtime/native-password-panel.ts';
-import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,isNativeImageArchive,nativeArchiveReaderFiles,nativeArchiveNavigationFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
+import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,NATIVE_KILL_LIST_CUES,isNativeImageArchive,nativeArchiveReaderFiles,nativeArchiveNavigationFiles,nativeKillListFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_DANCE_SHOT_CUES,NATIVE_DANCE_SHOT_EFFECTS,NATIVE_CONTROL_SHOT_CUES,NATIVE_CONTROL_SHOT_EFFECTS,NATIVE_CONTROL_SHOT_MODEL,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
@@ -439,6 +439,12 @@ try{
     await cue(resolveNativeSe(sound,NATIVE_POWER_SWITCH_CUE),true);
    }
    if(opcode===0x7045||isNativeArchivePlacement(opcode))effect(NATIVE_ARCHIVE_EFFECT);
+   if(opcode===0x7030&&word(p)===0x26&&word(p,2)===2){
+    for(const path of nativeKillListFiles(3))add(path,{format:'bin'});
+    add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+    for(const format of ['table','btx'] as const)add('data/_font/ha/FontNormal.'+format,{format:format==='btx'?'png':'bin'});
+    for(const id of NATIVE_KILL_LIST_CUES)await cue(resolveNativeSe(sound,id),true);
+   }
    if(isNativeArchivePlacement(opcode)){
     const files=nativeArchiveReaderFiles(opcode,3),movie=nativeFlashResourcePath(files.movie,27,3);
     for(const path of [files.catalog,files.background])add(path,{format:'bin'});

@@ -40,7 +40,8 @@ export async function prepareSteamGame(canvas,controller,notify){
     skipWait:dialogueSkipHeld,choiceDirection:direction};
   },
   takeArchiveInput:()=>{
-   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection};
+   const {up,down,upHeld,downHeld}=menuInput;
+   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection,up,down,upHeld,downHeld};
    inputEdge=archiveCancel=false;choiceDirection=archivePadDirection=0;
    return sample;
   },

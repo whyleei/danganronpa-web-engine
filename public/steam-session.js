@@ -831,10 +831,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     setScriptModalControl(paused,cancelled?previousSkillControl:0);
    }
   });
+  let previousArchivePhase;
   archiveReader=new NativeArchiveReader(uiResources,binding.game,3,{
    read:path=>bytes(path),texture:loadUiAtlas,packedTexture:source=>uploadUiTexture(source,{clampU:true,clampV:true}),cue:playEffect,
    fade:binding.fade,palette:readFadePalette(params),device:deviceMode,
    acquire:(opcode,id)=>binding.game.acquireReadableArchive(opcode,id,globals),
+   selectionPhase:phase=>{
+    if(phase===2){previousArchivePhase=playerStartup.readByte(0x76a41d);playerStartup.byte(0x76a41d,phase);}
+    else if(phase===5){playerStartup.byte(0x76a41d,phase);previousArchivePhase=undefined;}
+    else if(previousArchivePhase!==undefined){playerStartup.byte(0x76a41d,previousArchivePhase);previousArchivePhase=undefined;}
+   },
    closeEntry:opcode=>{
     if(opcode===0x7048)recordTrophy(0x19);
     if(opcode===0x7047)for(const id of binding.game.killListRewards())recordTrophy(id);
@@ -860,7 +866,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
    advanceNativeScriptShake(playerStartup,delta,globals.random);portraits.advance(delta);linFlash.advance();pictures.advance(delta);
    linCutIn.advance();countdown.advanceTasks();skillReward.advance();
-   archiveReader.advance(takeArchiveInput??(()=>({confirm:false,cancel:false,direction:0})));
+   archiveReader.advance(takeArchiveInput??(()=>({confirm:false,cancel:false,direction:0})),delta);
   };
   const scriptUiPending=()=>shop.running||playDialoguePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch||password?.blocksDispatch;
   const advanceEventUi=()=>{
@@ -899,7 +905,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    let fontOwner;
    try{
     speakerNames??=await bytes(NATIVE_DIALOGUE_FILES.names);
-    fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12,60]:[60]});
+    fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12,60,61]:[60,61]});
    }catch(error){gameUi.releaseChoice();throw error;}
    const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     width:960,height:544,collectGeometry:consume=>{
@@ -1012,7 +1018,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
-   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55,60]});
+   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55,60,61]});
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     origin:dialogueOrigin,
@@ -1088,7 +1094,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return modeQueue.restartScriptCheckpoint(()=>modeCall(0xa3130));
   };
   const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??publisher.executeBackground(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   archiveReader.execute(c)??binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))
