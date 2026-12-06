@@ -290,6 +290,12 @@ export class NativePortraits<T>{
    const row=BASE+slot*STRIDE;
    if(this.memory.readByte(row+16)&&this.memory.readByte(row+28)&&this.memory.readByte(row+40))continue;
    const x=baseX+Math.trunc(this.get(slot,20)/32)/16;
+   // A7880 → 080600 shares the drawn portrait's signed 12.4 origin with its LLFS record.
+   const flash=state.flash;
+   if(slot<3&&state.playing&&flash&&this.ui.records[flash.id]===flash){
+    flash.v.setFloat32(60,((x*16)<<16>>16)/16,true);
+    flash.v.setFloat32(64,((y*16)<<16>>16)/16,true);
+   }
    const u=.8/texture.width,v=.8/texture.height,u1=(1920-.4)/texture.width,v1=(1088-.4)/texture.height;
    work.push({texture,bucket:4101,order:slot,positions:[x,y,x+960,y,x,y+544,x+960,y+544],
     uvs:[u,v,u1,v,u,v1,u1,v1],color:[1,1,1,Math.min(255,2*alpha)/255]});

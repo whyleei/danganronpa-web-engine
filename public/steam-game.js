@@ -456,13 +456,15 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-clock.integerDelta);
    const enabled=!(g.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
    g.byte(0x2fcf68,Number(enabled));
-   if(enabled){
-    const first=session.uiResources.advanceDisplayPass(0);
-    session.gameUi.updateStartupHudBetweenPasses();
-    const second=session.uiResources.advanceDisplayPass(1);
-    work=work.concat(first,second);
-   }
-   session.stagePlayUi(clock.integerDelta,work.concat(session.playerForm.background()),false,glyphs);
+   session.stagePlayUi(clock.integerDelta,()=>{
+    if(enabled){
+     const first=session.uiResources.advanceDisplayPass(0);
+     session.gameUi.updateStartupHudBetweenPasses();
+     const second=session.uiResources.advanceDisplayPass(1);
+     work=work.concat(first,second);
+    }
+    return work.concat(session.playerForm.background());
+   },false,glyphs);
    phase5Count++;
    return;
   }

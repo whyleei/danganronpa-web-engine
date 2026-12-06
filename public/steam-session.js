@@ -1053,7 +1053,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     origin:dialogueOrigin,
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),linFlash.profileWork(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork(),password?.work()??[])),
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),sample.portraitWork,linFlash.profileWork(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork(),password?.work()??[])),
     additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{
@@ -1253,8 +1253,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     stageDraw(renderer.prepareUiWork([],uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1)),id=>id));
    },
    stagePlayUi(delta,geometry,continueScreen=false,glyphs=false){
+    const portraitWork=continueScreen?[]:portraits.work();
+    const uiGeometry=typeof geometry==='function'?geometry():geometry;
     if(!continueScreen)advanceNativeMovieStop(playerStartup);
-    const prepared=submitOneShot({delta,geometry,continueScreen,glyphs});
+    const prepared=submitOneShot({delta,geometry:uiGeometry,continueScreen,glyphs,portraitWork});
     if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
     const receipt=prepared.submit();
     if(dialogue.currentOneShot&&oneShotGeometry()&&receipt.prepared)oneShotPresentations++;

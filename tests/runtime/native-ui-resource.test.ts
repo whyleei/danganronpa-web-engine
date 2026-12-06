@@ -1343,6 +1343,49 @@ test('7013 times the shared color quad, rewinds while busy and clears the mode-o
  portraits.clear();assert.deepEqual(portraits.colorFlash(),[]);
  assert.equal(owner.textures.size,0);
 });
+test('Steam 7012 aligns the authored portrait LLFS in ordinary and event UI passes',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [lin,params,table]=await Promise.all(['data/_scr/ha/e00_020_000.lin','data/_dat/params64.bnd','data/_dat/bustupanm64.bnd'].map(path=>reader.bytes(path)));
+  for(const [eventMode,file] of [[false,decodeLin(lin)],[true,readPreparedLin(prepareLinArtifact(lin))]] as const){
+   const {memory,world,platform787024,platform786FC8}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   // Enable the existing BUSTUPANM64 lookup for this focused sample.
+   const globals={world,platform787024,platform786FC8,scriptFlags:0,textSpeed:1,textDelay:0,resourceLoaded:1,scanLimit:8};
+   const loaded:string[]=[];
+   let serial=0;
+   const {owner,freed}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:async path=>{loaded.push(path);return reader.bytes(path);},
+    texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++serial};}});
+   const portraits=new NativePortraits(owner,g,globals,params,async()=>table,async path=>{
+    const {width,height}=decodeBtx(await reader.bytes(path),path);return {width,height,resource:++serial};
+   });
+   try{
+    const portrait=decodeLinInstructionAt(file,246);assert.equal(portrait.opcode,0x7012);
+    portraits.execute(portrait);await portraits.settled();
+    assert.equal(loaded.length,1);assert.match(loaded[0],/fla_ef_001\.pak$/i);
+    for(let tick=0;tick<19;tick++)portraits.advance(32);
+    const flash=owner.get(g.readDword(0x769b04+84*portrait.operands[0]+76));
+    g.byte(0x769dd4,1);g.dword(0x769dcc,22);g.dword(0x769dd0,-11);
+    const packet=portraits.work()[0];assert.ok(packet?.texture);
+    const [x,y]=packet.positions;assert.equal(y,-11);assert.notEqual(x,0);
+    const submit=()=>eventMode?portraits.eventFlashWork():owner.advanceDisplayPass(0);
+    let work=submit();
+    for(let frame=1;frame<60&&!work.length;frame++)work=submit();
+    assert.ok(work.length>0);assert.ok(work.every(quad=>quad.bucket===4102));
+    assert.equal(flash.v.getFloat32(60,true),x);assert.equal(flash.v.getFloat32(64,true),y);
+    flash.v.setFloat32(60,0,true);flash.v.setFloat32(64,0,true);
+    const original:Parameters<typeof flash.appendQuadWork>[0]=[];
+    flash.appendQuadWork(original,owner.textures);
+    assert.equal(work.length,original.length);
+    for(const [index,quad] of original.entries()){
+     assert.equal(work[index].texture,quad.texture);
+     assert.deepEqual(work[index].positions,quad.positions.map((value,i):number=>value+(i%2?y:x)));
+    }
+   }finally{portraits.clear();owner.dispose();}
+   assert.equal(freed.length,serial);assert.equal(new Set(freed).size,serial);
+  }
+ }finally{await reader.close();}
+});
 test('exhausted UI bank blocks character fallback instead of overlapping its owner',async()=>{const {owner}=backend({worldFlags:()=>0x2000,occupied:()=>true});await assert.rejects(owner.load('a',27),/shared character texture fallback/);assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);});
 test('unsupported animated wrapper does not publish a fake UI resource',async()=>{const source=Buffer.alloc(4);source.writeInt32LE(-1872744208);const {owner}=backend({load:async()=>source});await assert.rejects(owner.load('a',27),/animated UI wrapper/);assert.equal(owner.records.filter(Boolean).length,0);});
 test('UI owns copied LLFS storage and preserves cached scalar overrides without owning extra images',()=>{const source=llfs(),r=new NativeUiResource(1,source,100,1);r.phase='ready';source.fill(0);r.texture('p_tx',0x656d);r.uv('p_tx',123,456);r.visibleName('p_tx',false);assert.equal(r.names.get('p_tx')!.v.getInt16(16,true),0x656d);assert.equal(r.names.get('p_tx')!.v.getUint16(30,true),456);assert.equal(r.names.get('p_tx')!.bytes[22],0);assert.equal(r.source[0],76);assert.equal(r.textures.length,0);});
