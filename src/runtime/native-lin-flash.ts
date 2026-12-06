@@ -45,6 +45,7 @@ type SaveBindings={
  fade:FadeState;
  palette:Uint32Array;
  save:(backgroundAlreadyHidden:boolean)=>void;
+ chapterHud?:(visible:boolean)=>void;
 };
 type SavePromptTask={
  text?:SavePrompt;error?:{cause:unknown};opened?:boolean;selected?:0|1;
@@ -485,21 +486,25 @@ export class NativeLinFlash<T>{
   if(phase===1){action();this.modalTask.pop();}
   return 0;
  };}
+ /** B0880 schedules a black-background AF040 save before the boot LIN proceeds. */
+ beginChapterResetSave(){this.executeSave(false,true);}
  /** 09F4D0 queues AC120, optional AC170, AF040, optional AC2A0 and AC0D0. */
- private executeSave(darkBackground:boolean):{yield:boolean;nextOffset?:number}{
+ private executeSave(darkBackground:boolean,chapterReset=false):{yield:boolean;nextOffset?:number}{
   const b=this.saveBindings,g=this.globals,tasks=this.modalTask;
   if(!b||tasks.count||this.savePrompt)throw Error('Native 09F4D0 modal owner unavailable');
+  if(chapterReset&&!b.chapterHud)throw Error('Native AF1D0 chapter HUD owner unavailable');
   const state:SavePromptTask={};
   this.savePrompt=state;
   void b.prepare().then(text=>{if(this.savePrompt===state)state.text=text;},cause=>{
    if(this.savePrompt===state)state.error={cause};
   });
   tasks.push(this.modalOnce(()=>{
+   state.restoreBackground?.(false);
    state.unlock?.(false);
    this.savePrompt=undefined;
   }));
-  if(darkBackground)tasks.push(phase=>{
-   if(phase===0)startFadeToColor(b.fade,15,0,b.palette,true);
+  if(darkBackground||chapterReset)tasks.push(phase=>{
+   if(phase===0)startFadeToColor(b.fade,chapterReset?30:15,0,b.palette,true);
    if(phase===1&&!(b.fade.worldFlags&0x400000)){
     state.restoreBackground?.(false);state.restoreBackground=undefined;tasks.pop();
    }
@@ -534,7 +539,35 @@ export class NativeLinFlash<T>{
    if(phase===1)tasks.pop();
    return 0;
   });
-  tasks.push(this.modalOnce(()=>{state.unlock=b.lock();}));
+  if(chapterReset){
+   let background=g.readDword(0x7ebbc0);
+   g.dword(0x7ebbc0,0);
+   g.dword(0x76a410,960);
+   state.restoreBackground=cancelled=>{
+    if(cancelled)g.dword(0x7ebbc0,background);
+    g.dword(0x76a410,0);
+   };
+   tasks.push(phase=>{
+    if(phase===0)startFadeFromColor(b.fade,30,0,b.palette);
+    if(phase===1&&!(b.fade.worldFlags&0x400000))tasks.pop();
+    return 0;
+   });
+   tasks.push(phase=>{
+    if(phase===1){
+     const ticks=g.readDword(0x76a410,true);
+     if(ticks<=0)tasks.pop();
+     else g.dword(0x76a410,ticks-g.readDword(0x802c9c));
+    }
+    return 0;
+   });
+   tasks.push(this.modalOnce(()=>{
+    const published=g.readDword(0x7ebbc0);
+    if(published){background=published;g.dword(0x7ebbc0,0);}
+    const visible=!g.readByte(0x78660b);
+    b.chapterHud!(false);
+    state.unlock=cancelled=>{if(cancelled&&visible)b.chapterHud!(true);};
+   }));
+  }else tasks.push(this.modalOnce(()=>{state.unlock=b.lock();}));
   return {yield:true};
  }
  /** B3230 consumes the 7001 within the argument block and installs the

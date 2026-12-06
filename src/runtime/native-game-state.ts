@@ -259,14 +259,18 @@ export class NativeGameState {
   this.view.setUint16(4,1,true);
   if(this.view.getUint16(6,true))this.view.setUint16(6,4,true);
  }
- /** B0880 uses this branch for positive chapter resets with no prompt task. */
- executeChapterReset(command:LinInstruction,difficulty:number){
+ /** B0880 mutates the same save in both ordinary and prompted chapter resets. */
+ executeChapterReset(command:LinInstruction,difficulty:number,beginPrompt?:()=>void){
   const p=command.operands;
   if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x2e)return;
   const chapter=p[2]*256+p[3],prompt=p[4]*256+p[5];
   if(!chapter)return;
-  if(chapter>6||prompt||!Number.isInteger(difficulty)||difficulty<0||difficulty>2)
+  if(chapter>6||!Number.isInteger(difficulty)||difficulty<0||difficulty>2)
    throw Error('Native B0880 special chapter reset unavailable');
+  if(prompt){
+   if(!beginPrompt)throw Error('Native B0880 chapter save prompt owner unavailable');
+   beginPrompt();
+  }
   resetBootModeZero(this.nativeBoot,this.work,this.chaserSlots);
   this.nativeBoot.modeByte=chapter;
   if(chapter>=2&&chapter<=5)this.chaserSlots[0]=4;

@@ -769,7 +769,7 @@ test('Steam save slots use authored backgrounds and hold the write and cleanup b
   assert.ok(!paused&&!visible);assert.deepEqual(freed,[1,2]);assert.equal(records.size,1);
  }finally{await reader.close();}
 });
-test('Steam 702F uses actual system UI and holds the LIN until decline, cancellation or save handoff',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 702F and B0880 use the actual system UI through decline, cancellation and save handoff',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [pak,params,strings,uv,font]=await Promise.all([
@@ -780,10 +780,13 @@ test('Steam 702F uses actual system UI and holds the LIN until decline, cancella
   for(const [name,action,hidden] of [
    ['e00_021_000','decline',false],['e50_010_001','accept',false],
    ['e84_101_005','decline',true],['e84_101_005','cancel',true],
+   ['e00_000_001','decline',false],['e00_000_001','accept',false],['e00_000_001','cancel',false],
   ] as const){
    const source=await reader.bytes('data/_scr/ha/'+name+'.lin');
    const file=hidden?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
-   const commands=decodeLinInstructions(file).filter(c=>c.opcode===0x702f);
+   const chapterReset=name==='e00_000_001';
+   const commands=decodeLinInstructions(file).filter(c=>chapterReset
+    ?c.opcode===0x7030&&c.operands[1]===0x2e&&c.operands[5]===1:c.opcode===0x702f);
    assert.equal(commands.length,1);
    const command=commands[0];
    assert.equal(command.operands[0],Number(hidden));
@@ -791,13 +794,14 @@ test('Steam 702F uses actual system UI and holds the LIN until decline, cancella
    const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    initializeNativeUiStaticState(g);
    g.dword(0x7ebbc0,7);
+   g.dword(0x802c9c,32);
    if(hidden)b.world.flags=0x800000;
    let uploaded=0,captures=0;
    const {owner,freed}=backend({load:async path=>{assert.equal(path,'data/_flash/ha/sys_pl.pak');return pak;},
     texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:++uploaded};}});
    const ui=new NativeGameUi(owner,b.game,g,new NativeFlashTable(uv),()=>2);
    const flash=new NativeLinFlash(owner,g,params,async()=>true);
-   const lockResults:boolean[]=[],saveResults:boolean[]=[],cues:number[]=[];
+   const lockResults:boolean[]=[],saveResults:boolean[]=[],cues:number[]=[],hud:boolean[]=[];
    const unavailable=()=>{throw Error('AF040 must use its parent task for controls');};
    ui.bindChoice({lock:unavailable,hud:unavailable,interruptCamera:unavailable,captureReady:()=>{captures++;},sound:id=>cues.push(id)});
    flash.bindSave({
@@ -805,13 +809,20 @@ test('Steam 702F uses actual system UI and holds the LIN until decline, cancella
     open:({prompt,options},result)=>ui.openSystemChoice(prompt,options,result),
     cancel:()=>ui.resetChoice(),fade:b.fade,palette,
     lock(){b.world.flags|=0x8010;return cancelled=>{b.world.flags&=~0x8010;lockResults.push(cancelled);};},
-    save(hideBackground){saveResults.push(hideBackground);throw Error('Save slot task unavailable in this test');},
+    chapterHud:visible=>hud.push(visible),
+    save(hideBackground){saveResults.push(hideBackground);if(!chapterReset)throw Error('Save slot task unavailable in this test');},
    });
    const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',
-    host:{execute:c=>flash.execute(c),suspended:()=>flash.blocksDispatch}});
+    host:{execute:c=>flash.execute(c)??b.game.executeChapterReset(c,0,()=>flash.beginChapterResetSave()),suspended:()=>flash.blocksDispatch}});
    vm.enterBorrowed(command.offset);
    assert.equal(vm.step().kind,'yield');
    assert.equal(vm.pc,command.nextOffset);
+   if(chapterReset){
+    assert.equal(b.game.nativeBoot.modeByte,1);
+    assert.equal(g.readDword(0x76a410),960);
+    assert.equal(g.readDword(0x7ebbc0),0);
+    g.dword(0x7ebbc0,3); // The initial map publication before play phase 3.
+   }
    let quads=0;
    const tick=(input={})=>{
     ui.updateChoice(32,input);
@@ -821,31 +832,36 @@ test('Steam 702F uses actual system UI and holds the LIN until decline, cancella
    };
    try{
     tick();
-    assert.equal(b.world.flags&0x8010,0x8010);
+    assert.equal(b.world.flags&0x8010,chapterReset?0:0x8010);
+    if(chapterReset){assert.deepEqual(hud,[false]);assert.equal(g.readDword(0x7ebbc0),0);}
     await settleIo();
     for(let i=0;i<200&&ui.choiceStatus?.phase!=='waiting';i++)tick();
     assert.equal(ui.choiceStatus?.phase,'waiting');
     assert.equal(flash.blocksDispatch,true);assert.equal(captures,1);assert.ok(quads>0);
     assert.equal(g.readDword(0x76075c)&0x8400000,0x400000);
-    assert.deepEqual(ui.choiceText(rules).map(t=>t.sourceText),[...text.prompt.split('\n'),...text.options]);
+    assert.deepEqual(ui.choiceText(rules).map(t=>[t.sourceText,t.bucket]),[...text.prompt.split('\n'),...text.options].map(text=>[text,4107]));
+    assert.equal(ui.choiceCaptureBucket,4105);
     assert.equal(b.world.flags&0x10000,hidden?0x10000:0);
-    assert.equal(g.readDword(0x7ebbc0),hidden?0:7);
+    assert.equal(g.readDword(0x7ebbc0),hidden||chapterReset?0:7);
     if(action==='cancel')flash.clear();
     else{
      if(action==='decline')tick({choiceDirection:1});
      tick({advance:true});
-     if(action==='accept'){
+     if(action==='accept'&&!chapterReset){
       assert.throws(()=>{for(let i=0;i<200;i++)tick();},/Save slot task unavailable/);
       assert.deepEqual(saveResults,[false]);
      }else{
       for(let i=0;i<200&&flash.blocksDispatch;i++)tick();
-      assert.equal(flash.blocksDispatch,false);assert.equal(b.world.flags&0xc00000,hidden?0x800000:0);
-      assert.deepEqual(cues,[5,2]);
+      assert.equal(flash.blocksDispatch,false);assert.equal(b.world.flags&0xc00000,hidden||chapterReset?0x800000:0);
+      assert.deepEqual(cues,action==='decline'?[5,2]:[2]);
+      if(chapterReset)assert.deepEqual(saveResults,action==='accept'?[true]:[]);
      }
     }
     assert.equal(ui.choiceStatus,null);assert.equal(g.readDword(0x76075c)&0x400000,0);
-    assert.equal(b.world.flags&0x18010,0);assert.equal(g.readDword(0x7ebbc0),7);
-    assert.deepEqual(lockResults,[action!=='decline']);
+    assert.equal(b.world.flags&0x18010,0);assert.equal(g.readDword(0x7ebbc0),chapterReset?(action==='cancel'?3:0):7);
+    assert.deepEqual(lockResults,chapterReset?[]:[action!=='decline']);
+    if(chapterReset)assert.equal(g.readDword(0x76a410),0);
+    if(chapterReset&&action==='cancel')assert.deepEqual(hud,[false,true]);
     if(action!=='accept')assert.deepEqual(saveResults,[]);
    }finally{
     flash.clear();ui.dispose();assert.equal(owner.textures.size,0);assert.equal(freed.length,uploaded);owner.dispose();

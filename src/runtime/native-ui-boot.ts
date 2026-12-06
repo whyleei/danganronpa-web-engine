@@ -244,7 +244,7 @@ export class NativeGameUi<T>{
  }
  /** AF040 shares F2DC0. Its parent task owns the lock and script flag. */
  openSystemChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
-  this.openChoice({prompt,options,flag:null},0,undefined,onResult);
+  this.openChoice({prompt,options,flag:null},0,undefined,onResult,false,4106);
  }
  /** 04CBA0 supplies F2DC0's capture work bucket and initially selects No. */
  openRescueSkipChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){

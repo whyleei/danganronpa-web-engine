@@ -936,7 +936,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    open:({prompt,options},result)=>gameUi.openSystemChoice(prompt,options,result),
    cancel:()=>gameUi.resetChoice(),lock:lockScriptPresentation,fade:binding.fade,palette:savePalette,
-   save:beginSlotSave,
+   save:beginSlotSave,chapterHud:visible=>gameUi.showWorldCameraHud(visible),
   });
   const hiddenKids=new NativeHiddenKids({
    pool:actorPool,ui:uiResources,globals:playerStartup,effects:particleRuntime,pose:()=>eventPose,random:globals.random,
@@ -1228,8 +1228,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     throw Error('Native 09F570/41 ordinary checkpoint owner unavailable');
    return modeQueue.restartScriptCheckpoint(()=>modeCall(0xa3130));
   };
+  const executeChapterReset=c=>binding.game.executeChapterReset(c,playerStartup.readByte(0x7eaac4),()=>linFlash.beginChapterResetSave());
   const executeGameplay=(c,m)=>executeNativeMovieStop(c,playerStartup)??executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??publisher.executeBackground(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
-   archiveReader.execute(c)??binding.game.executeChapterReset(c,playerStartup.readByte(0x7eaac4))??binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
+   archiveReader.execute(c)??executeChapterReset(c)??binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   const executePlayCommand=(c,m)=>{
     if(isNativeChapterJudgment(c))return {yield:true,teardown:true};
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))
@@ -1299,7 +1300,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    await contexts.pushOwned(savedIds);
    if(chapterEntry||loaded&&!savedCoordinates){
     const prelude=new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,
-     host:{execute:c=>binding.game.executeChapterReset(c,playerStartup.readByte(0x7eaac4))}},host,loadLin);
+     host:{execute:executeChapterReset}},host,loadLin);
     const event=prelude.update(playerStartup.readDword(0x802c9c));
     if(event?.kind!=='yield'||!['host-command','boot-reset'].includes(event.reason))throw Error(prelude.error??'Native 085C70 chapter prelude stopped before B0880');
    }
