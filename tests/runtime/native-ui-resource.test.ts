@@ -8,7 +8,7 @@ import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../sr
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
 import {decodeNativeUiTexture,layoutNativeDialogue,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
-import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
+import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
@@ -79,6 +79,18 @@ test('Steam 700C submits both protected indicators and observes native auto timi
   assert.equal(host.updateScript(32).hold,true);assert.equal(host.canAdvance,true);
   voiced=false;
   assert.equal(host.updateScript(32).hold,true);assert.equal(host.canAdvance,false);assert.equal(advances,2);
+  assert.equal(host.updateScript(32).hold,false);
+  host.execute(text,vm);host.updateScript(32,{forceReveal:true});host.execute(command,vm);
+  assert.equal(host.updateScript(32,{forceReveal:true}).hold,true);
+  assert.equal(host.waitTicks,480);assert.equal(host.waiting,true);
+  const runtime=new DataView(b.memory.buffer);
+  for(let i=0;i<15;i++)commitNativeDialogueCursor(runtime,[0,0],32);
+  assert.equal(host.updateScript(32,{forceReveal:true}).hold,true);
+  assert.equal(host.waitTicks,480);assert.equal(host.waiting,false);
+  assert.equal(host.updateScript(32).hold,false);
+  host.execute(text,vm);host.updateScript(32,{forceReveal:true});host.execute(command,vm);
+  assert.equal(host.updateScript(32,{forceReveal:true,skipWait:true}).hold,true);
+  assert.equal(host.waitTicks,0);assert.equal(host.waiting,false);assert.equal(advances,4);
   assert.equal(host.updateScript(32).hold,false);
   assert.deepEqual(freed,[]);
  }finally{owner.dispose();await reader.close();}

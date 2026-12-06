@@ -6,7 +6,7 @@ export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
 type Glyph={value:string;color:number|null;revealUnits:number};
 type DialogueLineState={active:boolean;revealing:boolean;revealTicks:number;dwellTicks:number};
-export type DialogueInput={forceReveal?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;choiceDirection?:number};
+export type DialogueInput={forceReveal?:boolean;skipWait?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;choiceDirection?:number};
 export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number;line?:DialogueLineState};
 export const NATIVE_DIALOGUE_ADVANCE_CUE=3;
 export const NATIVE_DIALOGUE_AUTO_CUE=2;
@@ -251,6 +251,13 @@ export class DialogueHost implements LinHost {
    const wasActive=this.active,auto=this.options.autoAdvance;
    const automatic=auto?.allowed()&&auto.enabled()?auto:undefined;
    let confirm=!!input.advance;
+   if(!confirm&&input.skipWait){
+    // A7050 clears the 76708C dwell when the 0x4040 chord is held.
+    this.waitTicks=0;confirm=true;
+   }else if(!confirm&&input.forceReveal&&this.waitTicks===0){
+    // Reveal alone can advance only once the current visible wait has elapsed.
+    this.waitTicks=480;confirm=true;
+   }
    if(!confirm&&wasActive&&(automatic||input.advanceHeld)){
     // A7050 compares before adding this tick, then queries BDC90 for auto.
     if(this.line.dwellTicks<this.line.revealTicks+960)this.line.dwellTicks+=nativeDelta;
