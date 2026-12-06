@@ -334,6 +334,7 @@ export async function prepareSteamGame(canvas,controller,notify){
 
  let worldCallbackCount=0,lastWorldCallback=null;
  function* eligibleWorldCallbacks(){
+  session.startMapSounds();
   const {contexts}=session,player=players.player;
   if((globals.scriptFlags&0x6000)!==0x2000||binding.world.flags&0x400000||
      !player?.model||!player.physics||!binding.game.playerHealth||!contexts.callbacks.length)return;

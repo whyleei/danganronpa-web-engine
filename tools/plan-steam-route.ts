@@ -36,6 +36,7 @@ import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nat
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
+import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/native-map-publish.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
@@ -178,7 +179,12 @@ try{
   if(!record.geometry)throw Error('Missing route map geometry '+id);
   const path='data/_map/'+record.geometry;
   add(path,{format:'bin'});
-  for(const slot of nativeMapTextureNames(await reader.bytes(path)))texture(slot.file);
+  const source=await reader.bytes(path);
+  for(const slot of nativeMapTextureNames(source))texture(slot.file);
+  for(const {kind} of nativeMapSoundMarkers(decodeNativeMapMetadata(source))){
+   const id=eventSounds.mapCue(kind);
+   if(id!==null)await cue(resolveNativeSe(sound,id),true);
+  }
   if(record.overlay){
    const backgroundPath='data/_bg/'+record.overlay;
    add(backgroundPath,{format:'bin'});

@@ -263,7 +263,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeQueue.request(mode,submode,flags);queuedGroupMap=id;
   }}),mapHost=new NativeMapHost(mapCache,mapTransition),fadeHost=new NativeFadeHost(binding.fade,readFadePalette(params),binding.modeState,globals,color=>composites.push(color));
   commands.bindParticleWorld({runtime:particleRuntime,collision:()=>publisher.active?.collision??null});
-  disposeActors=()=>{placedEnemies?.clearProjectiles();placedEnemies?.clearFloorShocks();placedEnemies?.clearRescueVoices();releaseNativePlayActors(actors,particles);characterResources.dispose();};
+  disposeActors=()=>{publisher.stopMapSounds();placedEnemies?.clearProjectiles();placedEnemies?.clearFloorShocks();placedEnemies?.clearRescueVoices();releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   const flashTable=new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd'));
   initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,flashTable,deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
@@ -419,6 +419,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     continueActors=Array.from(actors.ordered(),actor=>({actor,generation:actor.allocationGeneration,flags:actor.stageFlags}));
     for(const {actor} of continueActors)actor.stageFlags|=2;
     shots.clear();
+    publisher.pauseMapSounds(true);
     sound.pauseExistingEffects();
     for(let i=0;i<6;i++)playerStartup.float(0x802cc4+i*4,Math.fround(combatParams.getInt32(combatParamBase+700+4*i,true)*Math.fround(.01))+(i===2||i===5?500:0));
     playEffect(1118);
@@ -953,6 +954,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }
   }:undefined;
   cleanup.releaseSongGauge=()=>linFlash.releaseSongGauge();
+  cleanup.releaseMapSounds=()=>publisher.stopMapSounds();
   cleanup.clearScriptUi=()=>{shop.clear();linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();gameUi.resetChoice();playDialoguePumped=false;dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
@@ -1128,7 +1130,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
-   advanceScriptUi,advanceScriptWorld,get finisherVisible(){return linFlash.finisherVisible;},
+   advanceScriptUi,advanceScriptWorld,startMapSounds:()=>publisher.startMapSounds(eventSound),get finisherVisible(){return linFlash.finisherVisible;},
    get puzzleCapture(){return linFlash.puzzleCapture;},get puzzleCameraRevision(){return linFlash.puzzleCameraRevision;},
    get hiddenKidCameraRevision(){return hiddenKids.cameraRevision;},
    advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),

@@ -25,6 +25,7 @@ export class NativeModeCleanup<T,C=T>{
  platform:NativePlayerStartupGlobals|null=null;
  clearScriptUi?:()=>void;
  releaseSongGauge?:()=>void;
+ releaseMapSounds?:()=>void;
  bgmPlaying(){return this.audioEnabled()&&new DataView(this.soundWork.buffer).getUint16(472,true)!==0;}
  stopBgm(_rate:number){if(this.bgmPlaying())throw Error('Native12C190 live audio fade/stop backend unavailable');}
  /** BD820 metadata prefix, including BDA10 bank ID publication even when
@@ -45,6 +46,7 @@ export class NativeModeCleanup<T,C=T>{
    this.releaseSongGauge();return;
   }
   if(address===0xbb950){
+   if(this.releaseMapSounds){this.releaseMapSounds();return;}
    const count=v.getInt32(at(0x78623c),true);
    if(count<0||count>2)throw Error('Native BB950 map sound marker count unavailable');
    for(let i=0;i<count;i++)if(v.getInt32(at(0x786248+4*i),true)!==-1)throw Error('Native BB950 live map sound handle unavailable');

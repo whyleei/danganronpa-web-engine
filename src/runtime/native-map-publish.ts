@@ -6,6 +6,7 @@ import type {NativeActorModel} from './native-actor-pool.ts';
 import type {ModelPrimitive} from './bnc-model.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {WorldPoint} from './native-world-state.ts';
+import type {EventSoundBindings,EventSoundHandle} from './native-event-sound.ts';
 const f=Math.fround,BASE=0x760750;
 const rgb=(packed:number):LightRgb=>[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255];
 
@@ -44,6 +45,16 @@ export function decodeNativeMapMetadata(source:Uint8Array):NativeMapMetadata{
  for(let i=0;i<nav.count;i++){for(let j=0;j<3;j++){const n=v.getFloat32(nav.at+i*24+j*4,true);if(!Number.isFinite(n))throw Error('Nonfinite native navigation position');positions[i*3+j]=n;}for(let j=0;j<12;j++)neighbors[i*12+j]=v.getInt8(nav.at+i*24+12+j);}
  return {markers:new DataView(source.buffer,source.byteOffset+markers.at,markers.count*28),markerCount:markers.count,positions,neighbors,navigationCount:nav.count};
 }
+/** BAD40 keeps only the first two ambient markers, after reserved entries 0–15. */
+export function nativeMapSoundMarkers({markers,markerCount}:NativeMapMetadata){
+ const sounds:{kind:number;position:WorldPoint}[]=[];
+ for(let index=16;index<markerCount&&sounds.length<2;index++){
+  const at=index*28;
+  if(markers.getInt16(at+12,true)===2)sounds.push({kind:markers.getInt16(at+14,true),
+   position:[markers.getFloat32(at,true),markers.getFloat32(at+4,true),markers.getFloat32(at+8,true)]});
+ }
+ return sounds;
+}
 /** 105460/B4B90/BB3C0 plus BAD40/10B1D0. Publish the actual prepared object,
  * so renderer, floor probe and AI navigation resolve the same map identity.
  * Actor/particle teardown belongs to BB310 and is performed before this owner. */
@@ -51,6 +62,7 @@ export class NativeMapPublisher<T> {
  active:PreparedNativeMap<T>|null=null;activeMetadata:NativeMapMetadata|null=null;audioPresetId:number|undefined;heading=0;
  readonly memory:Uint8Array;private v:DataView;private params:DataView;private paramBase:number;private audio:NativeMapAudioOwner;private metadata=new WeakMap<PreparedNativeMap<T>,NativeMapMetadata>();
  private mapEnvironment:DataView|null=null;
+ private mapSounds:EventSoundHandle[]=[];
  constructor(memory:Uint8Array,params:Uint8Array,audio:NativeMapAudioOwner){if(memory.length<0x803dd0-BASE)throw Error('Native map publication storage missing');this.memory=memory;this.v=new DataView(memory.buffer,memory.byteOffset,memory.length);this.params=new DataView(params.buffer,params.byteOffset,params.length);if(params.length<40)throw Error('Native map PARAMS missing');const p=this.params.getBigUint64(24,true);if(p>BigInt(params.length)||Number(p)+5600>params.length)throw Error('Native map PARAMS truncated');this.paramBase=Number(p);this.audio=audio;}
  private u32(a:number,n:number){this.v.setUint32(a-BASE,n,true);}private i32(a:number,n:number){this.v.setInt32(a-BASE,n,true);}private u16(a:number,n:number){this.v.setUint16(a-BASE,n,true);}private fl(a:number,n:number){this.v.setFloat32(a-BASE,n,true);}private word(a:number){return this.v.getUint32(a-BASE,true);}
  /** A13D0 sets the same packed fog registers used by MAPS64 and EVTCOLOR. */
@@ -115,6 +127,7 @@ export class NativeMapPublisher<T> {
  }
  /** 1054C0 switches to the empty collision workspace before B64D0 frees maps. */
  clearForGroup(){
+  this.stopMapSounds();
   this.active=null;this.activeMetadata=null;this.mapEnvironment=null;this.audioPresetId=undefined;this.heading=0;
   this.u32(0x7ebbc0,0);
   this.u32(0x7ee7e0,0);
@@ -142,9 +155,35 @@ export class NativeMapPublisher<T> {
   this.u16(0x7ec252,100);this.u32(0x7ec254,0x640064);this.fl(0x802b50,1000);
   this.buildNavigation(metadata,map);this.heading=f(f(r.getFloat32(44,true)*f(6.2831855))/360);this.buildMarkers(metadata);
  }
- private buildMarkers(m:NativeMapMetadata){this.memory.fill(0,0x786030-BASE,0x786030-BASE+0x238);this.v.setBigInt64(0x786248-BASE,-1n,true);let a=0,b=0,c=0;
-  for(let i=16;i<m.markerCount;i++){const at=i*28,type=m.markers.getInt16(at+12,true),kind=m.markers.getInt16(at+14,true);if(type===1){if(kind===1&&a<64)this.i32(0x786038+4*a++,i);if(kind===2&&b<64)this.i32(0x786138+4*b++,i);}else if(type===2&&c<2){this.i32(0x786240+4*c,kind);for(let j=0;j<3;j++)this.u32(0x786250+12*c+4*j,m.markers.getUint32(at+4*j,true));c++;}}
-  this.i32(0x786030,a);this.i32(0x786034,b);this.i32(0x78623c,c);
+ private buildMarkers(m:NativeMapMetadata){this.stopMapSounds();this.memory.fill(0,0x786030-BASE,0x786030-BASE+0x238);this.v.setBigInt64(0x786248-BASE,-1n,true);let a=0,b=0;
+  for(let i=16;i<m.markerCount;i++){const at=i*28,type=m.markers.getInt16(at+12,true),kind=m.markers.getInt16(at+14,true);if(type===1){if(kind===1&&a<64)this.i32(0x786038+4*a++,i);if(kind===2&&b<64)this.i32(0x786138+4*b++,i);}}
+  const sources=nativeMapSoundMarkers(m);
+  for(const [slot,{kind,position}] of sources.entries()){
+   this.i32(0x786240+4*slot,kind);
+   position.forEach((value,axis)=>this.fl(0x786250+12*slot+4*axis,value));
+  }
+  this.i32(0x786030,a);this.i32(0x786034,b);this.i32(0x78623c,sources.length);
+ }
+ /** A7DD0 starts BB1B0 once on the terminal LIN pump, before trigger eligibility. */
+ startMapSounds(sounds?:Pick<EventSoundBindings,'table'|'mix'|'play'>){
+  const flags=this.word(0x76075c);
+  if(flags&0x2000000)return;
+  this.u32(0x76075c,flags|0x2000000);
+  if(!sounds||!this.active)return;
+  for(let i=0;i<this.word(0x78623c);i++){
+   const id=sounds.table.mapCue(this.v.getInt32(0x786240+4*i-BASE,true));
+   if(id===null)continue;
+   const at=0x786250+12*i-BASE;
+   const position:WorldPoint=[this.v.getFloat32(at,true),this.v.getFloat32(at+4,true),this.v.getFloat32(at+8,true)];
+   const mix=sounds.mix(position),handle=sounds.play({id,...mix,position:mix.pan!==0?position:undefined});
+   if(handle.accepted!==false)this.mapSounds.push(handle);
+  }
+ }
+ /** BB150 and BB950 act only on the leases acquired at BB1B0. */
+ pauseMapSounds(paused:boolean){for(const sound of this.mapSounds)sound.pause?.(paused);}
+ stopMapSounds(){
+  for(const sound of this.mapSounds)sound.stop();
+  this.mapSounds.length=0;
  }
  /** 03FAC0 calls BB260 eight times for the source's current material.
   * Both marker tables share the native countdown at 786238. */

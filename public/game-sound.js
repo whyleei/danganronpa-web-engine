@@ -252,7 +252,12 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   const done=short('se',{id},volume,{...options,signal,effectRequest}).catch(error=>{
    if(!handle.signal.aborted)throw error;
   }).finally(()=>{signal.removeEventListener('abort',release);release();});
-  return {accepted:true,stop:()=>handle.abort(),done};
+  return {accepted:true,stop:()=>handle.abort(),pause(paused){
+   if(!effects.has(handle))return;
+   effectRequest.paused=paused;
+   for(const record of voices)if(record.effectRequest===effectRequest)
+    (paused?record.pausePlayback:record.resumePlayback)();
+  },done};
  }
  const effect=(id,volume,options)=>startEffect(id,volume,options).done;
  function stopEffects(){for(const handle of effects.keys())handle.abort();effects.clear();for(const record of voices)if(record.kind==='se')record.stop();}

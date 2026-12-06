@@ -3,6 +3,7 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {decodeLin,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
+import {NativeEventSoundTable,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
@@ -25,6 +26,47 @@ test('BB3C0 publishes shared map identity, exact globals and heading; navigation
 test('BAD40 ignores first16 markers, limits special markers and preserves raw coordinates',()=>{const {params,record,map,memory,v,at}=fixture(),p=new NativeMapPublisher(memory,params,{enabled:false});p.publish(record,map);assert.deepEqual([0x786030,0x786034,0x78623c].map(a=>v.getInt32(at(a),true)),[1,1,2]);assert.equal(v.getInt32(at(0x786038),true),16);assert.equal(v.getInt32(at(0x786138),true),17);assert.deepEqual([0x786240,0x786244].map(a=>v.getInt32(at(a),true)),[7,8]);assert.equal(v.getFloat32(at(0x786250),true),18);});
 test('enabled audio and malformed native metadata never become a ready map',()=>{const {params,record,map,memory,source}=fixture(),p=new NativeMapPublisher(memory,params,{enabled:true});assert.throws(()=>p.publish(record,map),/audio preset owner/);assert.equal(p.active,null);source.writeBigUInt64LE(1099n,120);assert.throws(()=>decodeNativeMapMetadata(source),/outside/);});
 test('map audio preset receives source ID and zero-frame transition',()=>{const {params,record,map,memory}=fixture(),calls:unknown[]=[];new NativeMapPublisher(memory,params,{enabled:true,applyPreset:(...args)=>{calls.push(args);}}).publish(record,map);assert.deepEqual(calls,[[9,0]]);});
+
+test('Steam ambient map markers resolve positional cues and retain only the first two accepted leases',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,params,sound]=await Promise.all(['maps64','params64','sound64'].map(name=>reader.bytes('data/_dat/'+name+'.bnd')));
+  const table=new NativeMapTable(maps),sounds=new NativeEventSoundTable(sound);
+  const memory=new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),v=new DataView(memory.buffer),flags=0x76075c-0x760750;
+  const publisher=new NativeMapPublisher(memory,params,{enabled:false});
+  const requests:EventSoundRequest[]=[],paused:boolean[]=[],stopped:number[]=[];
+  let rejectNext=false;
+  const owner={table:sounds,mix:()=>({volume:10,pan:50}),play:(request:EventSoundRequest)=>{
+   requests.push(request);const index=requests.length;
+   if(rejectNext){rejectNext=false;return {accepted:false,stop:()=>assert.fail('Rejected map sound was retained')};}
+   return {pause:(value:boolean)=>paused.push(value),stop:()=>stopped.push(index)};
+  }};
+  async function publish(id:number){
+   const record=table.record(id),source=await reader.bytes('data/_map/'+record.geometry);
+   publisher.publish(record,{id,source,geometry:decodeBnmMap(source,true),collision:new NativeMapCollision(source,1000),textures:[]});
+  }
+  await publish(4);
+  v.setUint32(flags,0x2000,true);
+  rejectNext=true;
+  publisher.startMapSounds(owner);publisher.startMapSounds(owner);
+  assert.equal(v.getUint32(flags,true),0x02002000);
+  assert.deepEqual(requests,[
+   {id:626,volume:10,pan:50,position:[98.52182006835938,-5.90670919418335,0]},
+   {id:626,volume:10,pan:50,position:[99.709716796875,-5.90670919418335,0]},
+  ]);
+  publisher.pauseMapSounds(true);publisher.pauseMapSounds(false);
+  assert.deepEqual(paused,[true,false]);
+  publisher.stopMapSounds();publisher.stopMapSounds();
+  assert.deepEqual(stopped,[2]);
+  await publish(47);
+  v.setUint32(flags,0x2000,true);
+  publisher.startMapSounds(owner);
+  assert.deepEqual(requests.slice(2).map(request=>request.id),[629,629]);
+  assert.ok(requests[2].position![2]<0);
+  publisher.clearForGroup();
+  assert.deepEqual(stopped,[2,3,4]);
+ }finally{await reader.close();}
+});
 
 test('Steam LIN scales MAPS64 lighting and replaces alternate colors in the same live registers',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();

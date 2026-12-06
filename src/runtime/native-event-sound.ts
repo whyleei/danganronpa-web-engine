@@ -5,7 +5,7 @@ import type {SceneAnimationRecord} from './scene-data.ts';
 type Point=readonly [number,number,number];
 export type EventSoundMix={volume:number;pan:number};
 export type EventSoundRequest=EventSoundMix&{id:number;position?:Point};
-export type EventSoundHandle={accepted?:boolean;stop():void};
+export type EventSoundHandle={accepted?:boolean;stop():void;pause?(paused:boolean):void};
 export type EventSoundBindings={table:NativeEventSoundTable;position:()=>Point;mix:(point:Point)=>EventSoundMix;play:(request:EventSoundRequest)=>EventSoundHandle};
 
 function name(bytes:Uint8Array){
@@ -19,9 +19,10 @@ function name(bytes:Uint8Array){
 export class NativeEventSoundTable{
  private names:Map<string,number>[]=[new Map(),new Map()];
  private priorities:Int16Array;
+ private view:DataView;
  constructor(bytes:Uint8Array){
   if(bytes.length<84)throw Error('Truncated SOUND64 SE table');
-  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),base=Number(v.getBigUint64(72,true)),count=v.getUint32(80,true);
+  const v=this.view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),base=Number(v.getBigUint64(72,true)),count=v.getUint32(80,true);
   if(count>65535||base+24*count>bytes.length)throw Error('SOUND64 SE table outside source');
   this.priorities=Int16Array.from({length:count},(_,i)=>v.getInt16(base+24*i+4,true));
   for(let i=0;i<count;i++)for(let j=0;j<2;j++){
@@ -33,6 +34,18 @@ export class NativeEventSoundTable{
   }
  }
  priority(id:number){return this.priorities[id];}
+ /** BB1B0 scans SOUND64's 16-byte ambient marker rows in source order. */
+ mapCue(marker:number){
+  const v=this.view;
+  if(v.byteLength<100)throw Error('Native ambient sound table missing');
+  const base=Number(v.getBigUint64(88,true)),count=v.getUint32(96,true);
+  if(count>65535||base+16*count>v.byteLength)throw Error('Native ambient sound table outside source');
+  for(let i=0;i<count;i++){
+   const row=base+16*i;
+   if(v.getInt16(row,true)===marker)return v.getInt16(row+2,true);
+  }
+  return null;
+ }
  id(record:Uint8Array){
   if(record.length!==2736)throw Error('Native EVTSE2736 required');
   const symbol=record[2564]!==0,offset=symbol?2564:2692;
