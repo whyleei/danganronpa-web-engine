@@ -450,7 +450,7 @@ class PlacedEnemyController {
   this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:false,selection:7};
  }
  /** 03FF60 passes the contact point for both incoming positional arguments. */
- private offerBallFallImpact(impact:Position,damage:number){
+ offerHeavyImpact(impact:Position,damage:number){
   if((this.pendingHit?.priority??-1)>=10)return;
   const origin=this.actor.model!.position;
   const bearing=origin[0]===impact[0]&&origin[1]===impact[1]?0:nativeBearing([...origin],[...impact]);
@@ -3109,7 +3109,7 @@ class PlacedEnemyController {
    if(mask&1)this.attack!.playCue(81);
   }else if(mask&0x804){
    const controller=frame.controllers.find(c=>c?.actor===target);
-   if(controller instanceof PlacedEnemyController)controller.offerBallFallImpact(impact,mask&0x800?damage:Math.imul(damage,20));
+   if(controller instanceof PlacedEnemyController)controller.offerHeavyImpact(impact,mask&0x800?damage:Math.imul(damage,20));
   }
   return true;
  }
@@ -3295,6 +3295,12 @@ export class NativePlacedEnemies<T> {
   if(!controller)return;
   if(!(controller instanceof PlacedEnemyController))throw Error('Native 03FF60 rescue hit controller unavailable');
   controller.offerDeathRescue(ticks);
+ }
+ offerHeavyImpact(actor:NativePoolActor,origin:Position,damage:number){
+  const actors=this.factory.pool.lifecycle,controller=actors.players.controllers.find(entry=>entry?.actor===actor);
+  if(!controller)return;
+  if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FF60 heavy impact controller unavailable');
+  controller.offerHeavyImpact(origin,damage);
  }
  offerScissorHit(actor:NativePoolActor,source:Position,origin:Position,damage:number,selection:15|16){
   const actors=this.factory.pool.lifecycle;

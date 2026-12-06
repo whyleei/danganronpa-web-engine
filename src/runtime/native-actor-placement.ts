@@ -1,6 +1,7 @@
 import {NativePoolActor,type NativeActorPool,type NativeActorBody,type NativeActorModel} from './native-actor-pool.ts';
 import type {Placement} from './scene-data.ts';
-import {NativeBodyFloorProbe,createNativeBodyFloorState,type NativeFloorBody} from './native-body-floor.ts';
+import {NativeBodyFloorProbe,createNativeBodyFloorState,nativeBodyHalfExtents,type NativeFloorBody} from './native-body-floor.ts';
+import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeMapCollision,NativeFloorSample} from './native-map-collision.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
@@ -8,6 +9,7 @@ import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeArchivePlacementOpcode} from './native-game-state.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
 import {initializeNativeHiddenKidObject} from './native-hidden-kids.ts';
 import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
 
@@ -19,6 +21,7 @@ export const NATIVE_FLAGGED_OBJECT_CUE=662;
 export const NATIVE_POWER_SWITCH_MODELS=[260,261] as const;
 export const NATIVE_POWER_SWITCH_EFFECTS=[44,45] as const;
 export const NATIVE_POWER_SWITCH_CUE=620;
+export const NATIVE_ROLLING_OBJECT={model:391,stoppedModel:419,character:200,effect:47,cues:[621,622,623]} as const;
 const powerFlash=[4,-15,2,-2,2,-2,2,-8,1000] as const; // Steam 2E4270.
 type PowerSwitchBindings={
  readScales:()=>readonly [number,number,number];
@@ -397,6 +400,20 @@ type BreakableBindings={
  play?:(id:number)=>void;
  setFlag:(flag:number)=>void;
 };
+type RollingObjectBindings={
+ characters:Uint8Array;
+ bone:(actor:NativePoolActor,index:number,clock:NativeWorldClock)=>WorldPoint;
+ startRollingSound:(position:()=>WorldPoint)=>{stop():void;playing():boolean};
+ enemyImpact:(actor:NativePoolActor,origin:WorldPoint,damage:number)=>void;
+};
+
+/** FAF60 uses the body footprints with inclusive endpoints. */
+function rollingObjectOverlap(a:NativeActorBody,b:NativeActorBody){
+ const [ax,ay]=nativeBodyHalfExtents(a),[bx,by]=nativeBodyHalfExtents(b),p=a.position,q=b.position;
+ return f(q[0]+bx)>=f(p[0]-ax)&&f(p[0]+ax)>=f(q[0]-bx)&&
+  f(q[1]+by)>=f(p[1]-ay)&&f(p[1]+ay)>=f(q[1]-by)&&
+  f(q[2]+b.height)>=f(p[2]-a.below)&&f(p[2]+a.height)>=f(q[2]-b.below);
+}
 
 /** 048A00 installs a Detect-triggered motion and flag callback. */
 function bindDetectMotionObject(actor:NativePoolActor,bindings:BreakableBindings){
@@ -490,7 +507,12 @@ export class NativeActorPlacement {
  private collision:()=>NativeMapCollision|null;private padding:()=>number;private edgeSpacing:()=>number;
  private breakables?:BreakableBindings;
  private powerSwitches?:PowerSwitchBindings;
+ private rollingObjects?:RollingObjectBindings;
  constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings,powerSwitches?:PowerSwitchBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;this.powerSwitches=powerSwitches;}
+ bindRollingObjects(bindings:RollingObjectBindings){
+  if(this.rollingObjects)throw Error('Native 043AD0 rolling object owner already bound');
+  this.rollingObjects=bindings;
+ }
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
  /** 023DE0/025400 looks for a level footprint before changing the player body. */
  playerFormPosition(actor:NativePoolActor):WorldPoint{
@@ -529,7 +551,7 @@ export class NativeActorPlacement {
   if(!actor)return null;
   try{
    const detectObject=!!(actor.flags8&0x100);
-   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100||actor.flags8&0x2044))
+   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100||actor.flags8&0x2040))
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -563,6 +585,7 @@ export class NativeActorPlacement {
     if(!this.powerSwitches)throw Error('Native 048800 power-switch owner unavailable');
     bindPowerSwitch(actor,pool,this.powerSwitches);
    }
+   if(actor.flags8&4)this.bindRollingObject(pool,actor);
    if(actor.flags8&8){
     if(!this.breakables)throw Error('Native 043480 breakable object owner unavailable');
     bindBreakable(pool,actor,this.breakables);
@@ -570,6 +593,87 @@ export class NativeActorPlacement {
    if(!(actor.flags8&0xe)&&(actor.flags8&0x10))initializeNativeHiddenKidObject(actor,0);
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
+ }
+ /** 043AD0 → 043690/043580 owns one cart on the normal actor list. */
+ private bindRollingObject<T>(pool:NativeActorPool<T>,actor:NativePoolActor){
+  const owner=this.rollingObjects,fx=this.breakables,model=actor.model,body=actor.physics,channel=model?.channels[0];
+  if(!owner||!fx||!model||!body||!channel)throw Error('Native 043AD0 rolling object owner unavailable');
+  const {character,stoppedModel,effect,cues}=NATIVE_ROLLING_OBJECT,work=actor.workView;
+  const data=new DataView(owner.characters.buffer,owner.characters.byteOffset,owner.characters.byteLength);
+  const row=Number(data.getBigUint64(24,true))+72*character;
+  if(row+64>data.byteLength||actor.id!==NATIVE_ROLLING_OBJECT.model)throw Error('Native 043AD0 character data unavailable');
+  actor.characterId=character;
+  body.flags|=0x8000;
+  for(const [to,from] of [[12,40],[8,44],[20,48],[16,52],[24,56],[36,60]])
+   work.setFloat32(to,data.getFloat32(row+from,true),true);
+  work.setFloat32(28,model.heading,true);work.setFloat32(32,model.heading,true);work.setInt32(40,-1,true);
+  let audio:ReturnType<RollingObjectBindings['startRollingSound']>|undefined;
+  const activePosition=():WorldPoint=>[...actor.model!.position];
+  const motion=(clip:number,stop=false)=>{
+   requestNativeActorMotion(actor,clip);
+   if(stop)actor.model!.channels[0]!.flags|=0x20;
+   actor.model!.flags|=0x10;
+  };
+  const stop=(clock:NativeWorldClock)=>{
+   const point=activePosition(),heading=model.heading;
+   fx.effect(effect,owner.bone(actor,9,clock));
+   pool.replaceParts(actor,stoppedModel,()=>{});
+   const nextBody=actor.physics!;
+   nextBody.ignoreMask|=0x800000;
+   this.heading(actor,heading);this.place(actor,point,0);
+   motion(1,true);actor.word(36,1);
+   actor.stopPlacementEffect();audio=undefined;
+   fx.cue(cues[2],activePosition());
+   actor.update=()=>{
+    const {player,chasers}=pool.lifecycle.players;
+    nextBody.flags&=~0x2000;
+    for(const target of [player,...chasers]){
+     if(!(target instanceof NativePoolActor)||!target.physics)continue;
+     target.physics.flags&=~0x2000;
+     if(rollingObjectOverlap(target.physics,nextBody)){target.physics.flags|=0x2000;nextBody.flags|=0x2000;}
+    }
+    if(actor.u16(36)&&actor.model!.channels[0]!.flags&1){motion(0);actor.word(36,0);}
+   };
+  };
+  actor.update=(_actor,clock)=>{
+   const phase=actor.u16(36);
+   if(!phase)return;
+   if(actor.u16(1370)!==6){actor.word(36,0);return;}
+   if(phase===1){
+    const flag=actor.view.getInt32(60,true);
+    if(flag>0)fx.setFlag(flag);
+    motion(1,true);actor.stageFlags|=1;actor.word(36,2);fx.cue(cues[0],activePosition());
+   }else if(phase===2&&channel.flags&1){
+    motion(2);body.flags|=0x200;actor.word(36,3);
+    audio=owner.startRollingSound(activePosition);
+    actor.disposePlacement=()=>audio?.stop();
+   }else if(phase===3){
+    body.contactFlags|=0x8000;body.flags|=0x4000;
+    if(audio&&!audio.playing()){actor.disposePlacement=null;audio=undefined;}
+    const markers=channel.commands&0xe00000;
+    if(markers){
+     const a=owner.bone(actor,data.getInt16(row+28,true),clock),b=owner.bone(actor,data.getInt16(row+30,true),clock);
+     const radius=f(data.getInt16(row+(markers&0x200000?32:markers&0x400000?34:36),true)/100);
+     const source=activePosition();
+     for(const {actor:target,impact} of nativeCapsuleContacts(pool.actors,actor,a,b,radius,5,0,32)){
+      if(target.stageFlags&1)continue;
+      impact.forEach((value,i)=>target.float(40+i*4,value));
+      target.stageFlags|=8;target.word(1368,10000);target.word(1370,10);target.bytes[1372]=1;
+      target.hitSource={actor,generation:actor.allocationGeneration};
+      target.word(38,target.u16(36));target.word(36,1);
+      owner.enemyImpact(target,source,10000);
+     }
+    }
+    if(body.contactFlags&4){stop(clock);return;}
+    // 0439EE–0439F6 supplies the same heading for movement and facing.
+    const wanted=f(f(f(f(work.getFloat32(20,true)/60)/60)/60)*1000);
+    const old=work.getFloat32(0,true),speed=f(old+f(f(wanted-old)*Math.min(1,work.getFloat32(16,true))));
+    work.setFloat32(4,wanted,true);work.setFloat32(0,speed,true);
+    const step=f(speed*clock.normalizedDelta),destination=body.flags&0x80?body.position:body.pendingMovement;
+    destination[0]=f(destination[0]+f(f(Math.cos(model.heading))*step));
+    destination[1]=f(destination[1]+f(f(Math.sin(model.heading))*step));
+   }
+  };
  }
  /** 06F1B0 creates the WCM actor in the world pool before initializing its
   * interactive work and publishing the candidate through 046E70. */

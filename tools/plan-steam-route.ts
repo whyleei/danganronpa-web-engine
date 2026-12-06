@@ -48,7 +48,7 @@ import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/nati
 import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
-import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
+import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE,NATIVE_ROLLING_OBJECT} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
@@ -265,6 +265,10 @@ try{
     if(!recipe)continue;
     const modelId=recipe.id;
     model(modelId);
+    if(modelId===NATIVE_ROLLING_OBJECT.model){
+     model(NATIVE_ROLLING_OBJECT.stoppedModel);effect(NATIVE_ROLLING_OBJECT.effect);
+     for(const id of NATIVE_ROLLING_OBJECT.cues)await cue(resolveNativeSe(sound,id),true);
+    }
     const row=effectResources.modelRecipe(modelId),flags=new DataView(row.buffer,row.byteOffset,row.byteLength).getUint32(132,true);
     if(flags&0x100)await cue(resolveNativeSe(sound,NATIVE_DETECT_OBJECT_MOTION_CUE),true);
     const impact=nativeBreakableImpact(modelId);

@@ -352,7 +352,7 @@ export class NativePlayerShots<T>{
       // 017C10 intercepts boss targets before the ordinary enemy dispatch.
       for(const {actor:target} of contacts){
        if([118,119,121,122].includes(target.id))throw Error('Native 017C10 boss target dispatch unavailable');
-       if(!(target.flags&0x400)&&(target.flags&0x4000||(!(target.flags&0x800)&&target.flags8&8)))
+       if(!(target.flags&0x400)&&(target.flags&0x4000))
         throw Error('Native 0323E0 specialized projectile target unavailable');
        const audible=!!(target.flags&0x400)||(target.flags&0x800?!(target.stageFlags&1):!(target.flags&4));
        if(audible&&!this.playPositionedCue)
@@ -385,8 +385,8 @@ export class NativePlayerShots<T>{
        }
        if(target.flags&4)continue;
        // 032865–032904: non-enemy impacts still draw on an immune target.
-       const receptive=!(target.stageFlags&1),reveal=receptive&&selection===6&&!!(target.flags8&2);
-       this.contactImpact(impact,selection,reveal,reveal ? .5 : .3);
+       const receptive=!(target.stageFlags&1),reveal=receptive&&selection===6;
+       this.contactImpact(impact,selection,reveal,reveal&&(target.flags8&2) ? .5 : .3);
        if(receptive)this.publishObjectHit(target,selection,damage);
       }
       if(selection!==3){this.release(index,shot);break;}

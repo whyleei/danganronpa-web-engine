@@ -7367,6 +7367,118 @@ test('Steam POST_OBJ 703B commits the flag only after the shared breakable clip 
  }finally{await reader.close();}
 });
 
+test('Steam POST_OBJ cart uses a Detect shot, attack markers and the collision model swap',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,kotodama,raw,script]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','kotodama'].map(name=>'data/_dat/'+name+'64.bnd'),
+   'data/_evt/MP01_ST00_00_P0.ev8','data/_scr/ha/e52_000_001.lin',
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,models),file=decodeLin(script);
+  const spawn=decodeLinInstructionAt(file,1484),tag=decodeLinInstructionAt(file,1490);
+  assert.equal(spawn.opcode,0x701d);assert.equal(tag.opcode,0x703b);
+  const {b,g,contexts}=fixture(1,0x100000),globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(17).file),1000);
+  const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+  const available=new Set(reader.index.assets.map(a=>a.path));
+  const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>available.has(path),()=>{});
+  const fail=()=>assert.fail('Unexpected cart callback');
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:fail});
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
+  const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+  const cues:number[]=[],effectIds:number[]=[],hits:NativePoolActor[]=[];
+  let soundsStopped=0;
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0,{
+   effect(id,p){effectIds.push(id);particles.start(resources.effects.get(id)!,p);},
+   cue:id=>cues.push(id),setFlag:id=>writeNativeScriptFlag(b.game.flags,id,1,g),
+  });
+  placement.bindRollingObjects({characters,
+   bone(actor,index,clock){pose.evaluate(actor.model!,clock);return pose.bonePoint(actor.model!,index,[0,0,0]);},
+   startRollingSound(){cues.push(622);return {playing:()=>true,stop:()=>{soundsStopped++;}};},
+   enemyImpact:target=>hits.push(target),
+  });
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   path=>path==='data/_evt/MP01_ST00_00_P0.ev8'?Promise.resolve(prepareEventArtifact(raw)):read(path),{create:fail,tag:fail},null);
+  commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+  commands.bindObjectPlacement({create:(row,id,bank)=>placement.createObject(pool,row,id,bank),release:actor=>pool.lifecycle.release(actor),motion:fail});
+  const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
+  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const refresh=(actor:NativePoolActor)=>{
+   const body=actor.physics!;
+   const volumes={count:0,ends:new Float32Array(actor.bytes.buffer,256,46*6),radii:new Float32Array(actor.bytes.buffer,72,46)};
+   const shapes=Array.from({length:body.u32(1584)},(_,i)=>({
+    boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
+    localA:body.point(296+24*i),localB:body.point(308+24*i),
+   }));
+   refreshNativeActorBounds(actor,{shapes:()=>shapes,volumes:()=>volumes,evaluatePose:()=>pose.evaluate(actor.model!,clock),
+    bonePosition:(_model,bone,out,offset)=>pose.bonePosition(actor.model!,bone,out,offset)});
+   actor.bytes[68]=volumes.count;return volumes;
+  };
+  try{
+   await commands.event(690);
+   await commands.prepassHandlers.get(0x701d)!(spawn);
+   assert.ok(resources.models.has(419)&&resources.effects.has(47));
+   await Promise.all([resources.model(1),resources.model(4),resources.model(256),shots.prepare()]);
+   b.world.flags=0;
+   assert.equal(commands.execute(spawn)?.yield,true);await commands.settled();commands.execute(spawn);commands.execute(tag);
+   const cart=pool.actors.find(a=>a.serial&&a.id===391)!;
+   assert.ok(cart?.model&&cart.physics);assert.equal(cart.characterId,200);
+   const original=cart.physics,oldModel=cart.model,serial=cart.serial,channel=oldModel.channels[0]!;
+   const weapon=pool.allocate(4,1)!,probe=globals.aimingBody=pool.allocateBody()!;
+   try{
+    const v=refresh(cart);assert.ok(v.count);
+    const from:WorldPoint=[v.ends[0]-.2,v.ends[1],(v.ends[2]+v.ends[5])*.5];
+    from.forEach((value,i)=>{globals.float(0x317340+4*i,value);globals.float(0x317350+4*i,value+(i===0?2:0));});
+    probe.halfX=.1;globals.byte(0x317360,1);globals.float(0x317388,data.value(88)*.01);
+    for(const selection of [0,6]){
+     weapon.word(1370,selection);
+     globals.float(0x317390+4*selection,data.value(152)*.001);
+     shots.fire(weapon,false,pose,clock);
+     const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
+     assert.ok(projectile);projectile.update!(projectile,clock);
+     shots.collide(solver,[original],clock,{game:b.game,enemies:{offerStandardHit:fail}});
+     assert.equal(shots.active,false);assert.equal(cart.u16(1370),selection);
+     if(selection===6)assert.equal(cues.at(-1),100);
+     cart.update!(cart,clock);
+     assert.equal(cart.u16(36),selection===6?2:0);
+    }
+   }finally{shots.clear();pool.releaseBody(probe);pool.lifecycle.release(weapon);}
+   assert.equal(b.game.flags[512>>>5]&1,1);assert.equal(channel.clip,1);
+   const player=pool.allocate(1)!;pool.lifecycle.players.player=player;
+   let markerSeen=false;
+   const initial=cart.model.position.slice();
+   for(let tick=0;tick<400&&cart.id===391;tick++){
+    if(cart.u16(36)===3&&channel.commands&0xe00000&&!markerSeen){
+     pose.evaluate(cart.model,clock);
+     const point=pose.bonePoint(cart.model,6,[0,0,0]);
+     placement.place(player,point,0);
+     player.bytes[68]=1;player.float(72,.1);
+     point.forEach((value,i)=>{player.float(256+4*i,value);player.float(268+4*i,value);});
+     markerSeen=true;
+    }
+    cart.update!(cart,clock);
+    if(cart.id!==391)break;
+    solver.advance(original,[original],clock);
+    for(let i=0;i<3;i++)oldModel.position[i]=original.position[i];
+    motion.update(oldModel,clock);oldModel.flags&=~0x1000;
+   }
+   assert.ok(markerSeen&&hits.includes(player),JSON.stringify({markerSeen,flags:player.flags,stage:player.stageFlags,targets:hits.length}));
+   assert.equal(player.u16(1368),10000);assert.equal(player.u16(1370),10);
+   assert.equal(cart.id,419,JSON.stringify({phase:cart.u16(36),position:[...cart.model.position],contact:cart.physics!.contactFlags}));
+   assert.equal(cart.serial,serial);assert.notDeepEqual(cart.model.position.slice(),initial);
+   assert.equal(pool.bodyBusy[original.poolIndex],0);assert.equal(pool.modelBusy[oldModel.poolIndex],0);
+   assert.deepEqual(effectIds,[47]);assert.equal(soundsStopped,1);assert.deepEqual(cues.slice(-3),[621,622,623]);
+   placement.place(player,[...cart.physics!.position],0);cart.update!(cart,clock);
+   assert.ok(player.physics!.flags&0x2000);assert.ok(cart.physics!.flags&0x2000);
+  }finally{
+   shots.clear();pool.lifecycle.players.player=null;pool.lifecycle.releaseAll();await contexts.pop(0);resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 7030/38 assigns posted Detect object flags and runs its actual motion markers',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
  try{

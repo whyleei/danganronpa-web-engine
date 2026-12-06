@@ -373,15 +373,19 @@ test('Steam weapons 0–6 contact an EVENT209 console and specialized targets',{
    assert.equal(cues.at(-1),91);
    g.byte(0x317360,1);
    g.float(0x317388,data.value(88)*.01);g.float(0x3173a8,data.value(152)*.001);
-   for(const [responsive,impactCue,impactId] of [[false,108,16],[true,100,15]] as const){
-    // The console normally lacks this bit. Its alternate impact is a controlled contact case.
-    consoleActor.flags8=responsive?consoleActor.flags8|2:consoleActor.flags8&~2;
+   for(const powerSwitch of [false,true]){
+    // 032865 uses the power-switch bit only for the Detect effect's position bias.
+    consoleActor.flags8=powerSwitch?consoleActor.flags8|2:consoleActor.flags8&~2;
     shoot();
     assert.equal(consoleActor.u16(1368),data.damage(state.game,6));
     assert.equal(consoleActor.u16(1370),6);
-    assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[91,impactCue]);
-    for(const id of [14,impactId])assert.ok(particles.uses(resources.effects.get(id)!));
+    assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[91,100]);
+    for(const id of [14,15])assert.ok(particles.uses(resources.effects.get(id)!));
    }
+   consoleActor.stageFlags|=1;
+   shoot();
+   assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[91,108]);
+   assert.ok(particles.uses(resources.effects.get(16)!));
    consoleActor.flags8&=~2;
    consoleActor.flags|=0x400;
    consoleActor.stageFlags=1;

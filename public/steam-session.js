@@ -56,7 +56,7 @@ import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './r
 import {NativePasswordPanel} from './runtime/native-password-panel.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,nativeDialogueSpeakerStyle,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion,NATIVE_ROLLING_OBJECT} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE,NATIVE_SCOUT_ALARM_CUE} from './runtime/native-character-spawn.js';
@@ -725,6 +725,19 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      scanDisabled:()=>!!(playerStartup.readDword(0x7ebba4)&0x800000)};
    },
    collision:()=>publisher.active?.collision??null,current:()=>!controller.signal.aborted
+  });
+  if(input)placement.bindRollingObjects({
+   characters,bone(actor,index,clock){
+    eventPose.evaluate(actor.model,clock);
+    return eventPose.bonePoint(actor.model,index,[0,0,0]);
+   },
+   startRollingSound(position){
+    const initial=mix(position()),handle=sound.startEffect(NATIVE_ROLLING_OBJECT.cues[1],initial.volume,{pan:initial.pan,mix:()=>mix(position())});
+    let playing=handle.accepted;
+    void handle.done.then(()=>{playing=false;},error=>{playing=false;if(!controller.signal.aborted)onProgress(error.message);});
+    return {playing:()=>playing,stop:()=>handle.stop()};
+   },
+   enemyImpact:(actor,position,damage)=>placedEnemies.offerHeavyImpact(actor,position,damage),
   });
   commands.bindEnemyCondition((actor,record,secondary)=>placedEnemies.conditionPercent(actor,record,secondary));
   commands.bindEnemyScriptSection((actor,record,section)=>placedEnemies.selectScriptSection(actor,record,section));

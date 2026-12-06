@@ -14,7 +14,7 @@ import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEnemyGeneratorBinding,NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
 import type {NativeEventPoint} from './scene-data.ts';
-import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,type NativeStoryObjectEntry} from './native-actor-placement.ts';
+import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_ROLLING_OBJECT,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {NATIVE_HIDDEN_KID_EFFECTS,type NativeHiddenKids} from './native-hidden-kids.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
@@ -464,7 +464,7 @@ export class NativeContextCommands {
   }
  }
  private prepareObjectImpact(modelId:number){
-  const effect=nativeBreakableImpact(modelId)?.effect;
+  const effect=modelId===NATIVE_ROLLING_OBJECT.model?NATIVE_ROLLING_OBJECT.effect:nativeBreakableImpact(modelId)?.effect;
   if(effect==null)return;
   const owner=this.particleResources;
   if(!owner)throw Error('Native 043480 breakable effect owner unavailable');
@@ -483,11 +483,10 @@ export class NativeContextCommands {
   for(const {task,modelId,motionId} of records){
     const check=()=>{if(!task.active||!current())throw Error('Native POST_OBJ preparation cancelled');};
     check();
-    if(!owner.models.has(modelId)){
-     await owner.model(modelId);
-     check();
-     if(modelId===391&&!owner.models.has(419))await owner.model(419);
-    }
+    if(!owner.models.has(modelId))await owner.model(modelId);
+    check();
+    if(modelId===NATIVE_ROLLING_OBJECT.model&&!owner.models.has(NATIVE_ROLLING_OBJECT.stoppedModel))
+     await owner.model(NATIVE_ROLLING_OBJECT.stoppedModel);
     check();
     if(motionId!==null&&!owner.motions.has(motionId))await owner.motion(motionId);
     check();
