@@ -50,7 +50,7 @@ export class NativeContextCommands {
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
- private tower?:{owner:Pick<NativeTowerChallenge,'active'|'begin'|'signal'|'startGuardian'>;clock:()=>NativeWorldClock};
+ private tower?:{owner:Pick<NativeTowerChallenge,'active'|'begin'|'beginSweep'|'signal'|'startGuardian'>;clock:()=>NativeWorldClock};
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -700,7 +700,8 @@ export class NativeContextCommands {
  async settled(){await this.task;}
  private waitForCommand(c:LinInstruction,execution:Promise<unknown>){
   const p:NonNullable<NativeContextCommands['pending']>={offset:c.offset,opcode:c.opcode,ready:false,failed:false};this.pending=p;
-  const returnsOffset=c.opcode===0x7022||c.opcode===0x7028||c.opcode===0x702d||c.opcode===0x7045||c.opcode===0x7030&&word(c.operands)===0x25;
+  const selector=c.opcode===0x7030?word(c.operands):-1;
+  const returnsOffset=c.opcode===0x7022||c.opcode===0x7028||c.opcode===0x702d||c.opcode===0x7045||selector===0x25||selector===0x1a;
   this.task=execution.then(result=>{if(returnsOffset&&typeof result==='number')p.nextOffset=result;p.ready=true;},error=>{p.failed=true;p.error=error;});
   return {yield:true,nextOffset:c.offset};
  }
@@ -785,12 +786,12 @@ export class NativeContextCommands {
    return this.waitForCommand(c,tower.owner.startGuardian(binding,()=>this.contexts.host.depth<8&&this.contexts.events===events));
   }
   if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
-  if(type!==6||operation!==1)return;
+  if(operation!==1||(type!==5&&type!==6))return;
   if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
   const slot=this.contexts.events.find(event=>event.id===eventId);
   if(!(slot?.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native 093CE0 tower EV unavailable');
   const {jump,label}=readLinArgumentBlock(m.file,c);
-  const fields=new Uint16Array(30);
+  const fields=new Uint16Array(type===5?60:30);
   for(let pc=jump.nextOffset;pc<label.offset;){
    const row=nativeScanLin(m.file,0x7039,pc,this.scan,label.offset);
    if(!row)break;
@@ -798,12 +799,21 @@ export class NativeContextCommands {
    if(field>=1&&field<fields.length)fields[field]=word(row.operands,2);
    pc=row.nextOffset;
   }
-  const waveGroups:number[]=[];
-  for(let i=20;i<30&&fields[i];i++)waveGroups.push(fields[i]);
   const waveSlots=Math.max(0,Math.min(this.scan.work[20]||1,4)); // 093CE0 → A26D0(20).
-  const config:NativeTowerConfig={marker:fields[1],groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups,waveSlots};
-  const actor=this.objectActor(eventId,Math.trunc(config.marker/100),config.marker%100);
+  const marker=fields[1],actor=this.objectActor(eventId,Math.trunc(marker/100),marker%100);
   if(!(actor instanceof NativePoolActor))throw Error('Native 093CE0 tower POST_OBJ unavailable');
+  const groupsAt=(start:number)=>{
+   const groups:number[]=[];
+   for(let i=start;i<start+10&&fields[i];i++)groups.push(fields[i]);
+   return groups;
+  };
+  if(type===5){
+   const events=this.contexts.events;
+   const rectangles=this.contexts.callbacks.filter(rect=>rect.group===fields[4]);
+   const config={breachFlag:fields[2],clearFlag:fields[3],guardianGroup:fields[10],waveSlots,rectangles,waveSets:[20,30,40,50].map(groupsAt)};
+   return this.waitForCommand(c,tower.owner.beginSweep(slot.resource,config,actor,()=>this.contexts.host.depth<8&&this.contexts.events===events).then(()=>label.nextOffset));
+  }
+  const config:NativeTowerConfig={groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups:groupsAt(20),waveSlots};
   tower.owner.begin(slot.resource,config,actor,tower.clock());
   return {yield:false,nextOffset:label.nextOffset};
  }

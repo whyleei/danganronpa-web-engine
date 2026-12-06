@@ -39,6 +39,7 @@ import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/native-map-publish.ts';
+import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE} from '../src/runtime/native-actor-placement.ts';
@@ -180,6 +181,8 @@ try{
   seenMaps.add(id);
   const record=mapTable.record(id);
   if(!record.geometry)throw Error('Missing route map geometry '+id);
+  const sweep=nativeTowerSweepPath(id);
+  if(sweep)add(sweep,{format:'bin'});
   const path='data/_map/'+record.geometry;
   add(path,{format:'bin'});
   const source=await reader.bytes(path);

@@ -57,7 +57,7 @@ import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeEventPlayback} from '../../src/runtime/native-event-playback.ts';
 import {NativeInlineEvent} from '../../src/runtime/native-inline-event.ts';
-import {NativeTowerChallenge} from '../../src/runtime/native-tower-challenge.ts';
+import {NativeTowerChallenge,nativeTowerSweepPath} from '../../src/runtime/native-tower-challenge.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
@@ -2724,7 +2724,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
  }finally{await reader.close();}
 });
 
-test('Steam type 6 challenge runs PLIST beams and retires the installed POST_ENM reinforcements',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam tower challenges use the installed sweep tables, PLIST beams and shared controllers',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  const read=(path:string)=>reader.bytes(path);
  try{
@@ -2771,10 +2771,14 @@ test('Steam type 6 challenge runs PLIST beams and retires the installed POST_ENM
     defeat:{effect:(_position,selection)=>deathEffects.push(selection),drop:(_actor,_weak,kind)=>assert.ok(kind===0||kind===2||kind===7),
      experience:amount=>experience.push(amount),record:actor=>recordedDefeats.push(actor.characterId)},
    });
+   const rectPath=section<2?'data/_evt/'+tables.event(id-1).file:undefined;
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
-    async path=>path===eventPath?data:read(path),{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+    async path=>path===eventPath?data:prepared&&path===rectPath?prepareEventArtifact(await read(path)):read(path),
+    {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    const light=[0xa0806040,0xc0907050];startup.dword(0x802d68,light[0]);startup.dword(0x802d78,light[1]);
-   const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>player,()=>false,()=>false);
+   const sweepPose=new NativeModelPose(pool);
+   const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>player,()=>false,()=>false,
+    {mapId:()=>mapId,bytes:read,pose:()=>sweepPose});
    commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
    commands.bindEnemyGenerators({owner:new NativeEnemyGenerators(g,g.random,pool.lifecycle,b.game.work,a=>enemies.discard(a)),
     prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preload.prepare(id)),retire:a=>enemies.retireReinforcement(a)});
@@ -2810,6 +2814,84 @@ test('Steam type 6 challenge runs PLIST beams and retires the installed POST_ENM
     assert.ok(beam);assert.equal(beam.from[2],beam.to[2]);
     assert.ok(beams.every(ray=>Math.hypot(ray.to[0],ray.to[1])<=40.06));
     assert.equal(beams[0].alpha,.25);assert.equal(beams[1].alpha,.75);
+    if(section<2){
+     // The initial scene prepass prepares the matching R0 and registers its RECT00 regions.
+     b.world.flags=0x100000;await commands.event(id-1);b.world.flags=0;
+     const signal=(mode:number)=>instructions.find(c=>c.opcode===0x7030&&c.operands[1]===0x1a&&c.operands[3]===5&&c.operands[5]===mode)!;
+     const start=signal(1),work=instructions[instructions.indexOf(start)-1],sweepTail=readLinArgumentBlock(file,start).label.nextOffset;
+     assert.equal(work.opcode,0x701a);assert.equal(work.operands[0],20);
+     vm.enterBorrowed(work.offset);assert.equal(vm.step().kind,'continue');
+     assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,start.offset);
+     await commands.settled();assert.equal(commands.preparationError,null);
+     assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,sweepTail);
+     const model=actor.model!,motion=new NativeModelMotion();motion.update(model,clock);sweepPose.evaluate(model,clock);
+     const lower=sweepPose.bonePoint(model,5,[Math.fround(4.698),0,.5]);
+     const heading=Math.fround(Math.atan2(lower[1],lower[0])),f=Math.fround;
+     const degree=(Math.trunc(f(f(heading*360)/f(Math.PI*2)))+360)%360;
+     const expectedRange=(await read(nativeTowerSweepPath(mapId)!)).readFloatLE(degree*4);
+     const [x,y,z]=model.position,flag=section?70:67,flagSet=()=>b.game.flags[flag>>>5]>>>(flag&31)&1;
+     const playerOnRay=(distance:number)=>{
+      player.model!.position[0]=x+Math.cos(heading)*distance;player.model!.position[1]=y+Math.sin(heading)*distance;
+     };
+     playerOnRay(expectedRange+.25);challenge.update(32);challenge.stage(32);
+     assert.equal(flagSet(),0);assert.equal(challenge.frameBeams.length,20);
+     const along=challenge.frameBeams[0];
+     assert.ok(Math.abs(Math.hypot(along.to[0]-x,along.to[1]-y)-expectedRange)<.0001);
+     assert.equal(along.from[2],f(z+f(.8)));assert.equal(challenge.frameBeams[10].from[2],f(z+8.25));
+     playerOnRay(expectedRange*.8);challenge.update(32);assert.equal(flagSet(),1);
+     assert.deepEqual(commands.execute(signal(10)),{yield:false});challenge.stage(32);assert.equal(challenge.frameBeams.length,0);
+     assert.deepEqual(commands.execute(signal(12)),{yield:false});assert.equal(model.channels[0]!.clip,0);
+     assert.deepEqual(commands.execute(signal(13)),{yield:false});
+     for(let n=0;n<89;n++)challenge.stage(32);
+     assert.equal(challenge.frameBeams.length,0);
+     challenge.stage(32);assert.equal(challenge.frameBeams.length,4);
+     for(const count of [12,20]){
+      for(let n=0;n<90;n++)challenge.stage(32);
+      assert.equal(challenge.frameBeams.length,count);
+     }
+     assert.ok(model.channels[0]!.flags&0x10);
+     for(let n=0;n<90;n++)challenge.stage(32);
+     assert.equal(model.channels[0]!.flags&0x10,0);
+
+     assert.equal(commands.execute(signal(11))?.yield,true);await commands.settled();
+     assert.equal(commands.preparationError,null);assert.deepEqual(commands.execute(signal(11)),{yield:false});
+     const defender=owned.runtime.placedEnemy(id,10,section?1:2)?.actor;
+     assert.ok(defender instanceof NativePoolActor);assert.equal(defender.characterId,35);
+     const region=contexts.callbacks.find(rect=>rect.group===11&&rect.id===6)!;
+     assert.ok(region);
+     player.model!.position[0]=5000;player.model!.position[1]=5000;
+     challenge.update(32);challenge.update(32);
+     assert.equal(pool.lifecycle.players.controllerCount,1);
+     for(let axis=0;axis<2;axis++)player.model!.position[axis]=(region.minimum[axis]+region.maximum[axis])*.5;
+     challenge.update(32);assert.equal(pool.lifecycle.players.controllerCount,1);
+     challenge.update(32);assert.equal(pool.lifecycle.players.controllerCount,section?4:3);
+     const groups=section?[17,18,19,20,30]:[11,12,13,14];
+     const active=pool.lifecycle.players.controllers.filter(c=>c&&c.actor!==defender);
+     assert.ok(active.every(c=>c?.actor instanceof NativePoolActor&&groups.includes(c.actor.bytes[58])));
+     enemies.discard(defender);
+     const clearFlag=section?870:869,cleared=()=>b.game.flags[clearFlag>>>5]>>>(clearFlag&31)&1;
+     challenge.update(32);assert.equal(cleared(),0);
+     for(let n=0;n<420&&pool.lifecycle.players.controllerCount;n++){
+      enemies.updateControllers(0,clock,sweepPose,motion);
+      for(const live of pool.lifecycle.ordered())if(live instanceof NativePoolActor&&live.model){
+       live.model.flags&=~0x1000;motion.update(live.model,clock);
+      }
+      enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
+      challenge.update(32);assert.equal(cleared(),0);
+     }
+     assert.equal(pool.lifecycle.players.controllerCount,0);
+     challenge.update(32);assert.equal(cleared(),1);
+     for(let n=0;n<60;n++)challenge.update(32);
+     assert.deepEqual([startup.readDword(0x802d68),startup.readDword(0x802d78)],light);
+     if(section===1){
+      const withBallEnemy=contexts.callbacks.find(rect=>rect.group===11&&rect.id===2)!;
+      assert.equal(commands.execute(signal(11))?.yield,true);await commands.settled();
+      assert.equal(commands.preparationError,null);assert.deepEqual(commands.execute(signal(11)),{yield:false});
+      for(let axis=0;axis<2;axis++)player.model!.position[axis]=(withBallEnemy.minimum[axis]+withBallEnemy.maximum[axis])*.5;
+      challenge.update(32);
+      assert.throws(()=>challenge.update(32),/Native03DEA0 unverified enemy class for character 38/);
+     }
+    }
     if(section===2){
      const flags=b.game.flags,flag=74,triggered=()=>flags[flag>>>5]>>>(flag&31)&1;
      const across=beams.slice(0,33).find(ray=>Math.hypot(ray.to[0],ray.to[1])>5)!;

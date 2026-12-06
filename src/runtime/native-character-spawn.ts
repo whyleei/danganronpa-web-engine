@@ -104,6 +104,9 @@ export const NATIVE_GUARD_ATTACK_MODELS=[303,304] as const;
 export const NATIVE_GUARD_ATTACK_CUES=[81,101,218,50002,50003,50004,50017,50018,50019,50022,50024,50027,50028] as const;
 export function nativeShieldEnemy(type:number){return type===17||type===37||type===70;}
 type PlacedEnemyKind=0|1|2|3|4|6|7;
+export class NativeUnsupportedEnemyController extends Error {
+ constructor(character:number){super('Native03DEA0 unverified enemy class for character '+character);}
+}
 type ScoutAlarm=(position:()=>WorldPoint)=>{stop():void};
 type SequenceActorPool=Pick<NativeActorPool<unknown>,'allocate'|'lifecycle'>;
 export const NATIVE_RESCUE_HEALTH_MODEL=329;
@@ -3107,7 +3110,7 @@ export class NativePlacedEnemies<T> {
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
   const type=this.chars.getInt16(row+2,true),ordinary=nativeOrdinaryEnemy(type),scout=nativeScoutEnemy(type),grenade=nativeGrenadeEnemy(type),jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,flying=nativeFlyingEnemy(type),passiveNpc=nativePassiveNpc(type);
-  if(!ordinary&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!flying&&!passiveNpc)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  if(!ordinary&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!flying&&!passiveNpc)throw new NativeUnsupportedEnemyController(id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
    !rescue&&!passiveNpc&&this.bindings.prepareDrops?.(record,rampage?6:flying?7:scout?1:grenade?2:jump?3:shield?4:0),

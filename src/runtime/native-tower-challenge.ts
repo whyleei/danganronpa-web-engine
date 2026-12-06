@@ -7,21 +7,38 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {writeNativeScriptFlag,type NativeScriptGlobals} from './native-script-globals.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
-import {nativeAngleDifference} from './player-controller.ts';
+import {nativeAngleDifference,nativeWrapAngle} from './player-controller.ts';
 import type {NativeEnemyGeneratorBinding,NativeEnemyGenerators,NativePreparedEnemyGroup} from './native-enemy-generators.ts';
+import type {NativeModelPose} from './native-model-pose.ts';
+import {requestNativeActorMotion} from './native-player-motion-request.ts';
+import {NativeUnsupportedEnemyController} from './native-character-spawn.ts';
+import type {WorldTrigger} from './world-interaction.ts';
 
-export type NativeTowerConfig={marker:number;groups:readonly [number,number];breachFlag:number;clearFlag:number;guardianGroup:number;waveGroups:readonly number[];waveSlots:number};
+type TowerConfig={breachFlag:number;clearFlag:number;guardianGroup:number;waveSlots:number};
+export type NativeTowerConfig=TowerConfig&{groups:readonly [number,number];waveGroups:readonly number[]};
+export type NativeSweepingTowerConfig=TowerConfig&{waveSets:readonly (readonly number[])[];rectangles:readonly WorldTrigger[]};
+type SweepDependencies={mapId:()=>number|undefined;bytes:(path:string)=>Promise<Uint8Array>;pose:()=>Pick<NativeModelPose,'bonePoint'>|undefined};
+export function nativeTowerSweepPath(map:number|undefined){
+ if(map===114)return 'data/_scr/MP04_SF00_00_H0.dat';
+ if(map===115)return 'data/_scr/MP04_SF00_01_H0.dat';
+}
 export type NativeTowerBeam={from:WorldPoint;to:WorldPoint;alpha:number;endAlpha:number};
 type Ray={angle:number;height:number;range:number;delay:number};
 type ActorRef={actor:NativePoolActor;serial:number;generation:number};
 type Wave={group:NativePreparedEnemyGroup;guardian:ActorRef;actor?:ActorRef;retiring?:boolean};
-type WaveState={owner:NativeEnemyGenerators;retire:(actor:NativePoolActor)=>void;deck:NativePreparedEnemyGroup[];index:number;slots:(Wave|undefined)[]};
+type WaveDeck={groups:NativePreparedEnemyGroup[];index:number};
+type WaveState={owner:NativeEnemyGenerators;retire:(actor:NativePoolActor)=>void;decks:WaveDeck[];slots:(Wave|undefined)[]};
+type SweepRect={minimum:readonly [number,number];maximum:readonly [number,number]};
+type Sweep={marker:ActorRef;ranges:Float32Array;rectangles:(SweepRect|undefined)[][];angles:[number,number];contact:number;mode:number;delay:number};
 const actorRef=(actor:NativePoolActor):ActorRef=>({actor,serial:actor.serial,generation:actor.allocationGeneration});
 const f=Math.fround;
 const tau=f(Math.PI*2),step=f(.05),period=5760,halfSector=f(.02617994);
 const rotation=(ticks:number)=>f(Math.sin(f(f(Math.trunc(ticks/32)*tau)/360)));
+const degrees=(angle:number)=>{const index=Math.trunc(f(f(angle*360)/tau));return index<0?index+360:index;};
+const sweepLayers=[[],[0,1,2,3,4],[2,3,4],[4]] as const;
+const sweepJointX=f(4.698);
 
-type TowerState={resource:NativeEventDataResource;map:NativeMapCollision;config:NativeTowerConfig;
+type TowerState={resource:NativeEventDataResource;map:NativeMapCollision;config:TowerConfig;waveSets:readonly (readonly number[])[];sweep?:Sweep;
  groups:Ray[][][];visible:boolean;phase:number;lightPhase:number;lightMode:0|1|2;
  baseLight:readonly [number,number];guardian?:ActorRef;waves?:WaveState;
 };
@@ -38,18 +55,20 @@ export class NativeTowerChallenge {
  private readonly player:()=>NativePoolActor|null;
  private readonly hide:()=>boolean;
  private readonly playerTaskBusy:()=>boolean;
+ private readonly sweepDependencies?:SweepDependencies;
  private beams:NativeTowerBeam[]=[];
  constructor(pool:NativeTowerChallenge['pool'],globals:NativeScriptGlobals,startup:NativePlayerStartupGlobals,flags:Uint32Array,
-  collision:()=>NativeMapCollision|null,player:()=>NativePoolActor|null,hide:()=>boolean,playerTaskBusy:()=>boolean){
+  collision:()=>NativeMapCollision|null,player:()=>NativePoolActor|null,hide:()=>boolean,playerTaskBusy:()=>boolean,sweepDependencies?:SweepDependencies){
   this.pool=pool;this.globals=globals;this.startup=startup;this.flags=flags;this.collision=collision;
   this.player=player;this.hide=hide;this.playerTaskBusy=playerTaskBusy;
+  this.sweepDependencies=sweepDependencies;
  }
  get active(){return !!this.state;}
  get frameBeams():readonly NativeTowerBeam[]{return this.beams;}
  begin(resource:NativeEventDataResource,config:NativeTowerConfig,marker:NativePoolActor,clock:NativeWorldClock){
   const map=this.collision(),channel=marker.model?.channels[0];
   if(!resource.ready||!map||!channel||!this.pool.lifecycle.owns(marker))throw Error('Native 093CE0 tower map or marker owner unavailable');
-  if([config.breachFlag,config.clearFlag].some(flag=>flag<0||flag>=this.flags.length*32))throw Error('Native tower flag outside the save bitset');
+  this.validateFlags(config);
   const paths=config.groups.map(group=>resource.runtime.challengePointLayers(resource.id,group));
   if(paths.some(group=>!group.length))throw Error('Native 093CE0 tower PLIST group unavailable');
   const bodies:NativeActorBody[]=[];
@@ -65,7 +84,36 @@ export class NativeTowerChallenge {
    groups=paths.map(group=>group.map(points=>points.map(point=>this.ray(point,body,bodies,solver,clock))));
   }finally{this.pool.releaseBody(body);}
   channel.flags&=~0x20;
-  const state:TowerState={resource,map,config,groups,visible:true,phase:0,lightPhase:0,lightMode:0,
+  this.install(resource,map,config,groups,[config.waveGroups]);
+ }
+ /** 093850 reads a 5 × 360 float collision table computed for the active map. */
+ async beginSweep(resource:NativeEventDataResource,config:NativeSweepingTowerConfig,marker:NativePoolActor,current:()=>boolean){
+  const map=this.collision(),dependencies=this.sweepDependencies,mapId=dependencies?.mapId(),path=nativeTowerSweepPath(mapId);
+  const channel=marker.model?.channels[0],ref=actorRef(marker);
+  if(!resource.ready||!map||!path||!dependencies||!channel||!this.live(ref))throw Error('Native 093850 sweeping tower resource or marker unavailable');
+  this.validateFlags(config);
+  const bytes=await dependencies.bytes(path);
+  if(!current()||!resource.ready||dependencies.mapId()!==mapId||this.collision()!==map||!this.live(ref))throw Error('Native 093850 sweeping tower preparation cancelled');
+  if(bytes.byteLength!==7200)throw Error('Native 093850 sweeping tower range table size');
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),ranges=new Float32Array(1800);
+  for(let i=0;i<ranges.length;i++){
+   const range=view.getFloat32(i*4,true);
+   if(!Number.isFinite(range)||range<0)throw Error('Native 093850 invalid sweeping tower range');
+   ranges[i]=range;
+  }
+  const rectangles:(SweepRect|undefined)[][]=Array.from({length:4},()=>Array(2));
+  for(const rect of config.rectangles){
+   const index=rect.id>=2&&rect.id<=6?rect.id:0;
+   rectangles[index>>1][index&1]={minimum:[...rect.minimum],maximum:[...rect.maximum]};
+  }
+  channel.flags&=~0x20;
+  this.install(resource,map,config,[],config.waveSets,{marker:ref,ranges,rectangles,angles:[0,0],contact:2,mode:1,delay:0});
+ }
+ private validateFlags(config:TowerConfig){
+  if([config.breachFlag,config.clearFlag].some(flag=>flag<0||flag>=this.flags.length*32))throw Error('Native tower flag outside the save bitset');
+ }
+ private install(resource:NativeEventDataResource,map:NativeMapCollision,config:TowerConfig,groups:Ray[][][],waveSets:TowerState['waveSets'],sweep?:Sweep){
+  const state:TowerState={resource,map,config,groups,waveSets,sweep,visible:true,phase:0,lightPhase:0,lightMode:0,
    baseLight:[this.startup.readDword(0x802d68),this.startup.readDword(0x802d78)]};
   resource.attachConsumer(()=>{if(this.state===state)this.clear();});
   this.state=state;
@@ -90,6 +138,17 @@ export class NativeTowerChallenge {
   const state=this.state;
   if(!state)return;
   if(code===2)throw Error('Native 0915F0 tower guardian loader unavailable');
+  if(state.sweep){
+   const sweep=state.sweep;
+   if(code===1){sweep.mode=0;sweep.contact=0;}
+   else if(code===3||code===4){
+    if(!this.live(sweep.marker))throw Error('Native 0929B0 sweeping tower marker unavailable');
+    const actor=sweep.marker.actor,model=actor.model!;
+    if(code===3){model.flags|=0x10;requestNativeActorMotion(actor,0);}
+    else{model.channels[0]!.flags|=0x10;sweep.mode=4;sweep.delay=2880;}
+   }
+   return;
+  }
   if(code!==1&&code!==3)return;
   state.visible=code===3;
   for(const group of state.groups)for(const [index,rays] of group.entries())
@@ -102,10 +161,28 @@ export class NativeTowerChallenge {
   const {resource,config}=state;
   if(!config.guardianGroup)throw Error('Native 0915F0 tower wildcard guardian group unavailable');
   const guardian=await owner.prepare(resource,config.guardianGroup,prepare);
-  const deck:NativePreparedEnemyGroup[]=[];
-  if(!state.waves&&config.waveSlots&&config.waveGroups.length){
+  const decks:WaveDeck[]=[];
+  if(!state.waves&&config.waveSlots&&state.waveSets.some(set=>set.length)){
    if(!retire||!this.globals.random)throw Error('Native 0912E0 reinforcement retirement or RNG owner unavailable');
-   for(const group of config.waveGroups)deck.push(await owner.prepare(resource,group,prepare));
+   const prepareWave:NativeEnemyGeneratorBinding['prepare']=async(record,chunk)=>{
+    try{return await prepare(record,chunk);}
+    catch(error){
+     // A region may never be visited. The selected spawn still requires
+     // its controller, and actual CPK I/O failures fail the preparation.
+     if(!(error instanceof NativeUnsupportedEnemyController))throw error;
+     return ()=>{throw error;};
+    }
+   };
+   const prepared=new Map<number,NativePreparedEnemyGroup>();
+   for(const set of state.waveSets){
+    const groups:NativePreparedEnemyGroup[]=[];
+    for(const group of set){
+     let recipe=prepared.get(group);
+     if(!recipe){recipe=await owner.prepare(resource,group,prepareWave);prepared.set(group,recipe);}
+     groups.push(recipe);
+    }
+    decks.push({groups,index:groups.length});
+   }
   }
   if(this.state!==state||!resource.ready||!current())throw Error('Native 0915F0 tower guardian placement cancelled');
   const spawned=owner.spawnPrepared(guardian);
@@ -116,7 +193,7 @@ export class NativeTowerChallenge {
    state.guardian=actorRef(actor);
    break;
   }
-  if(deck.length&&retire)state.waves={owner,retire,deck,index:deck.length,slots:Array(config.waveSlots).fill(undefined)};
+  if(decks.length&&retire)state.waves={owner,retire,decks,slots:Array(config.waveSlots).fill(undefined)};
   state.lightMode=1;state.lightPhase=2880;
  }
  private live(ref:ActorRef){
@@ -124,7 +201,7 @@ export class NativeTowerChallenge {
  }
  /** 0912E0 drives the assigned slots separately from LIN's generator table.
   * A newly assigned group starts on the next simulation sample. */
- private updateWaves(waves:WaveState,guardian:ActorRef|undefined,hasPlayer:boolean){
+ private updateWaves(waves:WaveState,guardian:ActorRef|undefined,deck:WaveDeck|undefined){
   let occupied=false;
   for(const [index,wave] of waves.slots.entries()){
    if(wave){
@@ -136,20 +213,30 @@ export class NativeTowerChallenge {
      const actor=waves.owner.spawnReinforcement(wave.group);
      if(actor)wave.actor=actorRef(actor);
     }
-   }else if(guardian&&hasPlayer){
-    const deck=waves.deck;
-    if(waves.index>=deck.length){
+   }else if(guardian&&deck?.groups.length){
+    const groups=deck.groups;
+    if(deck.index>=groups.length){
      const random=this.globals.random!;
      for(let n=0;n<200;n++){
-      const left=random.inclusive(0,deck.length-1),right=random.inclusive(0,deck.length-1);
-      [deck[left],deck[right]]=[deck[right],deck[left]];
+      const left=random.inclusive(0,groups.length-1),right=random.inclusive(0,groups.length-1);
+      [groups[left],groups[right]]=[groups[right],groups[left]];
      }
-     waves.index=0;
+     deck.index=0;
     }
-    waves.slots[index]={group:deck[waves.index++],guardian};
+    waves.slots[index]={group:groups[deck.index++],guardian};
    }
   }
   return occupied;
+ }
+ /** 090F90 selects the first of four area decks, with two XY rectangles per area. */
+ private sweepZone(sweep:Sweep,[x,y]:WorldPoint){
+  return sweep.rectangles.findIndex(rectangles=>{
+   for(const rect of rectangles){
+    if(!rect||rect.minimum[0]===rect.maximum[0])break;
+    if(x>=rect.minimum[0]&&x<=rect.maximum[0]&&y>=rect.minimum[1]&&y<=rect.maximum[1])return true;
+   }
+   return false;
+  });
  }
  private updateLight(state:TowerState,delta:number){
   const bright=this.globals.world.flags&0x40000000?1:rotation(state.lightPhase),dim=f(1-bright);
@@ -173,16 +260,19 @@ export class NativeTowerChallenge {
   if(!state)return;
   this.checkMap(state);
   if(state.lightMode&&!this.playerTaskBusy())this.updateLight(state,delta);
+  const player=this.player(),point=player?.model?.position;
   if(state.lightMode===1){
-   const ref=state.guardian,guardian=ref&&this.live(ref)?ref:undefined,player=this.player();
-   const waves=state.waves&&this.updateWaves(state.waves,guardian,!!player);
+   const ref=state.guardian,guardian=ref&&this.live(ref)?ref:undefined;
+   const zone=state.sweep&&point?this.sweepZone(state.sweep,point):0;
+   const waves=state.waves&&this.updateWaves(state.waves,guardian,player?state.waves.decks[zone]:undefined);
    if(!guardian&&!waves&&player?.u16(36)!==1){
     writeNativeScriptFlag(this.flags,state.config.clearFlag,1,this.globals);
     state.lightMode=2;state.guardian=undefined;state.waves=undefined;
    }
+   if(state.sweep)return; // 092240 gives the armed encounter its own update branch.
   }
+  if(state.sweep){this.updateSweep(state.sweep,point,state.config.breachFlag);return;}
   if(!state.visible)return;
-  const point=this.player()?.model?.position;
   if(!point)return;
   const [x,y]=point,heading=f(Math.atan2(y,x)),radius=f(Math.sqrt(f(f(x*x)+f(y*y))));
   for(const rays of state.groups[0]){
@@ -193,11 +283,65 @@ export class NativeTowerChallenge {
    }
   }
  }
+ /** 0922AE–092339 samples the committed marker pose and tests only the lower pair. */
+ private updateSweep(sweep:Sweep,player:WorldPoint|undefined,flag:number){
+  if(!this.live(sweep.marker))throw Error('Native 092240 sweeping tower lost its marker');
+  const model=sweep.marker.actor.model!;
+  if(model.flags&0x1000){
+   const pose=this.sweepDependencies!.pose();
+   if(!pose)throw Error('Native 108180 sweeping tower pose unavailable');
+   const lower=pose.bonePoint(model,5,[sweepJointX,0,.5]),upper=pose.bonePoint(model,4,[sweepJointX,0,8]);
+   sweep.angles[0]=f(Math.atan2(lower[1],lower[0]));
+   sweep.angles[1]=f(Math.atan2(upper[1],upper[0]));
+  }
+  if(!sweep.contact||!player)return;
+  if(sweep.contact>1)sweep.contact--;
+  const [x,y]=model.position,dx=f(player[0]-x),dy=f(player[1]-y);
+  const heading=f(Math.atan2(dy,dx)),distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+  let angle=sweep.angles[0];
+  for(let side=0;side<2;side++){
+   if(Math.abs(nativeAngleDifference(heading,angle))<halfSector&&distance<sweep.ranges[degrees(angle)]){
+    writeNativeScriptFlag(this.flags,flag,1,this.globals);
+    return;
+   }
+   angle=nativeWrapAngle(f(angle+f(Math.PI)));
+  }
+ }
+ /** 092720 → 08FEE0 submits up to five bands in each direction. */
+ private stageSweep(sweep:Sweep,delta:number,phase:number){
+  if(!sweep.mode)return phase;
+  if(!this.live(sweep.marker))throw Error('Native 092720 sweeping tower render marker unavailable');
+  const model=sweep.marker.actor.model!,[x,y,z]=model.position;
+  if(sweep.delay>0){
+   sweep.delay-=delta;
+   if(sweep.delay<=0){
+    if(sweep.mode<=1){model.channels[0]!.flags&=~0x10;sweep.contact=2;}
+    else{sweep.mode--;sweep.delay=2880;}
+   }
+  }
+  if(sweep.mode>=4)return phase;
+  let alpha=Math.trunc(f(f(rotation(phase)*96)+32));
+  for(const [bank,heading] of sweep.angles.entries()){
+   let angle=heading;
+   for(let side=0;side<2;side++){
+    const cos=f(Math.cos(angle)),sin=f(Math.sin(angle)),base=degrees(angle);
+    for(const layer of sweepLayers[sweep.mode]){
+     const range=bank?60:sweep.ranges[layer*360+base];
+     const height=f(f(z+f(bank?8.25:.8))+f(layer*f(.35)));
+     this.beams.push({from:[x,y,height],to:[f(x+f(cos*range)),f(y+f(sin*range)),height],alpha:alpha/128,endAlpha:(128-alpha)/128});
+     alpha=128-alpha;
+    }
+    angle=nativeWrapAngle(f(angle+f(Math.PI)));
+   }
+  }
+  return (phase+4*delta)%period;
+ }
  stage(delta:number){
   this.beams=[];
   const state=this.state;
   if(!state?.visible||this.hide())return;
   this.checkMap(state);
+  if(state.sweep){state.phase=this.stageSweep(state.sweep,delta,state.phase);return;}
   let alpha=Math.trunc(f(f(rotation(state.phase)*96)+32));
   for(const group of state.groups)for(const rays of group)for(const ray of rays){
    if(ray.delay>0){ray.delay-=delta;continue;}

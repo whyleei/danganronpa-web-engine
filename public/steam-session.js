@@ -707,7 +707,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },()=>{
     if(playerStartup.readDword(0x317950)||playerStartup.readDword(0x317954))throw Error('Native 05E950 tower player task owner unavailable');
     return false;
-   });
+   },{mapId:()=>publisher.active?.id,bytes,pose:()=>eventPose});
   commands.bindTowerChallenge({owner:towerChallenge,clock:()=>{
    const floatingDelta=playerStartup.readFloat(0x802ca0);
    return {integerDelta:playerStartup.readDword(0x802c9c),floatingDelta,normalizedDelta:Math.fround(floatingDelta/32)};
