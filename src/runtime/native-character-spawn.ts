@@ -320,7 +320,6 @@ class PlacedEnemyController {
  private ballAimSpeed=1; // 03EA90, updated by the projectile launch at 0662F2.
  private flyingAimSpeed=1; // 03EB40; 0685C0 publishes the attached projectile's launch speed.
  private flyingProjectileMask=2049; // 03E790; 0691D0(53) narrows this to player targets.
- private readonly ballMotionRate:number;
  private ballWeakTicks=0;
  private ballRollQueued=false;
  private ballRollTicks=0;
@@ -351,7 +350,6 @@ class PlacedEnemyController {
   this.rescue=rescue;
   this.sequencePool=sequencePool;
   this.kind=kind;
-  this.ballMotionRate=actor.model!.channels[0]?.speed??32;
   this.controlStyle=controlStyle;
   this.controlAttack=11+Math.max(0,Math.min(4,tuning.getInt16(220,true)-1));
   this.rampage=rampage;
@@ -906,7 +904,8 @@ class PlacedEnemyController {
  }
  private setBallMotionRate(rolling:boolean){
   const primary=this.actor.model!.channels[0]!;
-  primary.speed=rolling||this.ballWeakTicks?Math.trunc(this.ballMotionRate*1.5):this.ballMotionRate;
+  // 040D40 initializes controller +4992 to 32. 066A40 copies it or multiplies it by 1.5.
+  primary.speed=rolling||this.ballWeakTicks?48:32;
  }
  /** 066A40(55) -> bank 90, with a 066870 watchdog and action 56 as the successor. */
  private startBallRoll(){

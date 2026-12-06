@@ -3069,7 +3069,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        };
        const beforeRoll=hp();
        shoot(0);
-       assert.equal(action(),23);assert.equal(hp(),beforeRoll);assert.equal(ballHitEffects.at(-1),0);
+       assert.equal(action(),23);assert.equal(hp(),beforeRoll);assert.equal(ballHitEffects.at(-1),0);assert.equal(primary.speed,32);
        for(let n=0;n<180&&action()!==55;n++)tick();
        assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);assert.equal(primary.speed,48);
        shoot(0);assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);
