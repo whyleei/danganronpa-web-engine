@@ -37,6 +37,7 @@ export type AcbSelection=Readonly<Record<string,number>>;
 export type AcbStopAction={kind:'stop-cue';cueId:number;startMs:number};
 export type AcbAction=AcbStopAction|
  {kind:'start-cue';cueId:number;startMs:number;plan:AcbPlan}|
+ {kind:'cue-gain-ramp';cueId:number;startMs:number;value:number;velocity:number}|
  {kind:'category-ramp';categoryId:number;startMs:number;parameter:'gain'|'high-cutoff';value:number;velocity:number};
 export type AcbPlan={waves:AcbWave[];actions:AcbAction[]};
 export type AcbPlayback=AcbPlan&{selection:AcbSelection};
@@ -160,12 +161,15 @@ export class AcbWaveResolver {
      if(++scheduled>64)throw new Error('ACB action command limit');
      if(code===7101&&length===0&&sameBank)actions.push({kind:'stop-cue',cueId:target,startMs:time});
      else if(code===7100&&length===0&&sameBank)actions.push({kind:'start-cue',cueId:target,startMs:time,plan:planCue(target)});
-     else if(code===7107&&length===12&&category&&data.readUInt16BE(at)===100){
+     else if(code===7107&&length===12&&data.readUInt16BE(at)===100){
       // 196661 skips curve and strength before mapping selector 2/7 to volume/high cutoff.
       const selector=data.readUInt16BE(at+2),value=data.readInt32BE(at+4)/10000,velocity=data.readFloatBE(at+8);
-      if((selector!==2&&selector!==7)||value<0||value>1||!Number.isFinite(velocity)||velocity<.0001)
-       throw new Error('ACB category ramp parameters not supported');
-      actions.push({kind:'category-ramp',categoryId:target,startMs:time,parameter:selector===2?'gain':'high-cutoff',value,velocity});
+      if(value<0||value>1||!Number.isFinite(velocity)||velocity<Math.fround(.0001))
+       throw new Error('ACB action ramp parameters not supported');
+      if(sameBank&&selector===2)actions.push({kind:'cue-gain-ramp',cueId:target,startMs:time,value,velocity});
+      else if(category&&(selector===2||selector===7))
+       actions.push({kind:'category-ramp',categoryId:target,startMs:time,parameter:selector===2?'gain':'high-cutoff',value,velocity});
+      else throw new Error('ACB action ramp target or parameter not supported');
      }else throw new Error('ACB action command not supported: '+code);
      commands++;waiting=false;
     }

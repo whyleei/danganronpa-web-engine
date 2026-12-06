@@ -6,6 +6,7 @@ import {NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
 import {NativeEventSoundTable} from '../../src/runtime/native-event-sound.ts';
 import {AcbWaveResolver,resolveNativeSe} from '../../src/server/sound-cues.ts';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {decodeLin,decodeLinInstructionAt} from '../../src/formats/lin.ts';
 
 const createBgmVolume=(volume:number)=>new NativeBgmVolume(volume);
 
@@ -413,4 +414,79 @@ test('ACB subcues share the audio clock and replace only their category ramps',a
   const count=affected.gain.events.length;stale();assert.equal(affected.gain.events.length,count);
   notes.forEach(note=>note.onended!());await Promise.all(active);
  }finally{audio.dispose();await Promise.allSettled(active);}
+});
+
+test('Steam pursuit cue fades the active same-bank loops and stops them on its authored clock',{skip:!existsSync('dataset.local.json')},async t=>{
+ const cpk=await localCpkReader();
+ try{
+  const [sound,lin]=await Promise.all([cpk.bytes('data/_dat/sound64.bnd'),cpk.bytes('data/_scr/ha/e84_005_005.lin')]);
+  const file=decodeLin(lin),cueAt=(pc:number)=>{
+   const c=decodeLinInstructionAt(file,pc);assert.equal(c.opcode,0x7009);return c.operands[0]*256+c.operands[1];
+  };
+  const trigger=cueAt(89),exit=cueAt(298),loopCue=resolveNativeSe(sound,trigger),exitCue=resolveNativeSe(sound,exit);
+  assert.equal(loopCue.acbPath,exitCue.acbPath);
+  const acb=new AcbWaveResolver(await cpk.bytes(loopCue.acbPath)),loop=acb.resolvePlayback(loopCue.cueId),finish=acb.resolvePlayback(exitCue.cueId);
+  assert.deepEqual(loop.waves.map(w=>[w.waveId,w.loop]),[[333,true]]);
+  assert.deepEqual(finish.waves.map(w=>w.waveId),[334]);
+  assert.deepEqual(finish.actions,[{kind:'cue-gain-ramp',cueId:loopCue.cueId,startMs:0,value:0,velocity:Math.fround(.6)},
+   {kind:'stop-cue',cueId:loopCue.cueId,startMs:834}]);
+  assert.deepEqual(acb.candidateWaves(exitCue.cueId).map(w=>w.waveId),[334]);
+  const clock={now:2};
+  class AudioNode {
+   target:AudioNode|null=null;stopped?:number;onended:(()=>void)|null=null;offset={value:0};
+   gain={value:1,events:[] as [number,number][],
+    cancelScheduledValues(_time:number){},setValueAtTime(value:number,time:number){this.events.push([value,time]);},
+    linearRampToValueAtTime(value:number,time:number){this.events.push([value,time]);}};
+   connect(node:AudioNode){this.target=node;return node;}
+   disconnect(){this.target=null;}
+   start(){}
+   stop(when=clock.now){this.stopped=when;}
+  }
+  const notes:AudioNode[]=[],timers:AudioNode[]=[];
+  class TestAudioContext {
+   get currentTime(){return clock.now;}
+   state='running';destination=new AudioNode();
+   async decodeAudioData(){return {duration:6};}
+   createGain(){return new AudioNode();}
+   createBufferSource(){const node=new AudioNode();notes.push(node);return node;}
+   createConstantSource(){const node=new AudioNode();timers.push(node);return node;}
+   close(){return Promise.resolve();}
+  }
+  const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+  Object.defineProperty(globalThis,'AudioContext',{value:TestAudioContext,configurable:true});
+  t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+  t.mock.method(globalThis,'fetch',async(url:string)=>{
+   if(!url.startsWith('/api/sound'))return new Response(Uint8Array.of(1),{headers:{'content-length':'1'}});
+   const id=Number(new URL(url,'http://localhost').searchParams.get('id'));
+   if(id===exit)return Response.json({...exitCue,...finish});
+   return Response.json({...loopCue,...loop,acbPath:id===77?'other-bank':loopCue.acbPath,cueId:id===78?78:loopCue.cueId});
+  });
+  const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+  const audio=createGameSound({assetUrl:async()=>'/asset'},new AbortController(),(message:string)=>assert.fail(message),createBgmVolume);
+  const first=audio.startEffect(trigger,40),second=audio.startEffect(trigger,85),foreign=audio.startEffect(77,60),unrelated=audio.startEffect(78,70);
+  const active=[first,second,foreign,unrelated];
+  try{
+   await settle();
+   const [firstNote,secondNote,foreignNote,unrelatedNote]=[.4,.85,.6,.7].map(level=>notes.find(note=>note.target!.gain.value===level)!);
+   const mix=[firstNote,secondNote,foreignNote,unrelatedNote].map(note=>note.target!),bus=mix[0].target;
+   const transition=audio.startEffect(exit);active.push(transition);
+   await settle();
+   const firstRamp=mix[0].target!,secondRamp=mix[1].target!;
+   assert.notEqual(firstRamp,secondRamp);
+   assert.deepEqual(firstRamp.gain.events,[[1,2],[0,3.666]]);
+   assert.deepEqual(secondRamp.gain.events,firstRamp.gain.events);
+   assert.equal(mix[0].gain.value,.4);assert.equal(mix[1].gain.value,.85);
+   assert.equal(firstRamp.target,bus);assert.equal(mix[2].target,bus);assert.equal(mix[3].target,bus);
+   assert.deepEqual(bus!.gain.events,[]);
+   clock.now=2.4;first.pause(true);assert.ok(Math.abs(firstRamp.gain.events.at(-1)![0]-(1-.4/1.666))<1e-9);
+   clock.now=2.6;first.pause(false);assert.deepEqual(firstRamp.gain.events.at(-1),[0,3.866]);
+   const resumed=notes.find(note=>note.target===mix[0])!;
+   assert.equal(timers[0].stopped,2.834);
+   clock.now=2.834;timers[0].onended!();
+   await Promise.all([first.done,second.done]);
+   assert.equal(secondNote.stopped,2.834);assert.equal(resumed.stopped,2.834);
+   assert.equal(foreignNote.stopped,undefined);assert.equal(unrelatedNote.stopped,undefined);
+   assert.equal(firstRamp.target,null);assert.equal(secondRamp.target,null);
+  }finally{audio.dispose();await Promise.allSettled(active.map(handle=>handle.done));}
+ }finally{await cpk.close();}
 });

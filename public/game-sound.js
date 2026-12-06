@@ -33,6 +33,20 @@ function detunedOffset(curve,from,to){
  return offset;
 }
 
+function rampValue(ramp,time){
+ if(!ramp)return 1;
+ if(time>=ramp.end)return ramp.to;
+ return ramp.from+(ramp.to-ramp.from)*Math.max(0,time-ramp.start)/(ramp.end-ramp.start);
+}
+/** 189B8C -> 1B759C. The latter passes end minus start to the zero-time path. */
+function timedRamp(previous,value,velocity,time){
+ const from=rampValue(previous,time);
+ const delta=Math.fround(Math.fround(value)-Math.fround(from));
+ const seconds=Math.fround(delta/Math.fround(velocity));
+ const millis=Math.trunc(Math.abs(Math.fround(seconds*1000)));
+ return {from,to:value,start:time,end:time+millis/1000};
+}
+
 const MAX_SOUND_EFFECTS=32;
 const rejectedEffect={accepted:false,stop(){},setControl(){},done:Promise.resolve()};
 
@@ -63,11 +77,8 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
    }
    parameter=bus.filter.frequency;
   }
-  const previous=bus.ramps.get(action.parameter);
-  const start=previous&&previous.end>now?previous.from+(previous.to-previous.from)*(now-previous.start)/(previous.end-previous.start):previous?.to??1;
-  const seconds=Math.trunc(Math.abs((action.value-start)/action.velocity)*1000)/1000;
-  // 1B75B8 writes the sum on the zero-duration branch, including when both endpoints match.
-  const end=now+seconds,to=seconds?action.value:start+action.value,convert=filtering?cutoff:value=>value;
+  const ramp=timedRamp(bus.ramps.get(action.parameter),action.value,action.velocity,now);
+  const {from:start,to,end}=ramp,seconds=end-now,convert=filtering?cutoff:value=>value;
   parameter.cancelScheduledValues(now);
   parameter.setValueAtTime(convert(seconds?start:to),now);
   if(seconds){
@@ -79,7 +90,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
    }
    else parameter.linearRampToValueAtTime(to,end);
   }
-  bus.ramps.set(action.parameter,{from:seconds?start:to,to,start:now,end});
+  bus.ramps.set(action.parameter,ramp);
  }
  async function resolve(kind,fields,signal=controller.signal){const q=new URLSearchParams({kind,locale:'jp',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,String(v)]))}),r=await fetch('/api/sound?'+q,{signal});if(!r.ok)throw new Error('음성 자료 연결 실패: HTTP '+r.status);return r.json();}
  function resolveEffect(fields,signal){
@@ -132,8 +143,8 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null;
    const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set(),controlledPitch=new Map();
-   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,sheet,pausePlayback,resumePlayback,updateControls};
-   let elapsed=0,playbackStart=null;
+   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,sheet,pausePlayback,resumePlayback,updateControls,rampCueGain};
+   let elapsed=0,playbackStart=null,actionGain,cueGainRamp;
    function cancelSource(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
    function clearSources(){
     for(const {source,level,controlLevel} of sources.values()){cancelSource(source);level?.disconnect();controlLevel?.disconnect();}
@@ -144,7 +155,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
     if(!voices.delete(record))return;
     signal.removeEventListener('abort',cancel);
     clearSources();
-    gain.disconnect();panner?.disconnect();effectMixers.delete(updateMix);
+    gain.disconnect();panner?.disconnect();actionGain?.disconnect();effectMixers.delete(updateMix);
     if(error)reject(error);else resolve();
    }
    function cancel(){finish(signal.reason??Error('Audio cancelled'));}
@@ -152,7 +163,25 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
     if(playbackStart===null)return;
     elapsed+=context.currentTime-playbackStart;
     for(const pitch of controlledPitch.values())advanceOffset(pitch,elapsed);
-    playbackStart=null;clearSources();
+    playbackStart=null;scheduleCueGain(context.currentTime);clearSources();
+   }
+   function scheduleCueGain(now){
+    if(!actionGain)return;
+    const position=elapsed+(playbackStart===null?0:now-playbackStart),parameter=actionGain.gain;
+    parameter.cancelScheduledValues(now);
+    parameter.setValueAtTime(rampValue(cueGainRamp,position),now);
+    if(playbackStart!==null&&cueGainRamp.end>position)
+     parameter.linearRampToValueAtTime(cueGainRamp.to,now+(cueGainRamp.end-position));
+   }
+   function rampCueGain(action){
+    const now=context.currentTime,position=elapsed+(playbackStart===null?0:now-playbackStart);
+    if(!actionGain){
+     actionGain=context.createGain();
+     const tail=panner??gain;
+     tail.disconnect();tail.connect(actionGain).connect(output);
+    }
+    cueGainRamp=timedRamp(cueGainRamp,action.value,action.velocity,position);
+    scheduleCueGain(now);
    }
    function advanceOffset(state,time){
     if(time<=state.at)return;
@@ -191,6 +220,10 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
       const options={signal,pan,mix,oneShot,effectRequest,sheet};
       void playShort(acbPath,action.cueId,kind,action.plan,volume,options).catch(error=>{if(!signal.aborted)onStatus(error.message);});
      }else if(action.kind==='category-ramp')rampCategory(action);
+     else if(action.kind==='cue-gain-ramp'){
+      for(const other of voices)
+       if(other.started&&other.acbPath===acbPath&&other.cueId===action.cueId)other.rampCueGain(action);
+     }
      else throw Error('Unsupported ACB playback action');
     }catch(error){finish(error);return;}
     completeIfReady();
@@ -198,7 +231,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
    function resumePlayback(){
     if(playbackStart!==null||!voices.has(record)||effectRequest?.paused||oneShot&&oneShotsPaused||kind==='voice'&&voicePauses)return;
     try{
-     const now=context.currentTime;playbackStart=now;
+     const now=context.currentTime;playbackStart=now;scheduleCueGain(now);
      for(const [i,buffer] of buffers.entries()){
       const wave=waves[i],delay=(wave.startMs??0)/1000;
       if(ended.has(i))continue;
