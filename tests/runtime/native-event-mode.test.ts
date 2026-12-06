@@ -9,7 +9,7 @@ import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
-import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
+import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -2786,7 +2786,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
     playAttackCue:(cue,kind)=>attackCues.push([cue,kind]),
     retainAttackCue:(cue,kind)=>{assert.equal(kind,5);ballRollCues.push(cue);return {stop(){ballRollStops.push(cue);}};},
     impact:(_point,selection)=>ballHitEffects.push(selection),
-    weakShot:{show:()=>ballHitEffects.push(128),charge:()=>ballHitEffects.push(129),spark:unexpected},
+    weakShot:{show:()=>ballHitEffects.push(128),charge:()=>ballHitEffects.push(129),spark:()=>ballHitEffects.push(130)},
     enemyEffect:(id,position,heading)=>{
      explosions.push(id);const effect=particles.start(resources.effects.get(id)!,position,heading);
      if(!effect)return effect;
@@ -3100,6 +3100,58 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.equal(pool.lifecycle.owns(ball),false);
        assert.deepEqual(ballRollStops,[228,228,228]);
        assert.ok(!slots.some(controller=>controller?.actor===ball));
+       const fallRow=owned.placements.find(p=>p.type==='character'&&p.id===1&&[23,24].includes(p.group)&&decodeNativePlacedCharacter(p.data,name=>tables.characterByName(name).id).characterId===38)!;
+       const spawnFall=await enemies.prepareGenerated(fallRow.data,fallRow.chunk,id=>preload.prepare(id));
+       const falling=spawnFall()!;assert.ok(falling instanceof NativePoolActor);assert.equal(falling.characterId,38);
+       const fallAction=()=>falling.workView.getInt16(190,true),fallHp=()=>falling.workView.getInt16(80,true);
+       const fallFrame=()=>{
+        enemies.updateControllers(0,clock,sweepPose,motion);
+        falling.model!.flags&=~0x1000;motion.update(falling.model!,clock);
+        enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
+       };
+       try{
+        for(let n=0;n<240&&fallAction()!==60;n++){
+         solver.advance(falling.physics!,[],clock);
+         for(let axis=0;axis<3;axis++)falling.model!.position[axis]=falling.physics!.position[axis];
+         fallFrame();
+        }
+        assert.equal(fallAction(),60);
+        const [ax,ay,az]=falling.model!.position;
+        placement.heading(falling,0);placement.place(target,[ax+8,ay,az],0);
+        target.bytes[68]=0;
+        const beforeRetreat=fallHp();
+        assert.ok(enemies.offerStandardHit(falling,[ax-2,ay,az],[ax+.2,ay,az],0,100,false,8));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(fallAction(),20);
+        for(let n=0;n<180&&fallAction()===20;n++)fallFrame();
+        assert.equal(fallAction(),55);assert.ok(fallHp()<beforeRetreat);
+        for(let n=0;n<360&&fallAction()===55;n++)fallFrame();
+        assert.notEqual(fallAction(),55);assert.equal(ballRollStops.length,4);
+        const [fx,fy,fz]=falling.model!.position;
+        placement.heading(falling,0);
+        const hpBeforeFall=fallHp(),halfWidth=falling.physics!.halfX,bodyHeight=falling.physics!.height;
+        assert.ok(enemies.offerStandardHit(falling,[fx+2,fy,fz],[fx+.2,fy,fz],0,100,false,8));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(fallAction(),47);assert.equal(fallHp(),hpBeforeFall);
+        assert.equal(falling.physics!.halfX,Math.fround(halfWidth*.5));assert.equal(falling.physics!.height,Math.fround(bodyHeight*.5));
+        assert.equal(ballRollCues.at(-1),228);assert.equal(explosions.at(-1),141);
+        let moved=false,lifted=false,attachment=false;
+        for(let n=0;n<400&&fallAction()===47;n++){
+         solver.advance(falling.physics!,[],clock);
+         for(let axis=0;axis<3;axis++)falling.model!.position[axis]=falling.physics!.position[axis];
+         moved||=falling.model!.position[0]!==fx||falling.model!.position[1]!==fy;
+         lifted||=falling.model!.position[2]>fz;
+         fallFrame();
+         attachment||=[...pool.lifecycle.ordered()].some(a=>a instanceof NativePoolActor&&a.id===302&&a.model?.parent===falling.model);
+        }
+        assert.ok(moved&&lifted&&attachment);
+        assert.equal(fallAction(),28);assert.ok(fallHp()>0&&fallHp()<hpBeforeFall);
+        assert.equal(ballRollStops.length,5);
+        assert.ok(projectileEffectStops.includes(141));
+        assert.ok(![...pool.lifecycle.ordered()].some(a=>a.id===302));
+        for(let n=0;n<100&&pool.lifecycle.owns(falling);n++)fallFrame();
+        assert.ok(!pool.lifecycle.owns(falling));assert.equal(recordedDefeats.at(-1),38);
+       }finally{enemies.discard(falling);}
       }finally{
        aiChoice=undefined;aiArgument=0;
        enemies.clearProjectiles();
@@ -3350,6 +3402,35 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       const attached=projectile(684)!;assert.equal(attached?.model?.parent,retiring.model);
       enemies.discard(retiring);
       assert.ok(!pool.lifecycle.owns(attached));assert.deepEqual(projectileEffectStops.slice(-2),[88,87]);
+      const struck=create()!;
+      assert.ok(struck instanceof NativePoolActor);
+      try{
+       const action=()=>struck.workView.getInt16(190,true),hp=()=>struck.workView.getInt16(80,true);
+       for(let n=0;n<4&&action()!==60;n++)frame();
+       assert.equal(action(),60);
+       const [px,py,pz]=struck.model!.position;
+       placement.place(defender,[px+6,py+2,pz],0);defender.bytes[68]=0;defender.stageFlags&=~9;
+       aiChoice=17;for(let n=0;n<4&&action()!==14;n++)frame();aiChoice=undefined;
+       for(let n=0;n<180&&action()!==55;n++)frame();
+       assert.equal(action(),55);frame();
+       const attached=projectile(311)!;assert.equal(attached?.model?.parent,struck.model);
+       const [sx,sy,sz]=struck.model!.position,heading=struck.model!.heading,initialHp=hp();
+       const tuningRow=Number(tuning.readBigUInt64LE(24))+232*(struck.characterId-5);
+       const weakDamage=tuning.readInt16LE(tuningRow+34);
+       assert.ok(enemies.offerStandardHit(struck,[...defender.model!.position],[sx+Math.cos(heading),sy+Math.sin(heading),sz],3,100,true));
+       enemies.updateControllers(2,clock,pose,motion);
+       assert.equal(action(),47);assert.equal(hp(),initialHp);assert.ok(!pool.lifecycle.owns(attached));
+       assert.deepEqual(attackCues.slice(-3),[[50024,7],[101,7],[50017,7]]);
+       assert.ok(ballHitEffects.includes(128)&&ballHitEffects.includes(129));
+       let rose=false;
+       for(let n=0;n<240&&action()===47;n++){
+        solver.advance(struck.physics!,[],clock);
+        for(let axis=0;axis<3;axis++)struck.model!.position[axis]=struck.physics!.position[axis];
+        rose||=struck.model!.position[2]>sz;
+        frame();
+       }
+       assert.ok(rose);assert.equal(action(),26);assert.equal(hp(),Math.max(0,initialHp-weakDamage));
+      }finally{enemies.discard(struck);}
      }finally{
       if(pool.lifecycle.owns(flyer))enemies.discard(flyer);
       pool.lifecycle.players.player=null;factory.releaseAttachments(defender);pool.lifecycle.release(defender);

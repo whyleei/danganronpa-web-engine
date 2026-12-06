@@ -17,6 +17,7 @@ import {consumeNativeAiCommand,dispatchNativeAiAction,dispatchNativeRampageActio
 import type {NativeRandom} from './native-random.ts';
 import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
+import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
@@ -91,7 +92,9 @@ export function nativeControlEnemyStyle(type:number){
 }
 export const NATIVE_RAMPAGE_ENEMY_TYPE=20;
 export function nativeBallEnemy(type:number){return type===19||type===38||type===71;}
-export const NATIVE_BALL_CUES=[81,101,228,50004,50017,50018,50022,50024,50027,50028] as const;
+export const NATIVE_BALL_CUES=[81,101,228,50004,50017,50018,50022,50024,50025,50027,50028] as const;
+export const NATIVE_BALL_FALL_MODEL=302;
+export const NATIVE_BALL_FALL_EFFECT=141;
 export function nativeFlyingEnemy(type:number){return type===21||type===39;}
 export const NATIVE_FLYING_CUES=[81,101,249,50003,50004,50017,50018,50019,50022,50024,50027,50028] as const;
 export const NATIVE_FLYING_APPROACH_MODEL=311;
@@ -181,6 +184,11 @@ const ballRetreat=Int32Array.of(28,117,0,0,11,0,75);
 const ballTrack=Int32Array.of(34,1,0,29,73,0,1,18,11,0,75); // 02A300 bank 31
 const ballWindup=Int32Array.of(28,17,0,0,34,1,0,18,11,0,75); // bank 87
 const ballRoll=Int32Array.of(73,228,29,59,0,1,11,0,69,500,34,0,0,29,60,0,1,21,1,46,9,0,74,75); // bank 90
+const ballForcedFall=[
+ Int32Array.of(73,228,68,28,56,0,0,59,NATIVE_BALL_FALL_EFFECT,0,0,61,NATIVE_BALL_FALL_MODEL,0,0,0,62,1,0,1,11,0,44,0,55,28,57,0,1,8,1,62,0,0,1,48,74,75),
+ Int32Array.of(73,228,68,28,59,0,0,59,NATIVE_BALL_FALL_EFFECT,0,0,62,1,0,1,11,0,44,0,55,28,60,0,1,8,1,61,NATIVE_BALL_FALL_MODEL,0,0,0,62,0,0,1,48,74,75),
+]; // 029380 uses 2E16D0/2E1630.
+const ballForcedFallActions=new Set([0,2,27,43,44]); // 066600's 0x180008000005 mask.
 const shieldGuard=Int32Array.of(28,113,0,0,11,0,75); // 06A120(20) -> 02A300(83)
 const shieldlessIdle=Int32Array.of(27,0,0,0,11,0,75); // 06A120(2) -> 02A300(3)
 const shieldlessStrikes=[17,23,28].map((motion,i)=>Int32Array.of(
@@ -341,7 +349,7 @@ class PlacedEnemyController {
  private hitSelection=0;
  private weakDefeat=false;
  private deathTimeout=0;
- private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean}|null=null;
+ private launch:{x:number;y:number;lift:number;lastVertical:number;zeroTicks:number;active:boolean;bounce:boolean;ball?:{holdMomentum:boolean;sampleLandingFloor:boolean}}|null=null;
  readonly releaseActor:()=>void;
  constructor(actor:NativePoolActor,tuning:DataView,releaseActor:()=>void,aiOwner?:ClassZeroAi,attack?:EnemyAttack,shockAssets?:ShockAssets,grenades?:GrenadeOwner,rescue?:RescueAssets,
   sequencePool?:SequenceActorPool,kind:PlacedEnemyKind|15=0,startScoutAlarm?:ScoutAlarm,rampage=false,controlStyle=-1){
@@ -465,6 +473,7 @@ class PlacedEnemyController {
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.scriptRetired)return;
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
+  if(this.kind===5&&(hit.selection===4||hit.selection===8)){this.applyBallHeavyHit(frame,hit);return;}
   if(this.kind===5&&hit.priority&&hit.selection!==6)
    throw Error('Native0371A0 class5 hit reaction unavailable: '+hit.selection);
   if(this.rampage){
@@ -667,6 +676,30 @@ class PlacedEnemyController {
   else if(!this.hitEffectCooldown){
    if(!frame.impact)throw Error('Native0321E0 ball shot impact owner unavailable');
    frame.impact(hit.origin,hit.selection);this.hitEffectCooldown=4;
+  }
+ }
+ /** 066600 handles Dance/Blast, selecting retreat or 0664F0 from the hit direction and action. */
+ private applyBallHeavyHit(frame:ClassZeroFrame,hit:StandardHit){
+  const {actor,attack}=this,work=actor.workView,command=work.getInt16(190,true);
+  this.pendingHit=null;
+  if(!hit.priority||command===55)return;
+  if(!attack)throw Error('Native066600 ball hit cue owner unavailable');
+  const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
+  this.hitFromBehind=direction<=f(-Math.PI/2)||direction>=f(Math.PI/2);
+  this.hitSelection=hit.selection;this.weakDefeat=false;this.cautiousSight=false;
+  attack.playCue(50024);
+  const susceptibility=210+2*Math.min(7,hit.selection);
+  const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(susceptibility,true))/100);
+  this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
+  if(this.hitFromBehind||ballForcedFallActions.has(command))this.startBallForcedFall(hit.bearing);
+  else{
+   this.clearPrimaryActions();
+   this.ballRollQueued=true;
+   work.setInt16(190,20,true);this.startSequence(ballRetreat);
+  }
+  if(hit.selection===4&&!this.hitEffectCooldown){
+   if(!frame.impact)throw Error('Native0379A0 ball Dance impact owner unavailable');
+   frame.impact(hit.origin,4);this.hitEffectCooldown=4;
   }
  }
  /** 0379A0 kind 7 emits a contact and the target actor's cue without the four-tick gun cooldown. */
@@ -921,7 +954,10 @@ class PlacedEnemyController {
   this.setBallMotionRate(true);
  }
  private advanceBallRoll(frame:ClassZeroFrame){
-  if(this.ballRollQueued&&!this.hitReaction){this.startBallRoll();return true;}
+  if(this.ballRollQueued&&!this.hitReaction){
+   if(!this.advanceTargetSequence(frame))this.startBallRoll();
+   return true;
+  }
   if(!this.ballRollTicks)return false;
   if(--this.ballRollTicks>0&&this.advanceTargetSequence(frame))return true;
   const {actor}=this,target=this.liveTarget?.model;
@@ -1092,6 +1128,22 @@ class PlacedEnemyController {
   this.launch={x:f(f(Math.cos(travel))*f(horizontal)),y:f(f(Math.sin(travel))*f(horizontal)),lift:f(lift),lastVertical:0,zeroTicks:0,active:false,bounce:false};
   this.startSequence(classZeroLaunch[Number(this.hitFromBehind)]);
  }
+ /** 0664F0 schedules a terminal fall even when the queued damage leaves HP above zero. */
+ private startBallForcedFall(bearing:number){
+  this.clearPrimaryActions();
+  const {actor}=this,body=actor.physics!,step=f(Math.PI/8),angle=nativeWrapAngle(bearing);
+  const adjusted=f(angle+(angle<0?-1:1)*f(step*.5));
+  const snapped=nativeWrapAngle(f(Math.trunc(f(adjusted/step))*step));
+  const travel=nativeWrapAngle(f(snapped+f(Math.PI)));
+  actor.model!.heading=this.hitFromBehind?travel:snapped;
+  actor.stageFlags|=1;body.flags|=0xa000;body.contactFlags|=0x8000;
+  body.halfX=f(body.halfX*.5);body.halfY=f(body.halfY*.5);body.height=f(body.height*.5);
+  actor.workView.setInt16(190,47,true);
+  this.launch={x:f(f(Math.cos(travel))*f(.28)),y:f(f(Math.sin(travel))*f(.28)),lift:f(.04),lastVertical:0,zeroTicks:0,active:false,bounce:false,
+   ball:{holdMomentum:false,sampleLandingFloor:false}};
+  this.attackKind=19;this.attackDamage=actor.workView.getInt16(208,true);this.swinging=true;
+  this.startSequence(ballForcedFall[Number(this.hitFromBehind)]!);
+ }
  private dropShield(frame:ClassZeroFrame){
   const shield=this.actor.attachments[2],model=shield?.model,source=this.actor.model!;
   if(!shield||!model||model.parent!==source||!model.channels[0])throw Error('Native06A47F shield lease unavailable');
@@ -1117,14 +1169,26 @@ class PlacedEnemyController {
   }
   destination[0]=f(destination[0]+dx);destination[1]=f(destination[1]+dy);
   if(ground!==frame.collision.noFloor)body.groundHeight=ground;
+  const ball=launch.ball;
+  if(ball?.sampleLandingFloor){
+   body.ignoreMask&=~0x1000000;
+   if(body.verticalVelocity<0&&f(model.position[2]-body.groundHeight)<.5){
+    const floor=frame.collision.sampleFloor(f(x+dx),f(y+dy),body.groundHeight,0,false,this.floor);
+    if(floor.mask&0x1000000)throw Error('Native02AA70 ball fall hazard floor unavailable');
+    if(floor.height!==frame.collision.noFloor)body.groundHeight=floor.height;
+    ball.sampleLandingFloor=false;
+   }
+  }
   if(launch.lift){body.verticalVelocity=launch.lift;launch.lift=0;}
   else if(ground!==frame.collision.noFloor){
    if(launch.bounce&&body.contactFlags&2){
     launch.x=f(launch.x*f(.55));launch.y=f(launch.y*f(.55));
     body.verticalVelocity=f(launch.lastVertical*f(-.44));
    }
-   if(body.contactFlags&1){launch.x=f(launch.x*f(.6));launch.y=f(launch.y*f(.6));}
-   if(body.contactFlags&0x30){launch.x=f(launch.x*f(1.07));launch.y=f(launch.y*f(1.07));}
+   if(!ball?.holdMomentum){
+    if(body.contactFlags&1){launch.x=f(launch.x*f(.6));launch.y=f(launch.y*f(.6));}
+    if(body.contactFlags&0x30){launch.x=f(launch.x*f(1.07));launch.y=f(launch.y*f(1.07));}
+   }
   }
   launch.lastVertical=body.verticalVelocity;
  }
@@ -2816,7 +2880,14 @@ class PlacedEnemyController {
    }
   }
   if(this.rescue)this.updateRescueHealth();
-  if(command===47){if(!this.sequence.words)this.startRecovery();}
+  if(command===47){
+   if(!this.sequence.words){
+    if(this.launch?.ball){
+     this.clearPrimaryActions();this.deathSequenceEffect?.stop();this.deathSequenceEffect=undefined;
+     this.startDeathClip(frame);
+    }else this.startRecovery();
+   }
+  }
   else if(work.getInt16(80,true)>0&&!this.hitReaction){
    if(this.state===8)this.updateControlled(frame);
    else if(!this.advanceBallRoll(frame)){this.advanceSightCombat(frame);this.ai(frame);}
@@ -2828,6 +2899,7 @@ class PlacedEnemyController {
   const model=this.actor.model!,channel=model.channels[0];
   if(!channel)throw Error('Native02BFE0 hit reaction channel unavailable');
   if(updateNativeAiSequence(this.sequence,{
+   ...this.sequenceActionBackend(frame),
    motion:request=>this.hitMotion(frame,request),
    motionFlags:()=>channel.flags,
    playCue:id=>{
@@ -2839,6 +2911,10 @@ class PlacedEnemyController {
    setImpulse:index=>{if(index!==0||!this.launch)throw Error('Native 02A9D0 class0 impulse vector unavailable');this.launch.active=true;},
    enableBounce:()=>{if(!this.launch)throw Error('Native 02BF30 class0 launch owner unavailable');this.launch.bounce=true;},
    landed:()=>this.launchLanded(frame),
+   impactReached:()=>!!(this.actor.physics!.contactFlags&0x374)||
+    findNativeCameraWorldActor(frame.actors(),this.actor,model.position,0x80,-1,1,true)!==null,
+   prepareLandingFloor:()=>{if(!this.launch?.ball)throw Error('Native02BF70 ball floor state unavailable');this.launch.ball.sampleLandingFloor=true;},
+   preserveImpulse:()=>{if(!this.launch?.ball)throw Error('Native02CB90 ball momentum state unavailable');this.launch.ball.holdMomentum=true;},
    startEffect:(id,slot,bone)=>{
     if(!frame.enemyEffect||slot!==0)throw Error('Native02BAD0 class2 effect owner unavailable');
     this.deathSequenceEffect??=frame.enemyEffect(id,this.reactionBone(frame,bone),model.heading);
@@ -2873,6 +2949,16 @@ class PlacedEnemyController {
   for(const {actor:target,impact} of nativeCapsuleContacts(frame.pool,this.actor,a,b,radius,this.attackMask,0,32)){
    impact.forEach((value,i)=>target.float(40+4*i,value));
    if(this.kind===7&&this.attackKind===19){this.startFlyingDetonation(frame);break;}
+   if(this.kind===5&&this.attackKind===19){
+    // 065D70 converts the special contact into kind 10 for the rest of this action.
+    this.attackKind=10;
+    if(target.stageFlags&9)break;
+    if(!(target.flags&1))throw Error('Native065D70 ball fall nonplayer contact unavailable');
+    target.stageFlags|=8;target.word(1368,damage);target.word(1370,10);target.bytes[1372]=1;
+    target.hitSource={actor:this.actor,generation:this.actor.allocationGeneration};
+    target.word(38,target.u16(36));target.word(36,1);attack.playCue(81);
+    break;
+   }
    if(target.stageFlags&1)continue;
    if(!(target.flags&1)){
     const controller=frame.controllers.find(c=>c?.actor===target);
@@ -3245,7 +3331,7 @@ export class NativePlacedEnemies<T> {
   }
   const controlStyle=this.bindings.beginControl?nativeControlEnemyStyle(type):-1;
   const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue,
-   rampage||kind===3||kind===4||kind===7||kind<2&&controlStyle>=0?pool:undefined,kind,this.bindings.startScoutAlarm,rampage,controlStyle);
+   rampage||kind===3||kind===4||kind===5||kind===7||kind<2&&controlStyle>=0?pool:undefined,kind,this.bindings.startScoutAlarm,rampage,controlStyle);
   body.flags&=~4;
   if(kind!==2&&!rescue)model.channels[1]=pool.allocateChannel();
   owners.controllers[slot]=controller;
@@ -3460,6 +3546,8 @@ export class NativePlacedEnemies<T> {
    flying&&this.factory.pool.resources.ensureEventModel(NATIVE_FLYING_APPROACH_MODEL),
    ...(flying&&this.bindings.enemyEffect?NATIVE_FLYING_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),
    ...(ball?NATIVE_BALL_PROJECTILE_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
+   ball&&this.factory.pool.resources.ensureEventModel(NATIVE_BALL_FALL_MODEL),
+   ball&&this.bindings.enemyEffect&&!this.factory.pool.resources.effects.has(NATIVE_BALL_FALL_EFFECT)&&this.factory.pool.resources.effect(NATIVE_BALL_FALL_EFFECT),
    ...(ball&&this.bindings.enemyEffect?NATIVE_BALL_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),
    ball&&this.bindings.prepareBallResidue?.(),
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),

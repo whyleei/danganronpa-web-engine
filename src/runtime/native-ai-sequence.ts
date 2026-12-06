@@ -57,6 +57,7 @@ export type NativeAiSequenceBackend={
  setImpulse?:(vector:number)=>void;clearImpulse?:()=>void;ascending?:()=>boolean;enableBounce?:()=>void;
  landed?:()=>boolean;noFloor?:()=>boolean;refreshGround?:()=>void;
  setBodyPassThrough?:(value:boolean)=>void;setDirectImpulse?:(value:boolean)=>void;
+ impactReached?:()=>boolean;prepareLandingFloor?:()=>void;preserveImpulse?:()=>void;
  startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void;
  attachModel?:(id:number,slot:number,bank:number,bone:number)=>void;
  animateModel?:(clip:number,slot:number,reuse:boolean)=>void;
@@ -94,17 +95,24 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===45){if(!backend.clearImpulse)throw Error('Native02AA60 AI impulse owner unavailable');backend.clearImpulse();s.pc++;continue;}
   if(op===46){if(!backend.lockFacing)throw Error('Native02AA70 AI facing lock owner unavailable');backend.lockFacing();s.pc++;continue;}
   if(op===47){if(!backend.ascending)throw Error('Native02BFE0 AI vertical velocity owner unavailable');if(backend.ascending()){s.lastOpcode=op;return false;}s.pc++;continue;}
+  if(op===48){
+   if(!backend.impactReached||!backend.stopRetainedCue)throw Error('Native02BFE0 AI impact owner unavailable');
+   if(!backend.impactReached()){s.lastOpcode=op;return false;}
+   backend.stopRetainedCue();s.pc++;continue;
+  }
   if(op===49){if(!backend.landed)throw Error('Native 02BFE0 AI landing owner unavailable');if(!backend.landed()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===50){if(!backend.noFloor)throw Error('Native02BFE0 AI floor probe unavailable');if(backend.noFloor()){s.lastOpcode=op;return false;}s.pc++;continue;}
   if(op===51){if(!backend.enableBounce)throw Error('Native 02BF30 AI bounce owner unavailable');backend.enableBounce();s.pc++;continue;}
   if(op===52){if(!backend.refreshGround)throw Error('Native02C89A AI ground owner unavailable');backend.refreshGround();s.pc++;continue;}
   if(op===53||op===54){if(!backend.setBodyPassThrough)throw Error('Native02BFE0 AI body owner unavailable');backend.setBodyPassThrough(op===54);s.pc++;continue;}
+  if(op===55){if(!backend.prepareLandingFloor)throw Error('Native02BF70 AI landing floor owner unavailable');backend.prepareLandingFloor();s.pc++;continue;}
   if(op===56||op===57){if(!backend.setDirectImpulse)throw Error('Native02BF80/02BF90 AI impulse mode unavailable');backend.setDirectImpulse(op===56);s.pc++;continue;}
   if(op===59){if(!backend.startEffect)throw Error('Native02BAD0 AI effect owner unavailable');backend.startEffect(word(pc+1),word(pc+2),word(pc+3));s.pc+=4;continue;}
   if(op===61){if(!backend.attachModel)throw Error('Native02BCE0 AI model owner unavailable');backend.attachModel(word(pc+1),word(pc+2),word(pc+3),word(pc+4));s.pc+=5;continue;}
   if(op===62){if(!backend.animateModel)throw Error('Native02BE10 AI model motion owner unavailable');backend.animateModel(word(pc+1),word(pc+2),word(pc+3)===1);s.pc+=4;continue;}
   if(op===63){if(!backend.releaseModel)throw Error('Native02AA20 AI model release owner unavailable');backend.releaseModel(word(pc+1));s.pc+=2;continue;}
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
+  if(op===68){if(!backend.preserveImpulse)throw Error('Native02CB90 AI momentum owner unavailable');backend.preserveImpulse();s.pc++;continue;}
   if(op===69){if(!backend.locomotionScale)throw Error('Native02AA70 AI speed multiplier owner unavailable');backend.locomotionScale(word(pc+1)/100);s.pc+=2;continue;}
   if(op===73){if(!backend.retainCue)throw Error('Native02BFE0 retained cue owner unavailable');backend.retainCue(word(pc+1));s.pc+=2;continue;}
   if(op===74){if(!backend.stopRetainedCue)throw Error('Native02BFE0 retained cue owner unavailable');backend.stopRetainedCue();s.pc++;continue;}
