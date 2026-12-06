@@ -26,6 +26,9 @@ type ObjectPlacementRecord={task:NativeEventTask;index:number;placement:Placemen
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
 type TbxPlacementOwner={prepare:(item:NativeItemRecipe)=>Promise<void>;ready?:(item:NativeItemRecipe)=>boolean;create:(row:Placement,item:NativeItemRecipe,flag:number)=>{actor:NativeWorldActor;discard:()=>void}|null};
+type CharacterPlacementOwner=(NativeCharacterSpawn|NativeAsyncCharacterSpawn)&{
+ prepare?:(record:Uint8Array,chunk:number)=>Promise<()=>NativeWorldActor|null>;
+};
 const word=(p:Uint8Array,i=0)=>(p[i]<<8)|p[i+1];
 /** One resource owner for dispatcher and A5590. No independent EV Map.
  * Async dispatch scheduling remains the caller's barrier; prepass awaits it. */
@@ -47,6 +50,7 @@ export class NativeContextCommands {
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
  private enemyGenerators?:NativeEnemyGeneratorBinding;
  private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
+ private automaticCharacters=new WeakMap<NativeEventTask,Map<number,()=>NativeWorldActor|null>>();
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>;restoreFromBoundary?:()=>Promise<void>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
@@ -135,8 +139,8 @@ export class NativeContextCommands {
  bindStoryPlacement(owner:NonNullable<NativeContextCommands['storyPlacement']>){if(this.storyPlacement)throw Error('Native story placement already bound');this.storyPlacement=owner;}
  bindParticleResources(owner:NonNullable<NativeContextCommands['particleResources']>){if(this.particleResources)throw Error('Native particle resources already bound');this.particleResources=owner;}
  bindParticleWorld(owner:NonNullable<NativeContextCommands['particleWorld']>){if(this.particleWorld)throw Error('Native particle world already bound');this.particleWorld=owner;}
- readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn;private manager:NativeEventManager;
- constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
+ readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:CharacterPlacementOwner;private manager:NativeEventManager;
+ constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:CharacterPlacementOwner,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
  private async loadEvent(id:number,prepareBeforeDispatch:boolean){
   let rewind:number|undefined;
   await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{
@@ -353,11 +357,39 @@ export class NativeContextCommands {
  }
  /** 086B50 selects virtual +56 after the event loader has built the task. */
  prepareEventPlacements(resource:NativeEventDataResource,task:NativeEventTask,current:()=>boolean){
+  if(task.type===33)return this.prepareAutomaticCharacters(task,current);
   if(task.type===34)return this.prepareWcmRecords(this.wcmRecords(resource,0,task.chunk),current);
   if(task.type===35)return this.prepareTbxRecords(this.tbxRecords(resource,0,task.chunk),current);
   if(task.type===38)return this.prepareObjectRecords(this.objectRecords(resource,0,task.chunk),current);
   if(task.type===39)return this.prepareParticleRecords(this.particleRecords(resource,0,task.chunk),current,true);
   throw Error('Native 086B50 expected a posted placement task');
+ }
+ /** 073780 walks the signed record count; eligibility is sampled by 070380 at start. */
+ private async prepareAutomaticCharacters(task:NativeEventTask,current:()=>boolean){
+  const check=()=>{if(!task.active||!current())throw Error('Native POST_ENM preparation cancelled');};
+  check();
+  const prepared=new Map<number,()=>NativeWorldActor|null>(),count=task.records.length<<24>>24;
+  for(let index=0;index<count;index++){
+   const record=task.records[index];
+   if(!record[2560])continue;
+   if(!this.actors.prepare||!this.actors.discard)throw Error('Native 073780 automatic character owner unavailable');
+   prepared.set(index,await this.actors.prepare(record,task.chunk));
+   check();
+  }
+  this.automaticCharacters.set(task,prepared);
+ }
+ /** 070380 publishes into the EV lookup table; the world keeps the actor lease. */
+ private startAutomaticCharacters(task:NativeEventTask,rollback:(()=>void)[]){
+  const prepared=this.automaticCharacters.get(task),handles=task.actors;
+  if(!prepared||!handles)throw Error('Native 070380 automatic character preparation unavailable');
+  for(const [index,create] of prepared){
+   const recordId=task.records[index][10]|task.records[index][11]<<8;
+   if(task.manager&&!task.manager.eligible(task.group,recordId))continue;
+   const previous=handles[index],actor=create();
+   if(!actor)continue;
+   handles[index]=actor;
+   rollback.push(()=>{handles[index]=previous;this.actors.discard!(actor);});
+  }
  }
  /** 086670 selects virtual +64 in EV chunk order before the first sample. */
  startEventPlacements(resource:NativeEventDataResource){
@@ -365,6 +397,7 @@ export class NativeContextCommands {
   try{
    for(const task of resource.runtime.tasks){
     if(!task.active||task.eventId!==resource.id)continue;
+    if(task.type===33)this.startAutomaticCharacters(task,rollback);
     if(task.type===34)this.startWcmRecords(this.wcmRecords(resource,0,task.chunk),work=>rollback.push(work));
     if(task.type===35)this.startTbxRecords(this.tbxRecords(resource,0,task.chunk),work=>rollback.push(work));
     if(task.type===38){

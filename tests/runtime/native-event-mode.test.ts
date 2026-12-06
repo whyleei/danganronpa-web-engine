@@ -7199,6 +7199,82 @@ test('Steam EVENT343 starts its posted objects before the first animation in 086
  }finally{await reader.close();}
 });
 
+test('Steam 086670 starts authored POST_ENM after preparation and leaves actor lifetime with the world',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,tuning]=await Promise.all(['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
+  const eventPath='data/_evt/'+tables.event(749).file,raw=await read(eventPath);
+  const rectPath='data/_evt/mp00_fr00_00_r0.ev8',rect=await read(rectPath);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(69).file),1000);
+  const paths=new Set(reader.index.assets.map(a=>a.path));
+  for(const prepared of [false,true]){
+   const {b,g,contexts}=fixture(1,0);
+   const unexpected=()=>assert.fail('Unexpected EV work owner');
+   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const preloader=new NativeCharacterPreloader(characters,resources,state);
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:unexpected});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),factory=new NativePlayerCreation(characters,pool,placement,{
+    ...state,worldFlags:()=>state.worldFlags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,loadTuning:async()=>tuning,collision:()=>map,current:()=>true});
+   let permit=false,failSecond=false,preparations=0;
+   const pack=(source:Uint8Array)=>prepared?prepareEventArtifact(source):source;
+   const manager={eligible:(group:number,id:number)=>permit&&group===2&&(id===1||id===2)};
+   const resource=new NativeEventDataResource(749,0,pack(raw),manager,contexts.eventScripts);
+   const rectangles=new NativeEventDataResource(0,0,pack(rect),null,contexts.eventScripts);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,{
+    create:unexpected,tag:unexpected,discard:actor=>enemies.discard(actor),
+    async prepare(record,chunk){
+     preparations++;
+     const allocate=await enemies.prepareGenerated(record,chunk,id=>preloader.prepare(id));
+     return ()=>{
+      if(failSecond&&record[10]===2&&record[8]===2)throw Error('Injected formation failure');
+      return allocate();
+     };
+    },
+   },manager);
+   commands.bindObjectResources(resources);
+   commands.bindObjectPlacement({create:(row,id,bank)=>placement.createObject(pool,row,id,bank),
+    release:actor=>pool.lifecycle.release(actor),motion:unexpected});
+   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventPlacements:commands});
+   const adapters={createHost:()=>({execute:unexpected}),loadScript:async()=>unexpected(),dialogueBusy:()=>false};
+   try{
+    await rectangles.prepare();
+    const rectTask=rectangles.runtime.tasks.find(task=>task.type===31)!;
+    await playback.prepare(rectangles,()=>true,async()=>{});
+    const rectSession=playback.createSession(rectangles,adapters,()=>32);
+    playback.start(rectangles,rectSession,32,1);
+    assert.ok(rectTask.rectangles?.length);assert.equal(rectSession.timeline.tracks.length,1);
+    await rectangles.dispose();
+    await resource.prepare();
+    await playback.prepare(resource,()=>true,async name=>assert.equal(mapTable.eventMapId(name),69));
+    const session=playback.createSession(resource,adapters,()=>32),task=resource.runtime.tasks.find(task=>task.type===33&&task.group===2)!;
+    assert.equal(preparations,32);assert.equal(pool.lifecycle.size,0);assert.ok(task.actors?.every(actor=>actor===null));
+    permit=failSecond=true;
+    assert.throws(()=>playback.start(resource,session,32,1),/Injected formation failure/);
+    assert.equal(pool.lifecycle.size,0);assert.ok(task.actors?.every(actor=>actor===null));
+    failSecond=false;
+    playback.start(resource,session,32,1);
+    assert.equal(pool.lifecycle.players.controllerCount,2);
+    assert.equal(resource.runtime.tasks.find(task=>task.type===38)?.actors?.filter(Boolean).length,8);
+    assert.throws(()=>playback.start(resource,session,32,1),/already started/);
+    assert.equal(pool.lifecycle.players.controllerCount,2);
+    const first=resource.runtime.placedEnemy(749,2,1)!;
+    const actor=first.actor;
+    assert.ok(actor instanceof NativePoolActor&&actor.model&&actor.physics);
+    assert.equal(actor.eventPlacement,first.record);
+    assert.equal(pool.lifecycle.players.controllers[0]?.actor,actor);
+    assert.equal(resource.runtime.placedEnemy(749,2,3)?.actor,null);
+    assert.equal(resource.runtime.placedEnemy(749,3,1)?.actor,null);
+    await resource.dispose();
+    assert.equal(task.actors,null);assert.equal(pool.lifecycle.owns(actor),true);
+   }finally{await rectangles.dispose();await resource.dispose();pool.lifecycle.releaseAll();resources.dispose();}
+  }
+ }finally{await reader.close();}
+});
+
 test('086C40 prepares posted WCM before phase 2 and accepts it through the existing mode owner',async()=>{
  const {b,contexts,v,at}=fixture();
  await contexts.pop(0);

@@ -180,6 +180,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    pickupNoticeTexture=uiResources.textures.get(slot);
    pickupNotice=notice;
   })().catch(error=>{pickupNoticeJob=undefined;throw error;});
+  const preparePlacedCharacter=(record,chunk)=>{
+   if(!placedEnemies)throw Error('Native0247F0 common character placement owner unavailable');
+   return placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id));
+  };
   const commands=new NativeContextCommands(contexts,tables,scan,path=>path===noticeFiles.items?loadItems():bytes(path),{
    async create(record,chunk,current){
     if(binding.world.flags&0x100000){
@@ -191,7 +195,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(!placedEnemies)throw Error('Native0247F0 common character placement owner unavailable');
     return placedEnemies.create(record,chunk,current);
    },
-   discard:actor=>placedEnemies.discard(actor),
+   prepare:preparePlacedCharacter,discard:actor=>placedEnemies.discard(actor),
    tag:tagNativePlacedActor
   },null);
   commands.bindCharacterPreloader(characterPreloader);
@@ -724,7 +728,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }));
   commands.bindRectConfirm((heading,prompt,blocked)=>nativeRectConfirm(players.player,heading,playerStartup,prompt,blocked,id=>gameUi.showInteractionPrompt(id)));
   enemyGenerators=new NativeEnemyGenerators(globals,globals.random,actors,binding.game.work,actor=>placedEnemies.discard(actor));
-  commands.bindEnemyGenerators({owner:enemyGenerators,prepare:(record,chunk)=>placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id)),
+  commands.bindEnemyGenerators({owner:enemyGenerators,prepare:preparePlacedCharacter,
    retire:actor=>placedEnemies.retireReinforcement(actor)});
   const towerChallenge=new NativeTowerChallenge(actorPool,globals,playerStartup,binding.game.flags,()=>publisher.active?.collision??null,
    ()=>players.player,()=>{

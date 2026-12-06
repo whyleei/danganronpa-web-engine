@@ -11,7 +11,10 @@ import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle
 import type {NativeContextCommands} from './native-context-commands.ts';
 import {nativeEventMapName} from './native-map-table.ts';
 type EventPlacements=Pick<NativeContextCommands,'prepareEventPlacements'|'startEventPlacements'>;
-const eventPlacementTypes=new Set([34,35,38,39]);
+const eventPlacementTypes=new Set([33,34,35,38,39]);
+// PLIST and RECT00 are consumed by lookup and interaction owners. Their
+// 086B50/086670 slots return without starting a timeline callback.
+const eventLookupTypes=new Set([30,31]);
 
 export type NativeEventPlaybackBindings={
  eventMapReady?:(file:string)=>boolean;
@@ -38,7 +41,7 @@ export class NativeEventPlayback {
  }
  createSession(resource:NativeEventDataResource,adapters:EventScriptAdapters,delta:()=>number){
   const {contexts,game}=this;
-  const staticChunks=new Set(resource.runtime.tasks.filter(task=>eventPlacementTypes.has(task.type)).map(task=>task.chunk));
+  const staticChunks=new Set(resource.runtime.tasks.filter(task=>eventPlacementTypes.has(task.type)||eventLookupTypes.has(task.type)).map(task=>task.chunk));
   const session=new EventScriptSession(resource.file,{work:game.work,flags:game.flags,nativeGlobals:contexts.globals,
    nativeBoot:game.nativeBoot,chaserSlots:game.chaserSlots},{...adapters,contexts,staticChunks,timeControl:resource.timeControl,
    scriptRequested:r=>{
@@ -57,6 +60,7 @@ export class NativeEventPlayback {
   return session;
  }
  start(resource:NativeEventDataResource,session:EventScriptSession,delta:number,frame:number){
+  if(session.phase!=='ready')throw Error('Native 086670 event playback already started or closed');
   this.bindings.eventPlacements?.startEventPlacements(resource);
   session.start(delta,frame);
   this.publishCamera(resource);
@@ -108,7 +112,7 @@ export class NativeEventPlayback {
    }else if(eventPlacementTypes.has(task.type)){
     if(!this.bindings.eventPlacements)throw Error('Native 086B50 posted placement owner unavailable');
     await this.bindings.eventPlacements.prepareEventPlacements(resource,task,current);
-   }else if(task.type!==22&&task.type!==27&&task.type!==28&&task.type!==29){
+   }else if(task.type!==22&&task.type!==27&&task.type!==28&&task.type!==29&&!eventLookupTypes.has(task.type)){
     throw Error('Native086B50 event task setup unavailable: '+task.type);
    }
   }
