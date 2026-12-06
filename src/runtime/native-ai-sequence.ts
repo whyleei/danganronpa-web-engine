@@ -47,6 +47,7 @@ export type NativeAiSequenceState={words:Int32Array|null;pc:number;lastOpcode:nu
 export type NativeAiSequenceBackend={
  motion(request:NativeAiMotionRequest):void;motionFlags(channel:number):number;
  setCue?:(slot:number,cue:number)=>void;playCue?:(cue:number)=>void;
+ retainCue?:(cue:number)=>void;stopRetainedCue?:()=>void;
  faceTarget?:()=>void;
  stopLocomotion?:()=>void;
  moveFacing?:(mode:number)=>void;
@@ -105,6 +106,8 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===63){if(!backend.releaseModel)throw Error('Native02AA20 AI model release owner unavailable');backend.releaseModel(word(pc+1));s.pc+=2;continue;}
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
   if(op===69){if(!backend.locomotionScale)throw Error('Native02AA70 AI speed multiplier owner unavailable');backend.locomotionScale(word(pc+1)/100);s.pc+=2;continue;}
+  if(op===73){if(!backend.retainCue)throw Error('Native02BFE0 retained cue owner unavailable');backend.retainCue(word(pc+1));s.pc+=2;continue;}
+  if(op===74){if(!backend.stopRetainedCue)throw Error('Native02BFE0 retained cue owner unavailable');backend.stopRetainedCue();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);
  }
  throw new Error('Native AI sequence failed to yield within bounded source');

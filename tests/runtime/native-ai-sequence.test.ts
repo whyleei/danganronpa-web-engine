@@ -5,6 +5,24 @@ import type {NativeMotionChannel} from '../../src/runtime/native-motion.ts';
 const channel=():NativeMotionChannel=>({speed:32,flags:0,clip:0,previousClip:0,remainingTicks:5,durationTicks:32,keyIndex:1,commands:0,frame:2,previousFrame:1,interpolation:1,directoryFlags:0,mergeThreshold:0,mergeLimit:0});
 const actor=():NativeAiMotionActor=>({modelFlags:0,channels:[channel()],hasClip:clip=>clip<200,linked:[null,null]});
 const state=(words:Int32Array):NativeAiSequenceState=>({words,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers:new Float32Array(8),timerIndex:0,variables:new Int16Array(8),propagateMotion:true});
+test('Steam AI sequence retains a cue until the authored stop after a wait',()=>{
+ const program=state(Int32Array.of(73,228,8,1,74,75));
+ const requests:number[]=[],releases:number[]=[];
+ let active:number|undefined;
+ const owner={motion:()=>assert.fail('Unexpected motion request'),motionFlags:()=>0,
+  retainCue(cue:number){assert.equal(active,undefined);active=cue;requests.push(cue);},
+  stopRetainedCue(){assert.notEqual(active,undefined);releases.push(active!);active=undefined;}};
+ assert.equal(updateNativeAiSequence(program,owner,1),false);
+ assert.deepEqual(requests,[228]);assert.equal(active,228);
+ for(let i=0;i<2;i++)assert.equal(updateNativeAiSequence(program,owner,1),false);
+ assert.deepEqual(releases,[]);
+ assert.equal(updateNativeAiSequence(program,owner,1),true);
+ assert.equal(updateNativeAiSequence(program,owner,1),true);
+ assert.deepEqual(releases,[228]);assert.equal(active,undefined);
+ const unbound=state(Int32Array.of(73,228,75));
+ assert.throws(()=>updateNativeAiSequence(unbound,{motion:owner.motion,motionFlags:owner.motionFlags},1),/retained cue owner unavailable/);
+ assert.equal(unbound.pc,0);
+});
 test('Steam target-relative arcs cross the rear seam with native float boundaries',()=>{
  const rear=1.2217306;
  for(const heading of [rear,-rear,Math.PI,-Math.PI])assert.equal(nativeAiAngleWithin(heading,rear,-rear),true);

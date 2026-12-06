@@ -61,7 +61,8 @@ type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
 type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
-type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
+type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void;
+ retainCue?:(id:number,position:()=>WorldPoint)=>{stop():void}|undefined};
 type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'launch'|'drop'|'release'|'reserveNext'|'selfBlast'>;
 export const NATIVE_GRENADE_ENEMY_TYPE=11;
 // 0285C0 keeps the two metal portraits distinct. 03F350 normalizes their
@@ -309,6 +310,7 @@ class PlacedEnemyController {
  private attackDamage=0;
  private attackKind=7;
  private readonly cueSlots=new Int32Array(8).fill(-1);
+ private retainedSequenceCue?:{stop():void};
  private readonly attackEnds=new Float32Array(6);
  private removalDelay=30;
  private effectPending=false;
@@ -822,6 +824,7 @@ class PlacedEnemyController {
   this.launch=null;
  }
  private clearSequenceAction(){
+  this.stopSequenceCue();
   this.actionImpulse=null;this.trackingPoint=null;this.moveFacing=null;this.facingLocked=false;this.sequenceSpeed=1;this.passThrough=false;
   const capture=this.capture;
   if(capture){
@@ -829,6 +832,11 @@ class PlacedEnemyController {
    this.capture=undefined;
   }
   for(const slot of this.sequenceModels.keys())this.releaseSequenceModel(slot);
+ }
+ private stopSequenceCue(){
+  const cue=this.retainedSequenceCue;
+  this.retainedSequenceCue=undefined;
+  cue?.stop();
  }
  private releaseSequenceModel(slot:number){
   const lease=this.sequenceModels.get(slot);
@@ -891,6 +899,13 @@ class PlacedEnemyController {
     if(!this.attack)throw Error('Native041380 AI cue owner unavailable');
     this.attack.playCue(id);
    },
+   retainCue:id=>{
+    const retain=this.attack?.retainCue;
+    if(!retain)throw Error('Native041380 retained cue owner unavailable');
+    this.stopSequenceCue();
+    this.retainedSequenceCue=retain(id,()=>[...this.actor.model!.position]);
+   },
+   stopRetainedCue:()=>this.stopSequenceCue(),
    setImpulse:index=>{
     if(index!==0||!this.actionImpulse)throw Error('Native02A9D0 production impulse vector unavailable');
     this.actionImpulse.active=true;
@@ -2690,6 +2705,7 @@ type PlacedEnemyBindings={
  projectileRandom?:NativeRandom;
  loadAi?:()=>Promise<ClassZeroAi>;
  playAttackCue?:(id:number,kind:PlacedEnemyKind,position:WorldPoint)=>void;
+ retainAttackCue?:(id:number,kind:PlacedEnemyKind,position:()=>WorldPoint)=>{stop():void}|undefined;
  startScoutAlarm?:ScoutAlarm;
  rescueImpact?:(position:Position)=>void;
  playRescueVoice?:(id:number,position:WorldPoint)=>RescueVoice;
@@ -2903,9 +2919,10 @@ export class NativePlacedEnemies<T> {
 
   // Class 0 virtual +88 clears body bit 4 at 03C786. 039A90 adds the
   // secondary channel from the same pool (BA2D0 releases both channels).
-  const playCue=this.bindings.playAttackCue;
+  const {playAttackCue:playCue,retainAttackCue}=this.bindings;
   const attack:EnemyAttack|undefined=playCue&&kind!==15?{boneA:this.chars.getInt16(row+28,true),boneB:this.chars.getInt16(row+30,true),
-   radii:[32,34,36].map(at=>f(this.chars.getInt16(row+at,true)/100)) as [number,number,number],playCue:id=>playCue(id,rampage?6:kind,[...model.position])}:undefined;
+   radii:[32,34,36].map(at=>f(this.chars.getInt16(row+at,true)/100)) as [number,number,number],playCue:id=>playCue(id,rampage?6:kind,[...model.position]),
+   retainCue:retainAttackCue?(id,position)=>retainAttackCue(id,rampage?6:kind,position):undefined}:undefined;
   const shock=this.bindings.shock;
   const shockAssets=shock&&kind!==15?{...shock,
    allocate:()=>{

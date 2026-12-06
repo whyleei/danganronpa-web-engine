@@ -672,6 +672,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     const resolved=nativePlacedEnemyCue(combatParams,combatParamBase,id,kind);
     if(resolved>=0){if(kind)playPositionedEffect(resolved,position);else playEffect(resolved);}
    },
+   retainAttackCue:input?(id,kind,position)=>{
+    const resolved=nativePlacedEnemyCue(combatParams,combatParamBase,id,kind);
+    if(resolved<0)return undefined;
+    const current=mix(position()),handle=sound.startEffect(resolved,current.volume,{pan:current.pan,mix:()=>mix(position())});
+    void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+    return handle;
+   }:undefined,
    loadAi:async()=>{
     const tables=await Promise.all(['Choice','Char','Action'].map(kind=>bytes('data/_dat/AIData'+kind+'Tbl64.bnd')));
     return {selection:new NativeAiSelection(...tables),random:globals.random,
