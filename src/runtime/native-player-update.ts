@@ -50,6 +50,7 @@ export type NativePlayerUpdateOwners={
  playShockLoop?:(id:number,position:[number,number,number])=>{stop:()=>void};
  playAlternateAim?:()=>{stop:()=>void};
  showHitImpact?:(position:[number,number,number])=>void;
+ startBallResidue?:(actor:NativePoolActor)=>void;
  interruptWorldCamera?:()=>void;
  playFallCue?:(id:number,position:[number,number,number])=>void;
  requestGameOver?:(actor:NativePoolActor,withoutAttacker:boolean)=>void;
@@ -780,8 +781,7 @@ export class NativePlayerUpdate{
    return;
   }
   if(phase!==0||g.readWord(0x7b9370,true)>0)throw Error('Native050220 alternate damage phase unavailable');
-  const amount=actor.u16(1368),fatal=amount>=this.game.playerHealth,knockdown=!capture&&(fatal||type!==7);
-  if(type===13&&!fatal)throw Error('Native0341D0 ball projectile player attachment unavailable');
+  const amount=actor.u16(1368),fatal=amount>=this.game.playerHealth,knockdown=!capture&&(fatal||type!==7&&type!==13);
   const ref=actor.hitSource;
   const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&owners.actors.owns(ref.actor)?ref.actor.model:null;
   const origin:[number,number,number]=attacker?[...attacker.position]:[actor.f32(40),actor.f32(44),actor.f32(48)];
@@ -790,6 +790,10 @@ export class NativePlayerUpdate{
   const rear=bearing<f(-Math.PI/2)||bearing>=f(Math.PI/2);
   const clipId=capture?181:knockdown?(rear?82:83):(rear?64:65),clip=owners.motion.findClip(model,clipId);
   if(!clip)throw Error('Native050220 hit reaction clip unavailable');
+  if(type===13&&!fatal){
+   if(!owners.startBallResidue)throw Error('Native0341D0 ball projectile player attachment unavailable');
+   owners.startBallResidue(actor);
+  }
   if(capture){
    this.applyCaptureDamage(hero,amount,work,owners);
    actor.word(1368,1);

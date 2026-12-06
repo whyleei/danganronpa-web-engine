@@ -37,6 +37,7 @@ import {NATIVE_HIDDEN_KID_PAK,NATIVE_HIDDEN_KID_EFFECTS,NATIVE_HIDDEN_KID_CUES,n
 import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
+import {NATIVE_BALL_RESIDUE_TEXTURE} from '../src/runtime/native-player-aiming.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/native-map-publish.ts';
 import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
@@ -361,6 +362,7 @@ try{
      }
     }
     if(placement.type==='character'&&ball){
+     add(nativeUiResourcePath(NATIVE_BALL_RESIDUE_TEXTURE,22,3),{format:'bin'});
      for(const id of NATIVE_BALL_PROJECTILE_MODELS)model(id);
      for(const id of NATIVE_BALL_PROJECTILE_EFFECTS)effect(id);
      for(const id of [...NATIVE_BALL_CUES,...NATIVE_BALL_PROJECTILE_CUES]){

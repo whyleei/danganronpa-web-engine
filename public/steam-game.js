@@ -394,7 +394,7 @@ export async function prepareSteamGame(canvas,controller,notify){
     if(!(binding.world.flags&0x810)&&players.player&&!(players.player.stageFlags&0x10)){
      camera.update(actor=>session.aiming.updateReadyTarget(actor,poses,currentSolver(),world.collisionBodies,clock),poses);
     }
-    if(g.readByte(0x313d28))unavailable('033100 active aiming UI');
+    session.aiming.advanceBallResidue(clock,binding.world.flags);
     session.placedEnemies.updateControllers(0,clock,poses,session.motionOwner);
     if(players.attachmentCount)unavailable('031610 active attachment owner');
     if(session.shots?.active)session.shots.collide(currentSolver(),world.collisionBodies,clock,{game:binding.game,enemies:session.placedEnemies});
@@ -425,12 +425,12 @@ export async function prepareSteamGame(canvas,controller,notify){
     phase5Count++;
     return;
    }
-   let work=[];
+   let work=session.aiming.ballResidueWork(binding.world.flags);
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
     session.playerForm.advancePresentation(players.player,clock);
     if(g.aimingWeapon&&!(binding.world.flags&0x10)){
      const {packets,beam}=session.aiming.preparePresentation(players.player,poses,currentSolver(),world.collisionBodies,clock,pendingCamera);
-     work=packets;
+     work=work.concat(packets);
      pendingBeam=beam;
     }
     if(!(binding.world.flags&0x10)){

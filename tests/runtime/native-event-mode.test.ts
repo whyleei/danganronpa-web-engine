@@ -862,10 +862,11 @@ test('Steam 7030/15 clears the old fade and transfers a timer failure from the s
    const unexpected=()=>{throw Error('Unexpected asset IO in scripted failure test');};
    const ui=new NativeUiResources<never>({worldFlags:()=>b.world.flags,resolve:unexpected,load:unexpected,texture:unexpected,releaseTexture:unexpected,occupied:()=>false});
    const cleanup=new NativeModeCleanup(b.memory,sound,contexts,ui,pool,new NativeBpeRuntime<never>(NativeRandom.seeded(0)).pools,()=>false);
-   let menus=0,clearCount=0;
+   let menus=0,clearCount=0,presentationClears=0;
    cleanup.clearScriptUi=()=>{assert.equal(h.depth,8);clearCount++;};
    const gameOver=new NativeGameOver(globals,pool.lifecycle,characters,b.fade,readFadePalette(params),unexpected,
     {menu:{prepare:()=>{menus++;},open:()=>false,advance:()=>undefined,dispose:()=>{}},enter:()=>{},leave:()=>{},select:unexpected});
+   gameOver.bindPresentationCleanup(()=>{presentationClears++;});
    const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:{
     execute:c=>gameOver.executeScript(c),teardown:()=>cleanup.call(0xa3130),
    }},h,async()=>source);
@@ -877,6 +878,7 @@ test('Steam 7030/15 clears the old fade and transfers a timer failure from the s
     const health=b.game.playerHealth;
     assert.equal(players.player,null);
     assert.deepEqual(session.update(32),{kind:'teardown',offset:309});
+    assert.equal(presentationClears,1);
     assert.equal(b.world.flags,8);assert.equal(b.fade.progress,0);assert.equal(globals.readDword(0x7ebbc0),0);
     assert.deepEqual(gameOver.presentation,{variant:-1,characterType:-1,cues:[-1,-1]});
     await session.settled();assert.equal(h.depth,8);assert.equal(session.phase,'returned');assert.equal(clearCount,1);
@@ -2737,7 +2739,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const {label}=readLinArgumentBlock(file,command),eventPath='data/_evt/'+tables.event(id).file;
    const raw=await read(eventPath),data=prepared?prepareEventArtifact(raw):raw;
    const {b,g,h,contexts}=fixture(1,0x100000);
-   g.random=NativeRandom.seeded(31);
+   const random=NativeRandom.seeded(31);g.random=random;
    await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
    const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
@@ -2756,11 +2758,17 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
    const projectileCues:number[]=[];
+   const residueReleased:string[]=[];
+   const residueUi=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+    load:read,texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:'residue'};},
+    releaseTexture:id=>residueReleased.push(id),occupied:()=>false});
+   const aiming=new NativePlayerAiming(pool,startup,residueUi);
    let aiChoice:number|undefined,aiArgument=0,scoutAlarms=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:unexpected,
     projectileRandom:g.random,
     ballProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
+    prepareBallResidue:()=>aiming.prepareBallResidue(),
     grenadeEffects:{sound:id=>projectileCues.push(id),explode:unexpected,enemyDamage:0},
     startScoutAlarm:()=>{scoutAlarms++;return {stop(){scoutAlarms--;}};},
     loadAi:async()=>{
@@ -3001,21 +3009,46 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         assert.equal(target.u16(1368),ball.workView.getUint16(alternate?202:200,true));assert.equal(target.hitSource,null);
         assert.deepEqual(projectileCues.slice(-2),[179,alternate?236:235]);assert.deepEqual(explosions.slice(-2),[180,46]);
        };
-       testProjectile(false);
-       aiChoice=15;
-       for(let n=0;n<200&&ball.workView.getInt16(190,true)!==53;n++)tick();
-       aiChoice=undefined;
-       testProjectile(true);
        b.game.nativeBoot.playerModelId=1;
        bindNativePlayerMotionBanks(pool,target,chars,1);
        target.workView.setInt32(248,-1,true);
        const maxHP=nativeMaximumHealth(params,b.game),voices:number[]=[];
        b.game.changePlayerHealth(maxHP,maxHP);
-       const update=new NativePlayerUpdate(startup,b.game,params,g.random,undefined,{actors:pool.lifecycle,motion,collision:()=>map,
-        playHitVoice:id=>voices.push(id),updateWeaponCounter:()=>{}});
-       update.bindPose(sweepPose);update.update(target,clock);
+       const update=new NativePlayerUpdate(startup,b.game,params,random,undefined,{actors:pool.lifecycle,motion,collision:()=>map,
+        playHitVoice:id=>voices.push(id),updateWeaponCounter:()=>{},startBallResidue:a=>aiming.startBallResidue(a,random)});
+       update.bindPose(sweepPose);
+       testProjectile(false);
+       update.update(target,clock);
+       assert.equal(b.game.playerHealth,maxHP);
+       const stuck=projectile()!;
+       assert.ok(stuck);assert.equal(stuck.id,58);assert.equal(stuck.model!.parent,target.model);
+       assert.equal(stuck.model!.u16(224),target.workView.getUint16(32,true));
+       assert.equal(startup.readByte(0x313d28),1);
+       const stepResidue=()=>aiming.advanceBallResidue(clock,0),work=()=>aiming.ballResidueWork(0);
+       stepResidue();assert.deepEqual(work(),[]);
+       stepResidue();assert.equal(work().length,9);
+       assert.ok(work().every(quad=>quad.texture.name==='data/_cg/ef_gomi_000.btx'&&quad.bucket===4104));
+       const atlas=work()[0].texture;
+       assert.equal(atlas.references,2);
+       const top=()=>work()[0].positions[1];
+       const firstY=top();stepResidue();const baseSpeed=top()-firstY;
+       startup.dword(0x802be8,2);stepResidue();assert.deepEqual(work(),[]);
+       startup.dword(0x802be8,0);
+       startup.float(0x803520,128);
+       for(let n=0;n<40;n++){startup.float(0x80351c,n%2?0:Math.PI);stepResidue();}
+       const shakenY=top();stepResidue();assert.equal(top()-shakenY,baseSpeed+2);
+       for(let n=0;n<800&&startup.readByte(0x313d28);n++)stepResidue();
+       assert.equal(startup.readByte(0x313d28),0);assert.ok(!pool.lifecycle.owns(stuck));assert.deepEqual(work(),[]);
+       assert.equal(atlas.references,1);
+       startup.float(0x803520,0);
+       aiChoice=15;
+       for(let n=0;n<200&&ball.workView.getInt16(190,true)!==53;n++)tick();
+       aiChoice=undefined;
+       testProjectile(true);
+       target.workView.setInt16(118,0,true);
+       update.update(target,clock);
        assert.equal(b.game.playerHealth,Math.max(0,maxHP-target.u16(1368)));
-       assert.deepEqual(voices,[786]);
+       assert.deepEqual(voices,[785,786]);
        enemies.retireReinforcement(ball);
        for(let n=0;n<300&&pool.lifecycle.owns(ball);n++)tick();
        assert.equal(pool.lifecycle.owns(ball),false);
@@ -3023,6 +3056,8 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       }finally{
        aiChoice=undefined;aiArgument=0;
        enemies.clearProjectiles();
+       aiming.disposePrefix();
+       assert.deepEqual(residueReleased,['residue']);
        pool.lifecycle.players.player=null;factory.releaseAttachments(target);pool.lifecycle.release(target);
       }
      }

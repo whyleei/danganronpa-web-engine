@@ -47,6 +47,7 @@ export function nativeGameOverPresentation(characters:Uint8Array,characterId:num
 /** 04B410/04B250/04DC90 keep the death transition on the play phase-5
  * stack. The shared compositor supplies the frame-by-frame fade. */
 export class NativeGameOver {
+ private presentationCleanup?:()=>void;
  private stack?:NativeTaskStack<NativeGameOver>;
  private captured?:Presentation;
  private blocked?:Error;
@@ -69,6 +70,7 @@ export class NativeGameOver {
  }
  get presentation(){return this.captured;}
  get continuing(){return this.enteredContinue;}
+ bindPresentationCleanup(cleanup:()=>void){this.presentationCleanup=cleanup;}
  request(player:NativePoolActor,withoutAttacker=false){
   const g=this.globals;
   if(this.stack||(g.readDword(0x7ebba0)&0xc00000))return;
@@ -91,6 +93,7 @@ export class NativeGameOver {
  }
  private schedule(presentation:Presentation){
   const g=this.globals;
+  this.presentationCleanup?.(); // 04B233 -> 0330C0 retires the active aim overlay.
   this.captured=presentation;
   if((g.readDword(0x76075c)&0x60000)===0x20000){
    this.clearOneShots();g.dword(0x76075c,g.readDword(0x76075c)&~0x20000);
