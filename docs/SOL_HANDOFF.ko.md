@@ -1,5 +1,9 @@
 # Sol 인수인계
 
+## 2026-12-06 Steam EVTMDL·DSOCHR 종료 수명
+
+- EVTMDL의 종료 숨김과 DSOCHR의 숨김·본 보정 해제에서 공통 풀의 actor serial과 할당 세대를 대조한다. 이전 timeline의 상태는 종료하되 재사용된 actor나 새 pose는 수정하지 않는다. EVENT67의 원본·준비본 Node 검사에서 기존 동결·해동을 유지하고, 종료 비트와 슬롯 재사용을 공급해 정상 숨김과 새 actor 보존을 확인했다.
+
 ## 2026-12-06 Steam POST_ENM의 NPC 패배 지정
 
 - `038050(20) → 043140(29)`의 수동 NPC 패배를 공통 section 큐에 연결했다. NPC는 현재 HP와 model을 유지하고 body에 `0x80`을 기록하며, 기존 NPC 조건 조회가 행동 29를 읽는다. 대응 rescue vtable `0423E0(29)`는 `0x90`과 체력 표지 반환을 사용한다.

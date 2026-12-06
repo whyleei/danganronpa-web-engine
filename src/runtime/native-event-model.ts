@@ -2,7 +2,7 @@ import type {NativeActorModel,NativePoolActor} from './native-actor-pool.ts';
 import {findNativePscaNamedPart} from './bnc-animation.ts';
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import {nativeEventAngleDelta,sampleNativeEventCurve,sampleNativeEventTransform} from './native-event-animation.ts';
-import type {NativeEventTask} from './native-event-tasks.ts';
+import {liveNativeEventActor,type NativeEventTask} from './native-event-tasks.ts';
 import type {NativeEventSample} from './event-timeline.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
@@ -156,7 +156,7 @@ export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly Nativ
 
 /** 06F6A0 → 06BCD0 hides a terminal model if requested by this record. */
 export function endNativeEventModel(task:NativeEventTask){
- const v=new DataView(task.memory.buffer),row=task.current,model=task.modelActor?.actor.model;
+ const v=new DataView(task.memory.buffer),row=task.current,model=liveNativeEventActor(task)?.model;
  v.setInt32(164,-2,true);
  if(row&&(row[2605]&2)&&model)model.flags|=1;
 }

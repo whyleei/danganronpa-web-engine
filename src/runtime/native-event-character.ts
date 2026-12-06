@@ -2,7 +2,7 @@ import type {NativeActorModel,NativePoolActor} from './native-actor-pool.ts';
 import {findNativePscaNamedPart} from './bnc-animation.ts';
 import {applyNativeEventMotionChannel,nativeEventAngleDelta} from './native-event-animation.ts';
 import type {NativeEventSample} from './event-timeline.ts';
-import type {NativeEventTask} from './native-event-tasks.ts';
+import {liveNativeEventActor,type NativeEventTask} from './native-event-tasks.ts';
 import type {NativeSceneTables} from './scene-data.ts';
 import {placeNativeEventActor,type NativeEventModelBindings} from './native-event-model.ts';
 import {nativeMotionClipDurationFrames} from './native-motion.ts';
@@ -35,7 +35,7 @@ function requirePose(owner:NativeEventCharacterBindings){
 /** 074420 cancels the timed joint and, for a held channel, refreshes
  * the same key and pose before restoring its playback flags. */
 function clearOverride(task:NativeEventTask,owner:NativeEventCharacterBindings,clock:{integerDelta:number;floatingDelta:number}){
- const override=task.boneOverride,model=task.modelActor?.actor.model;
+ const override=task.boneOverride,model=liveNativeEventActor(task)?.model;
  if(override&&model){
   const pose=requirePose(owner);
   pose.clearJointTimer(model,override.part);
@@ -140,7 +140,7 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
 /** 06F630 consumes the optional hide-on-end bit without releasing the actor. */
 export function endNativeEventCharacter(task:NativeEventTask,owner:NativeEventCharacterBindings,clock:{integerDelta:number;floatingDelta:number}){
  new DataView(task.memory.buffer).setInt32(212,-2,true);
- const actor=task.modelActor?.actor;
+ const actor=liveNativeEventActor(task);
  if(actor&&task.current&&(task.current[2645]&2))
   for(const model of characterModels(actor))if(model)model.flags|=1;
  if(task.current&&(task.current[2645]&8))clearOverride(task,owner,clock);

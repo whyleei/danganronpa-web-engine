@@ -3,8 +3,8 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
-import {bindNativeEventModelAttachment,eventModelName,releaseNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
-import {sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
+import {bindNativeEventModelAttachment,endNativeEventModel,eventModelName,releaseNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
+import {endNativeEventCharacter,sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle} from '../../src/runtime/native-event-particle.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
@@ -199,7 +199,7 @@ test('002080 selects one sound marker with body priority, native floor material 
  assert.deepEqual(ids,[666,152,743,702]);
 });
 
-test('Steam EVENT67 freezes EVTMDL and DSOCHR placement and record timing in both EV representations',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam EVENT67 freezes EVTMDL and DSOCHR playback and preserves reused actors at teardown',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [raw,maps,events,characters,models]=await Promise.all(['data/_evt/e00_005_000.ev8',...['maps64','event64','character64','pchr64'].map(n=>'data/_dat/'+n+'.bnd')].map(path=>reader.bytes(path)));
@@ -229,6 +229,26 @@ test('Steam EVENT67 freezes EVTMDL and DSOCHR placement and record timing in bot
     sample.frozen=false;update();
     assert.equal(memory.getInt32(elapsed,true),Math.min(72,duration));
     assert.notDeepEqual([...model.position],[123,321,0]);assert.equal(task.modelActor.actor,actor);
+
+    // Supply the terminal bits and model a pool slot reuse before animationEnd.
+    task.current=row.slice();
+    task.current[type===24?2605:2645]|=2;
+    actor.serial=1;
+    const end=()=>type===24?endNativeEventModel(task):endNativeEventCharacter(task,owner,clock);
+    end();
+    assert.equal(model.flags&1,1);
+    actor.allocationGeneration++;
+    const replacement=actor.model=new NativeActorModel(type);
+    model.flags&=~1;
+    if(type===23){
+     task.current[2645]|=8;
+     task.boneOverride={index:0,part:1,record:task.current,rotation:[0,0,0]};
+    }
+    end();
+    assert.equal(memory.getInt32(last,true),-2);
+    assert.equal(task.boneOverride,undefined);
+    assert.equal(replacement.flags&1,0);
+    assert.equal(model.flags&1,0);
    }
    await resource.dispose();
   }
