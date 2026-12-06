@@ -2001,18 +2001,13 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(enemies.inScriptCombat(rampage,entry.record),false);
        assert.equal(activeNotice(),undefined);
        const allyStart=allyNoticeCues.length;
-       if(prepared){
-        await commands.characters(event,22,1);
-        ally=actualEvent.runtime.placedEnemy(event,22,1)!.actor as NativePoolActor;
-        ally.physics!.contactFlags|=1;
-       }
        let calls=0;
        selection.select=()=>{calls++;return null;};
        frame();
        assert.equal(enemies.inScriptCombat(rampage,entry.record),true);
        assert.equal(calls,1);
        assert.deepEqual(rampageCues.slice(cueStart, cueStart+2),[[50023,6],[156,6]]);
-       assert.equal(allyNoticeCues.length-allyStart,prepared?1:0);
+       assert.equal(allyNoticeCues.length,allyStart);
        const marker=activeNotice()!;
        assert.equal(marker.model!.parent,rampage.model);
        assert.equal(marker.model!.i16(224),1);
@@ -2023,6 +2018,13 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.ok(palette.every(Number.isFinite));
        assert.ok(Math.abs(Math.hypot(palette[0],palette[1],palette[2])-6)<1e-4);
        if(prepared){
+        // A receiver placed after the sender entered combat still gets the live broadcast.
+        await commands.characters(event,22,1);
+        ally=actualEvent.runtime.placedEnemy(event,22,1)!.actor as NativePoolActor;
+        ally.physics!.contactFlags|=1;
+        frame();
+        assert.equal(allyNoticeCues.length,allyStart+1);
+        assert.deepEqual(rampageCues.slice(cueStart+2),[[50029,6]]);
         // Isolate the ally's notice response from its own later visual detection.
         scanDisabled=true;
         let reacted=reaction(ally!)===70;

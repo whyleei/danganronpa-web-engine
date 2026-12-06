@@ -2060,6 +2060,8 @@ class PlacedEnemyController {
  /** 035E30 calls virtual 472 on grounded controllers in the ENEMY64 radius. */
  private receiveCombatNotice(source:NativePoolActor,frame:ClassZeroFrame){
   if(this.decoy)this.decoy.remaining=180;
+  if(this.sight)this.sight.ticks=180;
+  if(this.damageNotice)this.damageNotice.remaining=180;
   const {actor}=this,{model,physics}=actor;
   if(!this.acceptsCombatNotice||!model||!physics||!(physics.contactFlags&1)||this.kind===15||this.rescue||this.state===3||this.state===8||
    this.alertedByAlly||this.passThrough||noticeDeferredActions.has(actor.workView.getInt16(190,true)))return;
@@ -2127,8 +2129,12 @@ class PlacedEnemyController {
    return;
   }
   if(sightDelay!==undefined&&sightDelay>0){this.sightDelay=sightDelay-frame.clock.integerDelta;return;}
-  // 037E60 reloads +1658 when already in phase 2 or 3, without replaying the warning.
-  if(this.state===3&&sight){sight.ticks=this.sightRetentionTicks;return;}
+  // 037E60 continues to call virtual 504 even while the source is in combat.
+  if(this.state===3&&sight){
+   sight.ticks=this.sightRetentionTicks;
+   this.broadcastCombatNotice(frame);
+   return;
+  }
   if(!attack||!sequencePool||!frame.controlInput)throw Error('Native037E60 combat notice owners unavailable');
   attack.playCue(50023);
   const existing=this.notice,actors=sequencePool.lifecycle;
@@ -2147,9 +2153,13 @@ class PlacedEnemyController {
   this.sight={phase:2,ticks:this.sightRetentionTicks};
   this.acceptsCombatNotice=true;
   this.state=3;this.enteredPlayerCombat=true;this.useTarget(player);
+  this.broadcastCombatNotice(frame);
+ }
+ private broadcastCombatNotice(frame:ClassZeroFrame){
+  const actor=this.actor,model=actor.model!;
   const [x,y]=model.position,radiusSquared=f(this.noticeRadius*this.noticeRadius);
   for(const target of frame.actors()){
-   if(target===actor||!target.serial||!(target.flags&4)||!target.model)continue;
+   if(!(target instanceof NativePoolActor)||target===actor||!target.serial||!target.u16(64)||!(target.flags&4)||!target.model)continue;
    const dx=f(target.model.position[0]-x),dy=f(target.model.position[1]-y);
    if(f(f(dx*dx)+f(dy*dy))>=radiusSquared)continue;
    const receiver=frame.controllers.find(c=>c?.actor===target);
