@@ -9,7 +9,7 @@ type Range=[number,number];
 type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range];swing?:[Range,Range,Range,Range];returnAcceleration?:Range;
  directed?:{target:Range;rise:Range}};
 type Key={time:number;angle:number;scale:Range;color:number[]};
-type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
+type AtlasFrame={rect:[number,number,number,number];size:Range;textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;clampFloor:boolean;sampleFloor:boolean;
  duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;trail:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
@@ -18,7 +18,7 @@ type Emitter<T>={position:Point;heading:number;size:number;tracks:EmitterTrack[]
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;emission:EmitterTrack;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
  swing?:[number,number,number,number][];remaining:number;lifetime:number;motionRemaining:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
- followOffset?:Point;travel?:{previous:Point;roll:number};frozenFrame?:boolean;rise?:Range};
+ followOffset?:Point;travel?:{previous:Point;roll:number};frozenFrame?:boolean;rise?:Range;cameraRadius:number};
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number;groundPlane?:boolean};
@@ -65,7 +65,6 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
     returnAcceleration:mode===7?spread(at+24,.001):undefined,
     directed:mode===1?{target:checked([float(at+24),float(at+28)]),rise:checked([float(at+32),float(at+36)])}:undefined};
   });
-  if((axes[0].mode===8)!==(axes[1].mode===8))throw Error('Native BPE unpaired camera-plane axes');
   const flags=v.getUint32(176,true);
   if(flags&~0x1def)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
   const animation=resource.effect.animations[v.getUint16(2,true)];
@@ -79,7 +78,8 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
     const frame=animation.timing.subarray(at,at+8);
     if(frame.length!==8||!frame[2]||!frame[3]||frame[6]>3||resource.textures[frame[4]]===undefined||
        duration>32767)throw Error('Native BPE unsupported SPA frame');
-    return {duration,frame:{rect:[frame[0],frame[1],frame[2],frame[3]],textureSlot:frame[4],blend:frame[6]}};
+    // FE91B–FE987 crops the UVs by one texel on each side and keeps the authored size.
+    return {duration,frame:{rect:[frame[0]+1,frame[1]+1,frame[2]-2,frame[3]-2],size:[frame[2],frame[3]],textureSlot:frame[4],blend:frame[6]}};
    });
   });
   const keys:Key[]=[];
@@ -217,6 +217,7 @@ export class NativeBpeRuntime<T>{
    }
    this.particles[slot]={emitter,emission,position,origin:point,heading,distance,direction,velocity,acceleration,orbit,swing,
     lifetime,remaining:lifetime,motionRemaining,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,rise,
+    cameraRadius:track.axes[1].mode===8?velocity[1]:0,
     followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:presentationPoint(position,point,heading),roll:angle}:undefined};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
@@ -376,11 +377,14 @@ export class NativeBpeRuntime<T>{
       const heading=f(world.yaw+f(Math.PI/2));
       if(axis===0){
        p.direction[0]=nativeEventAngleDelta(0,f(p.direction[0]+f(v*scale)));
-       // X writes the radius consumed by Y before Y advances its own radius.
-       p.distance[0]=f(f(f(Math.cos(p.direction[0]))*p.velocity[1])*scale);
-      }else p.velocity[1]=f(v+f(a*scale));
-      const bearing=axis===0?Math.cos(heading):Math.sin(heading);
-      p.position[axis]=f(p.origin[axis]+f(f(bearing)*p.distance[0]));
+       const radius=f(f(f(Math.cos(p.direction[0]))*p.cameraRadius)*scale);
+       p.position[0]=f(p.origin[0]+f(f(Math.cos(heading))*radius));
+      }else{
+       p.velocity[1]=f(v+f(a*scale));
+       // FE3F4 copies the original radius into Y's projection field.
+       const radius=track.axes[0].mode===8?p.cameraRadius:0;
+       p.position[1]=f(p.origin[1]+f(f(Math.sin(heading))*radius));
+      }
      }
      if(drift){
       p.origin[axis]=f(p.origin[axis]+drift);
@@ -415,7 +419,7 @@ export class NativeBpeRuntime<T>{
    // FF0C1 applies the optional 7ECBC0/7ECBC4 fixed-point RGB multipliers.
    const rgb=[red,green,blue].map((n,i)=>track.tintRgb&&tint?Math.imul(Math.trunc(n),tint[i])>>7:n);
    result.push({texture:particle.emitter.resource.textures[frame.textureSlot],position:drawPosition,angle:f(blend(a.angle,b.angle)+(travel?.roll??particle.angle)),
-    scale:[blend(a.scale[0],b.scale[0])*particle.scale,blend(a.scale[1],b.scale[1])*particle.scale],
+    scale:frame.size.map((pixels,i)=>f(f(pixels*f(blend(a.scale[i],b.scale[i])*particle.scale))/100)) as Range,
     color:[...rgb,alpha].map(n=>Math.max(0,Math.min(1,n/128))),atlas:frame.rect,blend:frame.blend,groundPlane:track.groundPlane});
   }
   return result;
