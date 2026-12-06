@@ -629,6 +629,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    pendingBeam=undefined;
   },
   preparePresentation(sample){
+   session.advanceSaveSlots(sample.integerDelta);
    const puzzleCapture=session.puzzleCapture,choiceCapture=session.gameUi.choiceCapture;
    const capture=choiceCapture??puzzleCapture??session.worldCamera.capture;
    if(capture!==captureOwner){
@@ -730,7 +731,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   dialogue:{visible:session.dialogue.visible,waiting:session.dialogue.canAdvance,textIndex:session.dialogue.textIndex,speaker:session.dialogue.visibleSpeakerId},
   oneShot:session.oneShotStatus(),
   help:session.gameUi.helpStatus,
-  choice:session.gameUi.choiceStatus,choiceResult:session.gameUi.lastChoice,
+  choice:session.gameUi.choiceStatus,choiceResult:session.gameUi.lastChoice,saveSlots:session.saveSlotStatus,
   automaticCamera:g.readByte(0x7b931a)!==0,
   movie:movie.snapshot(),lastMovie:movie.last,lastMovieResume,
   initializationFrames:root.frames-gameplayFrames,gameplayFrames,playerFrames,fade:{...binding.fade,worldFlags:binding.fade.worldFlags&0xc00000},

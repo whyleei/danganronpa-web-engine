@@ -14,6 +14,7 @@ import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable} from '../src/runtime/nati
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_RESULT_TALK_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
 import {isNativeChapterJudgment,NATIVE_CHAPTER_COMMENTARY,NATIVE_CHAPTER_JUDGMENT_CUES,NATIVE_CHAPTER_RESULT_RESOURCES} from '../src/runtime/native-chapter-judgment.ts';
+import {NATIVE_SAVE_BACKGROUNDS,NATIVE_SAVE_SLOT_CUES} from '../src/runtime/native-save-slots.ts';
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
@@ -607,6 +608,11 @@ try{
     }
     for(const id of NATIVE_CHAPTER_JUDGMENT_CUES)await cue(resolveNativeSe(sound,id),true);
     for(const id of [2,5])await cue(resolveNativeSe(sound,id),true);
+   }
+   if(opcode===0x702f||isNativeChapterJudgment(command)){
+    for(const path of NATIVE_SAVE_BACKGROUNDS)add(path,{format:'png'});
+    add('data/_dat/strings64.bnd',{format:'bin'});
+    for(const id of NATIVE_SAVE_SLOT_CUES)await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x35){
     const file=flash.file(1019),localized=nativeFlashResourcePath(file,28,3);

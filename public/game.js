@@ -41,7 +41,7 @@ initialize.addEventListener('click',async()=>{
      canvas.dataset.cleanup='failed';
     }).finally(()=>{if(controller===launch)initialize.disabled=false;});
    }else{
-    const message=report.movie?.state==='gesture'?'영상 재생 버튼을 눌러 주세요.':report.movie?'영상 '+(report.movie.state==='playing'?'재생 중':'준비 중'):report.choice?.phase==='waiting'?'선택지 · ← → 이동 · Enter 확인':report.dialogue?.waiting?'대화 입력 대기 · Enter 또는 E':'Steam 게임 초기화 중';
+    const message=report.saveSlots?.phase==='selecting'?'저장 슬롯 · ↑ ↓ 이동 · Enter 저장 · Esc 취소':report.saveSlots?'저장 처리 중':report.movie?.state==='gesture'?'영상 재생 버튼을 눌러 주세요.':report.movie?'영상 '+(report.movie.state==='playing'?'재생 중':'준비 중'):report.choice?.phase==='waiting'?'선택지 · ← → 이동 · Enter 확인':report.dialogue?.waiting?'대화 입력 대기 · Enter 또는 E':'Steam 게임 초기화 중';
     if(status.textContent!==message)status.textContent=message;
    }
   });

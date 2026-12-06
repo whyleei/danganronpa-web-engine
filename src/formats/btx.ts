@@ -33,10 +33,10 @@ export function decodeBtx(data: Buffer, memberPath?: string): RgbaImage {
   const height = data.readUInt16LE(tagged ? 8 : 6);
   if (variant === 'Ff') {
     dimensions(width, height);
-    // Steam 0974C0 only submits [0,960) × [0,544) from this startup member.
-    // The Korean member lacks the final three texels of its 2048² backing
-    // image. Extract the complete submitted rows without inventing those texels.
-    if (memberPath === 'data/_cg/startup_illegal_ha.btx' && width === 2048 && height === 2048 &&
+    // 0974C0 and 097E10 submit only [0,960) × [0,544). These members
+    // lack three texels at the end of the 2048² backing image.
+    const cropped=memberPath==='data/_cg/startup_illegal_ha.btx'||memberPath==='data/_cg/save_bg.btx'||memberPath==='data/_cg/save_bg0.btx';
+    if (cropped && width === 2048 && height === 2048 &&
         data[10] === 11 && data[11] === 11 && data.length === width * height * 4) {
       const viewWidth = 960, viewHeight = 544;
       const rgba = Buffer.alloc(viewWidth * viewHeight * 4);
@@ -44,7 +44,7 @@ export function decodeBtx(data: Buffer, memberPath?: string): RgbaImage {
         const start = 12 + width * y * 4;
         data.copy(rgba, viewWidth * y * 4, start, start + viewWidth * 4);
       }
-      return { width:viewWidth, height:viewHeight, rgba, format:'SHTXFf-RGBA-startup-region' };
+      return { width:viewWidth, height:viewHeight, rgba, format:memberPath==='data/_cg/startup_illegal_ha.btx'?'SHTXFf-RGBA-startup-region':'SHTXFf-RGBA-save-region' };
     }
     if (data.length - 12 !== width * height * 4) throw new Error('SHTXFf payload size does not match declared dimensions');
     return { width, height, rgba: Buffer.from(data.subarray(12)), format: 'SHTXFf-RGBA' };

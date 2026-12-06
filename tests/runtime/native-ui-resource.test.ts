@@ -20,6 +20,9 @@ import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeScriptCountdown,NATIVE_COUNTDOWN_LAYOUT,NATIVE_COUNTDOWN_ATLAS} from '../../src/runtime/native-script-countdown.ts';
 import {isNativeChapterJudgment,NativeChapterJudgment,NATIVE_CHAPTER_RESULT_RESOURCES,readNativeChapterJudgment} from '../../src/runtime/native-chapter-judgment.ts';
 import {NativeChapterResultMode} from '../../src/runtime/native-chapter-result-mode.ts';
+import {NativeSaveSlots,NATIVE_SAVE_BACKGROUNDS,restoreNativeSave,type NativeSaveRecord} from '../../src/runtime/native-save-slots.ts';
+import {SteamGameRoot} from '../../src/runtime/steam-game-root.ts';
+import type {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
 import {NativeModeQueue} from '../../src/runtime/native-mode-queue.ts';
 import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';
 import {scriptName,ScriptSession,ScriptTransitionHost} from '../../src/runtime/script-host.ts';
@@ -430,6 +433,53 @@ test('Steam 7019(2) runs actual result dialogue LIN, LLFS and glyph layout on th
   assert.equal(g.readDword(0x7670a8),0);
   assert.equal(owner.textures.size,0);
  }finally{owner.dispose();await reader.close();}
+});
+test('Steam save slots use authored backgrounds and hold the write and cleanup boundaries',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const {game}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES)),{owner,freed}=backend();
+  const strings=await reader.bytes('data/_dat/strings64.bnd');
+  const layers=await Promise.all(NATIVE_SAVE_BACKGROUNDS.map(async path=>decodeBtx(await reader.bytes(path),path)));
+  for(const layer of layers)assert.deepEqual([layer.width,layer.height,layer.rgba.length],[960,544,960*544*4]);
+  let paused=false,visible=false,uploaded=0,finish:(()=>void)|undefined,rejectWrite=false;
+  const calls:number[]=[],records=new Map<number,NativeSaveRecord>();
+  game.nativeBoot.modeByte=2;game.work[7]=1;game.setScriptCoordinates([0,0,0]);game.awardMedals(18);
+  const slots=new NativeSaveSlots(owner,game,3,{
+   store:{list:async()=>[...records.values()],async write(record){
+    if(rejectWrite)throw Error('storage quota');
+    await new Promise<void>(resolve=>{finish=resolve;});records.set(record.slot,structuredClone(record));
+   }},readStrings:async()=>strings,texture:async path=>{
+    assert.equal(path,NATIVE_SAVE_BACKGROUNDS[1]);const {width,height}=layers[1];return {width,height,resource:++uploaded};
+   },fields:()=>({chapter:2,difficulty:1,storyVariant:0,playedHours:2,playedTicks:120960,isSpecial:false}),
+   pause(){assert.equal(paused,false);paused=true;return ()=>{paused=false;};},visible:active=>{visible=active;},cue:id=>calls.push(id),now:()=>1234567,
+  });
+  slots.open(false);assert.ok(paused&&!visible);await slots.settled();assert.ok(visible);
+  for(let i=0;i<29;i++)slots.tick({down:true});
+  assert.deepEqual(slots.status,{phase:'selecting',selected:29,first:23});
+  const renderer=Object.assign(Object.create(Renderer3D.prototype),{gl:{isContextLost:()=>false},textures:new Map([[1,{}]])}) as Renderer3D;
+  assert.equal(renderer.prepareUiWork([],slots.work(),id=>id).length,8);
+  assert.equal(slots.text().length,15);
+  let actorUpdates=0,input:{confirm?:boolean;cancel?:boolean}={confirm:true};
+  const world={state:{flags:0},updateActors(){actorUpdates++;return true;},updateWorld(){}} as unknown as NativeWorldLoop;
+  const mode={dispatchPhase(){}} as unknown as NativeModeQueue;
+  const root=new SteamGameRoot(world,mode,{sample(){},canSimulate:()=>!paused,beginSimulation(){},completePhase3:()=>true,
+   completeIo(){},prepareView(){},preparePresentation(){slots.tick(input);input={};},present:()=>({gpuDraws:0})});
+  root.tick();input={cancel:true};root.tick();assert.equal(actorUpdates,0);
+  assert.equal(slots.status?.phase,'writing');assert.ok(paused&&visible);assert.equal(records.size,0);
+  finish?.();await slots.settled();assert.equal(slots.status?.phase,'retiring');assert.ok(paused&&!visible);
+  for(let i=0;i<4;i++)root.tick();assert.ok(paused);root.tick();assert.ok(!paused);assert.equal(actorUpdates,0);
+  root.tick();assert.equal(actorUpdates,1);
+  assert.deepEqual(freed,[1]);assert.deepEqual(calls,[...new Array(29).fill(5),2]);
+  const saved=records.get(29);assert.ok(saved);assert.match(saved.detail,/18/);assert.match(saved.detail,/2：01：03/);
+  const restored=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES)).game;
+  assert.deepEqual(restoreNativeSave(restored,saved),{difficulty:1,playedHours:2,playedTicks:120960});
+  assert.equal(restored.nativeBoot.modeByte,2);assert.equal(restored.medalBalance,18);assert.deepEqual(restored.bytes,restored.checkpoint);
+  slots.open(true);await slots.settled();assert.equal(slots.status?.selected,29);assert.match(slots.text().map(t=>t.sourceText).join('\n'),/CHAPTER 2/);
+  slots.tick({cancel:true});for(let i=0;i<5;i++)slots.tick({});assert.ok(!paused);assert.equal(records.size,1);
+  rejectWrite=true;slots.open(false);await slots.settled();slots.tick({confirm:true});await slots.settled();
+  assert.throws(()=>slots.tick({}),{message:'Native 09B810 save slot operation failed',cause:Error('storage quota')});
+  assert.ok(!paused&&!visible);assert.deepEqual(freed,[1,2]);assert.equal(records.size,1);
+ }finally{await reader.close();}
 });
 test('Steam 702F uses actual system UI and holds the LIN until decline, cancellation or save handoff',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();

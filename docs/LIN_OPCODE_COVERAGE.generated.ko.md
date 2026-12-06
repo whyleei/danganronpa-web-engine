@@ -55,7 +55,7 @@
 |702c|0x14009f040|0x81077314|80|160|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|2|
 |702d|0x14009f1e0|0x8107742e|36|72|native-fixed|partial|world-interaction.ts, actor-use.ts: Registration/callback kernels; actual actor readiness/lookup and full gameplay integration incomplete|6|
 |702e|0x14009f380|0x8107755c|4|8|native-fixed|partial|native-context-commands.ts, native-actor-placement.ts, native-map-publish.ts, native-bpe-runtime.ts: 09F380/0488F0 place and configure the switches; 0484A0 updates save flags, map lighting, indicator actors and BPE. All four Steam sites exercised in Node. Browser output remains unverified|4|
-|702f|0x14009f4d0|0x81077654|3|6|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|1|
+|702f|0x14009f4d0|0x81077654|3|6|native-fixed|partial|공통 저장 확인, 페이드, 위치 캡처, 웹 슬롯 쓰기. Steam CPK 기반 Node 검사. 타이틀 불러오기 미구현|1|
 |7030|0x14009f570|0x81071180|4546|9090|native-fixed|partial|lin-opcodes.ts, native-lin-flash.ts, native-context-commands.ts and shared runtime owners: see registry for selector scope. 1E ambient shake, 3C controller choice and 43 finisher pass actual CPK command tests in Node. Browser output remains unverified|63|
 |7031|0x1400a0250|0x810776da|172|344|native-fixed|unimplemented|: No implemented runtime handler; decoder recognition is not execution support|4|
 |7032|0x1400a0f70|0x810698d4|2500|4560|native-fixed|partial|lin-machine.ts, native-script-globals.ts: Flag comparisons and fixed4/6 skip restored;9990/9991/9993 require116F90 provider,9994 constant0; complete platform owner incomplete|3|
@@ -130,7 +130,7 @@
 |24|26|52|unimplemented; 실행 정지|data/_scr/ha/e02_058_004.lin@41|
 |25|152|304|unimplemented; 실행 정지|data/_scr/ha/e50_001_001.lin@876|
 |26|20|40|unimplemented; 실행 정지|data/_scr/ha/e59_000_002.lin@2144|
-|27|5|10|partial; Steam 평가·결과 LIN 진입·저장 거절 후 다음 챕터 준비 Node 검증. 영구 저장 미구현|data/_scr/ha/e52_004_001.lin@1110|
+|27|5|10|partial. Steam 평가·결과 LIN 진입·다음 챕터 준비 Node 검증. 저장 확인에서 공통 웹 슬롯 작업으로 연결|data/_scr/ha/e52_004_001.lin@1110|
 |28|3|6|unimplemented; 실행 정지|data/_scr/ha/e40_001_000.lin@99|
 |29|6|12|unimplemented; 실행 정지|data/_scr/ha/e03_003_000.lin@64|
 |2a|4|8|unimplemented; 실행 정지|data/_scr/ha/e65_001_003.lin@348|

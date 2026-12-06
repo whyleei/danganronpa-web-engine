@@ -91,7 +91,9 @@ export class NativeDialoguePresentation {
      const texture=fontTexture(item.font);
      if(!texture||texture.width!==fonts.get(item.font)?.atlasWidth||texture.height!==fonts.get(item.font)?.atlasHeight)
       throw Error('Native glyph atlas owner mismatch');
-     const {glyph,width:w,height:h}=item,x=item.x+shift,y=item.y+rise;
+     const [scaleX,scaleY]=options.scale??[1,1],{glyph}=item;
+     const left=options.x??51,top=options.y??455;
+     const w=item.width*scaleX,h=item.height*scaleY,x=left+(item.x+shift-left)*scaleX,y=top+(item.y+rise-top)*scaleY;
      const u=glyph.x/texture.width,v=glyph.y/texture.height,u1=(glyph.x+glyph.width)/texture.width,v1=(glyph.y+glyph.height)/texture.height;
      const color=item.rule.color;
      const nativeShadow=options.nativeShadow;
@@ -109,15 +111,15 @@ export class NativeDialoguePresentation {
     const layout=stageText(host.sourceText,{visibleGlyphs,...(typeof origin==='function'?origin(host):origin)},4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
-   for(const {sourceText,x,y,width,height,alignment,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow} of additionalText?.(sample)??[]){
+   for(const {sourceText,x,y,width,height,alignment,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow,scale} of additionalText?.(sample)??[]){
     if(lineSpacing!==undefined||lineGap!==undefined){
      stageText('\n'.repeat(leadingLines??0)+sourceText,{x,y,baseRule,opacity,lineSpacing,lineGap,centerLines},bucket);
      continue;
     }
     let lineY=y;
     for(const line of sourceText.split('\n')){
-     const layout=stageText(line,{x,y:lineY,width,height,alignment,baseRule,opacity,nativeShadow},bucket);
-     lineY+=Math.max(0,...layout.glyphs.map(g=>g.height))+2;
+     const layout=stageText(line,{x,y:lineY,width,height,alignment,baseRule,opacity,nativeShadow,scale},bucket);
+     lineY+=scale?30:Math.max(0,...layout.glyphs.map(g=>g.height))+2;
     }
    }
    const submit=()=>{
