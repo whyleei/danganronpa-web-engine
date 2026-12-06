@@ -14,19 +14,30 @@ export type EventTimelineCallbacks={
 };
 type Track={records:readonly (MScriptRecord|SceneAnimationRecord)[];enabled:boolean;ticks:number;index:number;lastTriggered:number};
 export type EventDispatchClock={lastScriptFrame:number};
+export type NativeEventTimeControl={frozen:boolean;releaseRequested:boolean};
+/** 09EDB0 writes the selected EV's clock gate, including before its first sample. */
+export function controlNativeEventTime(control:NativeEventTimeControl,mode:number){
+ if(mode!==0&&mode!==1)throw Error('Event control mode not recovered');
+ control.frozen=mode===1;
+ if(mode===0)control.releaseRequested=true;
+}
 /** MSCRIPT subset of CEvtHnd, 04ECD0/086F00/086E70/074DA0. Unsupported
  * EV object types are rejected before creating tracks. This is an event clock,
  * not an alternative scene renderer or a complete EV8 object interpreter. */
 export class NativeEventTimeline {
  readonly tracks:Track[];
- activeCount=0;frozen=false;limitTicks=0;progressCount=0;releaseRequested=false;
+ activeCount=0;limitTicks=0;progressCount=0;
+ get frozen(){return this.timeControl.frozen;}
+ get releaseRequested(){return this.timeControl.releaseRequested;}
  private started=false;private dispatchClock:EventDispatchClock;
  private callbacks:EventTimelineCallbacks;
- constructor(file:NativeEventFile,callbacks:EventTimelineCallbacks,dispatchClock:EventDispatchClock={lastScriptFrame:0}){
+ private readonly timeControl:NativeEventTimeControl;
+ constructor(file:NativeEventFile,callbacks:EventTimelineCallbacks,dispatchClock:EventDispatchClock={lastScriptFrame:0},
+  timeControl:NativeEventTimeControl={frozen:false,releaseRequested:false}){
   const animation=file.animationTracks(),supported=new Set(animation.map(t=>t[0]?.chunk));
   const unsupported=file.chunks.find((c,i)=>c.name!=='OBJTYP_MSCRIPT'&&!callbacks.staticChunks?.has(i)&&(!callbacks.animation||!supported.has(i)));if(unsupported)throw new Error('EV timeline object not recovered: '+unsupported.name);
   if(!Number.isSafeInteger(dispatchClock.lastScriptFrame)||dispatchClock.lastScriptFrame<0)throw new Error('Invalid shared event frame guard');
-  this.dispatchClock=dispatchClock;this.callbacks=callbacks;this.tracks=[...file.mscriptTracks(),...animation].sort((a,b)=>(a[0]?.chunk??0)-(b[0]?.chunk??0)).map(records=>({records,enabled:records.length>0,ticks:0,index:0,lastTriggered:-1}));
+  this.timeControl=timeControl;this.dispatchClock=dispatchClock;this.callbacks=callbacks;this.tracks=[...file.mscriptTracks(),...animation].sort((a,b)=>(a[0]?.chunk??0)-(b[0]?.chunk??0)).map(records=>({records,enabled:records.length>0,ticks:0,index:0,lastTriggered:-1}));
  }
  /** 086F00's initial pump sets flag40, suppressing script dispatch. */
  start(nativeDelta:number,frame:number){if(this.started)throw new Error('Event timeline already started');this.validate(nativeDelta,frame);this.started=true;this.activeCount=1;this.progressCount=0;
@@ -36,7 +47,7 @@ export class NativeEventTimeline {
  update(nativeDelta:number,frame:number){if(!this.started)throw new Error('Event timeline not started');this.validate(nativeDelta,frame);if(this.releaseRequested&&!this.progressCount)this.limitTicks=0;this.activeCount=0;this.progressCount=0;this.pump(nativeDelta,frame,false);return this.activeCount;}
  /** 7029 mode0 clears freeze and requests release of a gated frame limit;
   * mode1 freezes time. The ID is resolved by the owning runtime first. */
- control(mode:number){if(mode!==0&&mode!==1)throw new Error('Event control mode not recovered');this.frozen=mode===1;if(!mode)this.releaseRequested=true;}
+ control(mode:number){controlNativeEventTime(this.timeControl,mode);}
  private validate(delta:number,frame:number){if(!Number.isInteger(delta)||delta<0||delta>192||!Number.isSafeInteger(frame)||frame<0)throw new Error('Invalid event simulation sample');}
  private pump(delta:number,frame:number,initial:boolean){
   for(const t of this.tracks){if(!t.enabled)continue;
@@ -50,7 +61,7 @@ export class NativeEventTimeline {
    if(script&&!initial&&!before&&t.index>t.lastTriggered&&duration>32&&frame!==this.dispatchClock.lastScriptFrame){
     this.callbacks.script(row as MScriptRecord); // failure stops before the entry is marked consumed
     t.lastTriggered=t.index;this.dispatchClock.lastScriptFrame=frame;
-    if((row as MScriptRecord).gate){this.releaseRequested=false;this.limitTicks=32*row.endFrame;}
+    if((row as MScriptRecord).gate){this.timeControl.releaseRequested=false;this.limitTicks=32*row.endFrame;}
    }
    if(!script)this.callbacks.animation!(row as SceneAnimationRecord,{flags:2|(before?8:position>row.endFrame?16:0)|(initial?64:0),index:t.index,durationTicks:duration,elapsedTicks:elapsed,frozen:this.frozen,initial,setup:false});
    this.activeCount++; // virtual+24 counts even the terminal sample

@@ -2,7 +2,8 @@ import {loadedLin,type LinSource} from '../formats/lin.ts';
 import {LinMachine,type LinHost,type LinEvent,type LinInitialState} from './lin-machine.ts';
 import {consumeNativeScriptDelay,initializeNativeLinLoad,nativeScriptFadeBlocked} from './native-script-globals.ts';
 import {NativeEventFile,type MScriptRecord} from './scene-data.ts';
-import {NativeEventTimeline,type EventDispatchClock,type EventTimelineCallbacks} from './event-timeline.ts';
+import {controlNativeEventTime,NativeEventTimeline,type EventDispatchClock,type EventTimelineCallbacks,type NativeEventTimeControl} from './event-timeline.ts';
+import {NativeEventDataResource} from './native-event-resource.ts';
 import {scriptName} from './script-host.ts';
 import type {NativeScriptContexts} from './native-script-context.ts';
 import type {DialogueHost,DialogueInput} from './dialogue-host.ts';
@@ -23,6 +24,7 @@ export type EventScriptAdapters={
  animation?:EventTimelineCallbacks['animation'];
  animationEnd?:EventTimelineCallbacks['animationEnd'];
  staticChunks?:EventTimelineCallbacks['staticChunks'];
+ timeControl?:NativeEventTimeControl;
 };
 /** Shared event-owned LIN stack, recovered from 086BC0/074DA0/A5DC0.
  * Caller must establish the event owner/mode and its resources first. This
@@ -45,7 +47,7 @@ export class EventScriptSession {
   if(adapters.contexts&&adapters.contexts.globals!==state.nativeGlobals)throw Error('Event session native globals/context mismatch');
   if(!(state.work instanceof Int32Array)||state.work.length!==48||!(state.flags instanceof Uint32Array)||state.flags.length!==64)throw new Error('Explicit event script state required');
   this.work=state.work;this.flags=state.flags;this.scriptState=state;this.adapters=adapters;
-  this.timeline=new NativeEventTimeline(file,{dialogueBusy:()=>adapters.dialogueBusy()||!!adapters.dialogue?.busy,script:r=>this.request(r),animation:adapters.animation,animationEnd:adapters.animationEnd,staticChunks:adapters.staticChunks},dispatchClock);
+  this.timeline=new NativeEventTimeline(file,{dialogueBusy:()=>adapters.dialogueBusy()||!!adapters.dialogue?.busy,script:r=>this.request(r),animation:adapters.animation,animationEnd:adapters.animationEnd,staticChunks:adapters.staticChunks},dispatchClock,adapters.timeControl);
  }
  get machine(){return this.adapters.contexts?this.adapters.contexts.execution?.machine:this.stack.at(-1)?.machine;}
  private get loading(){return this.phase==='loading';}
@@ -76,8 +78,13 @@ export class EventScriptSession {
    const host=this.adapters.createHost();
    const routed:LinHost={
     execute:(c,m)=>{const effect=this.adapters.dialogue?.execute(c,m)??host.execute(c,m);if(effect)return effect;if(c.opcode===0x7029){
-     // Event-owned mode1 resolves a missing local EV ID to qword7ECAD8.
-     const id=c.operands[0]*256+c.operands[1];this.timeline.control(c.operands[2]);this.record({frame:this.frame,effect:'event-control:'+id+','+c.operands[2],pc:c.offset});return {yield:false};
+     const id=c.operands[0]*256+c.operands[1],mode=c.operands[2];
+     if(contexts&&this.adapters.timeControl){
+      const resource=contexts.eventForTimeControl(id);
+      if(!(resource instanceof NativeEventDataResource))throw Error('Native 09EDB0 event clock owner unavailable');
+      controlNativeEventTime(resource.timeControl,mode);
+     }else this.timeline.control(mode);
+     this.record({frame:this.frame,effect:'event-control:'+id+','+mode,pc:c.offset});return {yield:false};
     }return undefined;},
     readFlag:id=>host.readFlag?.(id),
     pushBorrowedContext:(resume,entry)=>{if(this.contextDepth>=8)throw new Error('Native event script context stack overflow');if(contexts)contexts.borrowExecution(resume,entry);else host.pushBorrowedContext?.(resume,entry);},

@@ -386,6 +386,33 @@ test('Steam BPE directed axes integrate acceleration and the independent vertica
  }finally{await reader.close();}
 });
 
+test('Steam BPE inline event pause affects existing world emitters and preserves their particles',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(table,table,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(120);
+   const effect=resources.effects.get(120)!,random=NativeRandom.seeded(4),runtime=new NativeBpeRuntime(random);
+   assert.ok(runtime.start(effect,[2,3,4]));
+   runtime.advanceEmitters(32);runtime.advanceParticles(32,1);
+   assert.ok(runtime.pools.particleCount>0);
+   runtime.pauseExistingEmitters(true);
+   assert.equal(runtime.pools.emitters[632],2);
+   for(let i=0;i<240;i++){runtime.advanceEmitters(32);runtime.advanceParticles(32,1);}
+   assert.equal(runtime.pools.particleCount,0);assert.equal(runtime.pools.emitterCount,1);
+   assert.ok(runtime.start(effect,[6,7,8]));
+   assert.equal(runtime.pools.emitters[640+632],0);
+   runtime.pools.emitters[640+632]=0x40;
+   runtime.pauseExistingEmitters(true);assert.equal(runtime.pools.emitters[640+632],0x40);
+   runtime.pauseExistingEmitters(false);assert.equal(runtime.pools.emitters[632],0);
+   assert.equal(runtime.pools.emitters[640+632],0x40);
+   runtime.retire(effect);assert.equal(runtime.pools.emitterCount,0);
+   assert.equal(runtime.pools.emitters[640+632],0);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
 test('Steam BPE camera-plane axes project different radii and use the native floor branches',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

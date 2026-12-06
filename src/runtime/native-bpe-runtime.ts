@@ -117,9 +117,21 @@ export class NativeBpeRuntime<T>{
  constructor(rng:NativeRandom){this.rng=rng;}
  get remainingTrailTicks(){return this.trailTicks;}
  uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
+ /** FD840/FD430 gate existing emitters. Their already-spawned particles
+  * retain their independent lifetime and animation in FD920. */
+ pauseExistingEmitters(paused:boolean){
+  const {emitters,emitterFlags}=this.pools;
+  for(let slot=0;slot<this.emitters.length;slot++){
+   if(!emitterFlags[slot])continue;
+   const flags=slot*640+632;
+   if(!paused)emitters[flags]&=~2;
+   else if(!(emitters[flags]&0x40))emitters[flags]|=2;
+  }
+ }
  private removeEmitter(slot:number){
   this.emitters[slot]=undefined;
   this.pools.emitterFlags[slot]=0;
+  this.pools.emitters[slot*640+632]=0;
   this.pools.emitterCount--;
  }
  /** BBE10 evicts temporary resources before clearing the particle pool.
@@ -227,7 +239,7 @@ export class NativeBpeRuntime<T>{
   if(!this.pools.emitterCount)return;
   for(let i=0;i<this.emitters.length;i++){
    const e=this.emitters[i];
-   if(!e)continue;
+   if(!e||this.pools.emitters[i*640+632]&2)continue;
    if(!e.stopped){
     for(const time of e.tracks){
      if(time.delay){time.delay=Math.max(0,time.delay-delta);continue;}

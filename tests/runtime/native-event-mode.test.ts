@@ -143,6 +143,95 @@ test('Steam movie LIN 7005 modes share saved voice, task and phase 5 state',{ski
  }finally{await reader.close();}
 });
 
+test('Steam 7028/255 destroys the local EV slot once and resumes the shared world',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=await reader.bytes('data/_dat/event64.bnd');
+  const tables=new NativeSceneTables(table,table,table,table);
+  for(const [section,ends] of [[0,[2598,3209]],[1,[2070,2701]],[2,[1932,2283]]] as const){
+   const source=await reader.bytes(`data/_scr/ha/e77_00${section}_004.lin`);
+   for(const [i,pc] of ends.entries()){
+    const file=i?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+    const command=decodeLinInstructionAt(file,pc),[hi,lo,mode]=command.operands,id=hi*256+lo;
+    assert.equal(command.opcode,0x7028);assert.equal(mode,255);
+    const raw=await reader.bytes('data/_evt/'+tables.event(id).file),artifact=i?prepareEventArtifact(raw):raw;
+    const {b,g,h,contexts,queue}=fixture(1,0x100000);
+    await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
+    const host=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+     async()=>artifact,{create:()=>assert.fail('7028/255 must not spawn actors'),tag:()=>{}},null);
+    await host.event(id);
+    const event=contexts.events[0].resource as NativeEventDataResource;
+    const task=event.runtime.tasks[0];assert.ok(event.ready&&task?.active);
+    const vm=new LinMachine(file,{host,stateOwnership:'shared',work:b.game.work,flags:b.game.flags,nativeGlobals:g});
+    if(i)contexts.borrow(pc);
+    let resume=0,releases=0;
+    host.bindInlineEventResume(()=>{
+     assert.equal(event.ready,false);assert.equal(task.active,false);
+     assert.equal(contexts.events[0].id,0);assert.equal(contexts.eventsAt(7)[0].id,0);
+     assert.equal(g.scriptFlags&0x80000,0);assert.ok(b.world.flags&0x10);
+     resume++;
+    });
+    event.attachConsumer(()=>{releases++;});
+    g.scriptFlags=0x80000|0x800; b.world.flags=0x210;
+    vm.enterBorrowed(pc);
+    assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,pc);
+    await host.settled();
+    assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,command.nextOffset);
+    assert.equal(resume,1);assert.equal(releases,1);
+    assert.equal(g.scriptFlags,0x800);assert.equal(b.world.flags,0x200);assert.equal(queue.pending,false);
+    assert.equal(host.execute(command,vm)?.yield,true);assert.equal(resume,1);
+    while(h.depth<8)await contexts.pop(0);
+    assert.equal(releases,1);
+   }
+  }
+ }finally{await reader.close();}
+});
+
+test('AF910 and LIN pop join an in-flight EV release without disposing twice',async()=>{
+ const {contexts}=fixture(1,0x100000);
+ let finish!:()=>void,releases=0;
+ const hold=new Promise<void>(resolve=>{finish=resolve;});
+ await contexts.loadEvent(1,async()=>({flags:0,prepare:async()=>{},dispose:()=>{releases++;return hold;}}));
+ const release=contexts.releaseEvent(1);
+ assert.ok(release);assert.equal(contexts.releaseEvent(1),release);
+ await assert.rejects(contexts.loadEvent(1,async()=>assert.fail('EV is still closing')),/release is still pending/);
+ let popped=false;
+ const pop=contexts.pop(0).then(()=>{popped=true;});
+ await flushIo();assert.equal(releases,1);assert.equal(popped,false);
+ finish();await Promise.all([release,pop]);assert.equal(releases,1);
+});
+
+test('Steam 7029 resolves the current slot before the installed EV and older LIN frames',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [table,source]=await Promise.all([reader.bytes('data/_dat/event64.bnd'),reader.bytes('data/_scr/ha/e00_001_000.lin')]);
+  const file=decodeLin(source),command=decodeLinInstructionAt(file,44);
+  assert.equal(command.opcode,0x7029);assert.deepEqual(Array.from(command.operands),[0,65,0]);
+  const {contexts,h,b,g}=fixture(1,0x100000,{},async()=>file);
+  const tables=new NativeSceneTables(table,table,table,table),read=(path:string)=>reader.bytes(path);
+  await contexts.pop(0);h.commit([0,1,0],file);contexts.attachCurrent(file);
+  const host=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,
+   {create:()=>assert.fail('7029 must not spawn actors'),tag:()=>{}},null);
+  await host.event(65);
+  const older=contexts.events[0].resource as NativeEventDataResource;
+  await contexts.pushOwned([0,1,0]);
+  const vm=new LinMachine(contexts.file,{host,stateOwnership:'shared',work:b.game.work,flags:b.game.flags,nativeGlobals:g});
+  const run=()=>{vm.enterBorrowed(44);assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,command.nextOffset);};
+  const active=new NativeEventDataResource(64,1,await read('data/_evt/'+tables.event(64).file),null,contexts.eventScripts);
+  await active.prepare();contexts.activeEvent=active;
+  try{
+   active.timeControl.frozen=true;
+   run();assert.deepEqual(active.timeControl,{frozen:false,releaseRequested:true});assert.equal(older.timeControl.releaseRequested,false);
+   await host.event(65);
+   const local=contexts.events[0].resource as NativeEventDataResource;
+   active.timeControl.releaseRequested=false;
+   run();assert.equal(local.timeControl.releaseRequested,true);assert.equal(active.timeControl.releaseRequested,false);
+   await contexts.releaseEvent(65);contexts.activeEvent=null;
+   run();assert.equal(older.timeControl.releaseRequested,true);
+  }finally{contexts.activeEvent=null;await active.dispose();await contexts.pop(0);await contexts.pop(0);}
+ }finally{await reader.close();}
+});
+
 test('Steam boss LIN branches use the camera-directed controller and release its canonical actor',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
@@ -2621,6 +2710,12 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    const model=tower.model!,originalStage=tower.stageFlags&~2,originalFlags=model.flags&~1;
    assert.deepEqual(commands.execute(hide),{yield:false});
    assert.equal(tower.stageFlags,originalStage|2);assert.equal(model.flags,originalFlags|1);
+   const layer=tower.flags;
+   tower.flags=2;pool.setModelLayersHidden(5,false);
+   assert.equal(tower.stageFlags,originalStage|2);assert.equal(model.flags,originalFlags|1);
+   tower.flags=4;pool.setModelLayersHidden(5,false);
+   assert.equal(tower.stageFlags,originalStage);assert.equal(model.flags,originalFlags);
+   tower.flags=layer;
    assert.deepEqual(commands.execute(show),{yield:false});
    assert.equal(tower.stageFlags,originalStage);assert.equal(model.flags,originalFlags);
    pool.lifecycle.release(tower);

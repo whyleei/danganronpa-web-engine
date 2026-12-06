@@ -2,6 +2,7 @@ import {NativeEventTasks,type NativeEventManager,type NativeEventScriptRegistry}
 import {NativeEventFile,NativeSceneTables,type Placement,type SceneAnimationRecord,type MScriptRecord} from './scene-data.ts';import type {NativeContextResource} from './native-script-context.ts';
 import {decodeRectVolumes,type RectVolume} from './world-interaction.ts';
 import {isPreparedEvent,readPreparedEvent} from './prepared-event.ts';
+import type {NativeEventTimeControl} from './event-timeline.ts';
 /** Data/lifetime side of04EE90/04B870. Reuses recovered converters and retains
  * raw source only when the decoder still references it. Task execution/actor
  * construction are explicit later owners.
@@ -9,6 +10,7 @@ import {isPreparedEvent,readPreparedEvent} from './prepared-event.ts';
 export class NativeEventDataResource implements NativeContextResource {
  readonly flags:number;readonly id:number;private source:Uint8Array;private decoded?:NativeEventFile;private disposed=false;private runtimeReady=false;private failure:unknown;private consumers:(()=>void|Promise<void>)[]=[];
  placements:Placement[]=[];animations:SceneAnimationRecord[][]=[];scripts:MScriptRecord[][]=[];volumes:RectVolume[]=[];
+ readonly timeControl:NativeEventTimeControl={frozen:false,releaseRequested:false};
  readonly runtime:NativeEventTasks; constructor(id:number,flags:number,source:Uint8Array,manager:NativeEventManager=null,scripts?:NativeEventScriptRegistry){this.id=id;this.flags=flags;this.source=source;this.runtime=new NativeEventTasks(manager,scripts);}
  get ready(){return this.runtimeReady&&!this.disposed;}
  get file(){if(!this.decoded||this.disposed)throw Error('Native EV data is not prepared or has been released');return this.decoded;}

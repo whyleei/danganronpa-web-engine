@@ -2,6 +2,7 @@ import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
 import {decodeLinInstructionAt,linGachaItems,linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
+import {controlNativeEventTime} from './event-timeline.ts';
 import type {NativeCharacterPreloader,NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
@@ -44,6 +45,7 @@ export class NativeContextCommands {
  private enemyGenerators?:{owner:NativeEnemyGenerators;prepare:(record:Uint8Array,chunk:number)=>Promise<()=>NativeWorldActor|null>};
  private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
+ private resumeInlineEvent?:()=>void;
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -68,6 +70,10 @@ export class NativeContextCommands {
   this.preloader=owner;
  }
  bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
+ bindInlineEventResume(resume:()=>void){
+  if(this.resumeInlineEvent)throw Error('Native 7028 inline event resume already bound');
+  this.resumeInlineEvent=resume;
+ }
  bindAlternateChargeLock(apply:NonNullable<NativeContextCommands['alternateChargeLock']>){
   if(this.alternateChargeLock)throw Error('Native 058B00 player charge lock already bound');
   this.alternateChargeLock=apply;
@@ -747,7 +753,31 @@ export class NativeContextCommands {
  }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   const selector=c.opcode===0x7030?word(c.operands):-1;
-  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14)return p.nextOffset===undefined?{yield:c.opcode===0x7022}:{yield:false,nextOffset:p.nextOffset};}
+  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14)return p.nextOffset===undefined?{yield:c.opcode===0x7022||c.opcode===0x7028}:{yield:false,nextOffset:p.nextOffset};}
+  if(c.opcode===0x7028&&c.operands[2]===255){
+   if(!m||m.file!==this.contexts.file)throw Error('Native AF910 LIN/context owner mismatch');
+   const g=this.contexts.globals,events=this.contexts.events,inline=!!(g.scriptFlags&0x80000);
+   if(inline&&!this.resumeInlineEvent)throw Error('Native 7028 inline event resume unavailable');
+   const finish=()=>{
+    if(this.contexts.host.depth>=8||this.contexts.events!==events)throw Error('Native AF910 event release cancelled by context change');
+    if(inline){
+     g.scriptFlags=(g.scriptFlags&~0x80000)>>>0;
+     this.resumeInlineEvent!();
+     g.world.flags=(g.world.flags&~0x10)>>>0;
+    }
+   };
+   const release=this.contexts.releaseEvent(word(c.operands));
+   if(release)return this.waitForCommand(c,release.then(finish));
+   finish();
+   return {yield:true};
+  }
+  if(c.opcode===0x7029){
+   if(!m||m.file!==this.contexts.file)throw Error('Native 09EDB0 LIN/context owner mismatch');
+   const resource=this.contexts.eventForTimeControl(word(c.operands));
+   if(!(resource instanceof NativeEventDataResource))throw Error('Native 09EDB0 event clock owner unavailable');
+   controlNativeEventTime(resource.timeControl,c.operands[2]);
+   return {yield:false};
+  }
   if(selector===0xf)return this.pointDrop(c,m);
   if(selector===0x14)return this.enemyGenerator(c,m);
   if(selector===0x25){
@@ -939,10 +969,7 @@ export class NativeContextCommands {
   if(c.opcode===0x7042){
    const p=c.operands,actor=this.objectActor(word(p),p[2],p[3]);
    if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native BC6D0 POST_OBJ model missing or stale');
-   const hidden=p[4]===0,model=actor.model;
-   actor.stageFlags=(actor.stageFlags&~2)|(hidden?2:0);
-   model.flags=(model.flags&~1)|Number(hidden);
-   if(model.shadow)model.shadow.flags=(model.shadow.flags&~1)|Number(hidden);
+   actor.setModelHidden(p[4]===0);
    return {yield:false};
   }
   if(c.opcode===0x7041){

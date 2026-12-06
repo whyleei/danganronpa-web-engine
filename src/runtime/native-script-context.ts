@@ -6,7 +6,7 @@ import {NativeEventScriptRegistry} from './native-event-tasks.ts';
 import type {LinMachine,LinHost} from './lin-machine.ts';
 export type NativeContextResource={flags:number;prepare:()=>Promise<void>;dispose:()=>Promise<void>|void};
 export type NativeContextEvent={id:number;flags:number;resource?:NativeContextResource};
-type Frame={file:LinFile;events:NativeContextEvent[];io?:Promise<void>;callbacks?:readonly WorldTrigger[];worldCallback?:WorldTrigger;eventPending?:Set<number>;eventFailures?:Map<number,unknown>;closing?:boolean;execution?:{machine:LinMachine;host:LinHost;script:[number,number,number];released?:()=>void}};
+type Frame={file:LinFile;events:NativeContextEvent[];io?:Promise<void>;callbacks?:readonly WorldTrigger[];worldCallback?:WorldTrigger;eventPending?:Set<number>;eventFailures?:Map<number,unknown>;eventReleases?:Map<number,Promise<void>>;closing?:boolean;execution?:{machine:LinMachine;host:LinHost;script:[number,number,number];released?:()=>void}};
 const BASE=0x760750,CONTEXT=0x760760,STRIDE=0xc90;
 /** AFA80/A5B30(mode0)/A5DC0 logical ownership over the SAME script storage.
  * Native pointers use sidecars. A borrowed copy copies slot records but shares
@@ -30,6 +30,17 @@ export class NativeScriptContexts {
  get borrowed(){return this.view.getUint8(this.at()+28)===1;}
  get coordinates(){return this.host.coordinates;}
  get events():readonly NativeContextEvent[]{return this.frame().events;}
+ /** 09EDB0 checks the current slot, installed event mode, then older frames. */
+ eventForTimeControl(id:number):NativeContextResource|undefined{
+  const local=this.events.find(event=>event.id===id)?.resource;
+  if(local)return local;
+  if(this.activeEvent)return this.activeEvent;
+  if(this.globals.scriptFlags&0x40000000)throw Error('Native 09EDB0 detached EV lookup unavailable');
+  for(let depth=this.host.depth+1;depth<8;depth++){
+   const resource=this.frames[depth]?.events.find(event=>event.id===id)?.resource;
+   if(resource)return resource;
+  }
+ }
  get callbacks():readonly WorldTrigger[]{return this.frame().callbacks??[];}
  get worldCallback(){return this.host.depth<8?this.frame().worldCallback:undefined;}
  /** AFE40 case 3 writes the completion flag and clears the shared A7DD0 latch. */
@@ -142,7 +153,7 @@ export class NativeScriptContexts {
  }
  setPendingIo(io:Promise<void>){this.frame().io=io;}
  async pop(mode:0|1=0){if(mode!==0)throw Error('Native global mode1 context graphics cleanup not restored');const depth=this.host.depth,at=this.at(),f=this.frame();if(this.borrowed){this.removeBorrowed(depth,at,f);return;}if(this.view.getInt32(at+8,true)>0&&!f.io)throw Error('Native pending script IO owner missing');this.cancelLoads();f.closing=true;this.setDepth(depth+1);
-  f.execution?.released?.();if(f.io){await f.io;this.view.setUint32(at+8,0,true);}for(let i=0;i<4;i++){const event=f.events[i];if(event.id&&event.resource&&!f.eventPending?.has(event.id)){await event.resource.dispose();event.resource=undefined;this.view.setBigUint64(at+56+i*16,0n,true);}}
+  f.execution?.released?.();if(f.io){await f.io;this.view.setUint32(at+8,0,true);}for(let i=0;i<4;i++){const event=f.events[i];const releasing=f.eventReleases?.get(event.id);if(releasing){await releasing;continue;}if(event.id&&event.resource&&!f.eventPending?.has(event.id)){await event.resource.dispose();event.resource=undefined;this.view.setBigUint64(at+56+i*16,0n,true);}}
    if(depth+1<8&&this.view.getUint16(at,true)===0&&this.view.getUint16(at+2,true)===0&&[101,104].includes(this.view.getUint16(at+4,true))){const parent=this.at(depth+1);this.view.setUint16(0x7b972c-BASE,this.view.getUint16(parent,true),true);this.view.setUint32(0x7b972e-BASE,this.view.getUint32(parent+2,true),true);}
   this.globals.scriptFlags=(this.globals.scriptFlags&~0x4000)>>>0;this.view.setBigUint64(at+32,0n,true);this.frames[depth]=undefined;
  }
@@ -176,9 +187,35 @@ export class NativeScriptContexts {
   this.attachCurrent(file);
  }
  private ownerDepth(){const depth=this.host.depth;if(!this.borrowed)return depth;const ids=this.coordinates;for(let d=depth;d<8;d++){const at=this.at(d);if(!this.view.getUint8(at+28)&&ids.every((id,i)=>this.view.getUint16(at+2*i,true)===id)){this.frame(d);return d;}}throw Error('Native borrowed EV has no matching owned ancestor');}
+ /** AF910 releases the EV of the matching owned LIN, including borrowed aliases. */
+ releaseEvent(id:number):Promise<void>|undefined{
+  if(id===0)return;
+  const owner=this.ownerDepth(),frame=this.frame(owner),index=frame.events.findIndex(event=>event.id===id);
+  if(index<0)return;
+  if(frame.eventPending?.has(id))throw Error('Native AF910 EV load still pending');
+  const existing=frame.eventReleases?.get(id);
+  if(existing)return existing;
+  const resource=frame.events[index].resource;
+  const clear=()=>{
+   for(let depth=0;depth<=owner;depth++){
+    const candidate=this.frames[depth],alias=candidate?.events[index];
+    if(!alias||alias.id!==id||alias.resource!==resource)continue;
+    if(depth===owner?candidate!==frame:this.view.getUint8(this.at(depth)+28)!==1)continue;
+    const handle=this.at(depth)+56+index*16;
+    this.view.setBigUint64(handle,0n,true);
+    this.writeEvent(depth,index,{id:0,flags:alias.flags});
+   }
+   frame.eventFailures?.delete(id);
+  };
+  if(!resource){clear();return;}
+  const releases=frame.eventReleases??=new Map();
+  const release=Promise.resolve().then(()=>resource.dispose()).then(clear).finally(()=>releases.delete(id));
+  releases.set(id,release);
+  return release;
+ }
  /** A8220/09E540. EVENT flag4 needs A8450 callback registration; it is never
   * silently replaced by successful empty callbacks. */
- async loadEvent(id:number,create:(id:number)=>Promise<NativeContextResource>,registerCallbacks?:(event:NativeContextEvent)=>Promise<void>|void){const current=this.host.depth,owned=this.ownerDepth(),frame=this.frame(owned),caller=this.frame(current),events=frame.events,temporary=this.borrowed&&!(this.globals.world.flags&0x100000);if(frame.eventFailures?.has(id))throw frame.eventFailures.get(id);if(frame.eventPending?.has(id))throw Error('Native EV resource preparation is still pending');let slot=events.findIndex(e=>e.id===id);if(slot>=0){const found=this.frame(owned).events[slot];if(id&&!found.resource)throw Error('Native EV resource still pending or failed');if(temporary){this.globals.world.flags=(this.globals.world.flags|0x100000)>>>0;this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;for(let i=0;i<4;i++)this.writeEvent(current,i,events[i]);}return found;}slot=events.findIndex(e=>e.id===0);if(slot<0)throw Error('Native EV slot capacity4 exceeded');if(!Number.isInteger(id)||id<=0||id>65535)throw Error('Invalid native EV ID');const event:NativeContextEvent={id,flags:1};this.writeEvent(owned,slot,event);(frame.eventPending??=new Set()).add(id);try{
+ async loadEvent(id:number,create:(id:number)=>Promise<NativeContextResource>,registerCallbacks?:(event:NativeContextEvent)=>Promise<void>|void){const current=this.host.depth,owned=this.ownerDepth(),frame=this.frame(owned),caller=this.frame(current),events=frame.events,temporary=this.borrowed&&!(this.globals.world.flags&0x100000);if(frame.eventFailures?.has(id))throw frame.eventFailures.get(id);if(frame.eventPending?.has(id)||frame.eventReleases?.has(id))throw Error('Native EV resource preparation or release is still pending');let slot=events.findIndex(e=>e.id===id);if(slot>=0){const found=this.frame(owned).events[slot];if(id&&!found.resource)throw Error('Native EV resource still pending or failed');if(temporary){this.globals.world.flags=(this.globals.world.flags|0x100000)>>>0;this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;for(let i=0;i<4;i++)this.writeEvent(current,i,events[i]);}return found;}slot=events.findIndex(e=>e.id===0);if(slot<0)throw Error('Native EV slot capacity4 exceeded');if(!Number.isInteger(id)||id<=0||id>65535)throw Error('Invalid native EV ID');const event:NativeContextEvent={id,flags:1};this.writeEvent(owned,slot,event);(frame.eventPending??=new Set()).add(id);try{
   if(temporary)this.globals.world.flags=(this.globals.world.flags|0x100000)>>>0;
   event.resource=await create(id);if(!event.resource||typeof event.resource.prepare!=='function'||typeof event.resource.dispose!=='function')throw Error('Native EV resource lifecycle required');const valid=()=>!frame.closing&&this.frames[owned]===frame&&!caller.closing&&this.frames[current]===caller;if(!valid()){await event.resource.dispose();event.resource=undefined;throw Error('Native EV load cancelled by context change');}this.writeEvent(owned,slot,event);
   if(this.globals.world.flags&0x100000){await event.resource.prepare();if(!valid()){await event.resource.dispose();event.resource=undefined;throw Error('Native EV preparation cancelled by context change');}event.flags&=0xff00;this.writeEvent(owned,slot,event);if(current!==owned)this.writeEvent(current,slot,event);if(event.resource.flags&4){if(temporary)throw Error('Native temporary borrowed EV callback context owner unavailable');if(!registerCallbacks)throw Error('Native A8450 event callback registry owner missing');await registerCallbacks(event);}}

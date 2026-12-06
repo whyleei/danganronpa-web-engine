@@ -102,6 +102,14 @@ export class NativePoolActor extends Record implements NativeWorldActor {
  get flags(){return this.u32(4);}set flags(n:number){this.dword(4,n);}
  get flags8(){return this.u32(8);}set flags8(n:number){this.dword(8,n);}
  get stageFlags(){return this.u16(32);}set stageFlags(n:number){this.word(32,n);}
+ /** BC6D0 and BC620 apply the same visibility bits to the actor and its models. */
+ setModelHidden(hidden:boolean){
+  const model=this.model;
+  if(!model)return;
+  this.stageFlags=(this.stageFlags&~2)|(hidden?2:0);
+  model.flags=(model.flags&~1)|Number(hidden);
+  if(model.shadow)model.shadow.flags=(model.shadow.flags&~1)|Number(hidden);
+ }
  get serial(){return this.u16(52);}set serial(n:number){this.word(52,n);}
  get characterId(){return this.u16(64);}set characterId(n:number){this.word(64,n);}
  get stateId(){return this.i16(66);}set stateId(n:number){this.word(66,n);}
@@ -125,6 +133,10 @@ export class NativeActorPool<T> {
  readonly jointLinks=new Int16Array(5120).fill(-1);readonly joints=new Uint8Array(5120*208);
  readonly lifecycle:NativeActorLifecycle;readonly pool:readonly NativeActorPoolSlot[];readonly resources:NativeCharacterResources<T>;
  private readonly interactionTasks=new NativeTaskStack(8,this);
+ setModelLayersHidden(mask:number,hidden:boolean){
+  for(const actor of this.lifecycle.ordered())
+   if(actor instanceof NativePoolActor&&(actor.flags&mask))actor.setModelHidden(hidden);
+ }
  private worldCamera?:Pick<import('./native-world-camera.ts').NativeWorldCamera<T,unknown>,'begin'|'release'>;
  bindWorldCamera(owner:NonNullable<NativeActorPool<T>['worldCamera']>){
   if(this.worldCamera)throw Error('Native world camera owner already bound');
