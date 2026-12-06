@@ -2768,7 +2768,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
     },
     playAttackCue:(cue,kind)=>attackCues.push([cue,kind]),
     enemyEffect:(id,position,heading)=>{explosions.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
-    defeat:{effect:(_position,selection)=>deathEffects.push(selection),drop:(_actor,_weak,kind)=>assert.ok(kind===0||kind===2||kind===7),
+    defeat:{effect:(_position,selection)=>deathEffects.push(selection),drop:(_actor,_weak,kind)=>assert.ok(kind===0||kind===2||kind===5||kind===7),
      experience:amount=>experience.push(amount),record:actor=>recordedDefeats.push(actor.characterId)},
    });
    const rectPath=section<2?'data/_evt/'+tables.event(id-1).file:undefined;
@@ -2889,7 +2889,45 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       assert.equal(commands.preparationError,null);assert.deepEqual(commands.execute(signal(11)),{yield:false});
       for(let axis=0;axis<2;axis++)player.model!.position[axis]=(withBallEnemy.minimum[axis]+withBallEnemy.maximum[axis])*.5;
       challenge.update(32);
-      assert.throws(()=>challenge.update(32),/Native03DEA0 unverified enemy class for character 38/);
+      challenge.update(32);
+      const ball=[23,24].map(group=>owned.runtime.placedEnemy(id,group,1)?.actor)
+       .find(actor=>actor instanceof NativePoolActor);
+      assert.ok(ball instanceof NativePoolActor);assert.equal(ball.characterId,38);
+      const slots=pool.lifecycle.players.controllers;
+      assert.equal(slots.filter(controller=>controller?.actor===ball).length,1);
+      const primary=ball.model!.channels[0];
+      assert.ok(primary&&ball.model!.channels[1]&&ball.physics);
+      // The other deck members run independent authored programs. Keep the
+      // real ball placement and section, and focus the clock samples on it.
+      for(const controller of slots)if(controller?.actor instanceof NativePoolActor&&controller.actor!==ball)
+       enemies.discard(controller.actor);
+      await preload.prepare(1);
+      const target=factory.createResidentCharacter(1)!;
+      pool.lifecycle.players.player=target;target.flags|=1;
+      const [x,y,z]=ball.model!.position;
+      placement.place(target,[x+2,y,z],0);
+      const tick=()=>{
+       enemies.updateControllers(0,clock,sweepPose,motion);
+       ball.model!.flags&=~0x1000;motion.update(ball.model!,clock);
+       enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
+      };
+      try{
+       aiChoice=16;
+       for(let n=0;n<240&&ball.workView.getInt16(190,true)!==15;n++)tick();
+       aiChoice=undefined;
+       assert.equal(ball.workView.getInt16(190,true),15);
+       tick();
+       assert.equal(ball.model!.channels[0],primary);
+       assert.equal(primary.clip,24); // Class5 resolves semantic 28 to clip 24.
+       assert.ok(attackCues.some(([cue,kind])=>cue===50027&&kind===5));
+       enemies.retireReinforcement(ball);
+       for(let n=0;n<300&&pool.lifecycle.owns(ball);n++)tick();
+       assert.equal(pool.lifecycle.owns(ball),false);
+       assert.ok(!slots.some(controller=>controller?.actor===ball));
+      }finally{
+       aiChoice=undefined;
+       pool.lifecycle.players.player=null;factory.releaseAttachments(target);pool.lifecycle.release(target);
+      }
      }
     }
     if(section===2){
