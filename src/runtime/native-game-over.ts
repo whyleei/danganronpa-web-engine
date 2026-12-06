@@ -21,14 +21,17 @@ type ContinueBindings={
  leave():void;
  select(choice:number):void;
 };
-type RescueGuide={needed():boolean;prepare():Promise<void>;advance(delta:number):boolean;dispose():void|Promise<void>};
+type RescueGuide={
+ needed():boolean;prepare():Promise<void>;advance(delta:number):boolean;dispose(skipped?:boolean):void|Promise<void>;
+ skip?:{prepare():Promise<void>;advance(delta:number,input:NativeGameOverInput):0|1|undefined;dispose():void};
+};
 type RescueBindings={
  owner:Pick<NativeDeathRescue<unknown>,'prepare'|'ready'|'showDanger'|'intro'|'start'|'advance'|'dispose'|'settled'>;
  guide?:RescueGuide;
  spendBattery():void;
  revive(player:NativePoolActor,attacker:NativePoolActor|null):void;
 };
-export type NativeGameOverInput=NativeContinueInput&{rescue?:boolean};
+export type NativeGameOverInput=NativeContinueInput&{left?:boolean;right?:boolean;rescue?:boolean;skipGuide?:boolean};
 
 /** 04B410 selects the presentation from the attacker's CHARACTER64 row. */
 export function nativeGameOverPresentation(characters:Uint8Array,characterId:number|null,damageType:number):Presentation{
@@ -68,6 +71,7 @@ export class NativeGameOver {
  private rescue?:RescueBindings;
  private showingRescue=false;
  private showingGuide=false;
+ private choosingGuideSkip=false;
  private worldParked=false;
  private guideJob?:Promise<void>;
  private playerLease?:{actor:NativePoolActor;generation:number};
@@ -193,11 +197,14 @@ export class NativeGameOver {
  }
  private openRescue(queue:NativeTaskStack<NativeGameOver>,sample:()=>NativeWorldClock){
   const {owner,guide}=this.rescue!,g=this.globals,scene=this.cinematic!;
-  let phase:'prepare'|'guide'|'guide-exit'|'attempt'='prepare';
+  let phase:'prepare'|'guide'|'guide-skip'|'guide-exit'|'attempt'='prepare';
   let busy=false,failure:{cause:unknown}|undefined,grade:0|1|2|undefined;
   const launch=(work:void|Promise<void>)=>{
    busy=true;
    this.guideJob=Promise.resolve(work).catch(cause=>{failure={cause};}).finally(()=>{busy=false;});
+  };
+  const closeGuide=(skipped:boolean)=>{
+   phase='guide-exit';this.showingGuide=false;launch(guide!.dispose(skipped));
   };
   g.word(0x802be8,g.readWord(0x802be8)|2);
   owner.intro();
@@ -209,8 +216,18 @@ export class NativeGameOver {
      phase='guide';this.showingGuide=true;launch(guide.prepare());return 0;
     }
     if(phase==='guide'){
-     if(!guide!.advance(this.clock))return 0;
-     phase='guide-exit';this.showingGuide=false;launch(guide!.dispose());return 0;
+     if(guide!.advance(this.clock))closeGuide(false);
+     else if(this.input.skipGuide&&guide?.skip){
+      phase='guide-skip';this.choosingGuideSkip=true;launch(guide.skip.prepare());
+     }
+     return 0;
+    }
+    if(phase==='guide-skip'){
+     const selected=guide!.skip!.advance(this.clock,this.input);
+     if(selected===undefined)return 0;
+     this.choosingGuideSkip=false;guide!.skip!.dispose();
+     if(selected===0)closeGuide(true);else phase='guide';
+     return 0;
     }
     if(phase!=='attempt'){owner.start();phase='attempt';return 0;}
     grade=owner.advance(this.clock,!!this.input.rescue);
@@ -320,6 +337,7 @@ export class NativeGameOver {
  dispose(){
   this.stack?.dispose();this.stack=undefined;this.captured=undefined;this.blocked=undefined;
   this.showingRescue=false;this.playerLease=undefined;this.attackerLease=undefined;
+  if(this.choosingGuideSkip){this.choosingGuideSkip=false;this.rescue!.guide!.skip!.dispose();}
   if(this.showingGuide){this.showingGuide=false;this.guideJob=Promise.resolve(this.rescue!.guide!.dispose());}
   this.rescue?.owner.dispose();
   if(this.enteredContinue){

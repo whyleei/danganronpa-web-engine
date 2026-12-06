@@ -1028,7 +1028,15 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
    const nativeDialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow});
    const fadeHost=new NativeFadeHost(b.fade,palette,b.modeState,g,()=>{});
    const audio=new GameplayHost({effects:{play:id=>rescueCues.push(id),stop:()=>{}}});
+   initializeNativeUiStaticState(globals);
+   const strings=new NativeLocalizedTextTable(await read('data/_dat/strings64.bnd'));
+   const [prompt,yes,no]=[267,268,269].map(id=>strings.read(id,3)||strings.read(id,0));
+   assert.ok(prompt&&yes&&no);
+   const rescueUi=new NativeGameUi(ui,b.game,globals,new NativeFlashTable(await read('data/_dat/FlashTexUV64.bnd')),()=>2);
+   const fontRules=new NativeFontRules(await read('data/_dat/Font_Rule64.bnd'));
+   rescueUi.bindChoice({lock:fail,hud:fail,interruptCamera:fail,captureReady:()=>{},sound:id=>rescueCues.push(id)});
    const guidePcs=new Set<number>();let guideSession:ScriptSession|undefined,guideSeen=false;
+   let guideSkipResult:0|1|undefined,guidePausedPc:number|undefined;
    const guide={needed:()=>!guideSeen,async prepare(){
     await contexts.pushOwned([0,0,101]);
     guideSession=new ScriptSession(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,
@@ -1039,7 +1047,19 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
     script.update(delta);guidePcs.add(script.machine.pc);
     if(script.phase==='blocked'||script.phase==='faulted')throw Error(script.error);
     return script.phase==='returned';
-   },async dispose(){if(guideSession){guideSeen=guideSession.phase==='returned';await contexts.pop();guideSession=undefined;nativeDialogue.reset();}}};
+   },async dispose(skipped?:boolean){if(guideSession){guideSeen=!!skipped||guideSession.phase==='returned';await contexts.pop();guideSession=undefined;nativeDialogue.reset();}},
+    skip:{async prepare(){
+     guidePausedPc=guideSession!.machine.pc;guideSkipResult=undefined;
+     await rescueUi.prepareChoice();rescueUi.openRescueSkipChoice(prompt,[yes,no],selected=>{guideSkipResult=selected;});
+     assert.equal(rescueUi.choiceStatus?.selected,1);
+    },advance(delta:number,input:{confirm?:boolean;left?:boolean}){
+     assert.equal(guideSession!.machine.pc,guidePausedPc);
+     rescueUi.updateChoice(delta,{advance:input.confirm,choiceDirection:input.left?-1:0});
+     if(rescueUi.choiceStatus?.phase==='waiting')
+      assert.deepEqual(rescueUi.choiceText(fontRules).map(t=>[t.sourceText,t.bucket]),[prompt,yes,no].map(text=>[text,4108]));
+     return guideSkipResult;
+    },dispose(){rescueUi.resetChoice();}},
+   };
    try{
     b.game.chaserSlots[0]=4;
     globals.float(0x802cbc,1);globals.float(0x802cf0,1);
@@ -1048,6 +1068,8 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
      const initialSpeed=outcome==='timeout'?1.5:1;
      globals.float(0x7b93cc,initialSpeed);globals.word(0x7b936e,0);globals.word(0x7b93d0,outcome==='empty'?0:2);
      let continued=false,revived=false,stops=0,ringPackets=0,rescueMotion=false,coveredRestore=false;
+     let askedToSkip=false;
+     if(outcome==='paid')guideSeen=false; // a separate first-use save for accepting the prompt.
      const clockControl:number[]=[];
      const readEvents:string[]=[];
      const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
@@ -1077,7 +1099,12 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
        }
        const state=rescue.status,next=state.remaining-32;
        const press=state.stage==='attempt'&&outcome!=='timeout'&&next<=(outcome==='perfect'?state.timing!.narrowStart:state.timing!.wideStart);
-       gameOver.advance(32,{rescue:press});
+       const choice=rescueUi.choiceStatus;
+       const skipGuide=!askedToSkip&&!!guideSession;
+       if(skipGuide)askedToSkip=true;
+       const left=outcome==='paid'&&choice?.phase==='waiting'&&choice.selected===1;
+       gameOver.advance(32,{rescue:press,skipGuide,left,confirm:choice?.phase==='waiting'&&!left});
+       if(rescueUi.choiceStatus){ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);}
        if(gameOver.rescuePresentation){const work=rescue.work();ringPackets=Math.max(ringPackets,work.length);}
        for(const a of actors.ordered())if(!originals.includes(a)&&a.model&&(a.model as NativeActorModel).channels[0]?.clip===87)rescueMotion=true;
        if(b.world.flags&0x400000)advanceFade(b.fade,32);
@@ -1098,9 +1125,10 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
        assert.equal(b.world.flags&0xc00000,0);assert.equal(globals.readWord(0x802be8)&2,0);
       }
       assert.equal(globals.readFloat(0x7b93cc),success?initialSpeed+.5:initialSpeed);
+      if(outcome==='perfect'||outcome==='paid')assert.equal(guideSkipResult,outcome==='perfect'?1:0);
       assert.deepEqual(readEvents,[1134,1135].map(id=>'data/_evt/'+tables.event(id).file));
       assert.equal(actors.players.player,player);assert.equal(actors.size,originalCount);assert.deepEqual(allocations(),originalAllocations);
-     }finally{gameOver.dispose();await gameOver.settled();}
+     }finally{gameOver.dispose();await gameOver.settled();rescueUi.releaseChoice();}
      assert.equal(ui.textures.size,0);b.world.flags=0;b.fade.rate=0;b.fade.progress=0;
     }
     assert.ok(guideSeen&&guidePcs.has(226),JSON.stringify({guideSeen,guidePcs:[...guidePcs]}));assert.equal(contexts.file,parent);

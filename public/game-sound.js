@@ -39,7 +39,7 @@ const rejectedEffect={accepted:false,stop(){},setControl(){},done:Promise.resolv
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
 export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority,sheets){
- let context,bgm,bgmGain,bgmEnvelope,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
+ let context,bgm,bgmGain,bgmEnvelope,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false,voicePauses=0;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
  const voiceRequests=new Map();
  const categories=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
@@ -196,7 +196,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
     completeIfReady();
    }
    function resumePlayback(){
-    if(playbackStart!==null||!voices.has(record)||effectRequest?.paused||oneShot&&oneShotsPaused)return;
+    if(playbackStart!==null||!voices.has(record)||effectRequest?.paused||oneShot&&oneShotsPaused||kind==='voice'&&voicePauses)return;
     try{
      const now=context.currentTime;playbackStart=now;
      for(const [i,buffer] of buffers.entries()){
@@ -316,6 +316,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
  }
  function stopPriorityEffects(){for(const [handle,request] of effects)if(request.priority===255)handle.abort();}
  function stopVoices(){for(const request of voiceRequests.keys())request.abort();voiceRequests.clear();for(const record of voices)if(record.kind==='voice')record.stop();}
+ function holdVoices(){
+  if(++voicePauses===1)for(const record of voices)if(record.kind==='voice')record.pausePlayback();
+  let held=true;
+  return ()=>{
+   if(!held)return;
+   held=false;
+   if(--voicePauses===0)for(const record of voices)if(record.kind==='voice')record.resumePlayback();
+  };
+ }
  function releaseSheet(sheet){
   for(const [handle,request] of effects)if(request.sheet===sheet)handle.abort();
   for(const [request,bank] of voiceRequests)if(bank===sheet)request.abort();
@@ -368,6 +377,6 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
  return {unlock,voice,voiceBusy:()=>voiceRequests.size!==0,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,
   advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
   pauseExistingEffects,stopPriorityEffects,releaseSheet,
-  pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
+  holdVoices,pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
   playing:()=>bgmId!==-1&&bgm&&!bgm.ended,currentBgm:()=>bgm&&!bgm.ended?bgmId:-1,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();stopVoices();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();for(const bus of categories.values()){bus.gain.disconnect();bus.filter?.disconnect();}categories.clear();void context?.close();}};
 }

@@ -1338,7 +1338,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
   }));
   if(deathRescue){
-   let tutorial;
+   let tutorial,skipDialog;
    gameOver.bindRescue({owner:deathRescue,guide:{
     needed:()=>!(binding.game.flags[2037>>>5]&(1<<(2037&31))),
     prepare(){
@@ -1359,16 +1359,49 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      if(s.phase==='blocked'||s.phase==='faulted')throw Error(s.error);
      return tutorial.complete=s.phase==='returned';
     },
-    async dispose(){
+    async dispose(skipped){
      const entry=tutorial;
      if(!entry)return;
      tutorial=undefined;entry.closed=true;
      try{await entry.job;}
      finally{
       if(entry.file&&host.depth===entry.depth&&contexts.file===entry.file)await contexts.pop(0);
-      if(entry.complete)writeNativeScriptFlag(binding.game.flags,2037,1,globals);
+      if(entry.complete||skipped)writeNativeScriptFlag(binding.game.flags,2037,1,globals);
+      if(skipped){sound.stopVoices();dialogue.clearOneShots();globals.textDelay=0;}
       dialogue.reset();
      }
+    },
+    skip:{
+     async prepare(){
+      const entry={selected:undefined,resume:undefined};
+      skipDialog=entry;
+      const [strings]=await Promise.all([bytes(noticeFiles.strings),gameUi.prepareChoice()]);
+      if(skipDialog!==entry)return;
+      const text=new NativeLocalizedTextTable(strings);
+      const [prompt,yes,no]=[267,268,269].map(id=>text.read(id,3)||text.read(id,0));
+      if(!prompt||!yes||!no)throw Error('Native 04CBA0 localized rescue skip prompt unavailable');
+      gameUi.openRescueSkipChoice(prompt,[yes,no],selected=>{entry.selected=selected;});
+      const before=binding.world.flags&0x8000;
+      binding.world.flags|=0x8000;
+      globals.scriptFlags|=0x40;
+      const resumeSpeech=sound.holdVoices(),resumeDialogue=pauseScriptDialogue();
+      entry.resume=()=>{
+       binding.world.flags=(binding.world.flags&~0x8000)|before;
+       globals.scriptFlags=(globals.scriptFlags&~0x60)|0x20;
+       resumeDialogue();resumeSpeech();
+      };
+     },
+     advance(delta,input){
+      const entry=skipDialog;
+      if(!entry?.resume)throw Error('Native 04CBA0 rescue skip choice is not prepared');
+      gameUi.updateChoice(delta,{advance:input.confirm,choiceDirection:Number(!!input.right)-Number(!!input.left)});
+      return entry.selected;
+     },
+     dispose(){
+      const entry=skipDialog;
+      skipDialog=undefined;
+      if(entry?.resume){try{gameUi.resetChoice();}finally{entry.resume();}}
+     },
     },
    },
     spendBattery:()=>binding.game.changePlayerBattery(-1,32767),

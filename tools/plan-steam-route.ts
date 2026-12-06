@@ -190,6 +190,8 @@ try{
  for(const id of NATIVE_DEATH_CUES)await cue(resolveNativeSe(sound,id),true);
  for(const id of NATIVE_DEATH_RESCUE_CUES)await cue(resolveNativeSe(sound,id),true);
  for(const file of NATIVE_DEATH_RESCUE_UI.flat())add(nativeUiResourcePath(file,22,3),{format:'bin'});
+ add('data/_dat/strings64.bnd',{format:'bin'});
+ add(nativeFlashResourcePath('sys_pl.pak',28,3),{format:'bin'});
  async function map(id:number){
   if(seenMaps.has(id))return;
   seenMaps.add(id);
