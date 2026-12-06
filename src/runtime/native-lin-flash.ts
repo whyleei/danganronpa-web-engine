@@ -432,7 +432,7 @@ export class NativeLinFlash<T>{
   }
   if(mode===104){record?.order(id);return {yield:false};}
   if(!record||state?.id!==id){
-   if(!this.globals.readDword(at+12,true))this.begin(slot,id);
+   if(!this.globals.readByte(at+12))this.begin(slot,id);
    return {yield:true,nextOffset:command.offset};
   }
   if(id===1000)record.order(640);
@@ -947,30 +947,35 @@ export class NativeLinFlash<T>{
    const at=BASE+16*slot;
    if(state.prepared){
     const record=state.prepared;
-    state.resource=record;state.prepared=undefined;
-    for(const [from,to] of KOREAN_SWAPS[state.id]??[])record.swapTextures(from,to);
-    if(nativeResultRoseCutInFile(state.id))initializeNativeResultRoseCutIn(record,state.id);
-    for(const [name,index,x,y] of SCRIPT_HELP_ATLAS[state.id]??[]){
-     record.texture(name,record.textureSlot(index));
-     if(x!==undefined&&y!==undefined)record.uv(name,x,y);
-    }
-    if(state.kotodamaUv){
-     const offset=(state.id-1021)*16;
-     for(const [i,[,labels]] of KOTODAMA_CUT_IN_ATLASES.entries()){
-      const bytes=state.kotodamaUv[i],uv=new DataView(bytes.buffer,bytes.byteOffset+offset,4);
-      for(const label of labels)record.uv(label,uv.getUint16(0,true),uv.getUint16(2,true));
+    try{
+     for(const [from,to] of KOREAN_SWAPS[state.id]??[])record.swapTextures(from,to);
+     if(nativeResultRoseCutInFile(state.id))initializeNativeResultRoseCutIn(record,state.id);
+     for(const [name,index,x,y] of SCRIPT_HELP_ATLAS[state.id]??[]){
+      record.texture(name,record.textureSlot(index));
+      if(x!==undefined&&y!==undefined)record.uv(name,x,y);
      }
+     if(state.kotodamaUv){
+      const offset=(state.id-1021)*16;
+      for(const [i,[,labels]] of KOTODAMA_CUT_IN_ATLASES.entries()){
+       const bytes=state.kotodamaUv[i],uv=new DataView(bytes.buffer,bytes.byteOffset+offset,4);
+       for(const label of labels)record.uv(label,uv.getUint16(0,true),uv.getUint16(2,true));
+      }
+     }
+     if(state.controllerUv){
+      this.bindControllerAtlas(record,state.id,state.controllerUv);
+      if(slot===CONTROLLER_CHOICE_SLOT&&this.controllerOwnsSlot)record.visible(false);
+     }
+    }catch(error){
+     this.release(slot);
+     throw Error('Native A86D0 flash initialization failed',{cause:error});
     }
-    if(state.controllerUv){
-     this.bindControllerAtlas(record,state.id,state.controllerUv);
-     if(slot===CONTROLLER_CHOICE_SLOT&&this.controllerOwnsSlot)record.visible(false);
-    }
+    state.resource=record;state.prepared=undefined;
     this.globals.dword(at,0);
     this.globals.dword(at+4,record.id);
     continue;
    }
    if(!state.resource)continue;
-   const closing=this.globals.readDword(at+12,true)&255;
+   const closing=this.globals.readByte(at+12);
    if(closing){
     this.globals.byte(at+12,closing-1);
     if(closing===1)this.release(slot);

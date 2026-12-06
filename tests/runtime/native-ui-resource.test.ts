@@ -11,7 +11,7 @@ import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,Na
 import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
-import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
+import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,NativeLinFlashTable,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
@@ -857,7 +857,7 @@ test('Steam 7030/43 holds the LIN for the original finisher Flash and a fire edg
  }finally{await reader.close();}
 });
 
-test('Steam 7006 result rose cut-ins bind both original atlases and play their original labels',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7006 result cut-ins bind the original atlases and release failed slot initialization',{skip:!existsSync('dataset.local.json')},async t=>{
  const reader=await localCpkReader();
  try{
   const params=await reader.bytes('data/_dat/params64.bnd'),lin=decodeLin(await reader.bytes('data/_scr/ha/e00_000_102.lin'));
@@ -897,6 +897,43 @@ test('Steam 7006 result rose cut-ins bind both original atlases and play their o
     assert.equal(owner.records[resource.id],resource);
     flash.advance();assert.equal(owner.records[resource.id],null);assert.equal(owner.textures.size,0);
    }
+   const result=commands.filter(c=>c.operands[1]*256+c.operands[2]===1018);
+   const [load,wait,...play]=result,close=play.pop()!;
+   const at=0x76a0b8+16*load.operands[0];
+   const table=new NativeLinFlashTable(params);
+   assert.equal(result.length,43);
+   assert.deepEqual(flash.execute(load),{yield:true});
+   assert.deepEqual(flash.execute(wait),{yield:true,nextOffset:wait.offset});
+   for(let i=0;i<1000&&!g.readDword(at+4);i++){await delay(2);flash.advance();}
+   assert.deepEqual(flash.execute(wait),{yield:true});
+   const resultRecord=owner.get(g.readDword(at+4));
+   assert.ok(owner.trace.some(row=>row.file==='result_mousou.pak'&&row.kind===28));
+   let packets=0;
+   for(const command of play){
+    assert.deepEqual(flash.execute(command),{yield:false});
+    assert.equal(resultRecord.v.getInt16(56,true),800);
+    assert.equal(resultRecord.v.getUint32(288,true),4103);
+    assert.equal(resultRecord.movie.frames[resultRecord.v.getUint32(128,true)].label,table.label(command.operands[3]));
+    packets+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;
+   }
+   assert.ok(packets>0);
+
+   const rose=commands.find(c=>c.operands[2]===246&&c.operands[3]===100)!;
+   const roseAt=0x76a0b8+16*rose.operands[0];
+   flash.execute(rose);
+   for(let i=0;i<1000&&!owner.records.some(r=>r&&r!==resultRecord&&r.phase==='ready');i++)await delay(2);
+   const unpublished=owner.records.find(r=>r&&r!==resultRecord&&r.phase==='ready')!;
+   const malformed=new Error('Invalid cut-in atlas override');
+   t.mock.method(unpublished,'textureSlot',()=>{throw malformed;});
+   assert.throws(()=>flash.advance(),{message:'Native A86D0 flash initialization failed',cause:malformed});
+   assert.equal(g.readDword(roseAt),0);assert.equal(g.readDword(roseAt+4),0);
+   assert.equal(owner.records[unpublished.id],null);
+   assert.equal(owner.records[resultRecord.id],resultRecord);
+   assert.equal(owner.textures.size,resultRecord.textures.length);
+   assert.deepEqual(flash.execute(close),{yield:false});
+   for(let tick=0;tick<5;tick++)flash.advance();
+   assert.equal(owner.records[resultRecord.id],null);
+   assert.equal(owner.textures.size,0);
    assert.equal(freed.length,decoded);
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
