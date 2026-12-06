@@ -3,7 +3,8 @@ import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativePlayerScissors} from './native-player-scissors.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import type {LinInstruction} from '../formats/lin.ts';
-import {NativePoolActor} from './native-actor-pool.ts';import type {NativePlayerOwners} from './native-scene-lifecycle.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';import {collectNativeCameraCandidates,type NativeWorldActor} from './native-world-state.ts';import type {NativeMapCollision} from './native-map-collision.ts';import {NativeCameraWorldCollision} from './native-camera-collision.ts';import {advanceNativeCamera,nativeCameraResetInputs,nativeDegreesToRadians,normalizeNativeCameraAngle,nativeFreeCameraTarget,publishNativeCameraFrame,publishNativeCameraLook,setNativeCameraGoal,type NativeCameraState,type NativeCameraParameters} from './native-camera.ts';
+import {NativePoolActor} from './native-actor-pool.ts';import {nativeControllerCameraActor,type NativePlayerOwners} from './native-scene-lifecycle.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';import {collectNativeCameraCandidates,type NativeWorldActor} from './native-world-state.ts';import type {NativeMapCollision} from './native-map-collision.ts';import {NativeCameraWorldCollision} from './native-camera-collision.ts';import {advanceNativeCamera,nativeCameraResetInputs,nativeDegreesToRadians,normalizeNativeCameraAngle,nativeFreeCameraTarget,publishNativeCameraFrame,publishNativeCameraLook,setNativeCameraGoal,type NativeCameraState,type NativeCameraParameters} from './native-camera.ts';
+export {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 const f=Math.fround;
 /** 057C00 applied to the goal angles before resolving camera collisions. */
 function approachCameraAngle(from:number,to:number,scale:number,minimum:number,maximum:number){
@@ -13,18 +14,6 @@ function approachCameraAngle(from:number,to:number,scale:number,minimum:number,m
 }
 /** Actual file-backed .data initializer. Does not reset existing histories. */
 export function initializeNativeCameraStaticState(g:NativePlayerStartupGlobals){g.dword(0x2e4490,1053609165);}
-/** 040190 scans the canonical controller slots in index order. */
-export function nativeControllerCameraActor(players:NativePlayerOwners){
- for(const controller of players.controllers){
-  if(!controller||!(controller.actor.flags&8))continue;
-  if(controller.cameraEnabled===undefined)throw Error('Native040190 controller camera flag3233 unavailable');
-  if(controller.cameraEnabled){
-   if(!controller.cameraActor)throw Error('Native040190 controller virtual80 unavailable');
-   return controller.cameraActor();
-  }
- }
- return null;
-}
 /** 060F80/0583C0/05A870 owner over the SAME startup/runtime bytes, pool
  * actors and controller slots. Kernels and PSM9 collision are reused. */
 export class NativePlayerCamera{

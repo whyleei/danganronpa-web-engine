@@ -89,6 +89,61 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
 
+test('Steam boss LIN branches use the camera-directed controller and release its canonical actor',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const names=['e54_000_001','e62_000_002','e70_000_003','e72_000_004','e78_000_004','e84_002_005','e84_203_005'];
+  for(const [i,name] of names.entries()){
+   const source=await reader.bytes('data/_scr/ha/'+name+'.lin');
+   const file=i%2?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   const sites=decodeLinInstructions(file).filter(c=>c.opcode===0x7030&&[0xd,0xe].includes(c.operands[1]));
+   assert.equal(sites.length,Number(i===names.length-1)+1);
+   const [check,remove]=sites,{b,g,contexts}=fixture(1,0);
+   const {pool,players,resources}=createNativePlayerFixture();
+   const owner=pool.lifecycle;
+   const runner=new NativeContextCommands(contexts,{} as NativeSceneTables,
+    {work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},async()=>source,
+    {create:()=>{throw Error('Unexpected actor allocation');},tag:()=>{}},null);
+   runner.bindDirectedEnemies(owner);
+   const {jump,label}=readLinArgumentBlock(file,check);
+   let defeated=false,calls=0;
+   const machineFor=()=>new LinMachine(file,{flags:b.game.flags,work:b.game.work,host:runner});
+   const step=()=>{
+    const machine=machineFor();
+    machine.enterBorrowed(check.offset);
+    assert.equal(machine.step().kind,defeated?'yield':'continue');
+    assert.equal(machine.pc,defeated?jump.nextOffset:label.nextOffset);
+   };
+   step(); // 040190 has no directed controller.
+   const sourceActor=pool.allocate(1)!,boss=pool.allocate(2)!;
+   sourceActor.flags|=8;
+   const order:string[]=[];
+   players.controllers[2]={actor:sourceActor,cameraEnabled:true,cameraActor:()=>boss,
+    dispose:()=>order.push('source'),releaseActor:actor=>owner.release(actor)};
+   players.controllers[8]={actor:boss,
+    dispose:()=>{assert.equal(owner.owns(boss),true);order.push('dispose');},
+    releaseActor:actor=>{assert.equal(players.controllers[8],null);owner.release(actor);order.push('release');}};
+   players.controllerCount=2;players.selectedController=8;
+   try{
+    assert.throws(()=>runner.execute(check,machineFor()),/virtual544/);
+    players.controllers[8]!.scriptDefeated=()=>{calls++;return defeated;};
+    step();
+    defeated=true;step();
+    assert.equal(calls,2);
+    if(remove){
+     assert.deepEqual(runner.execute(remove),{yield:false});
+     assert.deepEqual(order,['dispose','release']);assert.equal(players.controllerCount,1);
+     assert.equal(players.selectedController,-1);
+     assert.equal(owner.owns(boss),false);assert.equal(owner.owns(sourceActor),true);
+     assert.throws(()=>runner.execute(remove),/is stale/);
+     players.controllers[2]!.cameraActor=()=>null;
+     assert.deepEqual(runner.execute(remove),{yield:false});
+    }
+   }finally{owner.releaseController(8);owner.releaseController(2);resources.dispose();}
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 7030/41 tears down the real LIN before the canonical ordinary checkpoint reload',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

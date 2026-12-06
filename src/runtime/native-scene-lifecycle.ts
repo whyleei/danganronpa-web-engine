@@ -4,7 +4,23 @@ export type NativeActorLifecycleBindings={releaseModel?:(model:NativeWorldModel)
 type Node={allocation:NativeActorAllocation;previous:Node;next:Node};
 type InteractionSlot={actor:NativeWorldActor;serial:number};
 export type NativeInteractionCandidate={kind:'empty'}|{kind:'released'|'stale';serial:number}|({kind:'live'}&InteractionSlot);
-export type NativePlayerOwners={player:NativeWorldActor|null;chasers:[NativeWorldActor|null,NativeWorldActor|null];attachments:({dispose:()=>void}|null)[];attachmentCount:number;controllers:({actor:NativeWorldActor;dispose:()=>void;releaseActor:(actor:NativeWorldActor)=>void;cameraEnabled?:boolean;cameraActor?:()=>NativeWorldActor|null}|null)[];controllerCount:number;selectedController:number;markerByte:number};
+type NativeActorController={
+ actor:NativeWorldActor;dispose:()=>void;releaseActor:(actor:NativeWorldActor)=>void;
+ cameraEnabled?:boolean;cameraActor?:()=>NativeWorldActor|null;scriptDefeated?:()=>boolean;
+};
+export type NativePlayerOwners={player:NativeWorldActor|null;chasers:[NativeWorldActor|null,NativeWorldActor|null];attachments:({dispose:()=>void}|null)[];attachmentCount:number;controllers:(NativeActorController|null)[];controllerCount:number;selectedController:number;markerByte:number};
+/** 040190 scans slots in index order, then returns the first camera actor. */
+export function nativeControllerCameraActor(players:NativePlayerOwners){
+ for(const controller of players.controllers){
+  if(!controller||!(controller.actor.flags&8))continue;
+  if(controller.cameraEnabled===undefined)throw Error('Native040190 controller camera flag3233 unavailable');
+  if(controller.cameraEnabled){
+   if(!controller.cameraActor)throw Error('Native040190 controller virtual80 unavailable');
+   return controller.cameraActor();
+  }
+ }
+ return null;
+}
 /** B9D00 unlink and BA850 actor release;0227E0 player/controller cleanup.
  * Existing allocations supply their original index, state and world list order;
  * NativeActorPool uses0013F0/B9C20 free allocation on this same list. References stay
@@ -30,6 +46,25 @@ export class NativeActorLifecycle {
   * The allocator supplies the actual pool slot; this remains the sole live list. */
  private register(allocation:NativeActorAllocation){if(this.nodes.has(allocation.actor)||!Number.isInteger(allocation.poolIndex)||allocation.poolIndex<0||allocation.poolIndex>=this.active.length||[...this.nodes.values()].some(n=>n.allocation.poolIndex===allocation.poolIndex))throw Error('Native actor allocation identity invalid');const node={} as Node;node.allocation=allocation;if(!this.head){node.next=node.previous=node;this.head=node;}else{node.previous=this.head;node.next=this.head.next;this.head.next.previous=node;this.head.next=node;}this.nodes.set(allocation.actor,node);this.active[allocation.poolIndex]=1;}
  owns(actor:NativeWorldActor){return this.nodes.has(actor);}
+ /** The actor returned by 040190 is resolved again through 040340/040370. */
+ private directedControllerIndex(){
+  const actor=nativeControllerCameraActor(this.players);
+  if(!actor)return -1;
+  const index=this.players.controllers.findIndex(controller=>controller?.actor===actor);
+  if(index<0||!this.owns(actor))throw Error('Native 040340 directed actor controller is stale');
+  return index;
+ }
+ directedControllerDefeated(){
+  const index=this.directedControllerIndex();
+  if(index<0)return false;
+  const controller=this.players.controllers[index]!;
+  if(!controller.scriptDefeated)throw Error('Native 040340 controller virtual544 unavailable');
+  return controller.scriptDefeated();
+ }
+ releaseDirectedController(){
+  const index=this.directedControllerIndex();
+  if(index>=0)this.releaseController(index);
+ }
  publishInteractionCandidate(actor:NativeWorldActor){
   const serial=actor.serial;
   if(!this.owns(actor)||!actor.id||serial===undefined||!Number.isInteger(serial)||serial<1||serial>0xffff)

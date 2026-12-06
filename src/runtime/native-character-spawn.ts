@@ -325,6 +325,7 @@ class PlacedEnemyController {
  placeHeading(heading:number){this.heading=this.smoothedHeading=heading;}
  setPatrolOrigin(x:number,y:number){this.patrolOrigin=[x,y,0];}
  get targetingPlayer(){return this.state===3;}
+ scriptDefeated(){return this.actor.workView.getInt16(190,true)===29;}
  get targetDisabled(){return this.rescueRetired||!!this.rescue&&this.actor.workView.getInt16(190,true)===29;}
  private get nativeKind(){return this.rampage?6:this.kind;}
  private motionClip(semantic:number){return nativeEnemyMotionClip(this.rescue?.kind??this.nativeKind,semantic,!this.shieldAttached);}
@@ -2420,7 +2421,7 @@ export class NativePlacedEnemies<T> {
   const controller=actors.players.controllers.find(c=>c?.actor instanceof NativePoolActor&&c.actor.characterId===character);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor))
    throw Error('Native B2990 NPC controller unavailable: '+character);
-  return controller.actor.workView.getInt16(190,true)===29;
+  return controller.scriptDefeated();
  }
  /** B01E0 looks up the live POST_ENM controller, never a second actor. */
  forceScriptShock(actor:NativeWorldActor,record:Uint8Array){

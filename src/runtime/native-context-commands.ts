@@ -1,6 +1,6 @@
 import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
-import {linGachaItems,linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
+import {decodeLinInstructionAt,linGachaItems,linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import type {NativeCharacterPreloader,NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
@@ -15,6 +15,7 @@ import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {NATIVE_HIDDEN_KID_EFFECTS,type NativeHiddenKids} from './native-hidden-kids.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from './actor-use.ts';
+import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
@@ -33,6 +34,7 @@ export class NativeContextCommands {
  private enemyCombatState?:(actor:NativeWorldActor,record:Uint8Array)=>boolean;
  private npcDefeated?:(npcId:number)=>boolean;
  private enemyScriptShock?:(actor:NativeWorldActor,record:Uint8Array)=>void;
+ private directedEnemies?:Pick<NativeActorLifecycle,'directedControllerDefeated'|'releaseDirectedController'>;
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
@@ -72,6 +74,10 @@ export class NativeContextCommands {
  bindEnemyCombatState(read:NonNullable<NativeContextCommands['enemyCombatState']>){if(this.enemyCombatState)throw Error('Native enemy combat state owner already bound');this.enemyCombatState=read;}
  bindNpcDefeated(read:NonNullable<NativeContextCommands['npcDefeated']>){if(this.npcDefeated)throw Error('Native NPC death owner already bound');this.npcDefeated=read;}
  bindEnemyScriptShock(apply:NonNullable<NativeContextCommands['enemyScriptShock']>){if(this.enemyScriptShock)throw Error('Native enemy script shock owner already bound');this.enemyScriptShock=apply;}
+ bindDirectedEnemies(actors:NonNullable<NativeContextCommands['directedEnemies']>){
+  if(this.directedEnemies)throw Error('Native 040190 directed controller owner already bound');
+  this.directedEnemies=actors;
+ }
  bindPickups(owner:TbxPlacementOwner){if(this.pickupOwner)throw Error('Native POST_TBX pickup owner already bound');this.pickupOwner=owner;}
  bindPointDrops(owner:NonNullable<NativeContextCommands['pointDrops']>){if(this.pointDrops)throw Error('Native B02B0 point drop owner already bound');this.pointDrops=owner;}
  bindEnemyGenerators(binding:NonNullable<NativeContextCommands['enemyGenerators']>){if(this.enemyGenerators)throw Error('Native B14F0 generator owner already bound');this.enemyGenerators=binding;}
@@ -721,6 +727,19 @@ export class NativeContextCommands {
    if(!this.alternateChargeLock)throw Error('Native 058B00 player charge lock unavailable');
    this.alternateChargeLock(word(c.operands,2)!==0);
    return {yield:false};
+  }
+  if(selector===0xd||selector===0xe){
+   const actors=this.directedEnemies;
+   if(!actors)throw Error('Native 040190 directed controller owner unavailable');
+   if(selector===0xe){
+    actors.releaseDirectedController();
+    return {yield:false};
+   }
+   if(!m)throw Error('Native 09F570/0D LIN owner unavailable');
+   const jump=decodeLinInstructionAt(m.file,c.nextOffset);
+   if(jump.opcode!==0x701b)throw Error('Native 09F570/0D requires a 701B label');
+   const skip=m.labelOffset(word(jump.operands)),defeated=actors.directedControllerDefeated();
+   return {yield:defeated,nextOffset:defeated?jump.nextOffset:skip};
   }
   if(c.opcode===0x702e)return this.waitForCommand(c,this.placePowerSwitches(c));
   if(c.opcode===0x702d||c.opcode===0x703e){

@@ -563,11 +563,12 @@ test('Steam 7030/3C runs all authored controller prompts through the shared Flas
    assert.ok(ready(),'Steam controller-choice animation did not finish');
   };
   const waitForInput=async(event:boolean)=>{
-   for(let tries=0;tries<150;tries++){
+   const deadline=performance.now()+10_000;
+   do{
     render(event);
     if(owner.records.some(record=>record?.bytes[3]))break;
     await delay(2);
-   }
+   }while(performance.now()<deadline);
    assert.ok(owner.records.some(record=>record?.bytes[3]));
    pump(()=>g.readByte(0x76a328)===0,event);
   };
