@@ -566,9 +566,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    scheduleAC1D0:current=>gameplay.restorePlayBgm(()=>current()&&!controller.signal.aborted)
   }));
   playerUpdate.bindTraversal({placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),
+   crossingChasers:{pause:()=>chasers.pauseForCrossing(),follow:(position,heading)=>chasers.followCrossing(position,heading),finish:over=>chasers.finishCrossing(over)},
    chaserDoor:(target,heading)=>chasers.enterDoor(target,heading),doorCutIn:{prepare:()=>linFlash.prepareDoorCutIn(),pending:()=>linFlash.doorCutInPending}});
   camera.bindTraversalTuning(params);
   commands.bindRectTraversal((selector,heading,variant,target)=>playerUpdate.offerRectTraversal(selector,heading,variant,target));
+  commands.bindRectCrossing((heading,variant)=>playerUpdate.offerRectCrossing(heading,variant));
   commands.bindAlternateChargeLock(enabled=>playerUpdate.setAlternateChargeLock(enabled));
   commands.bindObjectPlacement({create:(object,model,motion)=>placement.createObject(actorPool,object,model,motion),release:actor=>actors.release(actor),
    createWcm:(record,model)=>placement.createWcm(actorPool,record,model,()=>!!(binding.game.flags[17]&0x20000)),

@@ -3360,6 +3360,8 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    {name:'e43_000_000',occurrence:746,placement:834,event:645,map:105,group:1,id:2,state:3,clip:47,door:1},
    {name:'e80_002_005',occurrence:561,placement:818,event:1110,map:166,group:1,id:2,state:3,clip:47,door:2},
    {name:'e63_001_002',occurrence:228,placement:281,event:852,map:174,group:2,id:1,state:3,clip:56,door:3},
+   {name:'e51_000_001',occurrence:1598,placement:0,event:698,map:34,group:10,id:1,state:9,clip:55},
+   {name:'e51_000_001',occurrence:1622,placement:0,event:698,map:34,group:10,id:2,state:10,clip:36},
   ];
   for(const prepared of [false,true])for(const entry of cases){
    const raw=await read(`data/_scr/ha/${entry.name}.lin`),file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
@@ -3397,23 +3399,27 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const update=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(0),undefined,{actors,motion,collision:()=>map,
     updateWeaponCounter:()=>{},playWeaponSelectionCue:id=>sounds.push(id),playFootstep:id=>sounds.push(id),playFallCue:id=>sounds.push(id),
     interactionPrompt:id=>prompts.push(id),traversal:{placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),
+     crossingChasers:{pause:()=>chasers.pauseForCrossing(),follow:(position,heading)=>chasers.followCrossing(position,heading),finish:over=>chasers.finishCrossing(over)},
      restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),chaserDoor:(target,heading)=>chasers.enterDoor(target,heading),doorCutIn:{prepare:()=>flash.prepareDoorCutIn(),pending:()=>flash.doorCutInPending}}});
    update.bindPose(pose);
    commands.bindRectTraversal((selector,heading,variant,target)=>update.offerRectTraversal(selector,heading,variant,target));
+   commands.bindRectCrossing((heading,variant)=>update.offerRectCrossing(heading,variant));
    try{
     await commands.event(entry.event);await prepare.prepare(1);
-    const spawn=decodeLinInstructionAt(file,entry.placement);
-    assert.equal(spawn.opcode,0x701d);
-    await commands.prepassHandlers.get(spawn.opcode)!(spawn);
-    b.world.flags=0;commands.execute(spawn);await commands.settled();commands.execute(spawn);
+    const crossing=entry.state===9||entry.state===10;
+    if(!crossing){
+     const spawn=decodeLinInstructionAt(file,entry.placement);
+     assert.equal(spawn.opcode,0x701d);
+     await commands.prepassHandlers.get(spawn.opcode)!(spawn);
+     b.world.flags=0;commands.execute(spawn);await commands.settled();commands.execute(spawn);
+    }else b.world.flags=0;
     const command=decodeLinInstructionAt(file,entry.occurrence),block=readLinArgumentBlock(file,command);
     const params=new DataView(command.operands.buffer,command.operands.byteOffset,command.operands.length),
      objectGroup=params.getUint16(2),objectId=params.getUint16(4);
     const resource=contexts.events.find(e=>e.id===entry.event)!.resource as NativeEventDataResource;
-    const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===objectGroup)!;
-    assert.ok(task,entry.name);
-    const target=task.actors![task.records.findIndex(r=>(r[10]|r[11]<<8)===objectId)] as NativePoolActor;
-    assert.ok(target.model);
+    const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===objectGroup);
+    const target=task?.actors?.[task.records.findIndex(r=>(r[10]|r[11]<<8)===objectId)] as NativePoolActor|undefined;
+    if(!crossing)assert.ok(target?.model,entry.name);
     const player=factory.createResidentCharacter(1)!;playerOwner.player=player;
     b.game.nativeBoot.playerModelId=1;b.game.work[22]=2;
     player.workView.setInt16(120,130,true);player.workView.setInt32(248,-1,true);
@@ -3421,13 +3427,15 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     const trigger=contexts.callbacks.find(t=>t.group===entry.group&&t.id===entry.id);
     assert.ok(trigger,entry.name);
     if(entry.heading!==undefined)assert.equal(trigger.action,entry.heading);
-    const [x,y,z]=target.model.position,heading=(trigger.action+180)*Math.PI/180;
-    placement.place(player,[x+3,y,z],0);placement.heading(player,heading);
+    const [x,y,z]=target?.model?.position??[(trigger.minimum[0]+trigger.maximum[0])/2,(trigger.minimum[1]+trigger.maximum[1])/2,trigger.centerZ];
+    const heading=(trigger.action+180)*Math.PI/180;
+    placement.place(player,[x+(crossing?0:3),y,z],0);placement.heading(player,heading);
     globals.cameraActor=player;
     globals.cameraBody=pool.allocateBody()!;
     globals.word(0x7b92d0,32);globals.byte(0x7eaac4,1);globals.word(0x7b9364,1);globals.float(0x802ca4,1);
     globals.float(0x7ebbd4,4);globals.float(0x7ebbec,1);globals.float(0x2e44f8,1);
     const clock=()=>({integerDelta:32,floatingDelta:32,normalizedDelta:1});
+    if(crossing){b.game.chaserSlots[0]=4;await prepare.prepare(4);await chasers.create();}
     if(entry.door===3){
      const party=new LinMachine(partyLin,{work:b.game.work,flags:b.game.flags,chaserSlots:b.game.chaserSlots,stateOwnership:'shared'});
      party.enterBorrowed(330);
@@ -3502,7 +3510,53 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
     globals.word(0x80352e,32);update.update(player,clock());globals.word(0x80352e,0);
     assert.equal(player.u16(36),entry.state);
     assert.equal(sounds[0],entry.state===3?undefined:2);
+    if(crossing){
+     const model=player.model!,body=player.physics!,chaser=playerOwner.chasers[0]!;
+     const tick=()=>{
+      const sample=clock();
+      update.update(player,sample);motion.update(model,sample);model.flags&=~0x1000;
+      chaser.update!(chaser,sample);motion.update(chaser.model!,sample);
+      pose.evaluate(model,sample);camera.update(undefined,pose);
+     };
+     tick();
+     assert.equal(player.stageFlags&0x40,0x40);
+     assert.equal(ask(),block.label.nextOffset); // AFE40 always skips the 701B argument block.
+     assert.equal(contexts.deferTraversalCallbacks(true,b.game.flags),true);
+     assert.equal(model.channels[0]!.clip,7);
+     assert.equal(chaser.workView.getUint32(112,true)&1,1);
+     // Feed the contact word consumed by the Steam state handlers. This test
+     // exercises the crossing on contact independently of approaching the wall.
+     body.contactFlags=0;
+     tick();assert.equal(player.workView.getInt16(112,true),1);
+     body.contactFlags=4;
+     tick();
+     if(entry.state===9){tick();assert.equal(chaser.u16(36),4);assert.equal(chaser.model!.channels[0]!.clip,55);}
+     assert.equal(model.channels[0]!.clip,entry.clip);
+     assert.equal(globals.readDword(0x2e4504),entry.state===9?8:9);
+     assert.ok(camera.state.output.every(Number.isFinite));
+     for(let i=0;i<600&&player.u16(36)!==0;i++)tick();
+     const channel=model.channels[0]!;
+     assert.equal(player.u16(36),0,JSON.stringify({phase:player.workView.getInt16(112,true),clip:channel.clip,key:channel.keyIndex,remaining:channel.remainingTicks,flags:channel.flags}));
+     assert.equal(channel.clip,1);
+     assert.equal(player.stageFlags&0x41,0);assert.equal(body.flags&0x2080,0);
+     assert.equal(chaser.u16(36),0);assert.equal(chaser.workView.getUint32(112,true)&1,0);
+     assert.equal(globals.readDword(0x2e4504),1);
+     assert.equal(contexts.deferTraversalCallbacks(false,b.game.flags),false);
+     // Installed scripts pass flag 0. Exercise the independently verified
+     // nonzero A6A90 route and its one-shot platform side effect as well.
+     contexts.setTraversalCompletionFlag(2037);
+     assert.equal(contexts.deferTraversalCallbacks(true,b.game.flags),true);
+     assert.equal(b.game.flags[2037>>>5]&(1<<(2037&31)),0);
+     assert.equal(contexts.deferTraversalCallbacks(false,b.game.flags),false);
+     assert.ok(b.game.flags[2037>>>5]&(1<<(2037&31)));
+     assert.ok(g.platform787024.flags&0x200000);
+     g.platform787024.flags=0;
+     contexts.deferTraversalCallbacks(false,b.game.flags);
+     assert.equal(g.platform787024.flags,0);
+     continue;
+    }
     if(entry.state===3){
+     assert.ok(target?.model);
      assert.equal(params.getUint16(6),entry.door);
      const body=player.physics!;body.ignoreMask|=0x8000000;globals.cameraBody.ignoreMask|=0x8000000;
      const cutIn=entry.door===0&&prepared;

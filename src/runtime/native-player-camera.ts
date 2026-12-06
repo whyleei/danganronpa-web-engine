@@ -33,7 +33,7 @@ export class NativePlayerCamera{
  private parameters():NativeCameraParameters{const g=this.globals;return {pitchDegrees:g.readFloat(0x7ebbd0),distance:g.readFloat(0x7ebbd4),lateralOffset:g.readFloat(0x7ebbd8),heightOffset:g.readFloat(0x7ebbdc),inputSpeed:g.readFloat(0x7ebbe0),minPitchDegrees:g.readFloat(0x7ebbe4),maxPitchDegrees:g.readFloat(0x7ebbe8),zoom:g.readFloat(0x7ebbec)};}
  bindTraversalTuning(params:Uint8Array){
   const view=new DataView(params.buffer,params.byteOffset,params.length),base=Number(view.getBigUint64(24,true));
-  this.traversalTuning=new DataView(params.buffer,params.byteOffset+base+572,40);
+  this.traversalTuning=new DataView(params.buffer,params.byteOffset+base+572,64);
  }
  bindScissorCamera(lock:Pick<NativePlayerScissors<unknown>,'lockTarget'|'cycleLock'>,params:Uint8Array){
   const view=new DataView(params.buffer,params.byteOffset,params.length),base=Number(view.getBigUint64(24,true));
@@ -55,7 +55,7 @@ export class NativePlayerCamera{
  initialize(heading:number){if(!Number.isFinite(heading))throw Error('Native060F80 heading required');const g=this.globals,p=this.parameters(),reset=nativeCameraResetInputs(p,heading);g.dword(0x2e4504,reset.mode);g.float(0x2e44f8,p.zoom);g.float(0x802cbc,p.zoom);g.float(0x2e44f0,reset.pitch);g.float(0x802ce0,reset.pitch);g.float(0x2e44f4,p.distance);g.float(0x802ce4,p.distance);const flag500=g.readDword(0x7b97f8+4*(500>>>5))&(1<<(500&31));if(flag500&&this.players.chasers[0]){const actor=this.players.chasers[0];if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native060F80 chaser model unavailable');g.cameraActor=actor;g.float(0x2e44ec,actor.model.heading);g.float(0x802cdc,actor.model.heading);g.dword(0x2e4490,1036831949);}else{g.float(0x2e44ec,heading);g.float(0x802cdc,heading);g.cameraActor=this.players.player;}this.state.resetCount=1;const published=[0x802cc4,0x802cc8,0x802ccc,0x802cd0,0x802cd4,0x802cd8].map(a=>g.readFloat(a));for(const frame of [this.state.current,this.state.goal,this.state.resolved,this.state.output]){frame.set(published);frame[6]=f(heading);frame[7]=reset.pitch;frame[8]=p.zoom;frame[9]=p.distance;}g.float(0x802cb0,reset.near);this.update();this.goal();this.state.resetCount=2;this.copyDesiredToCurrent();this.initializations++;this.trace.push('060F80-history-reset');}
  update(prepareAim?:(actor:NativePoolActor)=>void,pose?:Pick<NativeModelPose,'bonePosition'>){const g=this.globals;if(this.world()&0x10000800)return;collectNativeCameraCandidates(this.actors(),this.world(),g.cameraCandidates);g.dword(0x2e4524,g.cameraCandidates.count);g.qwordZero(0x2e4d28);g.qwordZero(0x2e4d30);const mode=g.readDword(0x2e4504);
   if(mode===2||mode===3){this.aimCamera(mode,prepareAim);return;}
-  if(mode===5||mode===6||mode===7){this.traversalCamera(mode,pose);return;}
+  if(mode>=5&&mode<=9){this.traversalCamera(mode,pose);return;}
   if(mode===0)return; // 0583C0 default retains the published frame during a held traversal.
   if(mode===10||mode===11||mode===12){this.knockdownCamera(mode,pose);return;}
   if(mode===13){
@@ -164,15 +164,16 @@ export class NativePlayerCamera{
   publishNativeCameraLook(g);
   return ()=>words.forEach((at,i)=>g.dword(at,previous[i]));
  }
- /** 05AF10 follows the player at a doorway. 05B730/05B490 follow part 3. */
- private traversalCamera(mode:5|6|7,pose?:Pick<NativeModelPose,'bonePosition'>){
+ /** 05AF10 follows the doorway. 05B730/05B490/05AC70/05A9D0 follow part 3. */
+ private traversalCamera(mode:number,pose?:Pick<NativeModelPose,'bonePosition'>){
   const g=this.globals,actor=g.cameraActor,tuning=this.traversalTuning;
   if(!(actor instanceof NativePoolActor)||!actor.model||!tuning||(mode!==5&&!pose))throw Error('Native RECT00 traversal camera owner unavailable');
-  const at=mode===5?0:mode===6?16:28,degrees=actor.workView.getInt16(116,true),angle=nativeDegreesToRadians(degrees);
+  const at=mode===5?0:16+12*(mode-6),degrees=actor.workView.getInt16(116,true)+(mode===9?180:0);
+  const angle=nativeDegreesToRadians(degrees);
   const position=this.hitJoint;
   if(mode===5)position.set(actor.model.position);
   else pose!.bonePosition(actor.model,3,position,0);
-  const offset=mode===5?0:.25;
+  const offset=mode===5?0:mode===9?.5:.25;
   g.float(0x2e44e0,f(position[0]+f(f(Math.cos(angle))*offset)));
   g.float(0x2e44e4,f(position[1]+f(f(Math.sin(angle))*offset)));
   g.float(0x2e44e8,mode===5?f(position[2]+f(tuning.getInt32(at+12,true)*f(.01))):position[2]);

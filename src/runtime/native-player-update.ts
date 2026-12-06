@@ -72,6 +72,11 @@ export type NativePlayerUpdateOwners={
   placement:Pick<NativeActorPlacement,'place'|'heading'>;
   moveChasers:(active:boolean,door?:boolean)=>void;
   chaserDoor?:(target:NativePoolActor,heading:number)=>void;
+  crossingChasers?:{
+   pause:()=>void;
+   follow:(position:[number,number,number],heading:number)=>void;
+   finish:(firstChaserCrossed:boolean)=>void;
+  };
   restoreCamera:(actor:NativePoolActor,heading:number)=>void;
   doorCutIn?:{prepare:()=>void;pending:()=>boolean};
  };
@@ -200,6 +205,21 @@ export class NativePlayerUpdate{
   work.setUint32(100,(flags&0xff0e07ff)|(selector===0?0x800:selector===1?0x2000:0x4000),true);
   work.setUint16(114,variant,true);work.setInt16(116,heading,true);
   return false;
+ }
+ /** 05CBE0/05CA90 offer a crossing using the RECT heading, without a POST_OBJ. */
+ offerRectCrossing(heading:number,variant:0|1){
+  const owners=this.owners,player=owners?.actors.players.player;
+  if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native RECT00 crossing player unavailable');
+  const work=player.workView,flags=work.getUint32(100,true);
+  if(flags&0x400||!nativeRectFacing(player,heading,this.g,false))return;
+  if(player.u16(36)!==9){
+   if(!owners?.interactionPrompt)throw Error('Native 05CBE0/05CA90 HUD owner unavailable');
+   owners.interactionPrompt(variant===0?5:6);
+  }
+  this.traversalTarget=undefined;
+  work.setUint32(100,(flags&0xff0e07ff)|(variant===0?0x8000:0x10000),true);
+  work.setBigUint64(104,0n,true);
+  work.setInt16(116,heading,true);
  }
  releaseRectTraversal(player:NativePoolActor){
   if(this.traversalTarget?.player===player)this.traversalTarget=undefined;
@@ -368,6 +388,7 @@ export class NativePlayerUpdate{
   else if(state===2)this.walk(actor,hero,clock);
   else if(state===3)this.rectDoor(actor,hero);
   else if(state>=5&&state<=8)this.rectTraversal(actor,state,hero,clock);
+  else if(state===9||state===10)this.rectCrossing(actor,state,clock);
   else if(state===11)this.readyAim(actor,clock);
   else if(state===12)this.holdAim(actor,clock);
   else if(state===13)this.lowerAim(actor,clock);
@@ -499,6 +520,75 @@ export class NativePlayerUpdate{
   const weapon=actor.attachments[2]?.model;
   if(!weapon)throw Error('Native BCAC0 traversal weapon unavailable');
   weapon.parent=model;weapon.word(224,actor.workView.getInt16(channel.commands&0x2000000?36:120,true));weapon.position.fill(0);
+ }
+
+ /** 053420 / 053AF0 approach a collision boundary before playing the crossing clip. */
+ private rectCrossing(actor:NativePoolActor,state:9|10,clock:NativeWorldClock){
+  const {owners,pose,g}=this,model=actor.model!,body=actor.physics!,work=actor.workView;
+  const traversal=owners?.traversal,chasers=traversal?.crossingChasers,channel=model.channels[0];
+  if(!owners||!traversal||!chasers||!pose||!channel)throw Error('Native 053420/053AF0 crossing owner unavailable');
+  const hero=((g.readWord(0x7b9364)-1)&65535)<=2;
+  const over=state===9,phase=work.getInt16(112,true),degrees=work.getInt16(116,true);
+  const angle=nativeDegreesToRadians(degrees),heading=nativeWrapAngle(nativeDegreesToRadians(degrees+180));
+  const offset=(distance:number):[number,number,number]=>[f(model.position[0]+f(f(Math.cos(angle))*f(distance))),
+   f(model.position[1]+f(f(Math.sin(angle))*f(distance))),model.position[2]];
+  if(phase<0||phase>(over?3:2))throw Error('Native RECT00 crossing phase unavailable: '+phase);
+  const crossingClip=over?55:36;
+  if(phase===0&&!owners.motion.findClip(model,crossingClip))throw Error('Native RECT00 crossing clip unavailable: '+crossingClip);
+  const finish=phase===(over?3:2)&&channel.clip===crossingClip&&!!(channel.flags&1);
+  if(finish&&(g.readDword(0x7ebba0)&0x1000))throw Error('Native 08F890 challenge crossing callback unavailable');
+  actor.stageFlags|=1;body.flags|=0x2000;
+  for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor&&chaser.physics)chaser.physics.flags|=0x2000;
+  g.dword(0x2e4504,1);
+  if(phase===0||(phase===1&&!(body.contactFlags&0x204))){
+   traversal.placement.heading(actor,heading);
+   const movement=readNativeActorMovement(work);
+   let vectors=this.movementViews.get(body);
+   if(!vectors){vectors=nativeBodyMovementView(body);this.movementViews.set(body,vectors);}
+   nativeAccelerate(movement,vectors,{running:false,movementAngle:heading,facingAngle:heading,
+    analogScale:1,speedMultiplier:1,normalizedDelta:clock.normalizedDelta});
+   writeNativeActorMovement(work,movement);
+   if(channel.clip!==7)requestNativePlayerMotion(actor,7,0,false,false,owners.motion);
+   if(phase===0){chasers.pause();actor.stageFlags|=0x40;work.setInt16(112,1,true);}
+  }else if(phase===1){
+   if(!over){
+    body.flags|=0x80;
+    traversal.placement.heading(actor,heading);
+    requestNativePlayerMotion(actor,crossingClip,0,true,false,owners.motion);
+   }
+   work.setInt16(112,2,true);
+  }else if(over&&phase===2){
+   body.flags|=0x80;
+   chasers.follow(offset(.05),degrees);
+   traversal.placement.place(actor,offset(hero?1.05:.05),2);
+   traversal.placement.heading(actor,heading);
+   work.setInt16(112,3,true);
+  }
+  if(over&&work.getInt16(112,true)===3){
+   if(channel.clip!==crossingClip)requestNativePlayerMotion(actor,crossingClip,0,true,false,owners.motion);
+   if(hero)this.applyTraversalWeaponMarker(actor);
+  }
+  if(finish){
+   const exit=new Float32Array(3);
+   pose.evaluate(model,clock);pose.bonePosition(model,0,exit,0);
+   if(!over&&hero){
+    exit[0]=f(exit[0]+f(f(Math.cos(model.heading))*f(1.2)));
+    exit[1]=f(exit[1]+f(f(Math.sin(model.heading))*f(1.2)));
+   }
+   traversal.placement.place(actor,[exit[0],exit[1],exit[2]],2);
+   body.flags&=~0x2080;
+   for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor&&chaser.physics)chaser.physics.flags&=~0x2000;
+   actor.stageFlags&=~0x41;actor.word(38,state);actor.word(36,0);
+   requestNativePlayerMotion(actor,1,0,false,true,owners.motion);
+   traversal.restoreCamera(actor,model.heading);chasers.finish(over);
+  }else if(over?work.getInt16(112,true)===3:work.getInt16(112,true)===2)g.dword(0x2e4504,over?8:9);
+  work.setUint32(100,work.getUint32(100,true)|0x400,true);
+  this.postWalk(actor,owners);
+  if(channel.flags&4){
+   const first=over?(hero?794:881):(hero?812:879);
+   if(channel.commands&0x1000)owners.playWeaponSelectionCue?.(first);
+   if(over&&(channel.commands&0x2000))owners.playWeaponSelectionCue?.(hero?795:879);
+  }
  }
 
  /** 051DF0 owns the action until the motion marker authorizes the LIN block. */
@@ -1214,13 +1304,19 @@ export class NativePlayerUpdate{
  }
  private activateInteraction(player:NativePoolActor,owners:NativePlayerUpdateOwners){
   const flags=player.workView.getUint32(100,true);
-  if(flags&0x00a19000)throw Error('Native 05ECE0 other interaction activation unavailable');
+  if(flags&0x00a01000)throw Error('Native 05ECE0 other interaction activation unavailable');
   if(flags&0x6800){
    this.requireTraversalObject(player);
    if(!owners.traversal||!owners.playWeaponSelectionCue)throw Error('Native 05ECE0 traversal activation owners unavailable');
    const state=flags&0x800?3:(flags&0x2000?5:6)+(player.workView.getUint16(114,true)?2:0);
    player.word(38,player.u16(36));player.word(36,state);
    if(state!==3)owners.playWeaponSelectionCue(2);
+   return true;
+  }
+  if(flags&0x18000){
+   if(!owners.traversal?.crossingChasers||!owners.playWeaponSelectionCue)throw Error('Native 05ECE0 crossing activation owner unavailable');
+   player.word(38,player.u16(36));player.word(36,flags&0x8000?9:10);
+   owners.playWeaponSelectionCue(2);
    return true;
   }
   if(flags&0x400000){

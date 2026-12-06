@@ -340,7 +340,7 @@ export async function prepareSteamGame(canvas,controller,notify){
      !player?.model||!player.physics||!binding.game.playerHealth||!contexts.callbacks.length)return;
   const candidate=actors.interactionCandidate();
   if(candidate.kind==='live'&&candidate.actor.u16(36)===1)return;
-  if(player.stageFlags&0x40)unavailable('A7DD0 pending player callback latch');
+  if(contexts.deferTraversalCallbacks(!!(player.stageFlags&0x40),binding.game.flags))return;
   const [x,y]=player.model.position,z=player.physics.position[2];
   for(const trigger of contexts.callbacks){
    if(!nativeTriggerContains(trigger,[x,y,z]))continue;

@@ -1,6 +1,6 @@
 import {loadedLin,type LinFile,type LinSource} from '../formats/lin.ts';
 import {ScriptTransitionHost,scriptName} from './script-host.ts';
-import {initializeNativeLinLoad,type NativeScriptGlobals} from './native-script-globals.ts';
+import {initializeNativeLinLoad,writeNativeScriptFlag,type NativeScriptGlobals} from './native-script-globals.ts';
 import type {WorldTrigger} from './world-interaction.ts';
 import {NativeEventScriptRegistry} from './native-event-tasks.ts';
 import type {LinMachine,LinHost} from './lin-machine.ts';
@@ -32,6 +32,22 @@ export class NativeScriptContexts {
  get events():readonly NativeContextEvent[]{return this.frame().events;}
  get callbacks():readonly WorldTrigger[]{return this.frame().callbacks??[];}
  get worldCallback(){return this.host.depth<8?this.frame().worldCallback:undefined;}
+ /** AFE40 case 3 writes the completion flag and clears the shared A7DD0 latch. */
+ setTraversalCompletionFlag(flag:number){
+  this.view.setInt32(0x76a32c-BASE,flag,true);
+  this.view.setUint8(0x76a330-BASE,0);
+ }
+ /** Called after the A7DD0 eligibility gates, before scanning RECT00. */
+ deferTraversalCallbacks(active:boolean,flags:Uint32Array){
+  const latch=0x76a330-BASE;
+  if(active){this.view.setUint8(latch,1);return true;}
+  if(this.view.getUint8(latch)){
+   this.view.setUint8(latch,0);
+   const flag=this.view.getInt32(0x76a32c-BASE,true);
+   if(flag>0)writeNativeScriptFlag(flags,flag,1,this.globals);
+  }
+  return false;
+ }
  /** B3360 publishes the puzzle rule and the A54F0 firing flag in shared memory. */
  installShotRules(mask:number,detail:number,flag:number){
   this.view.setUint16(0x769df0-BASE,flag,true);

@@ -52,6 +52,7 @@ export class NativeContextCommands {
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
  private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
  private rectTraversal?:(selector:0|1|2,heading:number,variant:number,target:NativeWorldActor|undefined)=>boolean;
+ private rectCrossing?:(heading:number,variant:0|1)=>void;
  private shopActorUse?:(actor:NativePoolActor,shopId:number)=>void;
  private actorDialogue?:(actor:NativePoolActor,dialogue:ReturnType<NativeScriptContexts['captureActorDialogue']>)=>void;
  private archivePlacement?:{collected:(opcode:NativeArchivePlacementOpcode,id:number)=>boolean;bind:(actor:NativeWorldActor,opcode:NativeArchivePlacementOpcode,id:number,asset:PreparedNativeEffect<unknown>)=>void};
@@ -104,6 +105,7 @@ export class NativeContextCommands {
  bindFlaggedPlacement(bind:NonNullable<NativeContextCommands['flaggedPlacement']>){if(this.flaggedPlacement)throw Error('Native flagged placement already bound');this.flaggedPlacement=bind;}
  bindRectConfirm(confirm:NonNullable<NativeContextCommands['rectConfirm']>){if(this.rectConfirm)throw Error('Native RECT00 confirm owner already bound');this.rectConfirm=confirm;}
  bindRectTraversal(traverse:NonNullable<NativeContextCommands['rectTraversal']>){if(this.rectTraversal)throw Error('Native RECT00 traversal owner already bound');this.rectTraversal=traverse;}
+ bindRectCrossing(offer:NonNullable<NativeContextCommands['rectCrossing']>){if(this.rectCrossing)throw Error('Native RECT00 crossing owner already bound');this.rectCrossing=offer;}
  bindShopActorUse(bind:NonNullable<NativeContextCommands['shopActorUse']>){if(this.shopActorUse)throw Error('Native045E00 shop actor use already bound');this.shopActorUse=bind;}
  bindActorDialogue(bind:NonNullable<NativeContextCommands['actorDialogue']>){if(this.actorDialogue)throw Error('Native045D00 actor dialogue already bound');this.actorDialogue=bind;}
  bindArchivePlacement(owner:NonNullable<NativeContextCommands['archivePlacement']>){if(this.archivePlacement)throw Error('Native archive placement already bound');this.archivePlacement=owner;}
@@ -777,11 +779,20 @@ export class NativeContextCommands {
    }
    return {yield:false};
   }
-  if(selector===0||selector===1||selector===2||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
+  if((selector>=0&&selector<=3)||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
    if(!m)throw Error('Native AFE40 RECT00 script owner unavailable');
    const {jump,label}=readLinArgumentBlock(m.file,c),trigger=this.contexts.worldCallback;
    const event=trigger&&this.contexts.events.find(e=>e.id===trigger.eventId);
    if(!trigger||!event?.resource)return {yield:false,nextOffset:label.nextOffset};
+   if(selector===3){
+    const variant=word(c.operands,2);
+    if(variant===0||variant===1){
+     if(!this.rectCrossing)throw Error('Native AFE40 RECT00 crossing owner unavailable');
+     this.rectCrossing(trigger.action,variant);
+    }
+    this.contexts.setTraversalCompletionFlag(word(c.operands,4));
+    return {yield:false,nextOffset:label.nextOffset};
+   }
    if(selector===0||selector===1||selector===2){
     if(!this.rectTraversal)throw Error('Native AFE40 RECT00 traversal owner unavailable');
     const p=c.operands,actor=this.objectActor(trigger.eventId,word(p,2),word(p,4));

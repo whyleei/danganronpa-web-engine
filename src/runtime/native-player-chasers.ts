@@ -115,11 +115,45 @@ export class NativePlayerChasers<T>{
  /** 064860/064710 on entry, then 064710/063C20 on landing. */
  moveForTraversal(active:boolean,door=false){
   this.reposition(.8,active&&!door?70:-30);
+  if(active)this.pauseForCrossing();
+  else this.resetTraversalHistory();
+ }
+ /** 064860 stops recording follow points during the player's crossing. */
+ pauseForCrossing(){
+  for(const chaser of this.factory.pool.lifecycle.players.chasers){
+   if(!(chaser instanceof NativePoolActor))continue;
+   const work=chaser.workView;
+   work.setUint32(112,work.getUint32(112,true)|1,true);
+  }
+ }
+ /** 063D90 starts the first companion's crossing from the player's entry edge. */
+ followCrossing(position:Point3,heading:number){
+  const actor=this.factory.pool.lifecycle.players.chasers[0];
+  if(!actor)return;
+  if(!(actor instanceof NativePoolActor)||!actor.followHistory)throw Error('Native 063D90 chaser history unavailable');
+  const work=actor.workView;
+  actor.followHistory.set(position,0);
+  work.setUint16(108,0,true);work.setUint16(110,0,true);
+  work.setInt16(136,0,true);work.setInt16(138,heading,true);
+  work.setUint32(112,work.getUint32(112,true)&~0x34,true);
+  this.setMotionState(actor,4);
+ }
+ /** 063A80 (state 9 only), 064710, then 063C20. */
+ finishCrossing(firstChaserCrossed:boolean){
+  const actor=this.factory.pool.lifecycle.players.chasers[0];
+  if(firstChaserCrossed&&actor instanceof NativePoolActor){
+   for(const part of [actor,...actor.attachments])if(part?.model)part.model.flags&=~0x40;
+   this.setMotionState(actor,0);
+   this.request(actor,0,false,true);
+  }
+  this.reposition(.8,-30);
+  this.resetTraversalHistory();
+ }
+ private resetTraversalHistory(){
   for(const chaser of this.factory.pool.lifecycle.players.chasers){
    if(!chaser)continue;
    if(!(chaser instanceof NativePoolActor))throw Error('Native RECT00 chaser owner unavailable');
    const work=chaser.workView,flags=work.getUint32(112,true);
-   if(active){work.setUint32(112,flags|1,true);continue;}
    const history=chaser.followHistory,target=chaser.followTarget?.model;
    if(!history||!target)throw Error('Native 063C20 chaser history unavailable');
    history.fill(0);history.set(target.position,0);
@@ -182,6 +216,7 @@ export class NativePlayerChasers<T>{
   else if(state===1)this.reactToHit(actor,history);
   else if(state===2)this.follow(actor,history,clock);
   else if(state===3)this.reactToAim(actor,clock);
+  else if(state===4)this.crossWithPlayer(actor,history);
   else if(state===5)this.openDoor(actor);
   else if(state>=6&&state<=9)this.defend(actor,state,clock);
   else throw Error('Native063665 chaser movement state unavailable: '+state);
@@ -203,6 +238,30 @@ export class NativePlayerChasers<T>{
  }
  private request(actor:NativePoolActor,clip:number,stop=false,noMerge=false){
   requestNativePlayerMotion(actor,clip,0,stop,noMerge,this.runtime.motion);
+ }
+ /** 0622A0 holds the crossing clip until the player resets the follow route. */
+ private crossWithPlayer(actor:NativePoolActor,history:Float32Array){
+  const work=actor.workView,model=actor.model!,channel=model.channels[0]!;
+  const phase=work.getInt16(136,true);
+  actor.stageFlags|=1;
+  if(phase===0){
+   if(!this.runtime.motion.findClip(model,55))throw Error('Native 0622A0 chaser crossing clip unavailable');
+   actor.physics!.flags|=0x2080;
+   this.placement.place(actor,this.waypoint(history,work.getUint16(108,true)),2);
+   this.placement.heading(actor,nativeWrapAngle(nativeDegreesToRadians(work.getInt16(138,true)+180)));
+   work.setInt16(136,3,true);
+  }else if(phase!==3)throw Error('Native 0622A0 crossing phase unavailable: '+phase);
+  if(channel.clip!==55){
+   this.request(actor,55,true);
+   for(const part of [actor,...actor.attachments])if(part?.model)part.model.flags|=0x40;
+  }
+  if(channel.flags&4){
+   const hero=actor.characterId>=1&&actor.characterId<=3;
+   if(hero||actor.characterId===4){
+    if(channel.commands&0x1000)this.runtime.cue(hero?1093:816);
+    if(channel.commands&0x2000)this.runtime.cue(hero?1098:824);
+   }
+  }
  }
  /** 061610 consumes the hit already published through the actor words. */
  private reactToHit(actor:NativePoolActor,history:Float32Array){
