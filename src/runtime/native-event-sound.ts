@@ -5,7 +5,7 @@ import type {SceneAnimationRecord} from './scene-data.ts';
 type Point=readonly [number,number,number];
 export type EventSoundMix={volume:number;pan:number};
 export type EventSoundRequest=EventSoundMix&{id:number;position?:Point};
-export type EventSoundHandle={stop():void};
+export type EventSoundHandle={accepted?:boolean;stop():void};
 export type EventSoundBindings={table:NativeEventSoundTable;position:()=>Point;mix:(point:Point)=>EventSoundMix;play:(request:EventSoundRequest)=>EventSoundHandle};
 
 function name(bytes:Uint8Array){
@@ -18,10 +18,12 @@ function name(bytes:Uint8Array){
 /** 06DE00/06DE70 scan separate symbol and authored-name columns in SOUND64. */
 export class NativeEventSoundTable{
  private names:Map<string,number>[]=[new Map(),new Map()];
+ private priorities:Int16Array;
  constructor(bytes:Uint8Array){
   if(bytes.length<84)throw Error('Truncated SOUND64 SE table');
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),base=Number(v.getBigUint64(72,true)),count=v.getUint32(80,true);
   if(count>65535||base+24*count>bytes.length)throw Error('SOUND64 SE table outside source');
+  this.priorities=Int16Array.from({length:count},(_,i)=>v.getInt16(base+24*i+4,true));
   for(let i=0;i<count;i++)for(let j=0;j<2;j++){
    const at=Number(v.getBigUint64(base+24*i+8+8*j,true));
    if(at===0)continue;
@@ -30,6 +32,7 @@ export class NativeEventSoundTable{
    if(!column.has(key))column.set(key,i);
   }
  }
+ priority(id:number){return this.priorities[id];}
  id(record:Uint8Array){
   if(record.length!==2736)throw Error('Native EVTSE2736 required');
   const symbol=record[2564]!==0,offset=symbol?2564:2692;
@@ -53,30 +56,35 @@ export function nativeEventSoundMix(point:Point,listener:Point,forward:Point,rad
 export function sampleNativeEventSound(task:NativeEventTask,record:SceneAnimationRecord,sample:NativeEventSample,owner:EventSoundBindings){
  const v=new DataView(task.memory.buffer),row=record.data;
  task.current=row;
+ v.setUint8(144,0);
  v.setUint32(40,sample.flags,true);
- if(sample.flags&8){if(sample.index===0)v.setInt32(148,-2,true);return;}
+ if(sample.flags&8){if(sample.index<=0)v.setInt32(148,-2,true);return;}
  if(sample.flags&1||sample.frozen)return;
  const previous=v.getInt32(120,true),lastPlayed=v.getInt32(148,true),previousDuration=v.getInt32(124,true);
  const changed=previous!==sample.index||lastPlayed!==sample.index||(!sample.index&&previousDuration>sample.durationTicks);
+ v.setUint32(40,(sample.flags&~4)|(changed?4:0),true);
  v.setInt32(120,sample.index,true);
  v.setInt32(124,sample.durationTicks,true);
- v.setInt32(128,Math.min(sample.durationTicks,sample.elapsedTicks+8),true);
- if(!changed)return;
- v.setUint32(40,(sample.flags&~4)|4,true);
- const id=owner.table.id(row),mode=row[2734];
- let request:EventSoundRequest|undefined;
- if(id!==null&&mode<3){
-  const src=new DataView(row.buffer,row.byteOffset,row.length);
-  if(mode===2){
-   const position=[src.getFloat32(80,true),src.getFloat32(84,true),src.getFloat32(88,true)] as const,mix=owner.mix(position);
-   request={id,...mix,position:mix.pan!==0?position:undefined};
-  }else{
-   const volume=mode?src.getInt16(2730,true):100,pan=mode?src.getInt16(2732,true):0;
-   request={id,volume,pan,position:pan!==0?owner.position():undefined};
+ v.setInt32(128,sample.elapsedTicks,true);
+ if(changed){
+  v.setInt32(148,sample.index,true);
+  task.eventSound=undefined;
+  const id=owner.table.id(row),mode=row[2734];
+  if(id!==null&&mode<3){
+   const src=new DataView(row.buffer,row.byteOffset,row.length);
+   let request:EventSoundRequest;
+   if(mode===2){
+    const position=[src.getFloat32(80,true),src.getFloat32(84,true),src.getFloat32(88,true)] as const,mix=owner.mix(position);
+    request={id,...mix,position:mix.pan!==0?position:undefined};
+   }else{
+    const volume=mode?src.getInt16(2730,true):100,pan=mode?src.getInt16(2732,true):0;
+    request={id,volume,pan,position:pan!==0?owner.position():undefined};
+   }
+   const handle=owner.play(request);
+   if(handle.accepted!==false)task.eventSound=handle;
   }
  }
- task.eventSound=request?owner.play(request):undefined;
- v.setInt32(148,sample.index,true);
+ v.setInt32(128,Math.min(sample.durationTicks,sample.elapsedTicks+8),true);
 }
 
 /** 06F6D0 releases only cues marked for stopping at the record boundary. */

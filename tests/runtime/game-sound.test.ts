@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as settle} from 'node:timers/promises';
+import {existsSync} from 'node:fs';
 import {NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
+import {NativeEventSoundTable} from '../../src/runtime/native-event-sound.ts';
+import {AcbWaveResolver,resolveNativeSe} from '../../src/server/sound-cues.ts';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 
 const createBgmVolume=(volume:number)=>new NativeBgmVolume(volume);
 
@@ -31,6 +35,108 @@ test('shared voice slots include pending loads and the native stop releases all 
   await restarted;
   assert.equal(audio.voiceBusy(),false);
  }finally{audio.dispose();}
+});
+
+test('all effect callers share 32 live slots and a cancelled request releases its own slot immediately',async t=>{
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:class {state='running';close(){return Promise.resolve();}},configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ const pending=new Map<number,{signal:AbortSignal,finish:(reply:Response)=>void}>();
+ t.mock.method(globalThis,'fetch',(url:string,init:RequestInit)=>new Promise<Response>((resolve,reject)=>{
+  const signal=init.signal!,query=new URL(url,'http://localhost').searchParams;
+  pending.set(Number(query.get('id')),{signal,finish:resolve});
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ }));
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:()=>assert.fail('No wave should be downloaded')},new AbortController(),()=>{},createBgmVolume);
+ const requests:Promise<void>[]=[];
+ const start=(id:number,options={})=>{
+  const handle=audio.startEffect(id,100,options);
+  requests.push(handle.done);
+  return handle;
+ };
+ try{
+  requests.push(audio.effect(10));
+  const handles=Array.from({length:31},(_,index)=>start(11+index,{pan:90,mix:()=>({volume:30,pan:10})}));
+  assert.ok(handles.every(handle=>handle.accepted));
+  assert.equal(start(42).accepted,false);
+  await settle();
+  assert.equal(pending.size,32);
+  handles[0].stop();
+  const replacement=start(43);
+  assert.equal(replacement.accepted,true);
+  await handles[0].done;
+  handles[0].stop();
+  assert.equal(start(44).accepted,false);
+  await settle();
+  assert.equal(pending.get(11)!.signal.aborted,true);
+  assert.equal(pending.get(43)!.signal.aborted,false);
+  pending.get(43)!.finish(Response.json({silent:true}));
+  await replacement.done;
+  assert.equal(start(45).accepted,true);
+  assert.equal(start(46).accepted,false);
+  audio.stopEffects();
+  assert.equal(start(47).accepted,true);
+  await settle();
+  assert.deepEqual([...pending].filter(([id,entry])=>!entry.signal.aborted&&id!==43).map(([id])=>id),[47]);
+ }finally{audio.dispose();await Promise.allSettled(requests);}
+});
+
+test('Steam BD120 and BD1B0 select only priority 255 cues, including an already requested decode',{skip:!existsSync('dataset.local.json')},async t=>{
+ const cpk=await localCpkReader();
+ t.after(()=>cpk.close());
+ const soundTable=await cpk.bytes('data/_dat/sound64.bnd'),table=new NativeEventSoundTable(soundTable);
+ const select=(id:number)=>resolveNativeSe(soundTable,id);
+ const bank=new AcbWaveResolver(await cpk.bytes(select(720).acbPath));
+ assert.equal(table.priority(720),255);assert.equal(table.priority(2),200);
+ const started:{wave:number;offset:number;source:{stopped:boolean;onended:(()=>void)|null}}[]=[];
+ let now=0,delay!:()=>void;
+ const delayedWave=new Promise<void>(resolve=>{delay=resolve;});
+ class TestAudioContext {
+  state='running';destination={};
+  get currentTime(){return now;}
+  async decodeAudioData(bytes:ArrayBuffer){return {duration:12,wave:new DataView(bytes).getUint16(0)};}
+  createGain(){return {gain:{value:0},connect(){},disconnect(){}};}
+  createBufferSource(){
+   const source={buffer:{wave:0},stopped:false,onended:null,connect(){},disconnect(){},
+    start(_when:number,offset:number){started.push({wave:source.buffer.wave,offset,source});},stop(){source.stopped=true;}};
+   return source;
+  }
+  close(){return Promise.resolve();}
+ }
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:TestAudioContext,configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ let delayed=false;
+ t.mock.method(globalThis,'fetch',async(url:string)=>{
+  if(url.startsWith('/api/sound')){
+   const cue=select(Number(new URL(url,'http://localhost').searchParams.get('id')));
+   return Response.json({...cue,...bank.resolvePlayback(cue.cueId)});
+  }
+  const wave=Number(url.slice(6));
+  if(delayed&&wave===224)await delayedWave;
+  return new Response(Uint8Array.of(wave>>>8,wave&255),{headers:{'content-length':'2'}});
+ });
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:(_path:string,_format:string,{waveId}:{waveId:number})=>'/wave/'+waveId},new AbortController(),()=>{},createBgmVolume,(id:number)=>table.priority(id));
+ const requests:Promise<void>[]=[];
+ try{
+  requests.push(audio.effect(2),audio.effect(720));await settle();
+  const normal=started.find(item=>item.wave===320)!.source,loop=started.find(item=>item.wave===224)!.source;
+  delayed=true;
+  requests.push(audio.effect(720));await settle();
+  now=.25;audio.pauseExistingEffects();
+  assert.equal(normal.stopped,false);assert.equal(loop.stopped,true);
+  delay();await settle();
+  assert.equal(started.length,2);
+  now=2;audio.pauseExistingEffects(false);
+  assert.deepEqual(started.slice(2).map(item=>[item.wave,item.offset]),[[224,.25],[224,0]]);
+  audio.stopPriorityEffects();
+  assert.ok(started.slice(2).every(item=>item.source.stopped));
+  assert.equal(normal.stopped,false);
+  normal.onended!();
+  await Promise.all(requests);
+ }finally{delay();audio.dispose();await Promise.allSettled(requests);}
 });
 
 test('a cut-in resumes ONESHOT waves at their offsets without restarting ordinary audio',async t=>{

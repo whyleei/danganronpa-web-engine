@@ -33,10 +33,13 @@ function detunedOffset(curve,from,to){
  return offset;
 }
 
+const MAX_SOUND_EFFECTS=32;
+const rejectedEffect={accepted:false,stop(){},done:Promise.resolve()};
+
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
-export function createGameSound(client,controller,onStatus,createBgmVolume){
- let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Set(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
+export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority){
+ let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
  const voiceRequests=new Set();
  const categories=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
@@ -82,6 +85,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
  function resolveEffect(fields,signal){
   const id=fields.id,previous=pendingCues.get(id);
   const pending=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
+   signal.throwIfAborted();
    const selection=selections.get(id),cue=await resolve('se',selection?{...fields,selection}:fields,signal);
    signal.throwIfAborted();
    if(cue.selection)selections.set(id,cue.selection);
@@ -102,7 +106,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   signal.throwIfAborted();
   return context.decodeAudioData(bytes);
  }
- async function short(kind,fields,volume,{signal=controller.signal,onPlaying,pan=0,mix,oneShot=false}={}){
+ async function short(kind,fields,volume,{signal=controller.signal,onPlaying,pan=0,mix,oneShot=false,effectRequest}={}){
   signal.throwIfAborted();await unlock();signal.throwIfAborted();
   const cue=await (kind==='se'?resolveEffect(fields,signal):resolve(kind,fields,signal));
   if(cue.silent)return;
@@ -119,15 +123,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   }
   const plan=await prepare(cue.waves??[cue],cue.actions??[]);
   signal.throwIfAborted();if(disposed)throw new Error('Audio disposed');
-  return playShort(cue.acbPath,cue.cueId,kind,plan,volume,{signal,onPlaying,pan,mix,oneShot});
+  return playShort(cue.acbPath,cue.cueId,kind,plan,volume,{signal,onPlaying,pan,mix,oneShot,effectRequest});
  }
- function playShort(acbPath,cueId,kind,{waves,buffers,actions},volume,{signal,onPlaying,pan,mix,oneShot}){
+ function playShort(acbPath,cueId,kind,{waves,buffers,actions},volume,{signal,onPlaying,pan,mix,oneShot,effectRequest}){
   const categoryId=waves[0]?.categoryId;
   if(waves.some(wave=>wave.categoryId!==categoryId))throw Error('ACB cue output categories differ');
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null;
    const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set();
-   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,pausePlayback,resumePlayback};
+   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,pausePlayback,resumePlayback};
    let elapsed=0,playbackStart=null;
    function cancelSource(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
    function clearSources(){
@@ -158,7 +162,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
       // 7101 scope 0 selects the target ACB and cue among already started instances.
       for(const other of voices)if(other.started&&other.acbPath===acbPath&&other.cueId===action.cueId)other.stop();
      }else if(action.kind==='start-cue'){
-      const options={signal,pan,mix,oneShot};
+      const options={signal,pan,mix,oneShot,effectRequest};
       void playShort(acbPath,action.cueId,kind,action.plan,volume,options).catch(error=>{if(!signal.aborted)onStatus(error.message);});
      }else if(action.kind==='category-ramp')rampCategory(action);
      else throw Error('Unsupported ACB playback action');
@@ -166,7 +170,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
     completeIfReady();
    }
    function resumePlayback(){
-    if(playbackStart!==null||!voices.has(record))return;
+    if(playbackStart!==null||!voices.has(record)||effectRequest?.paused||oneShot&&oneShotsPaused)return;
     try{
      const now=context.currentTime;playbackStart=now;
      for(const [i,buffer] of buffers.entries()){
@@ -223,7 +227,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
    else gain.connect(output);
    if(mix)effectMixers.add(updateMix);
    voices.add(record);signal.addEventListener('abort',cancel,{once:true});
-   if(!oneShot||!oneShotsPaused)resumePlayback();
+   resumePlayback();
   });
  }
  async function voice(v,options={}){
@@ -236,16 +240,29 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
   finally{voiceRequests.delete(request);}
  }
  function startEffect(id,volume=100,options={}){
+  // BD290 and BD420 share 32 SE slots. A request owns a slot while its
+  // cue and waves are asynchronously prepared, so rendering cannot overbook it.
+  if(disposed||controller.signal.aborted||options.signal?.aborted||effects.size>=MAX_SOUND_EFFECTS)return rejectedEffect;
   const handle=new AbortController();
+  const effectRequest={priority:effectPriority?.(id),paused:false};
   const signal=AbortSignal.any([controller.signal,options.signal??controller.signal,handle.signal]);
-  effects.add(handle);
-  const done=short('se',{id},volume,{...options,signal}).catch(error=>{
+  const release=()=>{effects.delete(handle);};
+  effects.set(handle,effectRequest);
+  signal.addEventListener('abort',release,{once:true});
+  const done=short('se',{id},volume,{...options,signal,effectRequest}).catch(error=>{
    if(!handle.signal.aborted)throw error;
-  }).finally(()=>effects.delete(handle));
-  return {stop:()=>handle.abort(),done};
+  }).finally(()=>{signal.removeEventListener('abort',release);release();});
+  return {accepted:true,stop:()=>handle.abort(),done};
  }
  const effect=(id,volume,options)=>startEffect(id,volume,options).done;
- function stopEffects(){for(const handle of effects)handle.abort();effects.clear();for(const record of voices)if(record.kind==='se')record.stop();}
+ function stopEffects(){for(const handle of effects.keys())handle.abort();effects.clear();for(const record of voices)if(record.kind==='se')record.stop();}
+ // BD120 and BD1B0 select only 12C850's priority 255 records.
+ function pauseExistingEffects(paused=true){
+  for(const request of effects.values())if(request.priority===255)request.paused=paused;
+  for(const record of voices)if(record.effectRequest?.priority===255)
+   (paused?record.pausePlayback:record.resumePlayback)();
+ }
+ function stopPriorityEffects(){for(const [handle,request] of effects)if(request.priority===255)handle.abort();}
  function stopVoices(){for(const request of voiceRequests)request.abort();voiceRequests.clear();for(const record of voices)if(record.kind==='voice')record.stop();}
  async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
@@ -278,7 +295,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume){
  }
  return {unlock,voice,voiceBusy:()=>voiceRequests.size!==0,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,
   advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
-  pauseExistingEffects(){for(const record of voices)if(record.kind==='se')record.pausePlayback();},
+  pauseExistingEffects,stopPriorityEffects,
   pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
   playing:()=>bgmId!==-1&&bgm&&!bgm.ended,currentBgm:()=>bgm&&!bgm.ended?bgmId:-1,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();stopVoices();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();for(const bus of categories.values()){bus.gain.disconnect();bus.filter?.disconnect();}categories.clear();void context?.close();}};
 }

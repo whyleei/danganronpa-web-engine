@@ -956,7 +956,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   cleanup.clearScriptUi=()=>{shop.clear();linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();gameUi.resetChoice();playDialoguePumped=false;dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
-   sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume));
+   sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume),id=>eventSound.table.priority(id));
    await shots.prepare();
    if(!characterResources.effects.has(NATIVE_PLAYER_HIT_EFFECT))await characterResources.effect(NATIVE_PLAYER_HIT_EFFECT);
    particleRuntime.prepare(playerHitEffect());
@@ -990,6 +990,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     volume:(volume,rate)=>sound?.changeBgmVolume(volume,rate)}});
   const advanceScriptTimers=(delta,machine)=>{countdown.advance(delta,machine);gameplay.update(delta,machine);};
   function modeCall(address,...args){
+   if(address===0xbd1b0&&sound){sound.stopPriorityEffects();return;}
    if(address===0xbdc80){sound?.stopVoices();gameplay.clearVoiceWait();return;}
    if(address===0xbcf40){
     if(sound)void sound.stopBgm(args[0]);

@@ -5267,13 +5267,27 @@ test('Steam EVTSE long authored names use native byte matching in both EV repres
    assert.ok(row);
    assert.equal(row.data.indexOf(0,2692)-2692,34);
    assert.equal(table.id(row.data),720);
-   const task={type:26,chunk:9,eventId:382,group:row.group,active:true,memory:new Uint8Array(272),records:[row.data],actors:null,manager:null,phase:'initialized' as const,current:null};
+   const task:Parameters<typeof sampleNativeEventSound>[0]={type:26,chunk:9,eventId:382,group:row.group,active:true,memory:new Uint8Array(272),records:[row.data],actors:null,manager:null,phase:'initialized',current:null};
    const state=new DataView(task.memory.buffer);state.setInt32(120,-1,true);state.setInt32(148,-2,true);
    const requests:EventSoundRequest[]=[];
-   sampleNativeEventSound(task,row,{flags:0x22,index:0,durationTicks:64,elapsedTicks:0,frozen:false,initial:true,setup:true},{
-    table,position:()=>[0,0,0],mix:()=>({volume:100,pan:0}),play:request=>{requests.push(request);return {stop:()=>{}};},
-   });
+   const sample={flags:0x22,index:0,durationTicks:64,elapsedTicks:0,frozen:false,initial:true,setup:true};
+   const owner:Parameters<typeof sampleNativeEventSound>[3]={
+    table,position:()=>[0,0,0],mix:()=>({volume:100,pan:0}),play:request=>{
+     assert.equal(state.getInt32(128,true),sample.elapsedTicks);
+     requests.push(request);return {accepted:false,stop:()=>assert.fail('EVTSE tried to stop an unallocated cue')};
+    },
+   };
+   state.setUint8(144,255);
+   sampleNativeEventSound(task,row,sample,owner);
+   assert.equal(task.eventSound,undefined);
+   assert.equal(state.getUint8(144),0);
+   sampleNativeEventSound(task,row,{...sample,flags:0x46,elapsedTicks:32,frozen:true},owner);
+   assert.equal(state.getInt32(128,true),8);
+   sampleNativeEventSound(task,row,{...sample,flags:0x46,elapsedTicks:48},owner);
+   assert.equal(state.getUint32(40,true),0x42);
+   assert.equal(state.getInt32(128,true),56);
    assert.deepEqual(requests.map(request=>request.id),[720]);
+   endNativeEventSound(task);
   }
  }finally{await reader.close();}
 });
