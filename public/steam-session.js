@@ -56,7 +56,7 @@ import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './r
 import {NativePasswordPanel} from './runtime/native-password-panel.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,nativeDialogueSpeakerStyle,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion,NATIVE_ROLLING_OBJECT} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE,NATIVE_SCOUT_ALARM_CUE} from './runtime/native-character-spawn.js';
@@ -898,6 +898,17 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    playerStartup.byte(0x7b931c,1);playerStartup.byte(0x7eaac6,1);
    saveSlots.open(mapAlreadyHidden);
   }
+  if(saveSlots)placement.bindSavePoints({
+   offer:(actor,activate)=>playerUpdate.offerActorUse(actor,activate,true),
+   release:actor=>playerUpdate.releaseActorUse(actor),
+   prompt:()=>gameUi.showInteractionPrompt(9),promptFinished:()=>gameUi.actionAnimationFinished(),
+   begin(){playEffect(NATIVE_SAVE_POINT.cue);gameUi.closeSavePointPrompt();beginSlotSave(false);},
+   effect(id,position){
+    const recipe=characterResources.effects.get(id);
+    if(!recipe)throw Error('Native 046060 save point effect is not prepared');
+    return particleRuntime.start(recipe,position);
+   },
+  });
   linFlash.bindSave({
    async prepare(){
     const [source]=await Promise.all([bytes(noticeFiles.strings),gameUi.prepareChoice()]);

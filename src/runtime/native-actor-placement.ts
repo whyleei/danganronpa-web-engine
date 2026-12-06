@@ -12,6 +12,7 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import {initializeNativeHiddenKidObject} from './native-hidden-kids.ts';
 import {nativeAngleDifference,nativeBearing,nativeWrapAngle} from './player-controller.ts';
+import {nativeActorUseEligible} from './world-interaction.ts';
 
 const f=Math.fround;
 export const NATIVE_PRESSURE_GATE_CUES={plate:659,open:660,opened:661,close:1241,closed:1242} as const;
@@ -22,6 +23,7 @@ export const NATIVE_POWER_SWITCH_MODELS=[260,261] as const;
 export const NATIVE_POWER_SWITCH_EFFECTS=[44,45] as const;
 export const NATIVE_POWER_SWITCH_CUE=620;
 export const NATIVE_ROLLING_OBJECT={model:391,stoppedModel:419,character:200,effect:47,cues:[621,622,623]} as const;
+export const NATIVE_SAVE_POINT={model:495,marker:296,effect:133,cue:60} as const;
 const powerFlash=[4,-15,2,-2,2,-2,2,-8,1000] as const; // Steam 2E4270.
 type PowerSwitchBindings={
  readScales:()=>readonly [number,number,number];
@@ -406,6 +408,14 @@ type RollingObjectBindings={
  startRollingSound:(position:()=>WorldPoint)=>{stop():void;playing():boolean};
  enemyImpact:(actor:NativePoolActor,origin:WorldPoint,damage:number)=>void;
 };
+type SavePointBindings={
+ offer:(point:NativePoolActor,onConfirm:()=>void)=>void;
+ release:(point:NativePoolActor)=>void;
+ prompt:()=>void;
+ promptFinished:()=>boolean;
+ begin:()=>void;
+ effect:(id:number,position:WorldPoint)=>NativeEmitterHandle|undefined;
+};
 
 /** FAF60 uses the body footprints with inclusive endpoints. */
 function rollingObjectOverlap(a:NativeActorBody,b:NativeActorBody){
@@ -508,10 +518,15 @@ export class NativeActorPlacement {
  private breakables?:BreakableBindings;
  private powerSwitches?:PowerSwitchBindings;
  private rollingObjects?:RollingObjectBindings;
+ private savePoints?:SavePointBindings;
  constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings,powerSwitches?:PowerSwitchBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;this.powerSwitches=powerSwitches;}
  bindRollingObjects(bindings:RollingObjectBindings){
   if(this.rollingObjects)throw Error('Native 043AD0 rolling object owner already bound');
   this.rollingObjects=bindings;
+ }
+ bindSavePoints(bindings:SavePointBindings){
+  if(this.savePoints)throw Error('Native 045ED0 save point owner already bound');
+  this.savePoints=bindings;
  }
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
  /** 023DE0/025400 looks for a level footprint before changing the player body. */
@@ -551,7 +566,7 @@ export class NativeActorPlacement {
   if(!actor)return null;
   try{
    const detectObject=!!(actor.flags8&0x100);
-   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100||actor.flags8&0x2040))
+   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100||actor.flags8&0x2000))
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -591,8 +606,41 @@ export class NativeActorPlacement {
     bindBreakable(pool,actor,this.breakables);
    }
    if(!(actor.flags8&0xe)&&(actor.flags8&0x10))initializeNativeHiddenKidObject(actor,0);
+   else if(!(actor.flags8&0x1e)&&(actor.flags8&0x40))this.bindSavePoint(pool,actor);
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
+ }
+ /** 045ED0 → 046060/0460E0 starts the map marker and the shared action prompt. */
+ private bindSavePoint<T>(pool:NativeActorPool<T>,actor:NativePoolActor){
+  const owner=this.savePoints,model=actor.model;
+  if(!owner||!model||actor.id!==NATIVE_SAVE_POINT.model)throw Error('Native 045ED0 save point owner unavailable');
+  const marker=pool.allocate(NATIVE_SAVE_POINT.marker,9),generation=marker?.allocationGeneration;
+  let effect:NativeEmitterHandle|undefined;
+  actor.disposePlacement=()=>{
+   owner.release(actor);effect?.stop();
+   if(marker&&marker.allocationGeneration===generation&&pool.lifecycle.owns(marker))pool.lifecycle.release(marker);
+  };
+  const point:WorldPoint=[...model.position];
+  if(marker)this.place(marker,point,0);
+  effect=owner.effect(NATIVE_SAVE_POINT.effect,point);
+  let phase=0,remaining=0;
+  const activate=()=>{phase=1;owner.begin();};
+  actor.update=(_actor,clock)=>{
+   const player=pool.lifecycle.players.player;
+   if(phase===0){phase=1;return;}
+   if(!(player instanceof NativePoolActor)||!player.model||
+      !nativeActorUseEligible(player.model.position,player.model.heading,model.position)){
+    if(phase===2)owner.release(actor);
+    phase=1;return;
+   }
+   if(phase===1){phase=2;remaining=1920;return;}
+   if(remaining>0){
+    owner.prompt();
+    remaining=owner.promptFinished()?0:Math.max(0,remaining-clock.integerDelta);
+    return;
+   }
+   owner.offer(actor,activate);
+  };
  }
  /** 043AD0 → 043690/043580 owns one cart on the normal actor list. */
  private bindRollingObject<T>(pool:NativeActorPool<T>,actor:NativePoolActor){

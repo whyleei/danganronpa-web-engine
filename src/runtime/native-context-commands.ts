@@ -14,7 +14,7 @@ import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
 import type {NativeEnemyGeneratorBinding,NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
 import type {NativeEventPoint} from './scene-data.ts';
-import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_ROLLING_OBJECT,type NativeStoryObjectEntry} from './native-actor-placement.ts';
+import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {NATIVE_HIDDEN_KID_EFFECTS,type NativeHiddenKids} from './native-hidden-kids.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
@@ -464,7 +464,8 @@ export class NativeContextCommands {
   }
  }
  private prepareObjectImpact(modelId:number){
-  const effect=modelId===NATIVE_ROLLING_OBJECT.model?NATIVE_ROLLING_OBJECT.effect:nativeBreakableImpact(modelId)?.effect;
+  const effect=modelId===NATIVE_ROLLING_OBJECT.model?NATIVE_ROLLING_OBJECT.effect:
+   modelId===NATIVE_SAVE_POINT.model?NATIVE_SAVE_POINT.effect:nativeBreakableImpact(modelId)?.effect;
   if(effect==null)return;
   const owner=this.particleResources;
   if(!owner)throw Error('Native 043480 breakable effect owner unavailable');
@@ -487,6 +488,8 @@ export class NativeContextCommands {
     check();
     if(modelId===NATIVE_ROLLING_OBJECT.model&&!owner.models.has(NATIVE_ROLLING_OBJECT.stoppedModel))
      await owner.model(NATIVE_ROLLING_OBJECT.stoppedModel);
+    if(modelId===NATIVE_SAVE_POINT.model&&!owner.models.has(NATIVE_SAVE_POINT.marker))
+     await owner.model(NATIVE_SAVE_POINT.marker);
     check();
     if(motionId!==null&&!owner.motions.has(motionId))await owner.motion(motionId);
     check();

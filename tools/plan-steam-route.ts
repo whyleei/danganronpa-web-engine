@@ -48,7 +48,7 @@ import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/nati
 import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
 import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
-import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE,NATIVE_ROLLING_OBJECT} from '../src/runtime/native-actor-placement.ts';
+import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
@@ -251,6 +251,11 @@ try{
   catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
  let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false,scoutAssetsPlanned=false,authoredWaitPlanned=false,rampageAssetsPlanned=false,hazardAssetsPlanned=false;
+ async function planSaveSlots(){
+  for(const path of NATIVE_SAVE_BACKGROUNDS)add(path,{format:'png'});
+  add('data/_dat/strings64.bnd',{format:'bin'});
+  for(const id of NATIVE_SAVE_SLOT_CUES)await cue(resolveNativeSe(sound,id),true);
+ }
  async function event(id:number){
   if(followedEvents.has(id))return;
   followedEvents.add(id);
@@ -268,6 +273,11 @@ try{
     if(modelId===NATIVE_ROLLING_OBJECT.model){
      model(NATIVE_ROLLING_OBJECT.stoppedModel);effect(NATIVE_ROLLING_OBJECT.effect);
      for(const id of NATIVE_ROLLING_OBJECT.cues)await cue(resolveNativeSe(sound,id),true);
+    }
+    if(modelId===NATIVE_SAVE_POINT.model){
+     model(NATIVE_SAVE_POINT.marker);effect(NATIVE_SAVE_POINT.effect);
+     await cue(resolveNativeSe(sound,NATIVE_SAVE_POINT.cue),true);
+     await planSaveSlots();
     }
     const row=effectResources.modelRecipe(modelId),flags=new DataView(row.buffer,row.byteOffset,row.byteLength).getUint32(132,true);
     if(flags&0x100)await cue(resolveNativeSe(sound,NATIVE_DETECT_OBJECT_MOTION_CUE),true);
@@ -655,11 +665,7 @@ try{
     for(const id of NATIVE_CHAPTER_JUDGMENT_CUES)await cue(resolveNativeSe(sound,id),true);
     for(const id of [2,5])await cue(resolveNativeSe(sound,id),true);
    }
-   if(opcode===0x702f||isNativeChapterJudgment(command)){
-    for(const path of NATIVE_SAVE_BACKGROUNDS)add(path,{format:'png'});
-    add('data/_dat/strings64.bnd',{format:'bin'});
-    for(const id of NATIVE_SAVE_SLOT_CUES)await cue(resolveNativeSe(sound,id),true);
-   }
+   if(opcode===0x702f||isNativeChapterJudgment(command))await planSaveSlots();
    if(opcode===0x7030&&word(p)===0x35){
     const file=flash.file(1019),localized=nativeFlashResourcePath(file,28,3);
     const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
