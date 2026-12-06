@@ -2,6 +2,7 @@ import {BncAnimation,nativePoseQuaternion,poseMatrixFromQuaternion} from './bnc-
 import {multiplyAffine,nativeModelMatrixInto,selectPoseRecords} from './model-transform.ts';
 import type {NativeActorModel,NativeActorPool,NativePoolActor} from './native-actor-pool.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
+import type {NativeModelMotion} from './native-model-motion.ts';
 
 const f=Math.fround;
 const valid=0x1000;
@@ -230,6 +231,29 @@ export class NativeModelPose {
   const {skeleton,joints,visited}=this.state(model),node=skeleton.partNode(part);
   if(!visited[node]||node===joints.length-1)throw Error('Native1076B0 joint unavailable');
   this.bytes.setInt16(joints[node].offset,0,true);
+ }
+ /** 1078F0 samples the model's embedded primary clip and freezes the part
+  * through the ordinary 107AC0 timer. Missing part IDs are skipped by 049E50. */
+ setPartMotionEnabled(model:NativeActorModel,part:number,enabled:boolean,motion:NativeModelMotion){
+  const {skeleton,joints,visited}=this.state(model),node=skeleton.findPartNode(part);
+  if(node<0)return false;
+  if(!visited[node]||node===joints.length-1)throw Error('Native 049E50 part joint unavailable');
+  const offset=joints[node].offset;
+  if(enabled)this.bytes.setInt16(offset,0,true);
+  else{
+   const channel=model.channels[0],clip=channel?.clip??0;
+   let frame=0;
+   if(clip>=0){
+    const key=motion.bank(model.psca!).getClip(clip)?.keys[channel?.keyIndex??0];
+    frame=key?.frame??-1;
+   }
+   if(frame<0)this.key.fill(0);
+   else if(!skeleton.sampleLocal(node,frame,this.key)){this.key.fill(0);this.key[3]=1;}
+   new Float64Array(this.pool.joints.buffer,this.pool.joints.byteOffset+offset+8,7).set(this.key);
+   this.bytes.setInt16(offset,32,true);
+  }
+  model.flags&=~valid;
+  return true;
  }
  /** 107BB0 keeps the current joint translation/scale and overrides rotation. */
  setJointRotation(model:NativeActorModel,part:number,angles:readonly [number,number,number],frames:number){

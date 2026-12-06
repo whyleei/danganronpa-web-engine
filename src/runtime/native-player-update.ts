@@ -19,6 +19,7 @@ import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeUiSolidWork} from './native-ui-resource.ts';
 import {NATIVE_SCISSOR_CHARGE_AURAS,type NativePlayerScissors} from './native-player-scissors.ts';
 import {NATIVE_FORM_EFFECT} from './native-player-form-change.ts';
+import type {NativePlayerFinisher} from './native-player-finisher.ts';
 const f=Math.fround;
 const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
 const weaponShortcutMasks=[0x1000,0x3000,0x2000,0x6000,0x4000,0xc000,0x8000,0x9000] as const;
@@ -46,6 +47,7 @@ export type NativePlayerUpdateOwners={
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
  alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void;drain?:(progress:number)=>void};
  scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'held'|'update'|'dodgePressed'|'dodge'|'advanceCharge'|'chargedAttack'|'releaseAction'|'maintainLock'|'requestLock'|'lockTarget'>;
+ finisher?:Pick<NativePlayerFinisher,'request'|'update'|'cancel'>;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
  playHitVoice?:(id:number)=>void;
@@ -375,7 +377,10 @@ export class NativePlayerUpdate{
   g.dword(0x7ebba0,paused?flags|0x8000000:flags&~0x8000000);
  }
  update(actor:NativePoolActor,clock:NativeWorldClock){const g=this.g,w=actor.workView;if(!actor.physics||!actor.model)throw Error('Native0590C0 common player body/model unavailable');if(g.readDword(0x7ebbc4)&1)actor.physics.flags=(actor.physics.flags&~4)|0x1000;else actor.physics.flags=(actor.physics.flags&~0x1000)|4;g.dword(0x2e4504,0);g.setAimingWeapon(null);if(g.aimingPointer?.model)g.aimingPointer.model.flags|=1;if(g.aimingActors[0]){for(const i of [0,2]){const m=g.aimingActors[i]?.model;if(!m)throw Error('Native035270 target model unavailable');m.parent=null;m.word(224,-1);m.flags|=1;}if(g.aimingActors[1]?.model)g.aimingActors[1].model.flags|=1;if(g.readDword(0x313cf4,true)>0)g.dword(0x313cf4,g.readDword(0x313cf4,true)-1);}const hero=this.game.nativeBoot.playerModelId>=1&&this.game.nativeBoot.playerModelId<=3;if(hero){const weapon=actor.attachments[2];if(!weapon)throw Error('Native059180 weapon actor unavailable');weapon.word(1370,g.readWord(0x7b9372));}w.setUint32(100,w.getUint32(100,true)&0xfffffaff,true);if(w.getBigUint64(136,true)&&actor.u16(36)!==17)throw Error('Native0590C0 interaction target owner unavailable');
-  if(!hero)this.owners?.scissors?.maintainLock(actor);
+  if(actor.u16(36)!==17){
+   this.owners?.finisher?.cancel(actor);
+   if(!hero)this.owners?.scissors?.maintainLock(actor);
+  }
   this.advanceBattery(actor,clock);
   if(actor.stageFlags&1){actor.word(34,actor.i16(34)-clock.integerDelta);if(actor.i16(34)<=0)actor.stageFlags&=~1;}if(actor.stageFlags&0x20){w.setInt16(150,w.getInt16(150,true)-clock.integerDelta,true);if(w.getInt16(150,true)<=0)actor.stageFlags&=~0x20;}if(actor.u16(36)===2){w.setInt16(274,w.getInt16(274,true)-clock.integerDelta,true);if(w.getInt16(274,true)<=0)w.setInt16(274,0,true);}else w.setInt16(274,0,true);
   const stick=g.readFloat(0x80351c);if(g.readFloat(0x803520)<=100||stick<=f(-2.3561945)||stick>=f(-.78539819))g.word(0x317d9c,0);else if(g.readWord(0x317d9c,true)<100)g.word(0x317d9c,g.readWord(0x317d9c,true)+1);const blocked=!!(g.readDword(0x7ebba0)&0x18800000),held=g.readWord(0x317da0,true);if(held){if(blocked||!(g.readWord(0x80352c)&g.readWord(0x7b92cc)))g.word(0x317da0,0);else if(held<100)g.word(0x317da0,held+1);}else if(!blocked)g.word(0x317da0,Number(!!(g.readWord(0x7b92cc)&g.readWord(0x80352e))));
@@ -400,6 +405,7 @@ export class NativePlayerUpdate{
   else if(state===14)this.fireAim(actor,clock);
   else if(state===15&&!hero&&this.owners?.scissors&&this.pose)this.owners.scissors.update(actor,this.pose,clock);
   else if(state===16&&!hero&&this.owners?.scissors&&this.pose)this.owners.scissors.chargedAttack(actor,this.pose,clock);
+  else if(state===17&&!hero&&this.owners?.finisher)this.owners.finisher.update(actor);
   else if(state===18&&!hero&&this.owners?.scissors)this.owners.scissors.dodge(actor,clock);
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else if(state===22)this.updateEnemyControl(actor,clock);
@@ -1253,6 +1259,7 @@ export class NativePlayerUpdate{
     if(!hero&&this.tryAlternateMelee(actor,owners))return;
     if(!hero&&owners.scissors?.requestLock(actor)){g.dword(0x2e4504,1);return;}
     if(this.tryPlayerForm(actor,worldFlags,pressed,owners))return;
+    if(!hero&&this.tryFinisher(actor,owners))return;
     if(hero&&([g.readWord(0x317da0,true),g.readWord(0x317d9c,true)]).every(value=>value>=1&&value<=5))
      throw Error('Native0518D2 evasive movement owner unavailable');
    }
@@ -1365,6 +1372,7 @@ export class NativePlayerUpdate{
    if(!hero&&controlsEnabled&&!(flags&0x800)&&this.tryAlternateMelee(actor,owners))return;
    if(!hero&&!(flags&0x800)&&owners.scissors?.requestLock(actor)){g.dword(0x2e4504,1);return;}
    if(controlsEnabled&&this.tryPlayerForm(actor,flags,pressed,owners))return;
+   if(!hero&&this.tryFinisher(actor,owners))return;
    w.setUint32(100,w.getUint32(100,true)|0x100,true);
    if(controlsEnabled&&(pressed&g.readWord(0x7b92d0)))this.activateInteraction(actor,owners);
   }
@@ -1374,9 +1382,15 @@ export class NativePlayerUpdate{
  private tryPlayerForm(actor:NativePoolActor,flags:number,pressed:number,owners:NativePlayerUpdateOwners){
   const g=this.g;
   if(flags&0x18800000||g.readDword(0x7b9360)&4||!g.readWord(0x7b9366)||!(pressed&g.readWord(0x7b92d4)))return false;
+  if(owners.finisher&&((g.readWord(0x7b9364)-1)&0xffff)>2&&(g.readWord(0x80352c)&g.readWord(0x7b92f8)))return false;
   if(!owners.playerForm)throw Error('Native 050003 player form owner unavailable');
   owners.playerForm.request(actor);
   g.dword(0x2e4504,1);
+  return true;
+ }
+ private tryFinisher(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
+  if(!owners.finisher?.request(actor))return false;
+  this.g.dword(0x2e4504,1);
   return true;
  }
  private tryAlternateMelee(actor:NativePoolActor,owners:NativePlayerUpdateOwners){

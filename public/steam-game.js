@@ -25,7 +25,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 /** The game entry point owns the scheduler and canvas. The asset provider
  * and the canonical game objects are constructed by the shared factory. */
 export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}={}){
- let pendingUi=[],displayUi=[],displayTextures=new Set();
+ let pendingUi=[],pendingFinisherBackground=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
  let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueRevealHeld=false,dialogueSkipHeld=false,rescuePressed=false,rescueSkipPressed=false;
  let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false,passwordTick=false;
@@ -155,7 +155,9 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     const keep={resources:uploaded,object:null,generation:model.allocationGeneration};
     try{
      for(const slot of new Set(resource.model.primitives.map(p=>p.textureSlot))){
-      const texture=textures[slot];
+      const boundSlot=model.i16(146+2*slot),authored=textures[slot];
+      const texture=authored?.slot===boundSlot?authored:
+       [...session.characterResources.textures.values()].find(entry=>entry.slot===boundSlot);
       if(!texture)unavailable('119900 character texture slot '+slot);
       let entry=characterTextures.get(texture.resource);
       if(!entry){
@@ -433,6 +435,9 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    let work=session.aiming.ballResidueWork(binding.world.flags);
    if(players.player&&!(g.readWord(0x802be8)&0x20)&&!(g.readByte(0x76075d)&1)){
     session.playerForm.advancePresentation(players.player,clock);
+    const finisherWork=session.advancePlayerFinisher(clock);
+    pendingFinisherBackground=renderer.prepareUiWork([],finisherWork.filter(quad=>quad.bucket<4),id=>id);
+    work=work.concat(finisherWork.filter(quad=>quad.bucket>=4));
     if(g.aimingWeapon&&!(binding.world.flags&0x10)){
      const {packets,beam}=session.aiming.preparePresentation(players.player,poses,currentSolver(),world.collisionBodies,clock,pendingCamera);
      work=work.concat(packets);
@@ -481,11 +486,11 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
  }
  function drawCommittedFrame(alpha){
-  const {background,drawWorld,fade,sprites,bands,towerBeams,showOverlay,map,mapUvOffsets,fog,lighting,capture}=displayState;
+  const {background,drawWorld,fade,sprites,bands,towerBeams,showOverlay,map,mapUvOffsets,fog,lighting,capture,finisherBackground}=displayState;
   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
   const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
   const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
-  let mapDraws=0,characterDraws=0;
+  let mapDraws=0,characterDraws=0,finisherDraws=0;
   if(!drawWorld)renderer.begin(viewProjection,background);
   else {
    for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
@@ -493,7 +498,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     const camera=interpolatedInput??displayCamera.input;
     writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ,map.overlayYaw);
    }
-   const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog,lighting,mapUvOffsets);
+   const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog,lighting,mapUvOffsets,
+    finisherBackground.length?()=>{finisherDraws=renderer.drawUiQuads(finisherBackground,960,544);}:undefined);
    mapDraws=draws.mapDraws;characterDraws=draws.skinnedDraws;
   }
   const particleDraws=renderer.drawParticleSprites(sprites,interpolatedInput??displayCamera.input,texture=>{
@@ -505,7 +511,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   const bandDraws=renderer.drawScreenBands(bands,960,544);
   const uiDrawsBeforeCapture=capture?.layers?renderer.drawUiQuads(capture.layers[0],960,544):0;
   const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
-  const uiDraws=uiDrawsBeforeCapture+renderer.drawUiQuads(capture?.layers?.[1]??(capture?[]:displayUi),960,544);
+  const uiDraws=finisherDraws+uiDrawsBeforeCapture+renderer.drawUiQuads(capture?.layers?.[1]??(capture?[]:displayUi),960,544);
   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
   return {mapDraws,characterDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
    total:mapDraws+characterDraws+particleDraws+towerDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
@@ -556,8 +562,9 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    // Steam 116DE0/115B50 use up = +pi/2 and right = 0.
    g.float(0x80351c,magnitude?Math.atan2(y,x):0);
    g.float(0x803520,magnitude*128);
-   const actionMask=inputEdge&&binding.modeState.submode===0?g.readWord(0x7b92d0):0;
    const form=binding.game.nativeBoot.playerModelId,armed=!(binding.game.work[22]&2);
+   const keyboardFinisher=form===5&&input.aimHeld&&(session.gameInput.finisherKeyboardEdges&0x20);
+   const actionMask=inputEdge&&!keyboardFinisher&&binding.modeState.submode===0?g.readWord(0x7b92d0):0;
    const combatEnabled=input.enabled&&binding.modeState.submode===0&&(armed||form===5);
    if(combatEnabled&&session.gameInput.device==='gamepad'&&input.stickLook){
     const stick=nativeCameraStick(...input.stickLook);
@@ -636,6 +643,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     worldCameraRevision:session.worldCamera.cameraRevision,puzzleCameraRevision:session.puzzleCameraRevision,
     hiddenKidCameraRevision:session.hiddenKidCameraRevision};
    pendingUi=[];
+   pendingFinisherBackground=[];
    pendingBeam=undefined;
   },
   preparePresentation(sample){
@@ -664,7 +672,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    const drawWorld=!loading&&!session.novelMode&&!session.gameOver.continuing&&!(binding.world.flags&0x10000);
    const mapFlags=g.readByte(0x7ebbc0);
    const mapUv=drawWorld&&(mapFlags&1)&&!(g.readWord(0x802be4)&1)?map?.geometry.uvAnimation:undefined;
-   const continuous=displayState&&displayState.map===map&&displayState.mode===mode&&displayState.submode===submode&&displayState.drawWorld===drawWorld&&!modeQueue.pending;
+   const finisherScene=session.playerFinisherScene;
+   const continuous=displayState&&displayState.map===map&&displayState.mode===mode&&displayState.submode===submode&&displayState.drawWorld===drawWorld&&displayState.finisherScene===finisherScene&&!modeQueue.pending;
    previousRoots=continuous?displayRoots:new Map();
    displayRoots=new Map();
    if(drawWorld){
@@ -698,13 +707,13 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    const captureBucket=choiceCapture?session.gameUi.choiceCaptureBucket:puzzleCapture?33:Infinity;
    const captureLayers=capture?[[],[]]:undefined;
    if(captureLayers)for(const quad of pendingUi)captureLayers[Number((quad.bucket??0)>captureBucket)].push(quad);
-   displayState={map,mode,submode,drawWorld,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
+   displayState={map,mode,submode,drawWorld,finisherScene,finisherBackground:pendingFinisherBackground,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
     lighting:drawWorld&&map?session.publisher.sampleLighting():undefined,
     capture:capture?{texture:captureTexture,opacity:capture.opacity,layers:captureLayers}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands(),
     towerBeams:drawWorld&&mode===1&&submode===0?session.towerChallenge.frameBeams:[]};
-   const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
+   const textures=new Set([...pendingUi,...pendingFinisherBackground].map(quad=>quad.texture).filter(id=>id!==undefined));
    for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);
    for(const id of displayTextures)if(!textures.has(id))renderer.unpinTexture(id);
    displayTextures=textures;

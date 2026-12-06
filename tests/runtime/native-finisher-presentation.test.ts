@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import test from 'node:test';
 import {NativeFinisherPresentation,NativeFinisherTable,NATIVE_FINISHER_TABLE} from '../../src/runtime/native-finisher-presentation.ts';
-import {NativeFinisherModels} from '../../src/runtime/native-finisher-models.ts';
+import {NativeFinisherModels,NATIVE_FINISHER_MODEL_TEXTURES} from '../../src/runtime/native-finisher-models.ts';
 import {NativeFinisherStylePicker} from '../../src/runtime/native-finisher-selection.ts';
 import {NativeFinisherCutscene} from '../../src/runtime/native-finisher-cutscene.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
@@ -73,7 +73,9 @@ test('Steam finisher marker samples play the six installed CHOKKIN64 Flash style
   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],
    modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:()=>assert.fail('cutscene actor entered live player state'),
    motionBanks:()=>{},camera:()=>{},update:()=>{}});
-  const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),finisherModels=new NativeFinisherModels(pool,factory,()=>preloader.prepare(5),motion);
+  const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),finisherModels=new NativeFinisherModels(pool,factory,motion,pose,NativeRandom.seeded(0),()=>2);
+  await preloader.prepare(5);
+  assert.ok(NATIVE_FINISHER_MODEL_TEXTURES.every(file=>paths.has('data/_tex_pc/'+file)));
   const off={flags:0,commands:0},sound={flags:4,commands:0x1000},nextMovie={flags:4,commands:0x8000000};
   const noTime={normalizedDelta:0},tick={normalizedDelta:1};
   const label=(record:NonNullable<(typeof ui.records)[number]>)=>new TextDecoder().decode(record.bytes.subarray(144,208)).split('\0',1)[0];
@@ -147,8 +149,18 @@ test('Steam finisher marker samples play the six installed CHOKKIN64 Flash style
    presentation.close();
    for(let i=0;i<6;i++){
     const style=table.style(i),start=cues.length;
-    await finisherModels.prepare(i);
-    finisherModels.open(i);
+    const previewTypes=i>=3?[81,19,76,34]:[19];
+    const prepared=await finisherModels.prepare({style:i,source:[0,0,0],targets:[],previewTypes,directed:false},()=>true);
+    assert.ok(prepared);
+    assert.equal(prepared.parts[0]!.variant,i>=3?2:1);
+    if(i>=3){
+     assert.equal(prepared.parts[0]!.texture.slot,resources.textures.get('ck_ENB05_03.btx')!.slot);
+     assert.equal(prepared.parts[2],null);
+    }
+    finisherModels.open(prepared);
+    const tableau=[...pool.lifecycle.ordered()].find(actor=>[123,125,127,124,126,128][i]===actor.id)!.model as NativeActorModel;
+    assert.equal(tableau.i16(146),prepared.parts[0]!.texture.slot);
+    if(i===4)assert.ok(prepared.wigs.some(wig=>wig.slot===tableau.i16(156)));
     await presentation.open(style,6);
     assert.equal(pool.lifecycle.players.player,null);
     assert.ok([...pool.lifecycle.ordered()].every(actor=>actor.physics===null));
@@ -170,7 +182,7 @@ test('Steam finisher marker samples play the six installed CHOKKIN64 Flash style
     assert.ok(finished,'authored tableau did not finish in style '+i);
     assert.equal(visible().length,style.movies.length);
     assert.ok(cues.length>start,'authored motion did not request cues in style '+i);
-    finisherModels.close();presentation.close();
+    finisherModels.close();prepared.release();presentation.close();
     for(const effect of resources.effects.values())particles.retire(effect);
     assert.equal(pool.lifecycle.size,0);assert.equal(ui.textures.size,0);
    }
@@ -178,6 +190,7 @@ test('Steam finisher marker samples play the six installed CHOKKIN64 Flash style
    assert.ok(fades.some(([out,ticks,color])=>out&&ticks===5&&color===6));
    assert.ok(fades.some(([out,ticks,color])=>!out&&ticks===15&&color===6));
    assert.equal(particles.pools.emitterCount,0);
+   await resources.ensureEventModel(123);
    const target=pool.allocate(123,1)!;
    const plan={style:0,source:[0,0,0] as [number,number,number],
     targets:[{actor:target,generation:target.allocationGeneration}],previewTypes:[6],directed:false};

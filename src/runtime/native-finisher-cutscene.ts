@@ -11,13 +11,15 @@ type Bindings={
  models:Pick<NativeFinisherModels<unknown>,'prepare'|'open'|'sample'|'close'>;
  presentation:Pick<NativeFinisherPresentation<unknown>,'open'|'show'|'close'|'advance'>;
  fadeBusy:()=>boolean;fade:(out:boolean,ticks:number,color:number)=>void;
+ beginLoad?:()=>()=>void;
  enterScene:(plan:NativeFinisherPlan)=>()=>void;
  offerDamage:(plan:NativeFinisherPlan,damage:number)=>void;
  restored:(plan:NativeFinisherPlan)=>void;revealed:(plan:NativeFinisherPlan)=>void;
 };
 type Sample={clock:NativeWorldClock;pose:NativeModelPose;eye:WorldPoint};
 type Active={
- plan:NativeFinisherPlan;prepared:boolean;failed?:{cause:unknown};restore?:()=>void;
+ plan:NativeFinisherPlan;prepared?:NonNullable<Awaited<ReturnType<NativeFinisherModels<unknown>['prepare']>>>;ready:boolean;
+ failed?:{cause:unknown};restore?:()=>void;endLoad?:()=>void;
 };
 
 /** 048DD0's five LIFO callbacks. The surrounding game supplies fade, world
@@ -35,7 +37,7 @@ export class NativeFinisherCutscene{
 
  start(plan:NativeFinisherPlan){
   if(this.current)throw Error('Native 048DD0 finisher task is already active');
-  const active:Active={plan,prepared:false};
+  const active:Active={plan,ready:false};
   const b=this.bindings,style=b.table.style(plan.style);
   if(!plan.targets.length||!plan.previewTypes.length)throw Error('Native 048DD0 finisher plan has no target');
   this.current=active;
@@ -67,19 +69,27 @@ export class NativeFinisherCutscene{
    return 0;
   });
   this.stack.push(this.install(active,style.fadeInColor));
-  this.preparation=b.models.prepare(style.id).then(async()=>{
-   if(this.current===active)active.prepared=await b.presentation.open(style,plan.previewTypes[0],false);
+  this.preparation=b.models.prepare(plan,()=>this.current===active).then(async prepared=>{
+   if(!prepared)return;
+   if(this.current!==active){prepared.release();return;}
+   active.prepared=prepared;
+   active.ready=await b.presentation.open(style,plan.previewTypes[0],false);
   }).catch(cause=>{if(this.current===active)active.failed={cause};});
  }
  private install(active:Active,color:number):NativeTaskCallback<null>{
   const b=this.bindings;
   return phase=>{
-   if(phase===0)b.fade(true,10,color);
-   else if(phase===1&&!b.fadeBusy()&&active.prepared)this.stack.pop();
+   if(phase===0){
+    b.fade(true,10,color);
+    active.endLoad=b.beginLoad?.();
+   }
+   else if(phase===1&&!b.fadeBusy()&&active.ready)this.stack.pop();
    else if(phase===2){
     active.restore=b.enterScene(active.plan);
-    b.models.open(active.plan.style);
+    if(!active.prepared)throw Error('Native 04A5C0 finisher tableau unavailable');
+    b.models.open(active.prepared);
     b.presentation.show();
+    active.endLoad?.();active.endLoad=undefined;
    }
    return 0;
   };
@@ -107,9 +117,13 @@ export class NativeFinisherCutscene{
   const {models,presentation}=this.bindings;
   const restore=active.restore;active.restore=undefined;
   try{
-   try{models.close();}finally{presentation.close();}
+   try{models.close();}finally{
+    try{presentation.close();}finally{active.prepared?.release();active.prepared=undefined;}
+   }
    damage?.();
-  }finally{restore?.();}
+  }finally{
+   try{restore?.();}finally{active.endLoad?.();active.endLoad=undefined;}
+  }
  }
  cancel(){
   const active=this.current;this.current=undefined;

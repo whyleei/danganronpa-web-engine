@@ -25,6 +25,12 @@ import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativePlayerFormChange,NativePlayerAura,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
 import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
+import {NativePlayerFinisher} from '../../src/runtime/native-player-finisher.ts';
+import type {NativeFinisherPlan} from '../../src/runtime/native-finisher-selection.ts';
+import {NativeFinisherCutscene} from '../../src/runtime/native-finisher-cutscene.ts';
+import {NativeFinisherModels} from '../../src/runtime/native-finisher-models.ts';
+import {NativeFinisherPresentation,NativeFinisherTable,NATIVE_FINISHER_TABLE} from '../../src/runtime/native-finisher-presentation.ts';
+import {enterNativeFinisherWorld} from '../../src/runtime/native-finisher-world.ts';
 import {NativeWorldLoop,type NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
@@ -6221,8 +6227,37 @@ test('Steam form movies replace real player and companion parts at the native cu
     factory.replaceChaserForm(chaser,id===5?1:4);b.game.chaserSlots[0]=chaser.characterId;
     hud.setSmallHud(id===5);
    }});
+  let finisherPlan:NativeFinisherPlan|undefined;
+  let finisherKeyboardEdges=0;
+  const spent:number[][]=[],finisherCues:number[]=[],released:NativePoolActor[]=[];
+  const finisherRandom=NativeRandom.seeded(0),finisherTable=new NativeFinisherTable(await read(NATIVE_FINISHER_TABLE));
+  const finisherModels=new NativeFinisherModels(pool,factory,motion,pose,finisherRandom,()=>0);
+  const palette=readFadePalette(params),fadeBusy=()=>!!(b.world.flags&0x400000);
+  const fade=(out:boolean,ticks:number,color:number)=>(out?startFadeToColor:startFadeFromColor)(b.fade,ticks,color,palette);
+  const paramsView=new DataView(params.buffer,params.byteOffset,params.byteLength),paramsBase=Number(paramsView.getBigUint64(24,true));
+  const finisherPresentation=new NativeFinisherPresentation({ui,language:3,exists:async path=>paths.has(path),device:()=>2,random:finisherRandom,
+   cue:id=>finisherCues.push(id),fadeBusy,fade,
+   prepareEffect:async id=>{if(!resources.effects.has(id))await resources.effect(id);particles.prepare(resources.effects.get(id)!);},
+   startEffect:(id,point)=>particles.start(resources.effects.get(id)!,point),
+  });
+  let clearedShots=0;
+  const cutscene=new NativeFinisherCutscene({table:finisherTable,models:finisherModels,presentation:finisherPresentation,fadeBusy,fade,
+   enterScene:plan=>enterNativeFinisherWorld(plan,{globals,actors,parameters:paramsView,parameterBase:paramsBase,
+    showOverlay:visible=>hud.showGameplayOverlay(visible),clearShots:()=>{clearedShots++;}}),
+   offerDamage:(plan,damage)=>{
+    for(const {actor,generation} of plan.targets)assert.ok(enemies.offerFinisherHit(actor,generation,plan.source,damage));
+   },restored:plan=>playerFinisher.restored(plan),revealed:plan=>playerFinisher.revealed(plan),
+  });
+  const playerFinisher:NativePlayerFinisher=new NativePlayerFinisher(params,{globals,motion,scissors,random:finisherRandom,
+   cutscene:{start:plan=>{assert.equal(finisherPlan,undefined);finisherPlan=plan;cutscene.start(plan);},cancel:()=>{finisherPlan=undefined;cutscene.cancel();}},
+   spend:(stock,cost)=>{spent.push([stock,cost]);hud.spendAlternateGauge(stock,cost);},
+   play:id=>finisherCues.push(id),playAt:(id,point)=>{
+    assert.deepEqual(point,[...actors.players.player!.model!.position]);finisherCues.push(id);
+   },releaseTarget:({actor,generation})=>{enemies.releaseFinisherTarget(actor,generation);released.push(actor);},
+   keyboardEdges:()=>finisherKeyboardEdges,
+  });
   const playerUpdate=new NativePlayerUpdate(globals,b.game,params,NativeRandom.seeded(0),undefined,{
-   actors,motion,collision:()=>map,playerForm:change,scissors,
+   actors,motion,collision:()=>map,playerForm:change,scissors,finisher:playerFinisher,
    alternateGauge:{gain:charge=>hud.gainAlternateGauge(charge),recharge:(progress,threshold,rng)=>hud.rechargeAlternateGauge(progress,threshold,rng)},
    updateWeaponCounter:(count,selection)=>hud.updateCounter(count,selection),interactionPrompt:()=>{},readWeaponSelection:()=>({shortcut:0,takeWheel:()=>0}),
    updateAlternateAura:(_,effect)=>auraChanges.push(effect),playIdleVoice:id=>cues.push(id),
@@ -6351,6 +6386,62 @@ test('Steam form movies replace real player and companion parts at the native cu
      globals.word(0x80352c,0);callback(actor,clock);
      assert.equal(scissors.lockTarget(actor),null);assert.equal(globals.readDword(0x2e4504),1);
      assert.equal(scissors.planFinisher(actor,true),null);
+     const checkPlayerFinisher=async(enemy:NativePoolActor)=>{
+     globals.word(0x7b92fc,16);globals.word(0x7b9300,32);
+     const pv=new DataView(params.buffer,params.byteOffset,params.byteLength),pb=Number(pv.getBigUint64(24,true));
+     const savedStock=globals.readWord(0x7b93d8),savedFlags=actor.workView.getUint32(100,true),savedPitch=globals.readFloat(0x2e44f0);
+     const motionTick=()=>{
+      callback(actor,clock);motion.update(actor.model!,clock);actor.model!.flags&=~0x1000;
+     };
+     for(const [multiple,mask] of [[false,16],[true,32]] as const){
+      const cost=pv.getInt32(pb+(multiple?116:120),true);
+      enemy.workView.setInt16(80,1015,true);
+      globals.word(0x80352c,1);globals.word(0x80352e,1);callback(actor,clock);
+      assert.equal(scissors.lockTarget(actor),enemy);
+      finisherKeyboardEdges=multiple?0:32;
+      globals.word(0x7b93d8,cost-1);globals.word(0x80352e,multiple?mask:0);callback(actor,clock);
+      assert.equal(actor.u16(36),0);assert.equal(finisherPlan,undefined);
+      globals.word(0x7b93d8,cost);callback(actor,clock);
+      assert.equal(actor.u16(36),17);assert.equal(actor.workView.getUint8(149),multiple?64:0);
+      finisherKeyboardEdges=0;globals.word(0x80352e,0);globals.word(0x80352c,0);
+      actor.workView.setUint32(100,savedFlags&~0x40,true);
+      motionTick();assert.equal(actor.model!.channels[0]!.clip,25);assert.equal(finisherPlan,undefined);
+      assert.equal(globals.readWord(0x7b93d8),0);
+      assert.deepEqual(spent.at(-1),[cost,cost]);assert.deepEqual(finisherCues.slice(-3),[143,144,840]);
+      for(let j=0;j<180&&!finisherPlan;j++)motionTick();
+      assert.equal(scissors.lockTarget(actor),enemy,'action 17 must retain the lock after input release');
+      const plan=finisherPlan as NativeFinisherPlan|undefined;
+      assert.ok(plan);assert.equal(plan.targets[0].actor,enemy);
+      assert.equal(actor.model!.channels[0]!.flags&1,1);
+      assert.throws(()=>playerFinisher.restored({...plan}),/stale/);
+      const beforeRelease=released.length;
+      const oldEye=globals.readDword(0x802cc4),oldMapFlags=globals.readDword(0x7ebbc0);
+      await cutscene.settled;
+      let displayed=false,returnClip=false;
+      for(let j=0;j<900&&(actor.u16(36)===17||cutscene.active);j++){
+       if(!cutscene.sceneActive)callback(actor,clock);
+       for(const part of actors.ordered())if(part.model&&!(part.stageFlags&2)){
+        motion.update(part.model as NativeActorModel,clock);part.model.flags&=~0x1000;
+       }
+       if(!cutscene.sceneActive)for(const phase of [0,1,2] as const)enemies.updateControllers(phase,clock,pose,motion);
+       cutscene.advance(clock,pose,[5,0,500]);
+       advanceFade(b.fade,32);ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);
+       if(cutscene.sceneActive){
+        assert.equal(actor.stageFlags&2,2);assert.equal(globals.readFloat(0x802cc4),5);
+        assert.equal(enemy.workView.getInt16(80,true),1015);
+        displayed ||= finisherPresentation.backgroundWork().length>0;
+       }else if(Number(actor.model!.channels[0]!.clip)===(multiple?26:1))returnClip=true;
+      }
+      assert.equal(cutscene.active,false);assert.ok(displayed&&returnClip);
+      assert.equal(globals.readDword(0x802cc4),oldEye);assert.equal(globals.readDword(0x7ebbc0),oldMapFlags);
+      assert.equal(actor.u16(36),0);assert.equal(actor.u16(38),17);
+      assert.deepEqual(released.slice(beforeRelease),[enemy]);
+      assert.equal(scissors.lockTarget(actor),null);
+      assert.ok(finisherCues.some(id=>id===862||id===866));
+      finisherPlan=undefined;
+     }
+     globals.word(0x7b93d8,savedStock);globals.float(0x2e44f0,savedPitch);actor.workView.setUint32(100,savedFlags,true);
+     };
      placement.place(enemy,[actor.model!.position[0]+15,actor.model!.position[1],actor.model!.position[2]],0);
      const characterTable=new DataView(characters.buffer,characters.byteOffset,characters.byteLength),row=Number(characterTable.getBigUint64(24,true))+72*actor.characterId;
      const boneA=characterTable.getInt16(row+28,true),boneB=characterTable.getInt16(row+30,true);
@@ -6525,6 +6616,13 @@ test('Steam form movies replace real player and companion parts at the native cu
      assert.deepEqual([visible('p_hasami_0_000'),visible('p_hasami_1_000'),visible('p_hasami_2_001')],[1,0,0]);
      assert.equal(globals.readWord(0x7b93d8,true),3); // 056300, not CE150, owns gameplay stock.
      globals.byte(0x7b9360,0);
+     const [fx,fy,fz]=actor.model!.position;
+     const finisherTarget=await enemies.create(point.data,point.chunk) as NativePoolActor;
+     placement.place(finisherTarget,[fx+.3,fy,fz],0);
+     await checkPlayerFinisher(finisherTarget);
+     assert.equal(clearedShots,2);
+     assert.equal(finisherTarget.workView.getInt16(80,true),15);
+     enemies.discard(finisherTarget);
     }
    }
    await Promise.all(musicRequests);

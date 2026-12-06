@@ -45,13 +45,14 @@ export class World3D {
   render(viewProjection:Float32Array,clear?:readonly number[],background?:{
     transform:Float32Array;
     packets:readonly {geometry:number;texture:number}[];
-  },fog?:MapFog,lighting?:NativeSceneLight,mapUvOffsets?:Float32Array){
+  },fog?:MapFog,lighting?:NativeSceneLight,mapUvOffsets?:Float32Array,beforeModels?:()=>void){
     let mapDraws=0,skinnedDraws=0;
     this.renderer.begin(viewProjection,clear,fog,lighting);
     if(background)for(const packet of background.packets){
       this.renderer.drawMapBackground(packet.geometry,background.transform,packet.texture);
       mapDraws++;
     }
+    beforeModels?.();
     try{
       for(const id of this.ready){
         const instance=this.instances.get(id);

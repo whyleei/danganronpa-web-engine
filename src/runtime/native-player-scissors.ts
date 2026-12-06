@@ -126,6 +126,13 @@ export class NativePlayerScissors<T>{
    if(f(f(dx*dx)+f(dy*dy))>f(range*range))this.setLock(player,undefined);
   }
  }
+ /** 05650F revalidates after the cutscene without the 0591A4 range check. */
+ refreshLockAfterFinisher(player:NativePoolActor){
+  if(!this.locked)return;
+  if(!this.lockHeld(0x80352c)){this.setLock(player,undefined);return;}
+  const target=this.lockTarget(player);
+  if(!target||!this.bindings.retainLock(target))this.acquireLock(player);
+ }
  requestLock(player:NativePoolActor){
   if(!this.lockHeld(0x80352e))return false;
   this.acquireLock(player);return true;

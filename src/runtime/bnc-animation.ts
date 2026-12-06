@@ -80,14 +80,19 @@ export class BncAnimation {
   }
   throw Error('Unterminated PSCa pose roots');
  }
- partNode(part:number){
+ findPartNode(part:number){
   if(part<0)return this.nodeCount-1;
   if(part<1000&&part<this.nodeCount)return part;
   if(part>=1000){
    const pointer=this.ptr(96);
    if(pointer)for(let i=0;i<this.nodeCount;i++)if(this.u16(pointer+2*i)===part)return i;
   }
-  throw Error('Native PSCa part outside skeleton: '+part);
+  return -1;
+ }
+ partNode(part:number){
+  const node=this.findPartNode(part);
+  if(node<0)throw Error('Native PSCa part outside skeleton: '+part);
+  return node;
  }
  clip(id:number){
   if(!Number.isInteger(id)||id<0||id>=this.clipCount)throw new Error('Invalid clip ID');const p=this.ptr(this.directory+16*id);if(!p)throw new Error('Empty clip');const keys:{frame:number;duration:number}[]=[];

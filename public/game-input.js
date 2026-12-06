@@ -9,17 +9,18 @@ export function createGameInput(canvas){
  let aimHeld=false,aimEdge=false,fireHeld=false,fireEdge=false,lookX=0,lookY=0,previousMouse=null,worldCameraFallback=false;
  let dpadHeld=0,keyboardRunHeld=false,aimSprintHeld=false,weaponMenuHeld=false,menuCancelHeld=false,padFireHeld=false,padFormHeld=false,padAimHeld=false,padAutoHeld=false,padStartHeld=false;
  let passwordCapture=false,passwordKeys=[];
+ let finisherKeyboardEdges=0;
  function listen(target,event,handler,options){if(!target)return;target.addEventListener(event,handler,options);listeners.push(()=>target.removeEventListener(event,handler,options));}
  const editable=target=>target instanceof HTMLElement&&!!target.closest('input,textarea,select,[contenteditable]');
  const down=e=>{if(editable(e.target)||e.target instanceof HTMLButtonElement&&['Space','Enter','NumpadEnter'].includes(e.code))return;
   if(passwordCapture&&(/^[0-9]$/.test(e.key)||['Backspace','Enter','Escape'].includes(e.key))){
    e.preventDefault();lastDevice='keyboard';if(!e.repeat)passwordKeys.push(e.key);return;
   }
-  if(weaponCodes.has(e.code)||actionCodes.includes(e.code)||['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyR','KeyV','KeyZ','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','ShiftLeft','ShiftRight','End','Escape','KeyX','F1'].includes(e.code)){e.preventDefault();lastDevice='keyboard';if(actionCodes.includes(e.code)&&!e.repeat)action=true;keys.add(e.code);if(!e.repeat)taps.add(e.code);}};
+  if(weaponCodes.has(e.code)||actionCodes.includes(e.code)||['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyR','KeyV','KeyZ','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','ShiftLeft','ShiftRight','ControlLeft','ControlRight','End','Escape','KeyX','F1'].includes(e.code)){e.preventDefault();lastDevice='keyboard';if(actionCodes.includes(e.code)&&!e.repeat)action=true;keys.add(e.code);if(!e.repeat)taps.add(e.code);}};
  const up=e=>keys.delete(e.code);listen(document,'keydown',down);listen(document,'keyup',up);
  listen(canvas,'wheel',e=>{if(e.deltaY){e.preventDefault();weaponWheel=Math.sign(-e.deltaY);lastDevice='keyboard';}},{passive:false});
  function clearStick(){axis=[0,0];if(knob)knob.style.transform='translate(0,0)';}
- function reset(){keys.clear();taps.clear();passwordKeys=[];pointers.clear();clearStick();action=false;padDown=keyboardRunHeld=aimSprintHeld=weaponMenuHeld=menuCancelHeld=padFireHeld=padFormHeld=padAimHeld=padAutoHeld=padStartHeld=false;menuUpHeld=menuDownHeld=menuLeftHeld=menuRightHeld=false;weaponWheel=dpadHeld=0;aimHeld=aimEdge=fireHeld=fireEdge=worldCameraFallback=false;lookX=lookY=0;previousMouse=null;}
+ function reset(){keys.clear();taps.clear();passwordKeys=[];pointers.clear();clearStick();action=false;padDown=keyboardRunHeld=aimSprintHeld=weaponMenuHeld=menuCancelHeld=padFireHeld=padFormHeld=padAimHeld=padAutoHeld=padStartHeld=false;menuUpHeld=menuDownHeld=menuLeftHeld=menuRightHeld=false;weaponWheel=dpadHeld=finisherKeyboardEdges=0;aimHeld=aimEdge=fireHeld=fireEdge=worldCameraFallback=false;lookX=lookY=0;previousMouse=null;}
  function move(e){const r=stick.getBoundingClientRect(),radius=r.width*.35,x=(e.clientX-r.left-r.width/2)/radius,y=(r.top+r.height/2-e.clientY)/radius,length=Math.max(1,Math.hypot(x,y));axis=[x/length,y/length];if(knob)knob.style.transform=`translate(${axis[0]*radius}px,${-axis[1]*radius}px)`;}
  listen(stick,'pointerdown',e=>{if(pointers.has('stick'))return;pointers.set('stick',e.pointerId);lastDevice='touch';stick.setPointerCapture(e.pointerId);move(e);});listen(stick,'pointermove',e=>{if(pointers.get('stick')===e.pointerId)move(e);});
  for(const name of['pointerup','pointercancel','lostpointercapture'])listen(stick,name,e=>{if(pointers.get('stick')===e.pointerId){pointers.delete('stick');clearStick();}});
@@ -50,6 +51,7 @@ export function createGameInput(canvas){
  listen(window,'pointercancel',()=>{aimHeld=aimEdge=fireHeld=fireEdge=false;lookX=lookY=0;previousMouse=null;});
  listen(window,'blur',reset);listen(document,'visibilitychange',()=>{if(document.hidden)reset();});
  return {get device(){return lastDevice;},get actionPending(){return action;},get worldCameraFallback(){return worldCameraFallback;},get aimSprintHeld(){return aimSprintHeld;},requestAction(){action=true;},takeAction(){const value=action;action=false;return value;},reset,
+  get finisherKeyboardEdges(){return lastDevice==='keyboard'?finisherKeyboardEdges:0;},
   capturePassword(active){passwordCapture=active;passwordKeys=[];},
   takePasswordKeys(){const sample=passwordKeys;passwordKeys=[];return sample;},
   readWeaponSelection(){let shortcut=0;for(const [i,codes] of weaponKeys.entries())if(codes.some(code=>keys.has(code)))shortcut=i+1;return {shortcut,takeWheel(){const value=weaponWheel;weaponWheel=0;return value;}};},
@@ -65,6 +67,8 @@ export function createGameInput(canvas){
    const keyboardShift=held('ShiftLeft')||held('ShiftRight');
    const keyboardRun=keyboardShift||held('KeyZ');
    const dpadDown=held('End')||held('Numpad2');
+   // 116460 GetKeyboardState + VK_SPACE/VK_CONTROL -> 8342B4.
+   finisherKeyboardEdges=(taps.has('Space')?0x20:0)|(taps.has('ControlLeft')||taps.has('ControlRight')?0x40:0);
    const pad=Array.from(navigator.getGamepads?.()??[]).find(p=>p?.connected);let running=keyboardRun;taps.clear();
    const padAction=!!pad?.buttons[0]?.pressed,padActionEdge=padAction&&!padDown,weaponMenuCancel=movieSkip||padActionEdge;
    // 116460 maps XInput START to 0x200. 116360 installs VK_V for that slot.

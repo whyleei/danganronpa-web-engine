@@ -8,7 +8,8 @@ import {NativeCharacterPreloader,NativeCharacterResources} from '../src/runtime/
 import {NATIVE_FORM_CUES,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../src/runtime/native-player-form-change.ts';
 import {NATIVE_SCISSOR_CUES,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_MODELS} from '../src/runtime/native-player-scissors.ts';
 import {NATIVE_FINISHER_DOOR_UV,NATIVE_FINISHER_EYE_TEXTURES,NativeFinisherTable} from '../src/runtime/native-finisher-presentation.ts';
-import {NATIVE_FINISHER_MODELS,NATIVE_FINISHER_MOTIONS} from '../src/runtime/native-finisher-models.ts';
+import {NATIVE_FINISHER_MODELS,NATIVE_FINISHER_MODEL_TEXTURES,NATIVE_FINISHER_MOTIONS} from '../src/runtime/native-finisher-models.ts';
+import {NATIVE_PLAYER_FINISHER_CUES} from '../src/runtime/native-player-finisher.ts';
 import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
@@ -185,10 +186,11 @@ try{
  for(const id of NATIVE_SCISSOR_CHARGE_AURAS)effect(id);
  const finisher=new NativeFinisherTable(await readTable('chokkin'));
  for(const id of NATIVE_FINISHER_MODELS)model(id);
+ for(const file of NATIVE_FINISHER_MODEL_TEXTURES)texture(file);
  for(const id of NATIVE_FINISHER_MOTIONS)await typedResources.prepareDependency(id,4);
  for(const file of NATIVE_FINISHER_EYE_TEXTURES)add(nativeUiResourcePath(file,22,3),{format:'bin'});
  add(nativeUiResourcePath(NATIVE_FINISHER_DOOR_UV,18,3),{format:'bin'});
- const finisherCues=new Set([143,144,840,862,866]);
+ const finisherCues=new Set<number>(NATIVE_PLAYER_FINISHER_CUES);
  for(let i=0;i<6;i++){
   const style=finisher.style(i);
   for(const {file} of style.backgrounds)add(nativeUiResourcePath(file,22,3),{format:'bin'});
