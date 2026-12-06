@@ -1,6 +1,7 @@
 import { identityMatrix,requireMatrix } from './model-transform.ts';
 import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeParticleSprite} from './native-bpe-runtime.ts';
+import type {NativeTowerBeam} from './native-tower-challenge.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
 export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;uvTracks?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;normals?:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
 export type MapDrawState={
@@ -228,16 +229,45 @@ export class Renderer3D {
     this.uiVertices=new Float32Array(4*17);
     for(let i=0;i<4;i++)this.uiVertices.fill(1,i*17+5,i*17+9);
   }
-  private drawQuad(quad:RendererUiQuad,model:Float32Array,dimensions:2|3){
+  private drawQuad(quad:RendererUiQuad,model:Float32Array,dimensions:2|3,endpointAlpha?:readonly [number,number]){
     const vertices=this.uiVertices!,gl=this.gl,mesh=this.meshes.get(this.uiMesh!)!;
     for(let i=0;i<4;i++){
       vertices[i*17]=quad.positions[i*dimensions];vertices[i*17+1]=quad.positions[i*dimensions+1];
       vertices[i*17+2]=dimensions===3?quad.positions[i*dimensions+2]:0;
       vertices[i*17+3]=quad.uvs[i*2];vertices[i*17+4]=quad.uvs[i*2+1];
+      vertices[i*17+8]=endpointAlpha?.[i&1]??1;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vertices);
     gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices);
     this.draw(this.uiMesh!,model,quad.color,quad.texture);
+  }
+  /** 11E840 expands each radial segment into a camera-facing world quad. */
+  drawTowerBeams(beams:readonly NativeTowerBeam[],camera:{eye:readonly number[];target:readonly number[]}){
+    if(!beams.length)return 0;
+    this.ensureQuad();
+    const gl=this.gl,model=identityMatrix();
+    const vx=camera.target[0]-camera.eye[0],vy=camera.target[1]-camera.eye[1],vz=camera.target[2]-camera.eye[2];
+    const viewLength=Math.hypot(vx,vy,vz);
+    if(!viewLength)return 0;
+    gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ZERO);
+    let count=0;
+    try{
+      for(const {from,to,alpha,endAlpha} of beams){
+        const dx=to[0]-from[0],dy=to[1]-from[1],dz=to[2]-from[2],length=Math.hypot(dx,dy,dz);
+        if(!length)continue;
+        let ox=0,oy=0,oz=.04;
+        if(Math.abs((dx*vx+dy*vy+dz*vz)/(length*viewLength))<=.999){
+          ox=dy*vz-dz*vy;oy=dz*vx-dx*vz;oz=dx*vy-dy*vx;
+          const scale=.04/Math.hypot(ox,oy,oz);ox*=scale;oy*=scale;oz*=scale;
+        }
+        const positions=[from[0]+ox,from[1]+oy,from[2]+oz,to[0]+ox,to[1]+oy,to[2]+oz,
+          from[0]-ox,from[1]-oy,from[2]-oz,to[0]-ox,to[1]-oy,to[2]-oz];
+        this.drawQuad({positions,uvs:[0,0,0,0,0,0,0,0],color:[1,0,0,1]},model,3,[alpha,endAlpha]);
+        count++;
+      }
+    }finally{gl.disable(gl.BLEND);gl.depthMask(true);}
+    return count;
   }
   /** FE6B0 type 9, using 120D10's alpha, additive and reverse-subtract states. */
   drawParticleSprites<T extends {width:number;height:number}>(sprites:readonly NativeParticleSprite<T>[],camera:{yaw:number;pitch:number},resolve:(texture:T)=>number){

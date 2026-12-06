@@ -57,6 +57,7 @@ import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeEventPlayback} from '../../src/runtime/native-event-playback.ts';
 import {NativeInlineEvent} from '../../src/runtime/native-inline-event.ts';
+import {NativeTowerChallenge} from '../../src/runtime/native-tower-challenge.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
@@ -2684,6 +2685,103 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    }
   }finally{pool.lifecycle.clearPlayers();for(const effect of resources.effects.values())particles.retire(effect);resources.dispose();}
   assert.equal(particles.pools.emitterCount,0);
+ }finally{await reader.close();}
+});
+
+test('Steam type 6 challenge caps PLIST beams at real map collision and signals player contact',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ const read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,chars,models,effects,tuning]=await Promise.all(['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  for(const [section,id,mapId,beamCount,prepared] of [[0,992,114,42,false],[1,995,115,42,true],[2,998,116,66,true]] as const){
+   const bytes=await read(`data/_scr/ha/e77_00${section}_004.lin`);
+   const file=prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes);
+   const instructions=decodeLinInstructions(file),command=instructions.find(c=>c.opcode===0x7030&&c.operands[1]===0x1a&&c.operands[3]===6&&c.operands[5]===1)!;
+   const {label}=readLinArgumentBlock(file,command),eventPath='data/_evt/'+tables.event(id).file;
+   const raw=await read(eventPath),data=prepared?prepareEventArtifact(raw):raw;
+   const {b,g,h,contexts}=fixture(1,0x100000);
+   await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
+   const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,
+    read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const player=new NativePoolActor(-1);player.model=new NativeActorModel(-1);
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>assert.fail('Unexpected attachment cleanup')});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const unexpected=()=>assert.fail('Unexpected player dependency');
+   const preload=new NativeCharacterPreloader(chars,resources,state);
+   const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+    preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true});
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>path===eventPath?data:read(path),{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+   const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const light=[0xa0806040,0xc0907050];startup.dword(0x802d68,light[0]);startup.dword(0x802d78,light[1]);
+   const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>player,()=>false,()=>false);
+   commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
+   commands.bindEnemyGenerators({owner:new NativeEnemyGenerators(g,NativeRandom.seeded(1),pool.lifecycle,b.game.work,a=>enemies.discard(a)),
+    prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preload.prepare(id))});
+   commands.bindObjectResources(resources);
+   commands.bindObjectPlacement({create:(row,model,motion)=>placement.createObject(pool,row,model,motion),
+    release:a=>pool.lifecycle.release(a),motion:()=>assert.fail('Unexpected object clip')});
+   try{
+    await commands.event(id);
+    const marker=section===2?401:901,group=Math.trunc(marker/100),markerId=marker%100;
+    const owned=contexts.events[0].resource as NativeEventDataResource;
+    const task=owned.runtime.tasks.find(t=>t.type===38&&t.group===group)!;
+    const place=instructions.find(c=>c.opcode===0x701d&&c.operands[0]*256+c.operands[1]===id&&c.operands[3]===group);
+    assert.ok(place);
+    await commands.prepassHandlers.get(0x701d)!(place);
+    b.world.flags=0;
+    commands.execute(place);await commands.settled();assert.deepEqual(commands.execute(place),{yield:false});
+    const actor=task.actors?.[task.records.findIndex(record=>record[10]===markerId)] as NativePoolActor;
+    assert.ok(pool.lifecycle.owns(actor));
+    actor.model!.channels[0]!.flags|=0x20;
+    const before=pool.bodyBusy.reduce((sum,busy)=>sum+busy,0);
+    const vm=new LinMachine(file,{host:commands,stateOwnership:'shared',work:b.game.work,flags:b.game.flags,nativeGlobals:g});
+    vm.enterBorrowed(command.offset);
+    const init=vm.step();assert.equal(init.kind,'continue',JSON.stringify(init));assert.equal(vm.pc,label.nextOffset);
+    assert.equal(actor.model!.channels[0]!.flags&0x20,0);
+    assert.equal(pool.bodyBusy.reduce((sum,busy)=>sum+busy,0),before);
+    challenge.stage(32);
+    const beams=challenge.frameBeams;assert.equal(beams.length,beamCount);
+    const beam=beams.find(ray=>Math.hypot(ray.to[0],ray.to[1])>5)!;
+    assert.ok(beam);assert.equal(beam.from[2],beam.to[2]);
+    assert.ok(beams.every(ray=>Math.hypot(ray.to[0],ray.to[1])<=40.06));
+    assert.equal(beams[0].alpha,.25);assert.equal(beams[1].alpha,.75);
+    if(section===2){
+     const flags=b.game.flags,flag=74,triggered=()=>flags[flag>>>5]>>>(flag&31)&1;
+     const across=beams.slice(0,33).find(ray=>Math.hypot(ray.to[0],ray.to[1])>5)!;
+     player.model!.position[0]=across.to[0]*1.1;player.model!.position[1]=across.to[1]*1.1;
+     challenge.update(32);assert.equal(triggered(),0);
+     const [x,y,z]=across.to;player.model!.position[0]=x*.8;player.model!.position[1]=y*.8;player.model!.position[2]=z;
+     const signal=(mode:number)=>instructions.find(c=>c.opcode===0x7030&&c.operands[1]===0x1a&&c.operands[3]===6&&c.operands[5]===mode)!;
+     assert.deepEqual(commands.execute(signal(10)),{yield:false});challenge.stage(32);challenge.update(32);
+     assert.equal(challenge.frameBeams.length,0);assert.equal(triggered(),0);
+     assert.deepEqual(commands.execute(signal(12)),{yield:false});
+     for(let i=0;i<120;i++)challenge.stage(32);
+     assert.equal(challenge.frameBeams.length,0);
+     challenge.stage(32);challenge.update(32);assert.equal(challenge.frameBeams.length,6);
+     // The first PLIST angle is enabled at 120 frames in both height layers.
+     const at=beams[0];player.model!.position[0]=at.to[0]*.8;player.model!.position[1]=at.to[1]*.8;
+     challenge.update(32);assert.equal(triggered(),1);
+     assert.equal(commands.execute(signal(11))?.yield,true);await commands.settled();
+     assert.equal(commands.preparationError,null);assert.deepEqual(commands.execute(signal(11)),{yield:false});
+     const guardian=owned.runtime.placedEnemy(id,30,1)?.actor as NativePoolActor;
+     assert.equal(guardian.characterId,35);assert.ok(guardian.flags&0x20000);
+     assert.equal(pool.lifecycle.players.controllers[0]?.actor,guardian);
+     assert.throws(()=>challenge.update(32),/0912E0 tower reinforcement wave unavailable/);
+     enemies.discard(guardian);
+     for(let i=0;i<60;i++)challenge.update(32);
+     const clearFlag=871;assert.equal(b.game.flags[clearFlag>>>5]>>>(clearFlag&31)&1,1);
+     assert.deepEqual([startup.readDword(0x802d68),startup.readDword(0x802d78)],light);
+    }
+    await contexts.releaseEvent(id);assert.equal(challenge.active,false);assert.equal(challenge.frameBeams.length,0);
+   }finally{pool.lifecycle.releaseAll();while(h.depth<8)await contexts.pop(0);resources.dispose();}
+  }
  }finally{await reader.close();}
 });
 

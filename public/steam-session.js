@@ -56,6 +56,7 @@ import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE,NATIVE_SCOUT_ALARM_CUE} from './runtime/native-character-spawn.js';
 import {NATIVE_ENEMY_GRENADE_EXPLOSION} from './runtime/native-enemy-grenades.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
+import {NativeTowerChallenge} from './runtime/native-tower-challenge.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
 import {createPreparedLinLoader,decodeLinInstructionAt} from './formats/lin.js';
 import {LinMachine} from './runtime/lin-machine.js';
@@ -698,6 +699,18 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindRectConfirm((heading,prompt,blocked)=>nativeRectConfirm(players.player,heading,playerStartup,prompt,blocked,id=>gameUi.showInteractionPrompt(id)));
   enemyGenerators=new NativeEnemyGenerators(globals,globals.random,actors,binding.game.work,actor=>placedEnemies.discard(actor));
   commands.bindEnemyGenerators({owner:enemyGenerators,prepare:(record,chunk)=>placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id))});
+  const towerChallenge=new NativeTowerChallenge(actorPool,globals,playerStartup,binding.game.flags,()=>publisher.active?.collision??null,
+   ()=>players.player,()=>{
+    if(playerStartup.readByte(0x786608))throw Error('Native D3570 tower presentation pause owner unavailable');
+    return false;
+   },()=>{
+    if(playerStartup.readDword(0x317950)||playerStartup.readDword(0x317954))throw Error('Native 05E950 tower player task owner unavailable');
+    return false;
+   });
+  commands.bindTowerChallenge({owner:towerChallenge,clock:()=>{
+   const floatingDelta=playerStartup.readFloat(0x802ca0);
+   return {integerDelta:playerStartup.readDword(0x802c9c),floatingDelta,normalizedDelta:Math.fround(floatingDelta/32)};
+  }});
   const oldModePhase6=[],modeStages=[];
   if(!diagnostic){
    // Steam .data initializers for the BE790 HUD label selection.
@@ -1163,12 +1176,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(phase!==6){
     if(!dispatchPlayPhase)throw Error('Native086230 phase '+phase+' owner unavailable');
     const result=dispatchPlayPhase(phase);
-    if(phase===5)screenEffects.advanceAmbientShake(playerStartup,globals.random);
+    if(phase===5){
+     screenEffects.advanceAmbientShake(playerStartup,globals.random);
+     towerChallenge.stage(playerStartup.readDword(0x802c9c));
+    }
     return result;
    }
    screenEffects.clearAmbientShake();
    oldModePhase6.push(phase);
    inlineEvent.finish();
+   towerChallenge.clear();
    shop.clear();
    gameOver.dispose();
    dialogue.clearOneShots();
@@ -1242,7 +1259,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      presentations:oneShotPresentations,error:oneShotFailure?.message??null};
    },
    advancePlayerHud:selected=>gameUi.advancePlayerHud(params,selected,skillRows),playerForm,moveAlternateAura,
-   healthHud,aiming,camera,cameraInput,worldCamera,chasers,placedEnemies,playerUpdate,players,actorPool,actors,stateEntry,stateExit,playerStartup,
+   healthHud,aiming,camera,cameraInput,worldCamera,chasers,placedEnemies,playerUpdate,players,actorPool,actors,stateEntry,stateExit,playerStartup,towerChallenge,
    playerCreation,particles,particleRuntime,shots,screenEffects,characterResources,characterPreloader,publisher,prepared,mapCache,mapTransition,
    commands,fadeHost,prepass,params,cleanup,get geometryStage(){return geometryStage;},modeStages,oldModePhase6,
    defaultFlags,ids,reset,next,rootPrepass,initialMapId,requests,sources,externalCalls,composites,

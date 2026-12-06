@@ -36,6 +36,29 @@ export class NativeEnemyGenerators {
   if(!resource.ready)throw Error('Native B14F0 POST_ENM resource disposed during preparation');
   return {resource,group,creates};
  }
+ /** The scripted guardian and repeated generators use the same resident
+  * POST_ENM group allocation and controller rollback. */
+ spawnPrepared({resource,group,creates}:PreparedGroup){
+  if(!resource.ready)throw Error('Native POST_ENM prepared group lost its EV owner');
+  const spawned=new Set<NativePoolActor>();
+  try{
+   spawnNativeEventCharacters(resource.runtime,resource.id,group,0,{
+    create:record=>{
+     const create=creates.get(record);
+     if(!create)throw Error('Native 08D5E0 POST_ENM row preparation unavailable');
+     const actor=create();
+     if(!actor)return null;
+     if(!(actor instanceof NativePoolActor)||!this.actors.owns(actor))throw Error('Native 08D5E0 requires a live pooled actor');
+     spawned.add(actor);
+     return actor;
+    },tag:tagNativePlacedActor,
+   });
+   return spawned;
+  }catch(error){
+   for(const actor of spawned)if(this.actors.owns(actor))this.discard(actor);
+   throw error;
+  }
+ }
  enable(prepared:PreparedGroup,options:NativeGeneratorOptions){
   const {resource,group}=prepared;
   if(!resource.ready)throw Error('Native B14F0 prepared event owner unavailable');
@@ -77,19 +100,8 @@ export class NativeEnemyGenerators {
   return live;
  }
  private spawn(slot:Generator){
-  const {resource,group,creates}=slot,spawned=new Set<NativePoolActor>();
+  const {resource,group}=slot,spawned=this.spawnPrepared(slot);
   try{
-   spawnNativeEventCharacters(resource.runtime,resource.id,group,0,{
-    create:record=>{
-     const create=creates.get(record);
-     if(!create)throw Error('Native 08D5E0 POST_ENM row preparation unavailable');
-     const actor=create();
-     if(!actor)return null;
-     if(!(actor instanceof NativePoolActor)||!this.actors.owns(actor))throw Error('Native 08D5E0 requires a live pooled actor');
-     spawned.add(actor);
-     return actor;
-    },tag:tagNativePlacedActor,
-   });
    for(let id=1;id<100;id++){
     const at=slot.actors.indexOf(undefined);
     if(at<0)break;

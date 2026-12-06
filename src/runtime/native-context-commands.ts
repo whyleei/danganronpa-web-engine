@@ -4,6 +4,8 @@ import {decodeLinInstructionAt,linGachaItems,linPointDropItems,readLinArgumentBl
 import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import {controlNativeEventTime} from './event-timeline.ts';
 import {finishNativeInlineEvent,type NativeInlineEvent} from './native-inline-event.ts';
+import type {NativeTowerChallenge,NativeTowerConfig} from './native-tower-challenge.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
 import type {NativeCharacterPreloader,NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
@@ -48,6 +50,7 @@ export class NativeContextCommands {
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
+ private tower?:{owner:Pick<NativeTowerChallenge,'active'|'begin'|'signal'|'startGuardian'>;clock:()=>NativeWorldClock};
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -79,6 +82,10 @@ export class NativeContextCommands {
  bindInlineEvent(owner:NonNullable<NativeContextCommands['inlineEvent']>){
   if(this.inlineEvent)throw Error('Native 7028 inline event playback already bound');
   this.inlineEvent=owner;
+ }
+ bindTowerChallenge(owner:NonNullable<NativeContextCommands['tower']>){
+  if(this.tower)throw Error('Native 093CE0 tower challenge already bound');
+  this.tower=owner;
  }
  bindAlternateChargeLock(apply:NonNullable<NativeContextCommands['alternateChargeLock']>){
   if(this.alternateChargeLock)throw Error('Native 058B00 player charge lock already bound');
@@ -765,6 +772,43 @@ export class NativeContextCommands {
   owner.enable(prepared,options);
   return effect;
  }
+ /** B1CA0 chooses a factory only for operation 1. Operations 10 through 18
+  * go to the virtual signal on the challenge already installed by 0933A0. */
+ private towerChallenge(c:LinInstruction,m:LinMachine|undefined){
+  const p=c.operands,type=word(p,2),operation=word(p,4),eventId=word(p,6);
+  const tower=this.tower;
+  if(!tower)return;
+  if(operation>=10&&operation<=18&&!tower.owner.active)return {yield:false};
+  if(operation===11)return this.waitForCommand(c,tower.owner.startGuardian(async(event,group)=>{
+   const binding=this.enemyGenerators,events=this.contexts.events;
+   const resource=events.find(slot=>slot.id===event)?.resource;
+   if(!binding||!(resource instanceof NativeEventDataResource))throw Error('Native 0915F0 tower POST_ENM owner unavailable');
+   const prepared=await binding.owner.prepare(resource,group,binding.prepare);
+   if(this.contexts.host.depth>=8||this.contexts.events!==events)throw Error('Native 0915F0 tower POST_ENM preparation cancelled');
+   binding.owner.spawnPrepared(prepared);
+  }));
+  if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
+  if(type!==6||operation!==1)return;
+  if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
+  const slot=this.contexts.events.find(event=>event.id===eventId);
+  if(!(slot?.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native 093CE0 tower EV unavailable');
+  const {jump,label}=readLinArgumentBlock(m.file,c);
+  const fields=new Uint16Array(30);
+  for(let pc=jump.nextOffset;pc<label.offset;){
+   const row=nativeScanLin(m.file,0x7039,pc,this.scan,label.offset);
+   if(!row)break;
+   const field=word(row.operands);
+   if(field>=1&&field<fields.length)fields[field]=word(row.operands,2);
+   pc=row.nextOffset;
+  }
+  const waveGroups:number[]=[];
+  for(let i=20;i<30&&fields[i];i++)waveGroups.push(fields[i]);
+  const config:NativeTowerConfig={marker:fields[1],groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups};
+  const actor=this.objectActor(eventId,Math.trunc(config.marker/100),config.marker%100);
+  if(!(actor instanceof NativePoolActor))throw Error('Native 093CE0 tower POST_OBJ unavailable');
+  tower.owner.begin(slot.resource,config,actor,tower.clock());
+  return {yield:false,nextOffset:label.nextOffset};
+ }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   const selector=c.opcode===0x7030?word(c.operands):-1;
   if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14){const yieldAfter=c.opcode===0x7022||c.opcode===0x7028;return p.nextOffset===undefined?{yield:yieldAfter}:{yield:yieldAfter,nextOffset:p.nextOffset};}}
@@ -798,6 +842,7 @@ export class NativeContextCommands {
   }
   if(selector===0xf)return this.pointDrop(c,m);
   if(selector===0x14)return this.enemyGenerator(c,m);
+  if(selector===0x1a)return this.towerChallenge(c,m);
   if(selector===0x25){
    if(!m)throw Error('Native B1000 gacha LIN owner unavailable');
    return this.waitForCommand(c,this.placeGacha(c,m.file));

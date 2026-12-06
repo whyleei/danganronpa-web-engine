@@ -1,5 +1,5 @@
 import type {NativeEventDataResource} from './native-event-resource.ts';
-import type {NativeWorldActor} from './native-world-state.ts';
+import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeEventPoint,SceneAnimationRecord} from './scene-data.ts';
 import type {NativeEventSample} from './event-timeline.ts';
 import {evaluateNativeEventCamera} from './native-event-animation.ts';
@@ -78,18 +78,38 @@ export class NativeEventTasks {
   }
  }
  /** 06C180 searches the first active type 30 owner for the requested group. */
- point(eventId:number,group:number,id:number):NativeEventPoint|null{
+ private pointRecord(eventId:number,group:number,id:number){
   const task=this.tasks.find(t=>t.active&&t.type===30&&t.eventId===eventId&&t.group===group);
-  if(!task)return null;
-  for(const data of task.records){
+  return task?.records.find(data=>(data[10]|data[11]<<8)===id);
+ }
+ point(eventId:number,group:number,id:number):NativeEventPoint|null{
+  const data=this.pointRecord(eventId,group,id);
+  if(!data)return null;
+  const v=new DataView(data.buffer,data.byteOffset,data.byteLength);
+  return {group:v.getUint16(8,true),id,kind:v.getInt16(2560,true),listFlag:v.getInt8(752),
+   origin:[80,84,88].map(at=>v.getFloat32(at,true)) as [number,number,number],
+   destination:[100,104,108].map(at=>v.getFloat32(at,true)) as [number,number,number],
+   spread:v.getFloat32(116,true)};
+ }
+ /** 093CE0 consumes up to three 20-byte points via the same CEvtIFEvtPlist. */
+ challengePointLayers(eventId:number,group:number){
+  const task=this.tasks.find(t=>t.active&&t.type===30&&t.eventId===eventId&&t.group===group);
+  const result:WorldPoint[][]=[];
+  if(!task)return result;
+  for(let id=1;id<100;id++){
+   const data=task.records.find(row=>(row[10]|row[11]<<8)===id);
+   if(!data)continue;
    const v=new DataView(data.buffer,data.byteOffset,data.byteLength);
-   if(v.getUint16(10,true)!==id)continue;
-   return {group:v.getUint16(8,true),id,kind:v.getInt16(2560,true),listFlag:v.getInt8(752),
-    origin:[80,84,88].map(at=>v.getFloat32(at,true)) as [number,number,number],
-    destination:[100,104,108].map(at=>v.getFloat32(at,true)) as [number,number,number],
-    spread:v.getFloat32(116,true)};
+   const points:WorldPoint[]=[];
+   for(let i=0;i<Math.min(v.getInt8(752),3);i++){
+    const offset=80+20*i;
+    const position:WorldPoint=[v.getFloat32(offset,true),v.getFloat32(offset+4,true),v.getFloat32(offset+8,true)];
+    if(!position.every(Number.isFinite))throw Error('Native 093CE0 nonfinite PLIST position');
+    points.push(position);
+   }
+   result.push(points);
   }
-  return null;
+  return result;
  }
  /** 074E70 → 070110 → 06EE30 publishes RGB to the map's existing render globals. */
  sampleColor(record:SceneAnimationRecord,sample:NativeEventSample,runtime:DataView){

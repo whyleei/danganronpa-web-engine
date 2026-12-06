@@ -473,7 +473,7 @@ export async function prepareSteamGame(canvas,controller,notify){
   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
  }
  function drawCommittedFrame(alpha){
-  const {background,drawWorld,fade,sprites,bands,showOverlay,map,mapUvOffsets,fog,lighting,capture}=displayState;
+  const {background,drawWorld,fade,sprites,bands,towerBeams,showOverlay,map,mapUvOffsets,fog,lighting,capture}=displayState;
   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
   const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
   const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
@@ -493,13 +493,14 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(handle===undefined)throw Error('Native BPE GPU texture unavailable');
    return handle;
   });
+  const towerDraws=renderer.drawTowerBeams(towerBeams,interpolatedInput??displayCamera.input);
   const bandDraws=renderer.drawScreenBands(bands,960,544);
   const uiDrawsBeforeCapture=capture?.layers?renderer.drawUiQuads(capture.layers[0],960,544):0;
   const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
   const uiDraws=uiDrawsBeforeCapture+renderer.drawUiQuads(capture?.layers?.[1]??(capture?[]:displayUi),960,544);
   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
   return {mapDraws,characterDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
-   total:mapDraws+characterDraws+particleDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
+   total:mapDraws+characterDraws+particleDraws+towerDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
  }
 
  const root=new SteamGameRoot(world,modeQueue,{
@@ -585,7 +586,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    if(session.session.phase==='loading'||session.inlineEvent.preparing)return false;
    session.inlineEvent.checkScript();
    if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);
-   if(!session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand)return true;
+   if(!session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand){session.towerChallenge.update(clock.integerDelta);return true;}
    const error=session.mapTransition.preparationError??session.commands.preparationError;
    if(error)throw error;
    if(session.mapTransition.preparationPending||session.commands.preparationPending)return false;
@@ -593,7 +594,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    // command may execute further instructions and start the next operation.
    updateMainLin(true);
    phase3Acknowledgements++;
-   return !session.inlineEvent.preparing&&!session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand;
+   if(session.inlineEvent.preparing||session.mapTransition.hasPendingCommand||session.commands.hasPendingCommand)return false;
+   session.towerChallenge.update(clock.integerDelta);
+   return true;
   },
   completeIo(){
    // Map cache acknowledges completed IO before the next LIN command can
@@ -686,7 +689,8 @@ export async function prepareSteamGame(canvas,controller,notify){
     lighting:drawWorld&&map?session.publisher.sampleLighting():undefined,
     capture:capture?{texture:captureTexture,opacity:capture.opacity,layers:captureLayers}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
-    fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands()};
+    fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands(),
+    towerBeams:drawWorld&&mode===1&&submode===0?session.towerChallenge.frameBeams:[]};
    const textures=new Set(pendingUi.map(quad=>quad.texture).filter(id=>id!==undefined));
    for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);
    for(const id of displayTextures)if(!textures.has(id))renderer.unpinTexture(id);
