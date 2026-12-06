@@ -39,6 +39,7 @@ import type {NativeWorldActor,WorldPoint} from '../../src/runtime/native-world-s
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
+import {nativeEnemyMotionClip} from '../../src/runtime/native-ai-sequence.ts';
 import {nativeAiTargetVisible,nativeRampageChargeReachable} from '../../src/runtime/native-enemy-ai.ts';
 import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
@@ -2012,12 +2013,25 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(marker.model!.parent,rampage.model);
        assert.equal(marker.model!.i16(224),1);
        assert.equal(marker.model!.channels[0]!.resolvedClip?.id,0);
+       poses.evaluate(marker.model!,clock);
+       const palette=new Float32Array(16);
+       poses.renderPalette(marker.model!,[1],palette);
+       assert.ok(palette.every(Number.isFinite));
+       assert.ok(Math.abs(Math.hypot(palette[0],palette[1],palette[2])-6)<1e-4);
        if(prepared){
         let reacted=reaction(ally!)===70;
         for(let n=0;n<30;n++){frame();reacted||=reaction(ally!)===70;}
         assert.ok(reacted);
         assert.equal(marker.model!.channels[0]!.clip,2);
-        for(let n=0;n<31;n++)frame();
+        const origin:WorldPoint=[...ally!.model!.position];
+        const channel=ally!.model!.channels[0]!;
+        placement.place(ally!,[x+.7,y,z],2);frame();
+        assert.equal(reaction(ally!),70);
+        assert.equal(channel.clip,nativeEnemyMotionClip(6,0));
+        placement.place(ally!,[x+5,y,z],0);frame();
+        assert.equal(channel.clip,nativeEnemyMotionClip(6,16));
+        placement.place(ally!,origin,2);
+        for(let n=0;n<29;n++)frame();
         assert.equal(activeNotice(),undefined);
        }
       }finally{
@@ -2028,6 +2042,34 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        factory.releaseAttachments(hero);pool.lifecycle.release(hero);
       }
       assert.equal(activeNotice(),undefined);
+      await commands.characters(event,2,1);
+      const patrol=actualEvent.runtime.placedEnemy(event,2,1)!.actor as NativePoolActor;
+      const animate=motion.update.bind(motion);
+      let clipStarts=0;
+      motion.update=(model,clock)=>{
+       const channel=model.channels[0];
+       if(model===patrol.model&&channel?.clip===37&&channel.previousClip===-1)clipStarts++;
+       animate(model,clock);
+      };
+      try{
+       frame();assert.equal(reaction(patrol),64);
+       for(let n=0;n<1200&&reaction(patrol)===64;n++)frame();
+       assert.equal(clipStarts,3);
+       assert.equal(reaction(patrol),72);
+       assert.equal(patrol.model!.channels[0]!.resolvedClip?.id,37);
+      }finally{motion.update=animate;enemies.discard(patrol);}
+      if(prepared){
+       const idleRow=placementRows.find(p=>p.type==='character'&&p.group===28&&p.id===1)!;
+       await preloader.prepare(tables.characterByName(idleRow.name).id);
+       const idle=await enemies.create(idleRow.data,idleRow.chunk) as NativePoolActor;
+       try{
+        const channel=idle.model!.channels[0]!;
+        for(let n=0;n<8&&channel.resolvedClip?.id!==171;n++)frame();
+        assert.equal(reaction(idle),64);
+        assert.equal(channel.resolvedClip?.id,171);
+        assert.equal(channel.flags&0x20,0);
+       }finally{enemies.discard(idle);}
+      }
       if(!prepared)continue;
      }
      if(event===881){

@@ -262,7 +262,7 @@ class PlacedEnemyController {
  private readonly alertSightRange:number;
  private sightDelay:number|undefined;
  private notice?:{actor:NativePoolActor;generation:number;ticks:number;closing:boolean};
- private allyNotice?:{actor:NativePoolActor;generation:number;position:Position};
+ private allyNotice?:{actor:NativePoolActor;generation:number;position:Position;waiting:boolean};
  private readonly noticeBasis=Float32Array.of(6,0,0,0,0,6,0,0,0,0,6,0,0,0,0,1);
  private alertedByAlly=false;
  private readonly startScoutAlarm?:ScoutAlarm;
@@ -1070,6 +1070,7 @@ class PlacedEnemyController {
    }
    else if(type===2||type===3)commands.push({command:type+31,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===4)commands.push({command:72,argument:arg,extra:0});
+   else if(type===17)commands.push({command:64,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===22&&arg===2&&this.kind===3)commands.push({command:62,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===23)commands.push({command:59,argument:arg,extra:0});
@@ -1134,14 +1135,7 @@ class PlacedEnemyController {
   }
   if(this.decoy){this.updateDecoy(frame);return;}
   if(this.state===3){this.updateTargetAction(frame);return;}
-  if(this.allyNotice&&this.approach){
-   const notice=this.allyNotice;
-   if(notice.actor.serial&&notice.actor.allocationGeneration===notice.generation&&notice.actor.model)
-    notice.position=[...notice.actor.model.position];
-   this.advanceApproach(frame,notice.position);
-   if(this.approach)return;
-   this.allyNotice=undefined;
-  }
+  if(this.allyNotice&&this.approach&&this.advanceAllyNotice(frame))return;
   if(this.damageNotice&&state.words!==scoutAlert){this.updateDamageNotice(frame);return;}
   if(this.scoutAlertQueued&&!state.words&&!this.scriptPoint&&this.waitTicks===null){this.startScoutAlertAction();return;}
   if(this.state!==1&&state.words!==scoutAlert)throw Error('Native03CF60 class0 state unavailable: '+this.state);
@@ -1399,13 +1393,18 @@ class PlacedEnemyController {
   }
   this.clearSequenceAction();
   if(cmd?.command===70){
-   const source=this.liveTarget??frame.player;
-   if(!source?.model)throw Error('Native039AC0 action 70 no-target turn unavailable');
    work.setInt16(190,70,true);
+   if(!frame.player){
+    if(!this.aiOwner)throw Error('Native029420 ally turn RNG owner unavailable');
+    this.startSequence(trackingSteps[this.aiOwner.random.inclusive(0,1)]);
+    return true;
+   }
+   const source=this.liveTarget??frame.player;
+   if(!source.model)throw Error('Native02A1F0 ally model unavailable');
    const position:Position=[...source.model.position];
-   this.allyNotice={actor:source,generation:source.allocationGeneration,position};
-   this.beginApproach(position,this.rescueApproachRadius,cmd.argument,150,true);
-   this.targetMotion(frame,17);
+   this.allyNotice={actor:source,generation:source.allocationGeneration,position,waiting:false};
+   this.beginApproach(position,this.rescueApproachRadius,cmd.argument>0?2*cmd.argument:cmd.argument,300,true);
+   this.targetMotion(frame,16);
    return true;
   }
   if(cmd?.command===32){
@@ -1442,13 +1441,14 @@ class PlacedEnemyController {
    this.cueSlots.fill(-1);
    this.startSequence(authoredCueWait);
    work.setInt16(190,109,true);
-  }else if(cmd.command===46){
-   if(cmd.extra<0)throw Error('Native02A4B0 negative cycle count unavailable');
-   state.variables[0]=cmd.argument;
+  }else if(cmd.command===46||cmd.command===64){
+   // 039AC0(64) adds 166 so 042CF0 selects an authored clip directly.
+   // Both actions share 02A4B0 and 027C20's restart counter.
+   state.variables[0]=cmd.argument+(cmd.command===64?166:0);
    state.words=cmd.extra?wait3Cycles:wait3Loop;
    state.pc=state.lastOpcode=state.delay=state.initialDelay=0;
    this.repeats=Math.max(0,cmd.extra-1);
-   work.setInt16(190,46,true);
+   work.setInt16(190,cmd.command,true);
   }else{
    // 039AC0(60) -> 037F80(0) / 03DE50(0,1): publish the target and
    // defer attached effects until the later controller phase.
@@ -2047,6 +2047,32 @@ class PlacedEnemyController {
   if(commands.length<64)commands.push({command:32,argument:0,extra:0});
   this.attack.playCue(50029);
  }
+ /** 027620 holds the search pose inside the outer radius and resumes the
+  * movement program if the target leaves before the travel budget expires. */
+ private advanceAllyNotice(frame:ClassZeroFrame){
+  const notice=this.allyNotice!,approach=this.approach!;
+  if(approach.left===0){
+   this.allyNotice=undefined;this.approach=null;
+   return false;
+  }
+  if(notice.actor.serial&&notice.actor.allocationGeneration===notice.generation&&notice.actor.model)
+   notice.position=[...notice.actor.model.position];
+  if(notice.waiting){
+   const [x,y]=this.actor.model!.position,dx=f(x-notice.position[0]),dy=f(y-notice.position[1]);
+   if(f(f(dx*dx)+f(dy*dy))>approach.outerSquared){
+    notice.waiting=false;approach.nearLeft=300;
+    this.targetMotion(frame,16);
+   }
+   return true;
+  }
+  this.advanceApproach(frame,notice.position);
+  if(!this.approach){
+   this.approach=approach;notice.waiting=true;
+   this.targetMotion(frame,0);
+   this.actor.workView.setFloat32(40,0,true);this.actor.workView.setFloat32(44,0,true);
+  }
+  return true;
+ }
  /** B0B00 installs a timer read by 0398F0 only after a successful 039480 probe. */
  private advanceDelayedCombat(frame:ClassZeroFrame){
   const {actor,aiOwner,attack,sequencePool,sightDelay}=this;
@@ -2174,7 +2200,7 @@ class PlacedEnemyController {
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
