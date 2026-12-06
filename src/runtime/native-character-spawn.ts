@@ -448,6 +448,13 @@ class PlacedEnemyController {
   const bearing=source[0]===origin[0]&&source[1]===origin[1]?0:nativeBearing([...source],[...origin]);
   this.pendingHit={priority:10,damage,bearing,origin:[...origin],powered:false,selection:7};
  }
+ /** 03FF60 passes the contact point for both incoming positional arguments. */
+ private offerBallFallImpact(impact:Position,damage:number){
+  if((this.pendingHit?.priority??-1)>=10)return;
+  const origin=this.actor.model!.position;
+  const bearing=origin[0]===impact[0]&&origin[1]===impact[1]?0:nativeBearing([...origin],[...impact]);
+  this.pendingHit={priority:10,damage,bearing,origin:[...impact],powered:false,selection:10};
+ }
  /** 03FF60 resolves the target controller and selects its fixed-priority
   * melee slot. Kinds 15 and 16 bypass the gun's susceptibility table. */
  offerScissorHit(source:Position,origin:Position,damage:number,selection:15|16){
@@ -475,6 +482,7 @@ class PlacedEnemyController {
   if(!hit)return;
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.scriptRetired)return;
+  if(hit.selection===10){this.applyBallFallImpact(frame,hit);return;}
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
   if(this.kind===5&&(hit.selection===4||hit.selection===8)){this.applyBallHeavyHit(frame,hit);return;}
   if(this.kind===5&&hit.priority&&hit.selection!==6)
@@ -704,6 +712,23 @@ class PlacedEnemyController {
    if(!frame.impact)throw Error('Native0379A0 ball Dance impact owner unavailable');
    frame.impact(hit.origin,4);this.hitEffectCooldown=4;
   }
+ }
+ /** 0371A0(10) scales with resistance 7. For the ordinary controller,
+  * +352 -> 038780 -> 037570 queues action 47 then 26 with impulse 120. */
+ private applyBallFallImpact(frame:ClassZeroFrame,hit:StandardHit){
+  const {actor,attack}=this,work=actor.workView;
+  if(this.kind!==0||this.rescue)throw Error('Native 0371A0(10) target controller reaction unavailable: '+this.nativeKind);
+  if(!attack)throw Error('Native 038780 ball fall impact cue unavailable');
+  if(this.state===8)frame.releaseControl();
+  this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
+  this.hitSelection=10;this.weakDefeat=false;this.cautiousSight=false;
+  attack.playCue(50024);
+  frame.notifyHit(actor,hit.bearing,this.noticeRadius);
+  this.startLaunch(hit.bearing,.12,.035,frame);
+  this.restoreDefaultTarget(frame.player);
+  const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(224,true))/100);
+  this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
+  this.pendingHit=null;
  }
  /** 0379A0 kind 7 emits a contact and the target actor's cue without the four-tick gun cooldown. */
  private emitMeleeImpact(frame:ClassZeroFrame,hit:StandardHit){
@@ -2991,19 +3016,11 @@ class PlacedEnemyController {
   const p=this.attackEnds,a:[number,number,number]=[p[0],p[1],p[2]],b:[number,number,number]=[p[3],p[4],p[5]];
   const radius=attack.radii[markers&0x200000?0:markers&0x400000?1:2];
   const damage=this.state===8||this.kind>=3||this.rampage?this.attackDamage:this.actor.workView.getInt16(202,true);
-  for(const {actor:target,impact} of nativeCapsuleContacts(frame.pool,this.actor,a,b,radius,this.attackMask,0,32)){
+  const ballFall=this.kind===5&&!!this.launch?.ball;
+  for(const {actor:target,impact} of nativeCapsuleContacts(frame.pool,this.actor,a,b,radius,this.attackMask,ballFall?8:0,32)){
    impact.forEach((value,i)=>target.float(40+4*i,value));
    if(this.kind===7&&this.attackKind===19){this.startFlyingDetonation(frame);break;}
-   if(this.kind===5&&this.attackKind===19){
-    // 065D70 converts the special contact into kind 10 for the rest of this action.
-    this.attackKind=10;
-    if(target.stageFlags&9)break;
-    if(!(target.flags&1))throw Error('Native065D70 ball fall nonplayer contact unavailable');
-    target.stageFlags|=8;target.word(1368,damage);target.word(1370,10);target.bytes[1372]=1;
-    target.hitSource={actor:this.actor,generation:this.actor.allocationGeneration};
-    target.word(38,target.u16(36));target.word(36,1);attack.playCue(81);
-    break;
-   }
+   if(ballFall){if(this.applyBallFallContact(frame,target,impact,damage))break;continue;}
    if(target.stageFlags&1)continue;
    if(!(target.flags&1)){
     const controller=frame.controllers.find(c=>c?.actor===target);
@@ -3039,6 +3056,27 @@ class PlacedEnemyController {
    attack.playCue(81);
    break;
   }
+ }
+ /** 035A00 tail-calls 065D70 on the first kind-19 capsule contact.
+  * Later contacts of the same fall use the ordinary kind-10 path. */
+ private applyBallFallContact(frame:ClassZeroFrame,target:NativePoolActor,impact:Position,damage:number){
+  const forced=this.attackKind===19;
+  this.attackKind=10;
+  if(target.stageFlags&1)return forced;
+  const mask=target.flags&this.attackMask;
+  if(mask&1||target.flags8&8){
+   if((mask&1)&&(target.stageFlags&8))return forced;
+   target.stageFlags|=8;
+   target.word(1368,mask&1?damage:999);
+   target.word(1370,10);target.bytes[1372]=Number(forced);
+   target.hitSource={actor:this.actor,generation:this.actor.allocationGeneration};
+   target.word(38,target.u16(36));target.word(36,1);
+   if(mask&1)this.attack!.playCue(81);
+  }else if(mask&0x804){
+   const controller=frame.controllers.find(c=>c?.actor===target);
+   if(controller instanceof PlacedEnemyController)controller.offerBallFallImpact(impact,mask&0x800?damage:Math.imul(damage,20));
+  }
+  return true;
  }
  finish(frame:ClassZeroFrame){
   if(this.hitEffectCooldown>0)this.hitEffectCooldown--;

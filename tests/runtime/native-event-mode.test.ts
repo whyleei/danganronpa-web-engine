@@ -3181,11 +3181,12 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         assert.ok(!pool.lifecycle.owns(falling));assert.equal(recordedDefeats.at(-1),38);
        }finally{enemies.discard(falling);}
        const safeMap=map;
-       const advanceHazardControllers=()=>{
+       const advanceHazardControllers=(afterMotion?:()=>void)=>{
         enemies.updateControllers(0,clock,sweepPose,motion);
         for(const actor of pool.lifecycle.ordered())if(actor instanceof NativePoolActor&&actor.model){
          motion.update(actor.model,clock);actor.model.flags&=~0x1000;
         }
+        afterMotion?.();
         enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
        };
        const hazardCueCount=()=>projectileCues.filter(cue=>cue===670).length;
@@ -3257,6 +3258,59 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         for(let n=0;n<5&&action()===26;n++)advanceHazardControllers();
         assert.notEqual(action(),26);
        }finally{enemies.discard(recovering);map=safeMap;}
+       await resources.ensureEventModel(395);
+       if(!resources.effects.has(57))await resources.effect(57);
+       const debrisEvent=new NativeEventFile(await read('data/_evt/'+tables.event(690).file));
+       const debrisRow=debrisEvent.placements().find(p=>p.type==='object'&&p.group===10&&p.id===1);
+       assert.ok(debrisRow);
+       const debrisCues:number[]=[],debrisEffects:number[]=[];
+       const debrisPlacement=new NativeActorPlacement(()=>map,()=>0,()=>0,{
+        cue:id=>debrisCues.push(id),setFlag:unexpected,effect:(id,position)=>{
+         debrisEffects.push(id);particles.start(resources.effects.get(id)!,position);
+        },
+       });
+       for(const allocate of [()=>debrisPlacement.createObject(pool,debrisRow,395,null),allocateRecovery]){
+        const target=allocate();
+        assert.ok(target instanceof NativePoolActor);
+        const falling=spawnFall();assert.ok(falling instanceof NativePoolActor);
+        try{
+         // Use an eligible 0x800 recipient to isolate the ordinary controller
+         // response. The authored EVENT634 enemy normally has the 0x4 mask.
+         if(target.id!==395)target.flags|=0x800;
+         const [fx,fy,fz]=falling.model!.position;
+         placement.heading(falling,0);target.bytes[68]=0;
+         assert.ok(enemies.offerStandardHit(falling,[fx+2,fy,fz],[fx+.2,fy,fz],0,100,false,8));
+         enemies.updateControllers(2,clock,sweepPose,motion);
+         assert.equal(falling.workView.getInt16(190,true),47);
+         const before=target.workView.getInt16(80,true),hitObserved=()=>target.id===395?target.u16(1370)===10:target.workView.getInt16(190,true)===47;
+         const row=Number(chars.readBigUInt64LE(24))+72*falling.characterId;
+         const bone=chars.readInt16LE(row+28),point=new Float32Array(3);
+         const clips=new Set<number>();let contactKeys=0;
+         for(let n=0;n<200&&!hitObserved();n++)advanceHazardControllers(()=>{
+          clips.add(falling.model!.channels[0]!.clip);
+          if(!(falling.model!.channels[0]!.commands&0xe00000))return;
+          contactKeys++;
+          sweepPose.evaluate(falling.model!,clock);sweepPose.bonePosition(falling.model!,bone,point,0);
+          placement.place(target,[point[0],point[1],point[2]-(target.physics!.height+target.physics!.below)*.5],0);
+          target.bytes[68]=refreshNativeActorBounds(target,{shapes:()=>[],
+           volumes:()=>({count:0,ends:new Float32Array(target.bytes.buffer,256,6),radii:new Float32Array(target.bytes.buffer,72,1)}),
+           evaluatePose:unexpected,bonePosition:unexpected})!.count;
+         });
+         assert.ok(hitObserved(),`target ${target.id}, markers ${contactKeys}, clips ${[...clips]}`);
+         if(target.id===395){
+          assert.equal(target.flags8&8,8);assert.equal(target.u16(1368),999);assert.equal(target.bytes[1372],1);
+          assert.equal(target.u16(36),1);assert.equal(target.hitSource?.actor,falling);
+          target.update!(target,clock);
+          assert.equal(target.model!.channels[0]!.clip,1);assert.equal(target.physics,null);
+          assert.deepEqual(debrisEffects,[57]);assert.deepEqual(debrisCues,[615]);
+         }else{
+          const multiplier=target.flags&0x800?1:20;
+          const damage=Math.trunc(falling.workView.getInt16(208,true)*multiplier*target.workView.getInt16(224,true)/100);
+          advanceHazardControllers();
+          assert.equal(target.workView.getInt16(80,true),Math.max(0,before-damage));
+         }
+        }finally{enemies.discard(falling);enemies.discard(target);}
+       }
       }finally{
        aiChoice=undefined;aiArgument=0;
        enemies.clearProjectiles();
