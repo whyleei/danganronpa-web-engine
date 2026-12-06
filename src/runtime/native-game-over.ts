@@ -5,10 +5,11 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
 import {NativeTaskStack} from './native-task-stack.ts';
 import type {NativeContinueInput,NativeContinueMenu} from './native-continue-menu.ts';
+import {NATIVE_DEATH_EVENT_PAIRS,type NativeDeathCinematic} from './native-death-cinematic.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
 
 const cuePairs=[
- [1134,1135],[1136,1137],[1138,1139],[1140,1141],[1144,1145],[1146,1147],
- [1142,1143],[1148,1149],[1150,1151],[1152,1153],[1154,1155],[1156,1157],
+ ...NATIVE_DEATH_EVENT_PAIRS,[1152,1153],[1154,1155],[1156,1157],
  [1158,1159],[1160,1161],[1162,1163],
 ] as const;
 const variantByType=new Map([[16,6],[19,7],[38,7],[20,8],[72,9],[73,10],[74,11],[75,12],[76,13],[81,14]]);
@@ -51,8 +52,10 @@ export class NativeGameOver {
  private stack?:NativeTaskStack<NativeGameOver>;
  private captured?:Presentation;
  private blocked?:Error;
- private setPause=false;
+ private previousPause?:boolean;
  private enteredContinue=false;
+ private inDeathWorld=false;
+ private cinematic?:Pick<NativeDeathCinematic<unknown>,'prepare'|'ready'|'start'|'advance'|'endPlayback'|'finishFade'|'dispose'|'settled'>;
  private clock=0;
  private input:NativeContinueInput={};
  private readonly globals:NativePlayerStartupGlobals;
@@ -70,7 +73,13 @@ export class NativeGameOver {
  }
  get presentation(){return this.captured;}
  get continuing(){return this.enteredContinue;}
+ get deathWorld(){return this.inDeathWorld;}
  bindPresentationCleanup(cleanup:()=>void){this.presentationCleanup=cleanup;}
+ bindCinematic(cinematic:NonNullable<NativeGameOver['cinematic']>){
+  if(this.cinematic||this.stack)throw Error('Native 04DC90 death presentation owner is already bound');
+  this.cinematic=cinematic;
+ }
+ settled(){return this.cinematic?.settled();}
  request(player:NativePoolActor,withoutAttacker=false){
   const g=this.globals;
   if(this.stack||(g.readDword(0x7ebba0)&0xc00000))return;
@@ -102,44 +111,80 @@ export class NativeGameOver {
   const queue=new NativeTaskStack<NativeGameOver>(22,this);
   queue.push(phase=>{
    if(phase===0){
-    this.setPause=!(g.readWord(0x802be8)&2);
+    this.previousPause=!!(g.readWord(0x802be8)&2);
     g.word(0x802be8,g.readWord(0x802be8)|2);
     startFadeToColor(this.fade,30,11,this.palette);
    }else if(phase===1&&!(this.fade.worldFlags&0x400000)){
     queue.pop();
    }else if(phase===2){
-    if(this.captured!.variant<0&&this.continueMode){
-     const {menu}=this.continueMode;
-     this.enteredContinue=true;
-     this.continueMode.enter();
-     menu.prepare();
-     queue.push(continuePhase=>{
-      if(continuePhase===0){
-       if(!menu.open())return 1;
-       startFadeFromColor(this.fade,0,0,this.palette);
-      }else if(continuePhase===1){
-       const choice=menu.advance(this.clock,this.input);
-       if(choice!==undefined){
-        this.continueMode!.select(choice);
-        queue.push(fadePhase=>{
-         if(fadePhase===0)startFadeToColor(this.fade,10,0,this.palette);
-         else if(fadePhase===1&&!(this.fade.worldFlags&0x400000))queue.pop();
-         else if(fadePhase===2)this.dispose();
-         return 0;
-        });
-       }
-      }
-      return 0;
-     });
-     return 0;
+    if(this.captured!.variant<0){
+     if(!this.continueMode)throw Error('Native04DC90/04E370 continue screen unavailable');
+     this.openContinue(queue);
     }
-    this.blocked=Error(this.captured!.variant<0?'Native04DC90/04E370 continue screen unavailable':
-     'Native04DC90 death scene actor setup unavailable (variant '+this.captured!.variant+')');
-    throw this.blocked;
+    else this.openCinematic(queue,this.captured!);
    }
    return 0;
   });
   this.stack=queue;
+ }
+ private enterWorld(){
+  if(this.inDeathWorld)return;
+  this.inDeathWorld=true;
+  this.continueMode!.enter();
+ }
+ private openCinematic(queue:NativeTaskStack<NativeGameOver>,source:Presentation){
+  const scene=this.cinematic,g=this.globals;
+  if(!scene)throw Error('Native04DC90 death scene actor setup unavailable (variant '+source.variant+')');
+  if(!this.continueMode)throw Error('Native04DC90/04E370 continue screen unavailable');
+  this.enterWorld();
+  scene.prepare(source,g.readWord(0x7b9366)!==0);
+  const sample=():NativeWorldClock=>({integerDelta:this.clock,floatingDelta:g.readFloat(0x802ca0),normalizedDelta:g.readFloat(0x802ca4)});
+  let lastFrame=-1;
+  queue.push(phase=>{
+   if(phase===0){
+    if(!scene.ready)return 1;
+    lastFrame=g.readDword(0x802c90);
+    scene.start(source,sample(),lastFrame);
+    g.word(0x802be8,g.readWord(0x802be8)&~2);
+    startFadeFromColor(this.fade,0,0,this.palette);
+   }else if(phase===1){
+    const frame=g.readDword(0x802c90);
+    if(frame!==lastFrame){lastFrame=frame;if(scene.advance(sample(),frame))queue.pop();}
+   }else if(phase===2){
+    scene.endPlayback();
+    queue.push(fadePhase=>{
+     if(fadePhase===0)startFadeToColor(this.fade,60,11,this.palette);
+     else if(fadePhase===1&&!(this.fade.worldFlags&0x400000))queue.pop();
+     else if(fadePhase===2){g.word(0x802be8,g.readWord(0x802be8)|2);scene.finishFade();scene.dispose();this.openContinue(queue);}
+     return 0;
+    });
+   }
+   return 0;
+  });
+ }
+ private openContinue(queue:NativeTaskStack<NativeGameOver>){
+  const {menu}=this.continueMode!;
+  this.enterWorld();
+  this.enteredContinue=true;
+  menu.prepare();
+  queue.push(phase=>{
+   if(phase===0){
+    if(!menu.open())return 1;
+    startFadeFromColor(this.fade,0,0,this.palette);
+   }else if(phase===1){
+    const choice=menu.advance(this.clock,this.input);
+    if(choice!==undefined){
+     this.continueMode!.select(choice);
+     queue.push(fadePhase=>{
+      if(fadePhase===0)startFadeToColor(this.fade,10,0,this.palette);
+      else if(fadePhase===1&&!(this.fade.worldFlags&0x400000))queue.pop();
+      else if(fadePhase===2)this.dispose();
+      return 0;
+     });
+    }
+   }
+   return 0;
+  });
  }
  advance(delta=32,input:NativeContinueInput={}){
   if(this.blocked)throw this.blocked;
@@ -151,11 +196,12 @@ export class NativeGameOver {
   if(this.enteredContinue){
    this.enteredContinue=false;
    this.continueMode!.menu.dispose();
-   this.continueMode!.leave();
   }
-  if(this.setPause){
-   this.setPause=false;
-   this.globals.word(0x802be8,this.globals.readWord(0x802be8)&~2);
+  this.cinematic?.dispose();
+  if(this.inDeathWorld){this.inDeathWorld=false;this.continueMode!.leave();}
+  if(this.previousPause!==undefined){
+   this.globals.word(0x802be8,(this.globals.readWord(0x802be8)&~2)|(this.previousPause?2:0));
+   this.previousPause=undefined;
   }
  }
 }

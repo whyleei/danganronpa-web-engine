@@ -38,6 +38,7 @@ for(const name of ['native-event-runtime-mode','native-mode-cleanup','native-mod
 staticFiles.set('/native-dialogue-view.js',['native-dialogue-view.js','text/javascript; charset=utf-8']);
 runtimeFiles.set('/runtime/dialogue-panel.js','runtime/dialogue-panel.js');
 runtimeFiles.set('/runtime/native-game-over.js','runtime/native-game-over.js');
+runtimeFiles.set('/runtime/native-death-cinematic.js','runtime/native-death-cinematic.js');
 runtimeFiles.set('/runtime/native-continue-menu.js','runtime/native-continue-menu.js');
 runtimeFiles.set('/runtime/native-chapter-judgment.js','runtime/native-chapter-judgment.js');
 runtimeFiles.set('/runtime/native-chapter-result-mode.js','runtime/native-chapter-result-mode.js');

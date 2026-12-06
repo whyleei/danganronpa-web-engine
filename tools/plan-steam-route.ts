@@ -19,6 +19,7 @@ import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} fr
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_NOVEL_CHAPTERS,NATIVE_NOVEL_ENTRY_VOICE,NATIVE_NOVEL_SE,NATIVE_NOVEL_UI} from '../src/runtime/native-novel-mode.ts';
+import {NATIVE_DEATH_ATTACHMENT,NATIVE_DEATH_CHARACTERS,NATIVE_DEATH_CUES,NATIVE_DEATH_EFFECTS,NATIVE_DEATH_EVENT_PAIRS} from '../src/runtime/native-death-cinematic.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
 import {NATIVE_PASSWORD_CUES,NATIVE_PASSWORD_LAYOUT,nativePasswordTexture} from '../src/runtime/native-password-panel.ts';
@@ -181,6 +182,11 @@ try{
  for(const id of NATIVE_SCISSOR_CHARGE_AURAS)effect(id);
  for(const id of [1,4,5])await typedResources.prepare(id);
  for(const bank of [5,7,8])await typedResources.prepareMotionSet(bank);
+ for(const id of NATIVE_DEATH_CHARACTERS)await typedResources.prepare(id);
+ for(const id of NATIVE_DEATH_EVENT_PAIRS.flat())add('data/_evt/'+tables.event(id).file,{format:'ev8'});
+ model(NATIVE_DEATH_ATTACHMENT);
+ for(const id of Object.values(NATIVE_DEATH_EFFECTS))effect(id);
+ for(const id of NATIVE_DEATH_CUES)await cue(resolveNativeSe(sound,id),true);
  async function map(id:number){
   if(seenMaps.has(id))return;
   seenMaps.add(id);

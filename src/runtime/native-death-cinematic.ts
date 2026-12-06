@@ -1,0 +1,222 @@
+import {NativeEventTimeline} from './event-timeline.ts';
+import {loadNativeEventResource,type NativeEventDataResource} from './native-event-resource.ts';
+import {nativeEnemyMotionClip} from './native-ai-sequence.ts';
+import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
+import type {NativePoolActor,NativeActorPool} from './native-actor-pool.ts';
+import type {NativeActorPlacement} from './native-actor-placement.ts';
+import type {NativePlayerCreation} from './native-player-creation.ts';
+import type {NativeCharacterPreloader} from './native-character-preload.ts';
+import type {NativeModelMotion} from './native-model-motion.ts';
+import type {NativeSceneTables} from './scene-data.ts';
+import type {NativeWorldClock} from './native-world-loop.ts';
+import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+
+export const NATIVE_DEATH_EVENT_PAIRS=[[1134,1135],[1136,1137],[1138,1139],[1140,1141],[1144,1145],[1146,1147],[1142,1143],[1148,1149],[1150,1151]] as const;
+export const NATIVE_DEATH_CHARACTERS=[6,30,31,32,34,48,49,9,35,17,37,71,16,19,38,70,20] as const;
+export const NATIVE_DEATH_ATTACHMENT=19;
+export const NATIVE_DEATH_EFFECTS={attachment:59,rampage:105} as const;
+const basicAttackerCues=[151,1135,1137,1140,1141,1142,894];
+const shieldAttackerCues=[216,1135,1137,1140,1141,1142,894];
+// 04DC90's player clips and 04BC30's first nine sound marker rows.
+const playerClips=[86,88,86,88,86,88,86,104,106];
+const attackerCues=[basicAttackerCues,basicAttackerCues,basicAttackerCues,basicAttackerCues,shieldAttackerCues,shieldAttackerCues,
+ [188,1150,1152,1153,1155,1156],[-1,1143,1144,1145],[264,1146,1147,1149,290,292]];
+const heroCues=[-1,1136,78,1148],companionCues=[75,1124];
+export const NATIVE_DEATH_CUES=[...new Set([1118,788,789,...heroCues,...companionCues,...attackerCues.flat()])].filter(id=>id>=0);
+const classByCharacter=new Map([[9,1],[35,24],[17,4],[37,26],[71,35],[16,3],[19,5],[38,27],[70,34],[20,6]]);
+type Source={variant:number;characterType:number};
+type ActorLease={actor:NativePoolActor;generation:number};
+type CameraEvent={resource:NativeEventDataResource;timeline:NativeEventTimeline};
+type Bindings<T>={
+ memory:Uint8Array;pool:NativeActorPool<T>;placement:NativeActorPlacement;
+ creation:NativePlayerCreation<T>;preload:NativeCharacterPreloader;motion:NativeModelMotion;
+ characters:Uint8Array;tables:NativeSceneTables;readEvent:(path:string)=>Promise<Uint8Array>;
+ work22:()=>number;cue:(id:number)=>void;effect:(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock)=>NativeEmitterHandle|undefined;
+};
+
+/** 04DC90/04C340 keep their own actor leases on the common pool. 04F930
+ * and 04F4B0 visit only the camera tasks of the selected authored EV. */
+export class NativeDeathCinematic<T>{
+ private leases:ActorLease[]=[];
+ private cameraEvents:CameraEvent[]=[];
+ private preparing?:Promise<void>;
+ private retiring?:Promise<void>;
+ private ending?:Promise<void>;
+ private failure?:{cause:unknown};
+ private staged=false;
+ private playing=false;
+ private closed=false;
+ private player?:NativePoolActor;
+ private variant=-1;
+ private actors:NativePoolActor[]=[];
+ private attachment?:NativePoolActor;
+ private emitters:NativeEmitterHandle[]=[];
+ private readonly bytes:DataView;
+ private readonly cameraMemory:DataView;
+ private readonly bindings:Bindings<T>;
+ constructor(bindings:Bindings<T>){
+  this.bindings=bindings;
+  const {characters,memory}=bindings;
+  this.bytes=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
+  this.cameraMemory=new DataView(memory.buffer,memory.byteOffset,memory.byteLength);
+ }
+ get ready(){
+  if(this.failure)throw Error('Native 04DC90 death scene preparation failed',{cause:this.failure.cause});
+  return this.staged&&!this.closed;
+ }
+ get active(){return this.playing;}
+ async settled(){await this.preparing;await this.ending;await this.retiring;}
+ private save(actor:NativePoolActor){this.leases.push({actor,generation:actor.allocationGeneration});return actor;}
+ private banks(id:number){return this.bytes.getInt16(Number(this.bytes.getBigUint64(24,true))+id*72+26,true);}
+ prepare(source:Source,companionOnAlternatePath:boolean){
+  const events=NATIVE_DEATH_EVENT_PAIRS[source.variant];
+  if(!events||companionOnAlternatePath)throw Error('Native 04DC90 death scene variant/party branch unavailable');
+  if(this.preparing||this.staged||this.retiring)throw Error('Native 04DC90 death scene already owns resources');
+  if(!NATIVE_DEATH_CHARACTERS.some(id=>id===source.characterType))throw Error('Native 04DC90 death character unsupported');
+  this.closed=false;this.failure=undefined;
+  const b=this.bindings,bits=b.work22(),playerBank=bits&1?5:bits&2?8:1;
+  const ids=[1,4,source.characterType],banks=[playerBank,this.banks(4),this.banks(source.characterType)];
+  this.preparing=(async()=>{
+   try{
+    for(let i=0;i<ids.length;i++){
+     await b.preload.prepare(ids[i]);
+     if(this.closed)return;
+     await b.preload.prepareMotionSet(banks[i]);
+     if(this.closed)return;
+    }
+    await b.pool.resources.ensureEventModel(NATIVE_DEATH_ATTACHMENT);
+    if(this.closed)return;
+    const effects=source.variant===8?Object.values(NATIVE_DEATH_EFFECTS):[NATIVE_DEATH_EFFECTS.attachment];
+    for(const effect of effects){
+     if(!b.pool.resources.effects.has(effect))await b.pool.resources.effect(effect);
+     if(this.closed)return;
+    }
+    if(this.closed)return;
+    for(const event of events){
+     const resource=await loadNativeEventResource(b.tables,event,b.readEvent,null);
+     try{
+      if(this.closed)return;
+      await resource.prepare();
+      if(this.closed)return;
+      const inactive=new Set<number>();
+      for(const task of resource.runtime.tasks){
+       if(task.type===23)inactive.add(task.chunk);
+       else if(task.type!==27&&task.type!==28)throw Error('Native 04F4B0 unexpected death EV task '+task.type);
+      }
+      const timeline=new NativeEventTimeline(resource.file,{staticChunks:inactive,dialogueBusy:()=>false,
+       script:()=>{throw Error('Native 04F4B0 death EV unexpectedly dispatched LIN');},
+       animation:(row,sample)=>resource.runtime.sampleCamera(row,sample),
+      },undefined,resource.timeControl);
+      this.cameraEvents.push({resource,timeline});
+     }finally{if(!this.cameraEvents.some(event=>event.resource===resource))await resource.dispose();}
+    }
+    this.staged=true;
+   }catch(cause){
+    if(!this.closed)this.failure={cause};
+    await this.releaseEvents();
+   }
+  })().finally(()=>{this.preparing=undefined;});
+ }
+ start(source:Source,clock:NativeWorldClock,frame:number){
+  if(!this.ready||this.playing||!this.cameraEvents.length)throw Error('Native 04DC90 departure before death resources prepared');
+  const b=this.bindings,bits=b.work22(),playerBank=bits&1?5:bits&2?8:1;
+  const ids=[1,4,source.characterType],banks=[playerBank,this.banks(4),this.banks(source.characterType)];
+  const clip=nativeEnemyMotionClip(classByCharacter.get(source.characterType)??0,source.variant<6&&(source.variant&1)?71:69,false);
+  this.variant=source.variant;
+  try{
+   this.actors=ids.map((id,i)=>{
+    const actor=b.creation.createResidentCharacter(id);
+    if(actor)this.save(actor);
+    if(!actor?.model||!actor.physics)throw Error('Native 04DC90 death actor allocation failed for '+id);
+    b.pool.releaseBody(actor.physics);actor.physics=null;
+    b.placement.place(actor,[0,0,i===1?800:500],0);
+    actor.model.flags=(actor.model.flags|0x40)&~2;
+    for(const child of actor.attachments)if(child?.model)child.model.flags|=0x40;
+    bindNativePlayerMotionBanks(b.pool,actor,b.characters,banks[i]);
+    const idClip=i===2?clip:i===0?playerClips[source.variant]:86;
+    const channel=actor.model.channels[0];
+    if(!channel||!b.motion.findClip(actor.model,idClip))throw Error('Native 04DC90 death motion missing '+id+'/'+idClip);
+    requestNativePlayerMotion(actor,idClip,0,false,true,b.motion);
+    for(const part of [actor,...actor.attachments.slice(0,2)])if(part?.model)b.motion.update(part.model,clock);
+    channel.flags|=0x20;
+    if(i===1)channel.speed=0;
+    if(i===0&&bits&2){const m=actor.attachments[2]?.model;if(m){m.float(120,0);m.float(124,0);}}
+    if(i===2){
+     if(source.characterType===9||source.characterType===35){const part=actor.attachments[1];if(part)requestNativeActorMotion(part,0);}
+     if([17,37,71].includes(source.characterType)){
+      const part=actor.attachments[2];
+      if(part){b.pool.lifecycle.release(part);actor.attachments[2]=null;}
+     }
+    }
+    return actor;
+   });
+   this.player=this.actors[0];
+   const companion=this.actors[1].model!;
+   this.attachment=b.pool.allocate(NATIVE_DEATH_ATTACHMENT,1)??undefined;
+   if(this.attachment)this.save(this.attachment);
+   if(!this.attachment?.model)throw Error('Native 04DC90 companion attachment unavailable');
+   this.attachment.model.parent=companion;
+   this.attachment.model.word(224,34);
+   this.attachment.model.position.fill(0);
+   this.cameraEvents[0].timeline.start(0,frame,false);
+   this.playing=true;
+   b.cue(788);
+   this.motionCues(clock);
+  }catch(error){this.dispose();throw error;}
+ }
+ advance(clock:NativeWorldClock,frame:number){
+  if(!this.playing)throw Error('Native 04C340 death scene is not running');
+  const first=this.cameraEvents[0];
+  first.timeline.update(clock.integerDelta,frame);
+  first.resource.runtime.publishCamera(this.cameraMemory,500);
+  const b=this.bindings,player=this.player,channel=player?.model?.channels[0];
+  if(player&&channel&&(channel.flags&1)){
+   b.creation.releaseAttachments(player);b.pool.lifecycle.release(player);
+   this.leases=this.leases.filter(lease=>lease.actor!==player);
+   this.player=undefined;
+  }
+  const enemy=this.actors[2],attacker=enemy.model?.channels[0];
+  if(!attacker)throw Error('Native 04C340 death actor lost its primary channel');
+  if(this.variant===8&&(attacker.flags&4)&&(attacker.commands&0x80000000))
+   this.startEffect(NATIVE_DEATH_EFFECTS.rampage,enemy,25,clock);
+  this.motionCues(clock);
+  return !!((attacker.flags&1)||((attacker.flags&4)&&(attacker.commands&0x1000000)));
+ }
+ endPlayback(){
+  this.playing=false;
+  this.ending=this.releaseEvents();
+ }
+ finishFade(){this.bindings.cue(789);}
+ private motionCues(clock:NativeWorldClock){
+  const b=this.bindings;
+  const markerCues=[heroCues,companionCues,attackerCues[this.variant]];
+  for(let i=0;i<markerCues.length;i++){
+   const actor=i===0?this.player:this.actors[i],channel=actor?.model?.channels[0];
+   if(!channel||!(channel.flags&4))continue;
+   markerCues[i].forEach((id,index)=>{
+    if(id<0||!(channel.commands&(256<<index)))return;
+    b.cue(id);
+    if(id===1124&&this.attachment)this.startEffect(NATIVE_DEATH_EFFECTS.attachment,this.attachment,2,clock);
+   });
+  }
+ }
+ private startEffect(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock){
+  const emitter=this.bindings.effect(id,actor,bone,clock);
+  if(emitter)this.emitters.push(emitter);
+ }
+ private async releaseEvents(){
+  const events=this.cameraEvents.splice(0);
+  await Promise.all(events.map(event=>event.resource.dispose()));
+ }
+ dispose(){
+  if(this.retiring)return;
+  this.closed=true;this.playing=false;this.staged=false;this.failure=undefined;this.actors=[];this.player=undefined;this.attachment=undefined;
+  for(const emitter of this.emitters.splice(0))emitter.stop();
+  const b=this.bindings;
+  for(const {actor,generation} of this.leases.splice(0).reverse()){
+   if(!b.pool.lifecycle.owns(actor)||actor.allocationGeneration!==generation)continue;
+   b.creation.releaseAttachments(actor);b.pool.lifecycle.release(actor);
+  }
+  this.retiring=(async()=>{try{await this.preparing;await this.ending;await this.releaseEvents();}finally{this.ending=undefined;this.retiring=undefined;}})();
+ }
+}

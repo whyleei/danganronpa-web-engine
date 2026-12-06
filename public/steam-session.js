@@ -33,6 +33,7 @@ import {NativePlayerFormChange,NATIVE_FORM_EFFECT} from './runtime/native-player
 import {NativePlayerScissors,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_MODELS} from './runtime/native-player-scissors.js';
 import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './runtime/native-camera.js';
 import {NativeGameOver} from './runtime/native-game-over.js';
+import {NativeDeathCinematic} from './runtime/native-death-cinematic.js';
 import {NativeContinueMenu,NATIVE_CONTINUE_FILES,selectNativeContinueAdvice} from './runtime/native-continue-menu.js';
 import {NativeShop} from './runtime/native-shop.js';
 import {bindNativeActorDialogue,bindNativeShopActorUse} from './runtime/actor-use.js';
@@ -113,6 +114,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
       playerForm?.cancel();
       if(playerStartup?.cameraBody){actorPool.releaseBody(playerStartup.cameraBody);playerStartup.cameraBody=null;}
       gameOver?.dispose();
+      await gameOver?.settled();
       linFlash?.clear();
       linFlash?.releaseSongGauge();
       linCutIn?.clear();
@@ -403,7 +405,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   };
   // 104C00 / 1054C0 initialize the shared world shake oscillator.
   playerStartup.float(0x802d20,1);
-  let continueWorldBits=0,continueActors=[],continueBackground=0;
+  let continueWorldBits=0,continueActors=[],continueRenderState=[];
   const checkpoint=new DataView(binding.game.checkpoint.buffer,binding.game.checkpoint.byteOffset,binding.game.checkpoint.length);
   const hasCheckpoint=()=>[0x3cc,0x3ce,0x3d0].some(at=>checkpoint.getInt16(at,true));
   const continueMenu=input?new NativeContinueMenu(uiResources,{
@@ -431,8 +433,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     continueWorldBits=mask&~binding.world.flags;
     binding.world.flags=(binding.world.flags|mask)>>>0;
     playerStartup.byte(0x76727e,0);
-    continueBackground=playerStartup.readDword(0x802d44);
+    const deathRenderWords=[0x7ebbc0,0x802d44,0x802d50,0x802d4c,0x802d78,0x802d7c,0x802d58,0x802d5c,0x802d60,0x802db8,
+     0x802cbc,0x802cc0,0x802cc4,0x802cc8,0x802ccc,0x802cd0,0x802cd4,0x802cd8,0x802cdc,0x802ce0,0x802ce4,0x802ce8,0x802cec,0x802cf4,0x802cf8,0x802cfc];
+    continueRenderState=deathRenderWords.map(at=>[at,playerStartup.readDword(at)]);
+    playerStartup.dword(0x7ebbc0,0);
+    playerStartup.byte(0x802db8,0);
     playerStartup.dword(0x802d44,combatParams.getUint32(combatParamBase+812,true));
+    playerStartup.dword(0x802d4c,1167847424);playerStartup.dword(0x802d50,1167867904);
+    playerStartup.dword(0x802d78,combatParams.getUint32(combatParamBase+788,true));
+    playerStartup.dword(0x802d7c,combatParams.getUint32(combatParamBase+792,true));
+    for(let i=0;i<3;i++)playerStartup.float(0x802d58+4*i,combatParams.getInt32(combatParamBase+796+4*i,true)/100);
     continueActors=Array.from(actors.ordered(),actor=>({actor,generation:actor.allocationGeneration,flags:actor.stageFlags}));
     for(const {actor} of continueActors)actor.stageFlags|=2;
     shots.clear();
@@ -445,8 +455,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     for(const {actor,generation,flags} of continueActors)
      if(actors.owns(actor)&&actor.allocationGeneration===generation)actor.stageFlags=flags;
     continueActors=[];
-    playerStartup.dword(0x802d44,continueBackground);
+    for(const [at,value] of continueRenderState)playerStartup.dword(at,value);
+    continueRenderState=[];
     binding.world.flags=(binding.world.flags&~continueWorldBits)>>>0;continueWorldBits=0;
+    publisher.pauseMapSounds(false);
+    sound.pauseExistingEffects(false);
    },
    select(choice){
     if(choice!==0)throw Error('Native C4700 continue menu option '+choice+' owner unavailable');
@@ -1303,6 +1316,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    modeStages.push({stage:'old-phase6-after',depth:host.depth});
   }
   let eventPose;
+  if(input)gameOver.bindCinematic(new NativeDeathCinematic({
+   memory:binding.memory,pool:actorPool,placement,creation:playerCreation,preload:characterPreloader,
+   motion:motionOwner,characters,tables,readEvent:bytes,work22:()=>binding.game.work[22],cue:playEffect,
+   effect(id,actor,bone,clock){
+    const resource=characterResources.effects.get(id);
+    if(!eventPose||!actor.model||!resource)throw Error('Native 04BC30 death effect owner unavailable');
+    eventPose.evaluate(actor.model,clock);
+    return particleRuntime.start(resource,eventPose.bonePoint(actor.model,bone,[0,0,0]));
+   },
+  }));
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
   const playback=new NativeEventPlayback(binding.memory,contexts,tables,binding.game,{prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null}});
   function selectMode(mode,submode){

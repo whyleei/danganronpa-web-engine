@@ -37,13 +37,13 @@ export class NativeEventTimeline {
   const animation=file.animationTracks(),supported=new Set(animation.map(t=>t[0]?.chunk));
   const unsupported=file.chunks.find((c,i)=>c.name!=='OBJTYP_MSCRIPT'&&!callbacks.staticChunks?.has(i)&&(!callbacks.animation||!supported.has(i)));if(unsupported)throw new Error('EV timeline object not recovered: '+unsupported.name);
   if(!Number.isSafeInteger(dispatchClock.lastScriptFrame)||dispatchClock.lastScriptFrame<0)throw new Error('Invalid shared event frame guard');
-  this.timeControl=timeControl;this.dispatchClock=dispatchClock;this.callbacks=callbacks;this.tracks=[...file.mscriptTracks(),...animation].sort((a,b)=>(a[0]?.chunk??0)-(b[0]?.chunk??0)).map(records=>({records,enabled:records.length>0,ticks:0,index:0,lastTriggered:-1}));
+  this.timeControl=timeControl;this.dispatchClock=dispatchClock;this.callbacks=callbacks;this.tracks=[...file.mscriptTracks(),...animation].filter(records=>!callbacks.staticChunks?.has(records[0]?.chunk)).sort((a,b)=>(a[0]?.chunk??0)-(b[0]?.chunk??0)).map(records=>({records,enabled:records.length>0,ticks:0,index:0,lastTriggered:-1}));
  }
  /** 086F00's initial pump sets flag40, suppressing script dispatch. */
- start(nativeDelta:number,frame:number){if(this.started)throw new Error('Event timeline already started');this.validate(nativeDelta,frame);this.started=true;this.activeCount=1;this.progressCount=0;
+ start(nativeDelta:number,frame:number,initialPump=true){if(this.started)throw new Error('Event timeline already started');this.validate(nativeDelta,frame);this.started=true;this.activeCount=1;this.progressCount=0;
   // 04F010 emits one setup callback before 086F00's initial pump.
   for(const t of this.tracks){const r=t.records[0];if(r&&'type'in r)this.callbacks.animation!(r,{flags:0x22|(r.startFrame>0?8:0),index:0,durationTicks:32*(r.endFrame-r.startFrame),elapsedTicks:0,frozen:this.frozen,initial:true,setup:true});}
-  this.pump(nativeDelta,frame,true);}
+  if(initialPump)this.pump(nativeDelta,frame,true);}
  update(nativeDelta:number,frame:number){if(!this.started)throw new Error('Event timeline not started');this.validate(nativeDelta,frame);if(this.releaseRequested&&!this.progressCount)this.limitTicks=0;this.activeCount=0;this.progressCount=0;this.pump(nativeDelta,frame,false);return this.activeCount;}
  /** 7029 mode0 clears freeze and requests release of a gated frame limit;
   * mode1 freezes time. The ID is resolved by the owning runtime first. */

@@ -379,6 +379,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  session.bindPlayPhase(phase=>{
   lastPhase=phase;
   if(phase===3){
+   if(session.gameOver.deathWorld){phase3Count++;return;}
    session.advanceScriptUi(clock.integerDelta);
    session.gameUi.advanceHelp();
    session.advanceOneShot(clock.integerDelta);
@@ -420,10 +421,10 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   if(phase===5){
    if(binding.world.flags&0x200000)return;
    if(session.advanceShop(clock.integerDelta)){phase5Count++;return;}
-   if(session.gameOver.continuing){
+   if(session.gameOver.deathWorld){
     session.gameOver.advance(clock.integerDelta,{...menuInput,confirm:inputEdge});
     inputEdge=false;
-    session.stagePlayUi(clock.integerDelta,session.continueMenu.displayWork(),true);
+    if(session.gameOver.continuing)session.stagePlayUi(clock.integerDelta,session.continueMenu.displayWork(),true);
     phase5Count++;
     return;
    }
@@ -452,6 +453,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     phase5Count++;
     return;
    }
+   if(session.gameOver.deathWorld){phase5Count++;return;}
    mapCache.update();
    if(binding.world.flags&0x20000000)unavailable('086180 event LIN fallback');
    const glyphs=globals.textDelay===0&&session.dialogue.active&&!g.readByte(0x76a193)&&!g.readByte(0x76709a);
@@ -587,6 +589,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    session.installedMode?.setClock(sample.integerDelta,frame);
   },
   completePhase3(){
+   if(session.gameOver.deathWorld)return true;
    if(session.session.phase==='loading'||session.inlineEvent.preparing)return false;
    session.inlineEvent.checkScript();
    if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);

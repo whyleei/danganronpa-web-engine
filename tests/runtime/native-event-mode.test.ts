@@ -24,7 +24,7 @@ import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativePlayerFormChange,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
 import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
-import type {NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
+import {NativeWorldLoop,type NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {NativeFlashTable} from '../../src/runtime/native-flash-table.ts';
 import {NativeActorLifecycle} from '../../src/runtime/native-scene-lifecycle.ts';
@@ -45,7 +45,7 @@ import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nat
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
 import {NativeBodyFloorProbe} from '../../src/runtime/native-body-floor.ts';
-import {releaseNativePlayActors} from '../../src/runtime/native-scene-lifecycle.ts';
+import {releaseNativePlayActors,resetNativeParticlePools} from '../../src/runtime/native-scene-lifecycle.ts';
 import {decodeBtx,unwrapTexture} from '../../src/formats/btx.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
@@ -60,6 +60,7 @@ import {NativeInlineEvent} from '../../src/runtime/native-inline-event.ts';
 import {NativeTowerChallenge,nativeTowerSweepPath} from '../../src/runtime/native-tower-challenge.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
+import {NativeDeathCinematic} from '../../src/runtime/native-death-cinematic.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
 import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
@@ -908,6 +909,117 @@ test('Steam 7030/30 opens all five original profile scripts and resumes the exac
    }finally{flash.clear();portraits.clear();ui.dispose();session.stop();while(h.depth<8)await contexts.pop();}
    assert.equal(decoded,released.size);
   }
+ }finally{await reader.close();}
+});
+
+test('Steam enemy defeat runs the real camera and motion through game-over phase 5 before Continue',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [maps,events,characters,models,effects,params]=await Promise.all(['maps','event','character','pchr','ptcl','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0);
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
+  const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>creation.releaseAttachments(actor as NativePoolActor)});
+  const fail=()=>assert.fail('Unused common owner in death scene');
+  const preloader=new NativeCharacterPreloader(characters,resources,config),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const creation=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>b.world.flags,initialPosition:()=>row.position,
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:fail,enterState1:fail,motionBanks:fail,camera:fail,update:fail});
+  const actors=pool.lifecycle,motion=new NativeModelMotion(),pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+  globals.float(0x802ca0,32);globals.float(0x802ca4,1);
+  const cases=[[6,0,82,1134,1135],[6,11,84,1136,1137],[9,0,82,1138,1139],[9,11,84,1140,1141],
+   [17,0,82,1144,1145],[17,11,84,1146,1147],[16,0,82,1142,1143],[19,0,82,1148,1149],[20,0,82,1150,1151]] as const;
+  const sourceRuns=new Map<number,unknown>();
+  try{
+   const attackerId=tables.characterByName(row.name).id;
+   await preloader.prepare(1);await preloader.prepare(attackerId);
+   const player=creation.createResidentCharacter(1)!,attacker=creation.createResidentCharacter(attackerId)!;
+   actors.players.player=player;
+   const originals=[...actors.ordered()],originalCount=originals.length;
+   const allocations=()=>[pool.bodyBusy,pool.modelBusy,pool.channelBusy].map(slots=>slots.reduce((sum,n)=>sum+n,0));
+   const originalAllocations=allocations();
+   const world=new NativeWorldLoop({...b.world,markerByte:0,movementDelta:0,mapAngleSpeed:0,
+    get flags(){return b.world.flags;},mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0}))},pool.pool,()=>actors.ordered(),{
+    preparation:{pending:false,error:null},managerBusy:()=>false,managerPhaseEnabled:()=>false,managerPhase:null,body:fail,
+    modelMotion:(model,sample)=>motion.update(model as NativeActorModel,sample),
+    actorBounds:()=>{},particleEmitters:sample=>particles.advanceEmitters(sample.integerDelta),
+    particleUpdate:sample=>particles.advanceParticles(sample.integerDelta,sample.normalizedDelta),postEffects:()=>{},
+   },globals.cameraCandidates);
+   for(const [character,damage,clip,first,second] of cases)for(const prepared of [false,true]){
+    attacker.characterId=character===6?attackerId:character;
+    player.hitSource={actor:attacker,generation:attacker.allocationGeneration};
+    const cues:number[]=[],evReads:string[]=[],camera=new Set<string>(),motionFrames=new Set<number>(),emitted:number[]=[];
+    let menuPrepared=0,restored=0,maxParticles=0;
+    const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
+     async readEvent(path){evReads.push(path);const source=await read(path);return prepared?prepareEventArtifact(source):source;},
+     work22:()=>0,cue:id=>cues.push(id),effect(id,actor,bone,sample){
+      assert.ok(actor.model);pose.evaluate(actor.model,sample);emitted.push(id);
+      return particles.start(resources.effects.get(id)!,pose.bonePoint(actor.model,bone,[0,0,0]));
+     }});
+    const gameOver=new NativeGameOver(globals,actors,characters,b.fade,readFadePalette(params),fail,{
+     menu:{prepare:()=>{menuPrepared++;},open:()=>true,advance:()=>undefined,dispose:()=>{}},
+     enter:()=>{
+      b.world.flags|=0x20004010;for(const actor of originals)actor.stageFlags|=2;
+      for(let i=0;i<3;i++)globals.float(0x802cc4+4*i,0);
+     },
+     leave:()=>{b.world.flags&=~0x20004010;for(const actor of originals)actor.stageFlags&=~2;restored++;},select:fail,
+    });
+    gameOver.bindCinematic(scene);
+    try{
+     player.word(1370,damage);
+     gameOver.request(player);
+     assert.deepEqual(gameOver.presentation?.cues,[first,second]);
+     for(let frame=0;frame<2000&&!gameOver.continuing;frame++){
+      if(!(globals.readWord(0x802be8)&2)){
+       globals.dword(0x802c90,globals.readDword(0x802c90)+1);
+       if(gameOver.deathWorld)world.updateWorld(clock);
+      }
+      gameOver.advance(32);
+      if(b.world.flags&0x400000)advanceFade(b.fade,32);
+      if(scene.active){
+       const enemy=[...actors.ordered()].find(a=>!originals.includes(a)&&(a as NativePoolActor).characterId===character) as NativePoolActor|undefined;
+       assert.ok(enemy?.model&&!enemy.physics);
+       assert.equal(enemy.model.channels[0]?.clip,clip);
+       assert.equal(enemy.model.position[2],500);
+       if(character===17)assert.equal(enemy.attachments[2],null);
+       pose.evaluate(enemy.model,clock);
+       if(enemy.model.channels[0])motionFrames.add(enemy.model.channels[0].frame);
+       const eye=[0x802cc4,0x802cc8,0x802ccc].map(at=>globals.readFloat(at));
+       if(eye[2]>490)camera.add(eye.join(','));
+      }
+      maxParticles=Math.max(maxParticles,particles.pools.particleCount);
+      if(gameOver.deathWorld&&!scene.active)await scene.settled();
+     }
+     assert.ok(gameOver.continuing&&camera.size>4&&motionFrames.size>4);
+     assert.ok(cues.includes(788)&&cues.includes(789));
+     assert.ok(cues.some(id=>id!==788&&id!==789));
+     if(character===20)assert.ok(emitted.includes(105)&&maxParticles>0);
+     const trajectory={camera:[...camera],motion:[...motionFrames],cues,emitted};
+     if(prepared)assert.deepEqual(trajectory,sourceRuns.get(first));
+     else sourceRuns.set(first,trajectory);
+     assert.deepEqual(evReads,[first,second].map(id=>'data/_evt/'+tables.event(id).file));
+     assert.equal(menuPrepared,1);assert.equal(actors.size,originalCount);assert.deepEqual(allocations(),originalAllocations);
+     assert.equal(actors.players.player,player);assert.ok(originals.every(actor=>actor.stageFlags&2));
+    }finally{gameOver.dispose();await gameOver.settled();}
+    assert.equal(restored,1);assert.equal(actors.size,originalCount);assert.equal(globals.readWord(0x802be8)&2,0);
+    resetNativeParticlePools(particles.pools);
+    b.world.flags=0;b.fade.progress=0;b.fade.rate=0;
+   }
+   let allowRead!:()=>void,readStarted!:()=>void;
+   const held=new Promise<void>(resolve=>{allowRead=resolve;}),entered=new Promise<void>(resolve=>{readStarted=resolve;});
+   const cancelled=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
+    async readEvent(path){readStarted();await held;return read(path);},work22:()=>0,cue:fail,effect:fail});
+   cancelled.prepare({variant:0,characterType:6},false);
+   await Promise.race([entered,cancelled.settled().then(()=>assert.fail('Cancelled EV read was never requested'))]);
+   cancelled.dispose();allowRead();await cancelled.settled();
+   assert.equal(cancelled.ready,false);assert.equal(cancelled.active,false);assert.equal(actors.size,originalCount);
+  }finally{actors.releaseAll();resources.dispose();}
  }finally{await reader.close();}
 });
 

@@ -169,7 +169,7 @@ export class NativeEventTasks {
   this.cameraPending=true;
  }
  /** 086E70/086F00 commit the camera after visiting all EV tasks in order. */
- publishCamera(runtime:DataView){
+ publishCamera(runtime:DataView,elevation=0){
   if(!this.cameraPending)return;
   const position=this.cameraPosition,target=this.cameraTarget;
   if(!position||!target)throw Error('Native EV camera requires initial position and target samples');
@@ -178,8 +178,8 @@ export class NativeEventTasks {
   const planar=f(f(x*x)+f(y*y)),horizontal=f(Math.sqrt(planar)),distance=f(Math.sqrt(f(planar+f(z*z))));
   const direction=distance<f(.000001)?[0,0,1]:[x,y,z].map(n=>f(n*f(1/distance)));
   const put=(address:number,value:number)=>runtime.setFloat32(address-0x760750,value,true);
-  eye.forEach((n,i)=>put(0x802cc4+4*i,n));
-  aim.forEach((n,i)=>put(0x802cd0+4*i,n));
+  eye.forEach((n,i)=>put(0x802cc4+4*i,i===2?f(n+elevation):n));
+  aim.forEach((n,i)=>put(0x802cd0+4*i,i===2?f(n+elevation):n));
   direction.forEach((n,i)=>put(0x802cf4+4*i,n));
   put(0x802cbc,position.auxiliary[1]);
   put(0x802cc0,0);
