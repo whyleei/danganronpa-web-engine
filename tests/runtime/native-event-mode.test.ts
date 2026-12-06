@@ -2868,6 +2868,43 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     assert.equal(charges,1);assert.ok(particles.uses(resources.effects.get(122)!));
     enemies.updateControllers(0,{...clock},pose,motion);
     assert.equal(sliced.workView.getInt16(80,true),slicedHp-27);
+    enemies.discard(sliced);
+
+    const group=prepared?26:25;
+    await preloader.prepare(6);
+    await commands.characters(938,group,1);
+    const event=contexts.events.find(entry=>entry.id===938)!.resource as NativeEventDataResource;
+    const drop=event.runtime.placedEnemy(938,group,1)!.actor as NativePoolActor;
+    const dropMotion=drop.model!.channels[0]!,dropBody=drop.physics!;
+    const dropClips=new Set<number>();
+    const [dropX,dropY,dropZ]=drop.model!.position;
+    let furthest=0;
+    for(let i=0;i<600;i++){
+     const sample={...clock};
+     solver.advance(dropBody,[],sample);
+     for(let axis=0;axis<3;axis++)drop.model!.position[axis]=dropBody.position[axis];
+     enemies.updateControllers(0,sample,pose,motion);
+     drop.model!.flags&=~0x1000;motion.update(drop.model!,sample);
+     dropClips.add(dropMotion.clip);
+     const [x,y]=drop.model!.position;
+     furthest=Math.max(furthest,Math.hypot(x-dropX,y-dropY));
+     if(drop.workView.getInt16(190,true)===46)break;
+    }
+    assert.equal(drop.characterId,6);
+    assert.equal(drop.workView.getInt16(190,true),46);
+    assert.ok([88,89,90].every(semantic=>dropClips.has(nativeEnemyMotionClip(0,semantic))),JSON.stringify([...dropClips]));
+    assert.ok(furthest>.3);
+    assert.ok(drop.model!.position[2]<dropZ);
+    const [lx,ly,lz]=drop.model!.position,heading=drop.model!.heading;
+    placement.place(player,[lx+.8*Math.cos(heading),ly+.8*Math.sin(heading),lz],0);
+    assert.equal(dropBody.contactFlags&1,1);
+    const dropTuning=Number(tuning.readBigUInt64LE(24))+232*(drop.characterId-5);
+    const sample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+    assert.ok(nativeAiTargetVisible(drop,heading,player,map,()=>pool.lifecycle.ordered(),sample,
+     tuning.readInt16LE(dropTuning+18),tuning.readInt16LE(dropTuning+22),false,tuning.readInt16LE(dropTuning+24)));
+    enemies.observeDecoy(player,.1);
+    assert.equal(drop.workView.getInt16(190,true),46);
+    enemies.discard(drop);
    }finally{
     for(const [slot,enemy] of pool.lifecycle.players.controllers.entries())if(enemy)pool.lifecycle.releaseController(slot);
     for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);

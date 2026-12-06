@@ -160,6 +160,8 @@ const shieldlessStrikes=[17,23,28].map((motion,i)=>Int32Array.of(
 const trackingSteps=[7,6].map(clip=>Int32Array.of(19,28,clip,0,0,11,0,75)); // 029420(0/1)
 const authoredLeap=Int32Array.of(54,34,0,0,56,28,85,0,0,53,44,0,8,0,11,0,28,86,0,1,50,52,8,1,49,57,
  28,87,0,0,45,11,0,75); // 039AC0(62,2) -> 02A400(16)
+const authoredDropLeap=Int32Array.of(54,34,0,0,56,28,88,0,0,53,44,0,11,0,28,89,0,1,50,52,8,1,49,57,
+ 28,90,0,0,45,11,0,75); // 039AC0(62,0) -> 02A400(17)
 const classZeroFlinch=[new Int32Array([28,52,0,0,11,0,75]),new Int32Array([28,53,0,0,11,0,75])];
 const classZeroFalls=[new Int32Array([28,62,0,0,11,0,75]),new Int32Array([28,65,0,0,11,0,75])];
 const classZeroDeath=new Int32Array([28,63,0,0,11,0,75]);
@@ -262,6 +264,7 @@ class PlacedEnemyController {
  private readonly alertSightRange:number;
  private readonly sightRetentionTicks:number;
  private sightLossEnabled=true;
+ private acceptsCombatNotice=true; // 03E790 initializes +4754, consumed by 035F30.
  private sightDelay:number|undefined;
  private sight?:{phase:2|3|5;ticks:number;turn?:Position};
  private notice?:{actor:NativePoolActor;generation:number;ticks:number;closing:boolean};
@@ -1076,7 +1079,8 @@ class PlacedEnemyController {
    else if(type===4)commands.push({command:72,argument:arg,extra:0});
    else if(type===17)commands.push({command:64,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
-   else if(type===22&&arg===2&&this.kind===3)commands.push({command:62,argument:arg,extra:view.getInt16(at+4,true)});
+   else if(type===22&&(arg===0&&this.kind===0&&!this.rampage||arg===2&&this.kind===3))
+    commands.push({command:62,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===23)commands.push({command:59,argument:arg,extra:0});
    else if(type===24)commands.push({command:68,argument:arg,extra:0});
    else if(type===25||type===28)commands.push({command:type===25?74:77,argument:arg,extra:view.getInt16(at+4,true)});
@@ -1084,6 +1088,7 @@ class PlacedEnemyController {
    else if(type===29)next=arg; // 03840B updates the selector while loading the current section.
    else if(type===30)commands.push({command:82,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===31||type===32)commands.push({command:type+62,argument:arg,extra:view.getInt16(at+4,true)});
+   else if(type===35)commands.push({command:107,argument:arg,extra:0});
    else if(type!==0&&type!==18)commands.push({command:-1,argument:type,extra:0});
   }
   work.setInt32(280,next,true);
@@ -1218,6 +1223,7 @@ class PlacedEnemyController {
   if(requireSight&&(this.sightWarmup||this.aiOwner.scanDisabled()||!nativeAiTargetVisible(actor,actor.model!.heading,decoy,collision,actors,this.floor,this.sightCone,
    alerted?this.alertSightRange:this.sightRange,cautious,this.sightNear*(alerted?2:1))))return;
   if(this.decoy){this.decoy.remaining=180;return;}
+  if(!this.acceptsCombatNotice)return;
   const command=work.getUint16(190,true);
   if((!force&&(this.state===2||this.state===3))||[25,26,27,37,38,47,73].includes(command))return;
   if(!requireSight){
@@ -1391,6 +1397,7 @@ class PlacedEnemyController {
    return true;
   }
   if(cmd?.command===74){this.cautiousSight=true;return false;}
+  if(cmd?.command===107){this.acceptsCombatNotice=false;return false;}
   if(cmd?.command===77){
    this.startSequence(authoredLanding);
    work.setInt16(190,77,true);
@@ -1418,9 +1425,10 @@ class PlacedEnemyController {
    return true;
   }
   if(cmd?.command===62){
-   if(cmd.argument!==2)throw Error('Native039AC0 leap variant unavailable');
+   if(cmd.argument!==0&&cmd.argument!==2)throw Error('Native039AC0 leap variant unavailable');
+   this.cautiousSight=false; // 039AC0(62) clears +4760 before starting the leap.
    this.startActionImpulse(f(cmd.extra/1000),0);
-   this.startSequence(authoredLeap);
+   this.startSequence(cmd.argument===0?authoredDropLeap:authoredLeap);
    work.setInt16(190,62,true);
    return true;
   }
@@ -1458,6 +1466,7 @@ class PlacedEnemyController {
    // 039AC0(60) -> 037F80(0) / 03DE50(0,1): publish the target and
    // defer attached effects until the later controller phase.
    this.sightLossEnabled=false; // Action 60 clears the +1660 sight-loss enable byte.
+   this.acceptsCombatNotice=true; // 037F80 writes +4754 on combat entry.
    this.state=3;
    this.enteredPlayerCombat=!this.rescue;
    this.useTarget(frame.player);
@@ -2040,7 +2049,7 @@ class PlacedEnemyController {
  private receiveCombatNotice(source:NativePoolActor,frame:ClassZeroFrame){
   if(this.decoy)this.decoy.remaining=180;
   const {actor}=this,{model,physics}=actor;
-  if(!model||!physics||!(physics.contactFlags&1)||this.kind===15||this.rescue||this.state===3||this.state===8||
+  if(!this.acceptsCombatNotice||!model||!physics||!(physics.contactFlags&1)||this.kind===15||this.rescue||this.state===3||this.state===8||
    this.alertedByAlly||this.passThrough||noticeDeferredActions.has(actor.workView.getInt16(190,true)))return;
   const ground=frame.collision.sampleFloor(...model.position,0,false,this.floor).height;
   if(ground===frame.collision.noFloor||model.position[2]>f(ground+f(.1)))return;
@@ -2124,6 +2133,7 @@ class PlacedEnemyController {
   this.clearPrimaryActions();
   this.commands=null;this.waitTicks=null;this.sequence.words=null;this.scriptPoint=null;this.damageNotice=null;
   this.sight={phase:2,ticks:this.sightRetentionTicks};
+  this.acceptsCombatNotice=true;
   this.state=3;this.enteredPlayerCombat=true;this.useTarget(player);
   const [x,y]=model.position,radiusSquared=f(this.noticeRadius*this.noticeRadius);
   for(const target of frame.actors()){
@@ -2247,13 +2257,13 @@ class PlacedEnemyController {
   }else if(command===67&&work.getInt16(80,true)<=0){this.startFall();return;}
   else if(command===67&&!this.sequence.words){command=0;work.setInt16(190,0,true);}
   const grenadeAction=this.grenades&&(command===55||command===11||command===13);
-  const classThreeAction=this.kind===3&&[11,53,62,102,104,105].includes(command);
+  const classThreeAction=this.kind===3&&[11,53,102,104,105].includes(command);
   const rampageAction=this.rampage&&[11,12,13,15,22,41,54,55,56,57,58,102,104,105].includes(command);
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
