@@ -71,7 +71,7 @@ test('resident flags preserve permanent source bit while adding native world20 m
 test('shared BPE emitter preserves timed SPA keys, orbital movement and handle lifetimes',()=>{
  const source=Buffer.alloc(8+492+10+2+16+48);
  source[4]=source[5]=1;source.writeUInt16LE(1,6);
- source.writeUInt16LE(100,8+150);source.writeUInt16LE(8,8+154);
+ source.writeUInt16LE(100,8+150);source.writeUInt16LE(8,8+154);source.writeUInt16LE(8,8+156);
  source[8+158]=1;source[8+159]=100;source.writeUInt32LE(0x801,8+176);
  source.writeFloatLE(1,8+4+8);
  source.writeFloatLE(1,8+180);source.writeFloatLE(1,8+184);
@@ -156,6 +156,34 @@ test('shared BPE emitter preserves timed SPA keys, orbital movement and handle l
  assert.ok(Math.abs(x-5)<.000001);
  assert.ok(Math.abs(y-6.006)<.000001);
  assert.equal(z,7);
+});
+
+test('Steam BPE detaches the short trail at the movement boundary while its sprite keeps fading',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const ptcl=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(ptcl,ptcl,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(11);
+   const resource=resources.effects.get(11)!,track=nativeBpeSpriteTracks(resource)[2];
+   assert.deepEqual([track.life,track.motionLife,track.followPosition],[[8,8],[4,4],true]);
+   const runtime=new NativeBpeRuntime(NativeRandom.seeded(4));
+   const emitter=runtime.start(resource,[0,0,0])!;
+   const trail=()=>runtime.sprites().find(sprite=>sprite.color[0]===.25&&sprite.color[1]===.75);
+   runtime.advanceEmitters(32);
+   emitter.stop();
+   for(let frame=1;frame<=7;frame++){
+    emitter.move([frame,0,0]);
+    runtime.advanceParticles(32,1);
+    assert.deepEqual(trail()!.position,[Math.min(3,frame),0,0]);
+    assert.equal(trail()!.color[3],(8-frame)/16);
+   }
+   runtime.advanceParticles(32,1);
+   assert.equal(trail(),undefined);
+   for(let i=0;i<100&&emitter.alive();i++){runtime.advanceEmitters(32);runtime.advanceParticles(32,1);}
+   assert.equal(runtime.pools.particleCount,0);assert.equal(runtime.pools.emitterCount,0);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
 });
 
 test('Steam charge effects integrate mode 7 toward their origin and retire spent particles',{skip:!existsSync('dataset.local.json')},async()=>{

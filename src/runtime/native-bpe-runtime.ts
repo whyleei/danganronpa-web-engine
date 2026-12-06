@@ -10,12 +10,12 @@ type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravit
 type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
-type Track={axes:Axis[];interval:Range;life:Range;secondaryLife:Range;count:Range;offset:Range[];delay:Range;
+type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;
  duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
- swing?:[number,number,number,number][];floor:number;remaining:number;lifetime:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
+ swing?:[number,number,number,number][];floor:number;remaining:number;lifetime:number;motionRemaining:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
  followOffset?:Point;travel?:{previous:Point;roll:number}};
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
@@ -87,10 +87,10 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   }
   if(keys[0].time!==0||keys.at(-1)?.time!==100)throw Error('Native BPE sprite keys incomplete');
   const range=(base:number,spread:number):Range=>[base,base+spread],u16=(at:number)=>v.getUint16(at,true);
-  const interval=range(u16(150),u16(164)),life=range(u16(154),u16(168)),count=range(bytes[158],bytes[172]);
-  if(!life[0]||life[1]>1023||count[1]>64||(!count[0]&&axes.some(axis=>axis.mode===6)))
+  const interval=range(u16(150),u16(164)),life=range(u16(154),u16(168)),motionLife=range(u16(156),u16(170)),count=range(bytes[158],bytes[172]);
+  if(!life[0]||life[1]>1023||motionLife[1]>1023||count[1]>64||(!count[0]&&axes.some(axis=>axis.mode===6)))
    throw Error('Native BPE sprite lifetime/count outside supported range');
-  return {axes,interval,life,secondaryLife:range(u16(156),u16(170)),count,
+  return {axes,interval,life,motionLife,count,
    offset:[180,188,196].map(at=>checked([f(float(at)*.01),f(float(at+4)*.01)])),
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
    burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),
@@ -163,7 +163,7 @@ export class NativeBpeRuntime<T>{
   const burstCount=count;
   for(let slot=0;count>0&&slot<this.particles.length;slot++){
    if(this.particles[slot])continue;
-   const lifetime=32*this.rng.inclusive(...track.life);this.rng.inclusive(...track.secondaryLife);
+   const lifetime=32*this.rng.inclusive(...track.life),motionRemaining=32*this.rng.inclusive(...track.motionLife);
    const offset=track.offset.map(range=>this.value(range)) as Point;
    if(emitter.heading!==defaultHeading)[offset[0],offset[1]]=rotateParticleOffset(offset[0],offset[1],emitter.heading);
    const point=emitter.position.map((n,i)=>f(n+offset[i])) as Point;
@@ -201,7 +201,7 @@ export class NativeBpeRuntime<T>{
     }
    }
    this.particles[slot]={emitter,track,position,origin:point,heading:emitter.heading,distance,direction,velocity,acceleration,orbit,swing,
-    floor:emitter.position[2],lifetime,remaining:lifetime,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
+    floor:emitter.position[2],lifetime,remaining:lifetime,motionRemaining,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
     followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:presentationPoint(position,point,emitter.heading),roll:angle}:undefined};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
@@ -243,7 +243,11 @@ export class NativeBpeRuntime<T>{
     p.frameTicks=p.channel[p.frame].duration;
    }
    p.remaining-=delta;
-   if(p.remaining>0){
+   // FD920 subtracts the movement timer after SPA/lifetime updates. At zero,
+   // the sprite stays visible and keeps aging while its transform is held.
+   p.motionRemaining=Math.max(0,p.motionRemaining-delta);
+   const moving=p.motionRemaining>0;
+   if(p.remaining>0&&moving){
     // FD920 reloads origin and heading independently. The spawn offset and
     // accumulated axial movement survive when the emitter moves.
     if(p.followOffset)for(let axis=0;axis<3;axis++){
@@ -254,7 +258,7 @@ export class NativeBpeRuntime<T>{
     if(p.track.followHeading)p.heading=p.emitter.heading;
     if(p.travel)p.travel.previous=presentationPoint(p.position,p.origin,p.heading);
    }
-   for(let axis=0;p.remaining>0&&axis<3;axis++){
+   for(let axis=0;p.remaining>0&&moving&&axis<3;axis++){
     const motion=p.track.axes[axis],v=p.velocity[axis],a=p.acceleration[axis];
     if(motion.mode===0){p.position[axis]=f(p.position[axis]+f(v*scale));p.velocity[axis]=f(v+f(a*scale));}
     if(motion.mode===2){
