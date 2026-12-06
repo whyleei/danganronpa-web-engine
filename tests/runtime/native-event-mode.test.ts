@@ -1746,7 +1746,8 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
-  const rampageCues:[number,number][]=[];
+  const rampageCues:[number,number][]=[],scissorEffects:number[]=[];
+  let scissorCharge=0;
   const rampageDrops:(readonly[number,number]|null)[]=[],rampageExp:number[]=[],rampageDefeatFx:number[]=[];
   const aiData=await Promise.all(['Choice','Char','Action'].map(kind=>read('data/_dat/AIData'+kind+'Tbl64.bnd')));
   const selection=new NativeAiSelection(aiData[0],aiData[1],aiData[2]);
@@ -1761,6 +1762,11 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    callbacksEnabled:()=>callbacksEnabled,
    loadAi:async()=>({selection,random:NativeRandom.seeded(2),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    playAttackCue:(id,kind)=>{if(kind===6)rampageCues.push([id,kind]);},
+   scissorCharge:()=>{scissorCharge++;},
+   enemyEffect:(id,position,heading)=>{
+    scissorEffects.push(id);
+    return particles.start(resources.effects.get(id)!,[...position],heading);
+   },
    defeat:{
     effect:(_position,kind)=>rampageDefeatFx.push(kind),
     drop:(actor,_weak,kind)=>rampageDrops.push(nativeEnemyDropGroups(actor.eventPlacement!,kind)),
@@ -1949,6 +1955,28 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
      await preloader.prepare(id);
      b.world.flags=0;
      if(event===881){
+      await resources.effect(NATIVE_SCISSOR_EFFECT);
+      const scissorRow=placementRows.find(p=>p.type==='character'&&p.group===2&&p.id===2)!;
+      const scissorTarget=await enemies.create(scissorRow.data,scissorRow.chunk) as NativePoolActor;
+      const hitType=prepared?16:15,baseHp=scissorTarget.workView.getInt16(80,true);
+      const at:WorldPoint=[...scissorTarget.model!.position],source:WorldPoint=[at[0]+1,at[1],at[2]];
+      const beforeCharge=scissorCharge,beforeEffects=scissorEffects.length,beforeCues=rampageCues.length;
+      assert.equal(reaction(scissorTarget),0); // No wake or forced combat state.
+      assert.ok(enemies.offerScissorHit(scissorTarget,source,at,25,hitType));
+      assert.equal(enemies.offerScissorHit(scissorTarget,source,at,25,hitType),false);
+      enemies.updateControllers(2,clock,poses,motion);
+      assert.equal(reaction(scissorTarget),prepared?47:23);
+      assert.equal(scissorTarget.workView.getInt16(80,true),baseHp);
+      assert.deepEqual(rampageCues[beforeCues],[50024,6]);
+      assert.deepEqual(scissorEffects.slice(beforeEffects),[122]);assert.equal(scissorCharge,beforeCharge+1);
+      frame();
+      assert.equal(scissorTarget.workView.getInt16(80,true),baseHp-25);
+      if(prepared){
+       const lift=Math.fround(.05);
+       for(let i=0;i<60&&scissorTarget.physics!.verticalVelocity<lift;i++)frame();
+       assert.equal(scissorTarget.physics!.verticalVelocity,lift);
+      }
+      enemies.discard(scissorTarget);
       await commands.characters(event,2,2);
       const sleeper=pool.lifecycle.players.controllers.find(c=>c!==null)!.actor as NativePoolActor;
       const hp=sleeper.workView.getInt16(80,true),point:WorldPoint=[...sleeper.model!.position];

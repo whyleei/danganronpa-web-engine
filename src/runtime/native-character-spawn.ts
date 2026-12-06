@@ -379,7 +379,7 @@ class PlacedEnemyController {
  /** 03FF60 resolves the target controller and selects its fixed-priority
   * melee slot. Kinds 15 and 16 bypass the gun's susceptibility table. */
  offerScissorHit(source:Position,origin:Position,damage:number,selection:15|16){
-  if(this.rampage||this.rescue)throw Error('Native0371A0 scissor response unavailable for controller '+this.kind);
+  if(this.rescue)throw Error('Native0371A0 scissor response unavailable for rescue controller');
   if((this.pendingHit?.priority??-1)>=10)return false;
   const from=this.actor.model!.position;
   const bearing=from[0]===source[0]&&from[1]===source[1]?0:nativeBearing([...from],[...source]);
@@ -407,13 +407,13 @@ class PlacedEnemyController {
    // 067A60 turns an ordinary contact into the wake action outside these
    // protected attacks/reactions. The triggering projectile does not deal HP damage.
    const action=work.getInt16(190,true);
-   const ordinaryContact=hit.selection<=17&&!(235392&(1<<hit.selection));
+   const ordinaryContact=hit.selection>17||!(235392&(1<<hit.selection));
    if(ordinaryContact&&!rampageReactionActions.has(action)){
     this.startRampageWake();
     this.pendingHit=null;
     return;
    }
-   if(hit.selection!==0&&hit.selection!==6)throw Error('Native067A60 class6 hit kind unavailable: '+hit.selection);
+   if(![0,6,15,16].includes(hit.selection))throw Error('Native067A60 class6 hit kind unavailable: '+hit.selection);
   }
   if(this.state===8)frame.releaseControl(); // 0371A0 calls virtual 576 before dispatching the hit.
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
