@@ -145,17 +145,22 @@ test('shared BPE emitter preserves timed SPA keys, orbital movement and handle l
  assert.equal(facing.sprites(camera)[0].angle,Math.fround(Math.PI/2));
 
  const following=Buffer.from(aligned);
- following.writeUInt32LE(0x60,8+176);
+ following.writeUInt32LE(0x61,8+176);
  const tethered=new NativeBpeRuntime<number>(NativeRandom.seeded(1));
  const tether=tethered.start({...effect,source:following,effect:decodeNativeEffect(following)},[0,0,1])!;
  tethered.advanceEmitters(32);tethered.advanceParticles(32,1);
  assert.ok(Math.abs(tethered.sprites()[0].position[0]-.003)<.000001);
  tether.move([5,6,7],0);
+ assert.equal(tethered.sprites()[0].position[2],1);
+ tethered.advanceEmitters(32);
  tethered.advanceParticles(32,1);
  const [x,y,z]=tethered.sprites()[0].position;
  assert.ok(Math.abs(x-5)<.000001);
  assert.ok(Math.abs(y-6.006)<.000001);
  assert.equal(z,7);
+ tether.stop();tether.move([10,20,30]);
+ tethered.advanceEmitters(32);tethered.advanceParticles(32,1);
+ assert.equal(tethered.sprites()[0].position[2],7);
 });
 
 test('Steam BPE detaches the short trail at the movement boundary while its sprite keeps fading',{skip:!existsSync('dataset.local.json')},async()=>{
@@ -169,19 +174,49 @@ test('Steam BPE detaches the short trail at the movement boundary while its spri
    assert.deepEqual([track.life,track.motionLife,track.followPosition],[[8,8],[4,4],true]);
    const runtime=new NativeBpeRuntime(NativeRandom.seeded(4));
    const emitter=runtime.start(resource,[0,0,0])!;
-   const trail=()=>runtime.sprites().find(sprite=>sprite.color[0]===.25&&sprite.color[1]===.75);
-   runtime.advanceEmitters(32);
-   emitter.stop();
+   const trails=()=>runtime.sprites().filter(sprite=>sprite.color[0]===.25&&sprite.color[1]===.75);
    for(let frame=1;frame<=7;frame++){
     emitter.move([frame,0,0]);
+    runtime.advanceEmitters(32);
     runtime.advanceParticles(32,1);
-    assert.deepEqual(trail()!.position,[Math.min(3,frame),0,0]);
-    assert.equal(trail()!.color[3],(8-frame)/16);
+    const original=trails().find(sprite=>sprite.color[3]===(8-frame)/16);
+    assert.deepEqual(original?.position,[Math.min(3,frame),0,0]);
    }
-   runtime.advanceParticles(32,1);
-   assert.equal(trail(),undefined);
+   // The original trail disappears even though the same recipe emitted again.
+   const before=trails().length;
+   emitter.stop();runtime.advanceEmitters(32);runtime.advanceParticles(32,1);
+   assert.equal(trails().length,before-1);
    for(let i=0;i<100&&emitter.alive();i++){runtime.advanceEmitters(32);runtime.advanceParticles(32,1);}
    assert.equal(runtime.pools.particleCount,0);assert.equal(runtime.pools.emitterCount,0);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam effect 120 samples the live track floor before the next burst',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const ptcl=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(ptcl,ptcl,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(120);
+   const resource=resources.effects.get(120)!;
+   assert.equal(nativeBpeSpriteTracks(resource)[0].axes[2].mode,5);
+   for(const stop of [false,true]){
+    const runtime=new NativeBpeRuntime(NativeRandom.seeded(4));
+    const emitter=runtime.start(resource,[1,2,4])!;
+    const tick=()=>{runtime.advanceEmitters(32);runtime.advanceParticles(32,1);};
+    tick();tick();
+    assert.equal(runtime.pools.particleCount,2);
+    assert.ok(runtime.sprites().every(sprite=>sprite.position[2]>4));
+    if(stop)emitter.stop();
+    emitter.move([1,2,100]);
+    tick();
+    assert.equal(runtime.pools.particleCount,stop?2:0);
+    if(!stop){tick();assert.equal(runtime.pools.particleCount,2);assert.ok(runtime.sprites().every(sprite=>sprite.position[2]>100));emitter.stop();}
+    for(let i=0;i<128&&emitter.alive();i++)tick();
+    assert.equal(runtime.pools.particleCount,0);
+    assert.equal(runtime.pools.emitterCount,0);
+   }
   }finally{resources.dispose();}
  }finally{await reader.close();}
 });

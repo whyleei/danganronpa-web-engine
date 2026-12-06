@@ -12,10 +12,11 @@ type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:num
 type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;
  duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
-type Emitter<T>={position:Point;heading:number;size:number;tracks:{track:Track;cooldown:number;duration:number;delay:number}[];
+type EmitterTrack={track:Track;cooldown:number;duration:number;delay:number;position:Point;heading:number};
+type Emitter<T>={position:Point;heading:number;size:number;tracks:EmitterTrack[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
-type Particle<T>={emitter:Emitter<T>;track:Track;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
- swing?:[number,number,number,number][];floor:number;remaining:number;lifetime:number;motionRemaining:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
+type Particle<T>={emitter:Emitter<T>;emission:EmitterTrack;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
+ swing?:[number,number,number,number][];remaining:number;lifetime:number;motionRemaining:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
  followOffset?:Point;travel?:{previous:Point;roll:number}};
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
@@ -138,7 +139,7 @@ export class NativeBpeRuntime<T>{
   this.prepare(resource);
   const slot=this.pools.emitterFlags.indexOf(0);
   if(slot<0)return undefined;
-  const tracks=this.recipes.get(resource)!.map(track=>({track,delay:32*this.rng.inclusive(...track.delay),
+  const tracks=this.recipes.get(resource)!.map<EmitterTrack>(track=>({track,position:[...position],heading:f(heading),delay:32*this.rng.inclusive(...track.delay),
    cooldown:0,duration:32*this.rng.inclusive(...track.duration)}));
   const emitter:Emitter<T>={position,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,linger:0};
   this.emitters[slot]=emitter;this.pools.emitterFlags[slot]=1;this.pools.emitterCount++;
@@ -157,16 +158,17 @@ export class NativeBpeRuntime<T>{
    alive:()=>this.emitters[slot]===emitter};
  }
  private value([low,high]:Range){return f(low+f(f(f(high-low)*f(this.rng.nextUint32()))*f(2**-32)));}
- private burst(emitter:Emitter<T>,track:Track,count:number,scale:number){
+ private burst(emitter:Emitter<T>,emission:EmitterTrack,count:number,scale:number){
   // FF9B0 visits the first free particle before checking the decremented count.
+  const {track,position:source,heading}=emission;
   count=Math.max(1,count);
   const burstCount=count;
   for(let slot=0;count>0&&slot<this.particles.length;slot++){
    if(this.particles[slot])continue;
    const lifetime=32*this.rng.inclusive(...track.life),motionRemaining=32*this.rng.inclusive(...track.motionLife);
    const offset=track.offset.map(range=>this.value(range)) as Point;
-   if(emitter.heading!==defaultHeading)[offset[0],offset[1]]=rotateParticleOffset(offset[0],offset[1],emitter.heading);
-   const point=emitter.position.map((n,i)=>f(n+offset[i])) as Point;
+   if(heading!==defaultHeading)[offset[0],offset[1]]=rotateParticleOffset(offset[0],offset[1],heading);
+   const point=source.map((n,i)=>f(n+offset[i])) as Point;
    const position=[...point] as Point;
    const windScale=f(this.value(track.windScale)*f(.01));
    const channel=track.channels[this.rng.inclusive(0,track.channels.length-1)];
@@ -200,9 +202,9 @@ export class NativeBpeRuntime<T>{
      distance[i]=acceleration[i];
     }
    }
-   this.particles[slot]={emitter,track,position,origin:point,heading:emitter.heading,distance,direction,velocity,acceleration,orbit,swing,
-    floor:emitter.position[2],lifetime,remaining:lifetime,motionRemaining,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
-    followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:presentationPoint(position,point,emitter.heading),roll:angle}:undefined};
+   this.particles[slot]={emitter,emission,position,origin:point,heading,distance,direction,velocity,acceleration,orbit,swing,
+    lifetime,remaining:lifetime,motionRemaining,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
+    followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:presentationPoint(position,point,heading),roll:angle}:undefined};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
   }
@@ -216,11 +218,14 @@ export class NativeBpeRuntime<T>{
     for(const time of e.tracks){
      if(time.delay){time.delay=Math.max(0,time.delay-delta);continue;}
      if(!time.track.loop&&time.duration<0)continue;
+     // FD470 publishes per-track position, heading and floor before its burst check.
+     for(let axis=0;axis<3;axis++)time.position[axis]=e.position[axis];
+     time.heading=e.heading;
      time.cooldown-=delta;
      if(time.cooldown<0){
       time.cooldown=32*this.rng.inclusive(...time.track.interval);
       const count=this.rng.inclusive(...time.track.count),scale=f(f(this.value(time.track.burstScale)*f(.01))*e.size);
-      this.burst(e,time.track,count,scale);
+      this.burst(e,time,count,scale);
      }
      time.duration-=delta;
     }
@@ -237,6 +242,7 @@ export class NativeBpeRuntime<T>{
   if(this.pools.emitterCount)for(let i=0;i<this.particles.length;i++){
    const p=this.particles[i];
    if(!p)continue;
+   const {position:source,heading,track}=p.emission;
    p.frameTicks-=delta;
    if(p.frameTicks<=0){
     p.frame=(p.frame+1)%p.channel.length;
@@ -251,15 +257,15 @@ export class NativeBpeRuntime<T>{
     // FD920 reloads origin and heading independently. The spawn offset and
     // accumulated axial movement survive when the emitter moves.
     if(p.followOffset)for(let axis=0;axis<3;axis++){
-     const origin=f(p.emitter.position[axis]+p.followOffset[axis]);
+     const origin=f(source[axis]+p.followOffset[axis]);
      p.position[axis]=f(origin+f(p.position[axis]-p.origin[axis]));
      p.origin[axis]=origin;
     }
-    if(p.track.followHeading)p.heading=p.emitter.heading;
+    if(track.followHeading)p.heading=heading;
     if(p.travel)p.travel.previous=presentationPoint(p.position,p.origin,p.heading);
    }
    for(let axis=0;p.remaining>0&&moving&&axis<3;axis++){
-    const motion=p.track.axes[axis],v=p.velocity[axis],a=p.acceleration[axis];
+    const motion=track.axes[axis],v=p.velocity[axis],a=p.acceleration[axis];
     if(motion.mode===0){p.position[axis]=f(p.position[axis]+f(v*scale));p.velocity[axis]=f(v+f(a*scale));}
     if(motion.mode===2){
      p.velocity[axis]=f(v+f(a*scale));
@@ -278,8 +284,9 @@ export class NativeBpeRuntime<T>{
      p.position[axis]=f(p.position[axis]+f(v*scale));
      p.velocity[axis]=f(v-f(a*scale));
      if(p.velocity[axis]<0)p.velocity[axis]=f(p.velocity[axis]-f(f(motion.fallGravity*p.scale)*scale));
-     if(p.position[axis]<p.floor){
-      p.position[axis]=p.floor;
+     const floor=source[2];
+     if(p.position[axis]<floor){
+      p.position[axis]=floor;
       if(motion.bounce===0)p.remaining=0;
       else p.velocity[axis]=f(-motion.bounce*p.velocity[axis]);
      }
@@ -315,7 +322,7 @@ export class NativeBpeRuntime<T>{
   const result:NativeParticleSprite<T>[]=[];
   for(let i=0;i<this.pools.particleCount;i++){
    const particle=this.particles[this.pools.particleWords[i]]!;
-   const {position,track}=particle,t=(1-particle.remaining/particle.lifetime)*100;
+   const {position,emission:{track}}=particle,t=(1-particle.remaining/particle.lifetime)*100;
    const {frame}=particle.channel[particle.frame];
    const next=track.keys.findIndex(key=>key.time>t);
    const [a,b]=[track.keys[next-1],track.keys[next]];
