@@ -305,6 +305,7 @@ class PlacedEnemyController {
  private effectPending=false;
  private pendingHit:StandardHit|null=null;
  private pendingDamage=0;
+ private reinforcementDefeat=false;
  private hitEffectCooldown=0;
  private hitReaction=false;
  private layeredReaction=false;
@@ -921,12 +922,32 @@ class PlacedEnemyController {
  /** 0369E0 -> 037D40(0), 039AC0 case 25 and case 28. */
  private startFall(frame:ClassZeroFrame){
   if(this.kind===7){this.startFlyingDetonation(frame);return;}
+  this.startFallSequence();
+ }
+ private startFallSequence(){
   this.clearPrimaryActions();
   this.setScoutAlarm(false);
   this.damageNotice=null;
   this.actor.stageFlags&=~1;
   this.actor.workView.setInt16(190,25,true);
   this.startSequence(classZeroFalls[Number(this.hitFromBehind)]);
+ }
+ /** 040DD0 requests the class's ordinary defeat queue, including for a flyer. */
+ retireReinforcement(){
+  const action=this.actor.workView.getInt16(190,true);
+  if(action===29||action===28||action===15&&(this.kind===2||this.kind===7))return;
+  this.reinforcementDefeat=true;
+ }
+ private startReinforcementDefeat(frame:ClassZeroFrame){
+  const action=this.actor.workView.getInt16(190,true);
+  this.reinforcementDefeat=false;
+  this.pendingHit=null;this.pendingDamage=0;
+  this.hitSelection=7;this.weakDefeat=false;
+  if(action===26||action===47||action===39&&this.kind!==2){
+   this.clearPrimaryActions();this.sequence.words=null;
+   this.startDeathClip(frame);
+  }else this.startFallSequence();
+  this.state=0;
  }
  /** 037570 selects horizontal/vertical impulses. 039AC0(47) pushes away from the stored bearing. */
  private startLaunch(bearing:number,horizontal:number,lift:number,frame:ClassZeroFrame){
@@ -2356,6 +2377,7 @@ class PlacedEnemyController {
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
   if(this.kind===7)this.updateFlyingPitch();
+  if(this.reinforcementDefeat){this.startReinforcementDefeat(frame);this.updates++;return;}
   const shock=this.shockVisuals;
   if(shock?.pendingEmitter!==undefined){
    shock.primary=this.shockAssets!.effect(shock.pendingEmitter,this.shockPosition(frame),model.heading);
@@ -2907,6 +2929,13 @@ export class NativePlacedEnemies<T> {
   const ordered=()=>actors.ordered();
   for(const controller of actors.players.controllers)
    if(controller instanceof PlacedEnemyController)controller.observeDecoy(decoy,radius,collision,ordered);
+ }
+ /** 040DD0 addresses the existing controller by the live actor. */
+ retireReinforcement(actor:NativePoolActor){
+  const actors=this.factory.pool.lifecycle;
+  const controller=actors.players.controllers.find(candidate=>candidate?.actor===actor);
+  if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 040DD0 reinforcement controller unavailable');
+  controller.retireReinforcement();
  }
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
   if(this.bindings.callbacksEnabled?.()===false)return;

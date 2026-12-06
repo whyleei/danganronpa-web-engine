@@ -8,17 +8,22 @@ import {writeNativeScriptFlag,type NativeScriptGlobals} from './native-script-gl
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import {nativeAngleDifference} from './player-controller.ts';
+import type {NativeEnemyGeneratorBinding,NativeEnemyGenerators,NativePreparedEnemyGroup} from './native-enemy-generators.ts';
 
-export type NativeTowerConfig={marker:number;groups:readonly [number,number];breachFlag:number;clearFlag:number;guardianGroup:number;waveGroups:readonly number[]};
+export type NativeTowerConfig={marker:number;groups:readonly [number,number];breachFlag:number;clearFlag:number;guardianGroup:number;waveGroups:readonly number[];waveSlots:number};
 export type NativeTowerBeam={from:WorldPoint;to:WorldPoint;alpha:number;endAlpha:number};
 type Ray={angle:number;height:number;range:number;delay:number};
+type ActorRef={actor:NativePoolActor;serial:number;generation:number};
+type Wave={group:NativePreparedEnemyGroup;guardian:ActorRef;actor?:ActorRef;retiring?:boolean};
+type WaveState={owner:NativeEnemyGenerators;retire:(actor:NativePoolActor)=>void;deck:NativePreparedEnemyGroup[];index:number;slots:(Wave|undefined)[]};
+const actorRef=(actor:NativePoolActor):ActorRef=>({actor,serial:actor.serial,generation:actor.allocationGeneration});
 const f=Math.fround;
 const tau=f(Math.PI*2),step=f(.05),period=5760,halfSector=f(.02617994);
 const rotation=(ticks:number)=>f(Math.sin(f(f(Math.trunc(ticks/32)*tau)/360)));
 
 type TowerState={resource:NativeEventDataResource;map:NativeMapCollision;config:NativeTowerConfig;
  groups:Ray[][][];visible:boolean;phase:number;lightPhase:number;lightMode:0|1|2;
- baseLight:readonly [number,number];guardian?:{actor:NativePoolActor;serial:number;generation:number};
+ baseLight:readonly [number,number];guardian?:ActorRef;waves?:WaveState;
 };
 
 /** 093CE0 / 091E70 / 0901F0. Type 6's radial barriers borrow the ordinary
@@ -91,21 +96,60 @@ export class NativeTowerChallenge {
    for(const ray of rays)ray.delay=code===3?3840+1920*index:0;
  }
  /** 0915F0 initially places the guardian through the normal POST_ENM owner. */
- async startGuardian(place:(eventId:number,group:number)=>Promise<void>){
+ async startGuardian({owner,prepare,retire}:NativeEnemyGeneratorBinding,current:()=>boolean){
   const state=this.state;
   if(!state)return;
   const {resource,config}=state;
   if(!config.guardianGroup)throw Error('Native 0915F0 tower wildcard guardian group unavailable');
-  await place(resource.id,config.guardianGroup);
-  if(this.state!==state||!resource.ready)throw Error('Native 0915F0 tower guardian placement cancelled');
+  const guardian=await owner.prepare(resource,config.guardianGroup,prepare);
+  const deck:NativePreparedEnemyGroup[]=[];
+  if(!state.waves&&config.waveSlots&&config.waveGroups.length){
+   if(!retire||!this.globals.random)throw Error('Native 0912E0 reinforcement retirement or RNG owner unavailable');
+   for(const group of config.waveGroups)deck.push(await owner.prepare(resource,group,prepare));
+  }
+  if(this.state!==state||!resource.ready||!current())throw Error('Native 0915F0 tower guardian placement cancelled');
+  const spawned=owner.spawnPrepared(guardian);
   for(let id=1;id<100;id++){
    const actor=resource.runtime.placedEnemy(resource.id,config.guardianGroup,id)?.actor;
-   if(!(actor instanceof NativePoolActor)||!this.pool.lifecycle.owns(actor))continue;
+   if(!(actor instanceof NativePoolActor)||!spawned.has(actor))continue;
    actor.flags|=0x20000;
-   state.guardian={actor,serial:actor.serial,generation:actor.allocationGeneration};
+   state.guardian=actorRef(actor);
    break;
   }
+  if(deck.length&&retire)state.waves={owner,retire,deck,index:deck.length,slots:Array(config.waveSlots).fill(undefined)};
   state.lightMode=1;state.lightPhase=2880;
+ }
+ private live(ref:ActorRef){
+  return ref.actor.id>0&&this.pool.lifecycle.owns(ref.actor)&&ref.actor.serial===ref.serial&&ref.actor.allocationGeneration===ref.generation;
+ }
+ /** 0912E0 drives the assigned slots separately from LIN's generator table.
+  * A newly assigned group starts on the next simulation sample. */
+ private updateWaves(waves:WaveState,guardian:ActorRef|undefined,hasPlayer:boolean){
+  let occupied=false;
+  for(const [index,wave] of waves.slots.entries()){
+   if(wave){
+    occupied=true;
+    if(wave.actor){
+     if(!this.live(wave.actor))waves.slots[index]=undefined;
+     else if(!this.live(wave.guardian)&&!wave.retiring){waves.retire(wave.actor.actor);wave.retiring=true;}
+    }else{
+     const actor=waves.owner.spawnReinforcement(wave.group);
+     if(actor)wave.actor=actorRef(actor);
+    }
+   }else if(guardian&&hasPlayer){
+    const deck=waves.deck;
+    if(waves.index>=deck.length){
+     const random=this.globals.random!;
+     for(let n=0;n<200;n++){
+      const left=random.inclusive(0,deck.length-1),right=random.inclusive(0,deck.length-1);
+      [deck[left],deck[right]]=[deck[right],deck[left]];
+     }
+     waves.index=0;
+    }
+    waves.slots[index]={group:deck[waves.index++],guardian};
+   }
+  }
+  return occupied;
  }
  private updateLight(state:TowerState,delta:number){
   const bright=this.globals.world.flags&0x40000000?1:rotation(state.lightPhase),dim=f(1-bright);
@@ -130,13 +174,11 @@ export class NativeTowerChallenge {
   this.checkMap(state);
   if(state.lightMode&&!this.playerTaskBusy())this.updateLight(state,delta);
   if(state.lightMode===1){
-   const ref=state.guardian;
-   const alive=ref&&ref.actor.id>0&&this.pool.lifecycle.owns(ref.actor)&&ref.actor.serial===ref.serial&&ref.actor.allocationGeneration===ref.generation;
-   if(alive){
-    if(this.player()&&state.config.waveGroups.length)throw Error('Native 0912E0 tower reinforcement wave unavailable');
-   }else if(this.player()?.u16(36)!==1){
+   const ref=state.guardian,guardian=ref&&this.live(ref)?ref:undefined,player=this.player();
+   const waves=state.waves&&this.updateWaves(state.waves,guardian,!!player);
+   if(!guardian&&!waves&&player?.u16(36)!==1){
     writeNativeScriptFlag(this.flags,state.config.clearFlag,1,this.globals);
-    state.lightMode=2;state.guardian=undefined;
+    state.lightMode=2;state.guardian=undefined;state.waves=undefined;
    }
   }
   if(!state.visible)return;

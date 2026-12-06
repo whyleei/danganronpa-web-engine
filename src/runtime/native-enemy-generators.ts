@@ -8,10 +8,11 @@ import type {NativeScriptGlobals} from './native-script-globals.ts';
 import {tagNativePlacedActor} from './native-character-spawn.ts';
 
 type Create=()=>NativeWorldActor|null;
-type PreparedGroup={resource:NativeEventDataResource;group:number;creates:Map<Uint8Array,Create>};
+export type NativePreparedEnemyGroup={resource:NativeEventDataResource;group:number;creates:Map<Uint8Array,Create>};
+export type NativeEnemyGeneratorBinding={owner:NativeEnemyGenerators;prepare:(record:Uint8Array,chunk:number)=>Promise<Create>;retire?:(actor:NativePoolActor)=>void};
 export type NativeGeneratorOptions={limit:number;minimum:number;maximum:number;remaining:number};
 type Lease={actor:NativePoolActor;serial:number;generation:number};
-type Generator=PreparedGroup&NativeGeneratorOptions&{actors:(Lease|undefined)[];delay:number};
+type Generator=NativePreparedEnemyGroup&NativeGeneratorOptions&{actors:(Lease|undefined)[];delay:number};
 const scriptFlag=0x200000,slotCount=8,actorCount=16,f=Math.fround;
 
 /** B14F0 / AB030 / 08D5E0 for LIN-owned generation, whose row cursor is zero.
@@ -27,7 +28,7 @@ export class NativeEnemyGenerators {
  constructor(globals:NativeScriptGlobals,random:NativeRandom,actors:NativeActorLifecycle,work:Int32Array,discard:(actor:NativeWorldActor)=>void){
   this.globals=globals;this.random=random;this.actors=actors;this.work=work;this.discard=discard;
  }
- async prepare(resource:NativeEventDataResource,group:number,prepare:(record:Uint8Array,chunk:number)=>Promise<Create>):Promise<PreparedGroup>{
+ async prepare(resource:NativeEventDataResource,group:number,prepare:(record:Uint8Array,chunk:number)=>Promise<Create>):Promise<NativePreparedEnemyGroup>{
   const creates=new Map<Uint8Array,Create>();
   for(const task of resource.runtime.tasks){
    if(!task.active||task.type!==33||(group>0&&task.group!==group))continue;
@@ -38,7 +39,8 @@ export class NativeEnemyGenerators {
  }
  /** The scripted guardian and repeated generators use the same resident
   * POST_ENM group allocation and controller rollback. */
- spawnPrepared({resource,group,creates}:PreparedGroup){
+ spawnPrepared(prepared:NativePreparedEnemyGroup){
+  const {resource,group,creates}=prepared;
   if(!resource.ready)throw Error('Native POST_ENM prepared group lost its EV owner');
   const spawned=new Set<NativePoolActor>();
   try{
@@ -55,11 +57,36 @@ export class NativeEnemyGenerators {
    });
    return spawned;
   }catch(error){
-   for(const actor of spawned)if(this.actors.owns(actor))this.discard(actor);
+   for(const actor of spawned)this.discardPreparedActor(prepared,actor);
    throw error;
   }
  }
- enable(prepared:PreparedGroup,options:NativeGeneratorOptions){
+ /** 08D7FA–08D876 accepts one unoccupied candidate in record-ID order.
+  * The last allocation skips the repeat flag and delay draw. */
+ spawnReinforcement(prepared:NativePreparedEnemyGroup){
+  const {resource,group}=prepared,spawned=this.spawnPrepared(prepared);
+  let accepted:NativePoolActor|undefined;
+  try{
+   for(let id=1;id<100;id++){
+    const actor=resource.runtime.placedEnemy(resource.id,group,id)?.actor;
+    if(!(actor instanceof NativePoolActor)||!spawned.has(actor))continue;
+    if(!this.occupied(actor)){accepted=actor;break;}
+    this.discardPreparedActor(prepared,actor);spawned.delete(actor);
+   }
+   return accepted;
+  }finally{
+   for(const actor of spawned)if(actor!==accepted)this.discardPreparedActor(prepared,actor);
+  }
+ }
+ private discardPreparedActor({resource,group}:NativePreparedEnemyGroup,actor:NativePoolActor){
+  for(const task of resource.runtime.tasks){
+   if(task.type!==33||group>0&&task.group!==group||!task.actors)continue;
+   const index=task.actors.indexOf(actor);
+   if(index>=0)task.actors[index]=null;
+  }
+  if(this.actors.owns(actor))this.discard(actor);
+ }
+ enable(prepared:NativePreparedEnemyGroup,options:NativeGeneratorOptions){
   const {resource,group}=prepared;
   if(!resource.ready)throw Error('Native B14F0 prepared event owner unavailable');
   const index=this.slots.findIndex(s=>!s||(s.resource.id===resource.id&&s.group===group));

@@ -12,7 +12,7 @@ import type {NativeMapCollision} from './native-map-collision.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
-import type {NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
+import type {NativeEnemyGeneratorBinding,NativeEnemyGenerators,NativeGeneratorOptions} from './native-enemy-generators.ts';
 import type {NativeEventPoint} from './scene-data.ts';
 import {bindNativeGachaBox,configureNativePowerSwitch,nativeBreakableImpact,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,type NativeStoryObjectEntry} from './native-actor-placement.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
@@ -45,7 +45,7 @@ export class NativeContextCommands {
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
- private enemyGenerators?:{owner:NativeEnemyGenerators;prepare:(record:Uint8Array,chunk:number)=>Promise<()=>NativeWorldActor|null>};
+ private enemyGenerators?:NativeEnemyGeneratorBinding;
  private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
  private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
  private resumeInlineEvent?:()=>void;
@@ -779,14 +779,11 @@ export class NativeContextCommands {
   const tower=this.tower;
   if(!tower)return;
   if(operation>=10&&operation<=18&&!tower.owner.active)return {yield:false};
-  if(operation===11)return this.waitForCommand(c,tower.owner.startGuardian(async(event,group)=>{
+  if(operation===11){
    const binding=this.enemyGenerators,events=this.contexts.events;
-   const resource=events.find(slot=>slot.id===event)?.resource;
-   if(!binding||!(resource instanceof NativeEventDataResource))throw Error('Native 0915F0 tower POST_ENM owner unavailable');
-   const prepared=await binding.owner.prepare(resource,group,binding.prepare);
-   if(this.contexts.host.depth>=8||this.contexts.events!==events)throw Error('Native 0915F0 tower POST_ENM preparation cancelled');
-   binding.owner.spawnPrepared(prepared);
-  }));
+   if(!binding)throw Error('Native 0915F0 tower POST_ENM owner unavailable');
+   return this.waitForCommand(c,tower.owner.startGuardian(binding,()=>this.contexts.host.depth<8&&this.contexts.events===events));
+  }
   if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
   if(type!==6||operation!==1)return;
   if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
@@ -803,7 +800,8 @@ export class NativeContextCommands {
   }
   const waveGroups:number[]=[];
   for(let i=20;i<30&&fields[i];i++)waveGroups.push(fields[i]);
-  const config:NativeTowerConfig={marker:fields[1],groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups};
+  const waveSlots=Math.max(0,Math.min(this.scan.work[20]||1,4)); // 093CE0 → A26D0(20).
+  const config:NativeTowerConfig={marker:fields[1],groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups,waveSlots};
   const actor=this.objectActor(eventId,Math.trunc(config.marker/100),config.marker%100);
   if(!(actor instanceof NativePoolActor))throw Error('Native 093CE0 tower POST_OBJ unavailable');
   tower.owner.begin(slot.resource,config,actor,tower.clock());

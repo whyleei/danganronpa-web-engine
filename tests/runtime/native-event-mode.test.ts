@@ -2724,7 +2724,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
  }finally{await reader.close();}
 });
 
-test('Steam type 6 challenge caps PLIST beams at real map collision and signals player contact',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam type 6 challenge runs PLIST beams and retires the installed POST_ENM reinforcements',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  const read=(path:string)=>reader.bytes(path);
  try{
@@ -2737,6 +2737,7 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
    const {label}=readLinArgumentBlock(file,command),eventPath='data/_evt/'+tables.event(id).file;
    const raw=await read(eventPath),data=prepared?prepareEventArtifact(raw):raw;
    const {b,g,h,contexts}=fixture(1,0x100000);
+   g.random=NativeRandom.seeded(31);
    await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
    const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
@@ -2753,7 +2754,7 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
     preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
-   const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[];
+   const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
    let aiChoice:number|undefined;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:unexpected,
@@ -2767,16 +2768,16 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
     },
     playAttackCue:(cue,kind)=>attackCues.push([cue,kind]),
     enemyEffect:(id,position,heading)=>{explosions.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
-    defeat:{effect:unexpected,drop:(_actor,_weak,kind)=>assert.equal(kind,7),experience:amount=>experience.push(amount),
-     record:(actor,kind)=>{assert.equal(kind,7);recordedDefeats.push(actor.characterId);}},
+    defeat:{effect:(_position,selection)=>deathEffects.push(selection),drop:(_actor,_weak,kind)=>assert.ok(kind===0||kind===2||kind===7),
+     experience:amount=>experience.push(amount),record:actor=>recordedDefeats.push(actor.characterId)},
    });
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>path===eventPath?data:read(path),{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
    const light=[0xa0806040,0xc0907050];startup.dword(0x802d68,light[0]);startup.dword(0x802d78,light[1]);
    const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>player,()=>false,()=>false);
    commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
-   commands.bindEnemyGenerators({owner:new NativeEnemyGenerators(g,NativeRandom.seeded(1),pool.lifecycle,b.game.work,a=>enemies.discard(a)),
-    prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preload.prepare(id))});
+   commands.bindEnemyGenerators({owner:new NativeEnemyGenerators(g,g.random,pool.lifecycle,b.game.work,a=>enemies.discard(a)),
+    prepare:(record,chunk)=>enemies.prepareGenerated(record,chunk,id=>preload.prepare(id)),retire:a=>enemies.retireReinforcement(a)});
    commands.bindObjectResources(resources);
    commands.bindObjectPlacement({create:(row,model,motion)=>placement.createObject(pool,row,model,motion),
     release:a=>pool.lifecycle.release(a),motion:()=>assert.fail('Unexpected object clip')});
@@ -2795,7 +2796,11 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
     actor.model!.channels[0]!.flags|=0x20;
     const before=pool.bodyBusy.reduce((sum,busy)=>sum+busy,0);
     const vm=new LinMachine(file,{host:commands,stateOwnership:'shared',work:b.game.work,flags:b.game.flags,nativeGlobals:g});
-    vm.enterBorrowed(command.offset);
+    if(section===2){
+     const work=instructions[instructions.indexOf(command)-1];
+     assert.equal(work.opcode,0x701a);assert.deepEqual([...work.operands],[20,0,0,4]);
+     vm.enterBorrowed(work.offset);assert.equal(vm.step().kind,'continue');assert.equal(b.game.work[20],4);
+    }else vm.enterBorrowed(command.offset);
     const init=vm.step();assert.equal(init.kind,'continue',JSON.stringify(init));assert.equal(vm.pc,label.nextOffset);
     assert.equal(actor.model!.channels[0]!.flags&0x20,0);
     assert.equal(pool.bodyBusy.reduce((sum,busy)=>sum+busy,0),before);
@@ -2826,12 +2831,55 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
      const guardian=owned.runtime.placedEnemy(id,30,1)?.actor as NativePoolActor;
      assert.equal(guardian.characterId,35);assert.ok(guardian.flags&0x20000);
      assert.equal(pool.lifecycle.players.controllers[0]?.actor,guardian);
-     assert.throws(()=>challenge.update(32),/0912E0 tower reinforcement wave unavailable/);
+     const clearFlag=871,cleared=()=>b.game.flags[clearFlag>>>5]>>>(clearFlag&31)&1;
+     challenge.update(32);assert.equal(pool.lifecycle.players.controllerCount,1);
+     // The first four slots with this seed select groups 16, 17, 12 and 13.
+     const waveGroups=[16,17,12,13],waveTypes=[34,39,39,36];
+     const row=owned.placements.find(p=>p.type==='character'&&p.group===waveGroups[0]&&p.id===1)!;
+     const block=pool.allocate(guardian.id,0)!;
+     assert.ok(block.physics);block.flags|=1;
+     row.position.forEach((value,axis)=>{block.physics!.position[axis]=value;});
+     block.physics.groundHeight=-100;
+     challenge.update(32);assert.equal(pool.lifecycle.players.controllerCount,4);
+     assert.equal(owned.runtime.placedEnemy(id,waveGroups[0],1)?.actor,null);
+     const counts=()=>[pool.lifecycle.size,pool.lifecycle.players.controllerCount,pool.bodyBusy.reduce((sum,busy)=>sum+busy,0)];
+     const occupied=counts();challenge.update(32);assert.deepEqual(counts(),occupied);
+     pool.lifecycle.release(block);
+     challenge.update(32);
+     const reinforcements=waveGroups.map((group,index)=>{
+      const actor=owned.runtime.placedEnemy(id,group,1)?.actor;
+      assert.ok(actor instanceof NativePoolActor);assert.equal(actor.characterId,waveTypes[index]);
+      assert.equal(actor.flags&0x200,0);
+      return actor;
+     });
+     assert.equal(new Set(reinforcements).size,4);assert.equal(reinforcements[0].eventPlacement,row.data);
+     assert.equal(pool.lifecycle.players.controllerCount,5);assert.equal(b.game.work[29],0);
+     challenge.update(32);assert.equal(pool.lifecycle.players.controllerCount,5);
      enemies.discard(guardian);
-     for(let i=0;i<60;i++)challenge.update(32);
-     const clearFlag=871;assert.equal(b.game.flags[clearFlag>>>5]>>>(clearFlag&31)&1,1);
-     assert.deepEqual([startup.readDword(0x802d68),startup.readDword(0x802d78)],light);
      const pose=new NativeModelPose(pool),motion=new NativeModelMotion();
+     const actions=new Map(reinforcements.map(actor=>[actor,new Set<number>()]));
+     player.word(36,1);
+     challenge.update(32);assert.equal(cleared(),0);
+     for(let n=0;n<420&&reinforcements.some(actor=>pool.lifecycle.owns(actor));n++){
+      enemies.updateControllers(0,clock,pose,motion);
+      for(const actor of reinforcements)if(pool.lifecycle.owns(actor))actions.get(actor)!.add(actor.workView.getInt16(190,true));
+      for(const live of pool.lifecycle.ordered())if(live instanceof NativePoolActor&&live.model){
+       live.model.flags&=~0x1000;motion.update(live.model,clock);
+      }
+      enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
+      challenge.update(32);assert.equal(cleared(),0);
+     }
+     for(const actor of reinforcements){
+      assert.deepEqual([...actions.get(actor)!],actor===reinforcements[3]?[25,15,29]:[25,28,29]);
+      assert.equal(pool.lifecycle.owns(actor),false);
+     }
+     assert.deepEqual(deathEffects,[7,7,7]);assert.deepEqual(recordedDefeats.toSorted(),waveTypes.toSorted());
+     assert.equal(experience.length,4);assert.equal(pool.lifecycle.players.controllerCount,0);
+     challenge.update(32);assert.equal(cleared(),0);
+     player.word(36,0);challenge.update(32);assert.equal(cleared(),1);
+     for(let i=0;i<60;i++)challenge.update(32);
+     assert.deepEqual([startup.readDword(0x802d68),startup.readDword(0x802d78)],light);
+     attackCues.length=experience.length=recordedDefeats.length=explosions.length=0;
      for(const [group,id,style,secondary] of [[15,34,23,true],[13,36,25,false]] as const){
       const row=owned.placements.find(p=>p.type==='character'&&p.group===group&&p.id===1)!;
       const generate=await enemies.prepareGenerated(row.data,row.group,id=>preload.prepare(id));

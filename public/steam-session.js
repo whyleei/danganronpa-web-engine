@@ -698,7 +698,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }));
   commands.bindRectConfirm((heading,prompt,blocked)=>nativeRectConfirm(players.player,heading,playerStartup,prompt,blocked,id=>gameUi.showInteractionPrompt(id)));
   enemyGenerators=new NativeEnemyGenerators(globals,globals.random,actors,binding.game.work,actor=>placedEnemies.discard(actor));
-  commands.bindEnemyGenerators({owner:enemyGenerators,prepare:(record,chunk)=>placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id))});
+  commands.bindEnemyGenerators({owner:enemyGenerators,prepare:(record,chunk)=>placedEnemies.prepareGenerated(record,chunk,id=>characterPreloader.prepare(id)),
+   retire:actor=>placedEnemies.retireReinforcement(actor)});
   const towerChallenge=new NativeTowerChallenge(actorPool,globals,playerStartup,binding.game.flags,()=>publisher.active?.collision??null,
    ()=>players.player,()=>{
     if(playerStartup.readByte(0x786608))throw Error('Native D3570 tower presentation pause owner unavailable');
