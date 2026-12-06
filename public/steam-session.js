@@ -29,7 +29,7 @@ import {NativeCameraInput} from './runtime/native-camera-input.js';
 import {NativePlayerChasers,NATIVE_CHASER_GAS_EFFECT} from './runtime/native-player-chasers.js';
 import {NativePlayerStateExit} from './runtime/native-player-state-exit.js';
 import {NativePlayerUpdate,NATIVE_PLAYER_HIT_EFFECT} from './runtime/native-player-update.js';
-import {NativePlayerFormChange,NATIVE_FORM_EFFECT} from './runtime/native-player-form-change.js';
+import {NativePlayerFormChange,NativePlayerAura,NATIVE_FORM_EFFECT} from './runtime/native-player-form-change.js';
 import {NativePlayerScissors,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_MODELS} from './runtime/native-player-scissors.js';
 import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './runtime/native-camera.js';
 import {NativeGameOver} from './runtime/native-game-over.js';
@@ -207,6 +207,15 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindObjectResources(characterResources);
   commands.bindParticleResources(characterResources);
   const particleRuntime=new NativeBpeRuntime(globals.random);
+  const formAura=new NativePlayerAura(characterResources,particleRuntime);
+  async function prepareAlternatePlayer(){
+   await formAura.prepare();
+   await Promise.all(NATIVE_SCISSOR_MODELS.map(id=>characterResources.ensureEventModel(id)));
+   for(const id of [NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,...NATIVE_SCISSOR_CHARGE_AURAS]){
+    if(!characterResources.effects.has(id))await characterResources.effect(id);
+    particleRuntime.prepare(characterResources.effects.get(id));
+   }
+  }
   let pickups;
   const pickupUsesSkills=kind=>kind===1||kind===2||kind>=16&&kind<=19;
   const prepareSkills=()=>skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{
@@ -252,7 +261,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    }:undefined,
   });
   const prepass=new NativeScenePrepass(contexts,binding.game,scan,{handlers:commands.prepassHandlers,
-   player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false),
+   player:ids=>prepareNativePlayerPrepass(contexts,binding.game,ids,id=>characterPreloader.prepare(id),false,prepareAlternatePlayer),
    prepareSongGauge:()=>linFlash.prepareSongGauge(),extended25:c=>commands.placeGacha(c,contexts.file),
    extended2b:c=>commands.placeHiddenKids(c)
   });
@@ -495,27 +504,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput);
   placement.bindChaserStart(()=>!!(binding.game.flags[500>>>5]&(1<<(500&31))),
    (position,heading)=>camera.placeChaserStart(placement,position,heading));
-  let formAura;
-  function updateAlternateAura(actor,effect,replace){
-   if(formAura&&(formAura.actor!==actor||formAura.generation!==actor.allocationGeneration))throw Error('Native 059B93 stale player emitter');
-   if(formAura?.effect===effect&&!replace&&formAura.handle.alive())return;
-   const work=actor.workView;
-   if(!formAura&&work.getUint32(220,true)&&work.getUint32(220,true)!==0xffffffff)throw Error('Native 06AF10 unknown player emitter');
-   formAura?.handle.stop();formAura=undefined;
-   if(!effect){work.setUint32(220,0,true);return;}
-   const resource=characterResources.effects.get(effect);
-   if(!resource)throw Error('Native 059B93 form emitter unavailable');
-   const handle=particleRuntime.start(resource,[...actor.model.position],actor.model.heading);
-   if(handle)formAura={actor,generation:actor.allocationGeneration,effect,handle};
-   work.setUint32(220,handle?effect:0xffffffff,true);
-  }
-  function moveAlternateAura(actor){
-   if(!formAura){if(actor.workView.getUint32(220,true)===0xffffffff)actor.workView.setUint32(220,0,true);return false;}
-   if(formAura.actor!==actor||formAura.generation!==actor.allocationGeneration)throw Error('Native 058100 stale player emitter');
-   if(formAura.handle.alive())formAura.handle.move([...actor.model.position]);
-   else{formAura=undefined;actor.workView.setUint32(220,0,true);}
-   return true;
-  }
+  const updateAlternateAura=(actor,effect,replace)=>formAura.update(actor,effect,replace);
+  const moveAlternateAura=actor=>formAura.follow(actor);
   const requestPlayerMusic=initializing=>{void gameplay.changePlayerBgm(()=>!controller.signal.aborted,initializing).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});};
   playerForm=new NativePlayerFormChange({
    globals:playerStartup,ui:uiResources,random:globals.random,clearAimUi:()=>aiming.releaseBoneLinkNative(),
@@ -528,13 +518,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      await characterPreloader.prepare(form===5?1:4);
      if(form===5)await characterPreloader.prepareMotionSet(binding.game.work[22]&1?7:6);
     }
-    if(form===5){
-     await Promise.all(NATIVE_SCISSOR_MODELS.map(id=>characterResources.ensureEventModel(id)));
-     for(const id of [NATIVE_FORM_EFFECT,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,...NATIVE_SCISSOR_CHARGE_AURAS]){
-      if(!characterResources.effects.has(id))await characterResources.effect(id);
-      particleRuntime.prepare(characterResources.effects.get(id));
-     }
-    }
+    if(form===5)await prepareAlternatePlayer();
    },
    swap(actor,form,clock){
     // The active list may still contain bodies from the last unpaused phase 4.
@@ -571,7 +555,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,batterySkillRows:()=>skillRows,playerForm,updateAlternateAura,scissors,alternateGauge,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:playEffect,weaponMenu,playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAlternateAim:input?()=>{const handle=sound.startEffect(92,100);void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});return handle;}:undefined,playShockLoop:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,showHitImpact:input?position=>particleRuntime.start(playerHitEffect(),position):undefined,startBallResidue:a=>aiming.startBallResidue(a,globals.random),interruptWorldCamera:()=>worldCamera.requestEnd(),playFallCue:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,requestGameOver:(actor,noAttacker)=>gameOver.request(actor,noAttacker),playAimCue:playEffect,aimInput:cameraInput,aimSprintHeld:gameInput?()=>gameInput.aimSprintHeld:undefined,skillValues:()=>skills,shots,kotodama:kotodamaData,controlledEnemy:input?{start:style=>{void gameUi.startControlledEnemy(style).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});},update:(elapsed,seconds,delta)=>gameUi.updateControlledEnemy(elapsed,seconds,delta),stop:()=>gameUi.stopControlledEnemy(),release:()=>placedEnemies.releaseControl()}:undefined,showShot:selection=>gameUi.showShot(selection),endRapidShot:()=>gameUi.endRapidShot(),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});
   aiming=new NativePlayerAiming(actorPool,playerStartup,uiResources,()=>shots?.clear());
   gameOver.bindPresentationCleanup(()=>{if(playerStartup.readByte(0x313d28))aiming.releaseBoneLinkNative();});
-  stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:actor=>{gameUi.initializeScriptedPursuit(params);actor.update=(a,clock)=>playerUpdate.updateScriptedPursuit(a,clock);},spawnEffect64:missing('06AFE0'),healthRoot:()=>healthHud.requireRoot(),discardContinuation:()=>aiming.disposePrefix(),continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player,()=>requestPlayerMusic(true))});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>{playerForm.cancel(a);scissors.release(a);updateAlternateAura(a,0,false);playerUpdate.releaseWeaponMenu(a);playerUpdate.releaseShockSound(a);playerUpdate.releaseAlternateAimSound(a);playerUpdate.releaseRectTraversal(a);playerUpdate.releaseActorUse(a);placedEnemies?.releaseControl();gameUi.stopControlledEnemy(false);stateExit.exit(a);});playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,{globals:playerStartup,motion:motionOwner,random:globals.random,collision:()=>publisher.active?.collision??null,cue:playEffect,
+  stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:actor=>{gameUi.initializeScriptedPursuit(params);actor.update=(a,clock)=>playerUpdate.updateScriptedPursuit(a,clock);},spawnEffect64:a=>updateAlternateAura(a,NATIVE_FORM_EFFECT,false),healthRoot:()=>healthHud.requireRoot(),discardContinuation:a=>{formAura.cancelEntry(a);aiming.disposePrefix();},continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player,()=>requestPlayerMusic(true))});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>{playerForm.cancel(a);scissors.release(a);updateAlternateAura(a,0,false);playerUpdate.releaseWeaponMenu(a);playerUpdate.releaseShockSound(a);playerUpdate.releaseAlternateAimSound(a);playerUpdate.releaseRectTraversal(a);playerUpdate.releaseActorUse(a);placedEnemies?.releaseControl();gameUi.stopControlledEnemy(false);stateExit.exit(a);});playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,{globals:playerStartup,motion:motionOwner,random:globals.random,collision:()=>publisher.active?.collision??null,cue:playEffect,
    resetCamera:heading=>camera.initialize(heading),hitVoice:playPositionedEffect,hitLoop:(id,position)=>{
     if(!eventSound)throw Error('Native061610 positional sound owner unavailable');
     return eventSound.play({id,position,...mix(position)});
@@ -585,6 +569,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const savePalette=readFadePalette(params),savePositions=new NativeSavePositions(playerStartup,actors,placement,angle=>camera.initialize(angle),params);
   commands.bindPlayer(new NativePlayerCommand(contexts,binding.game,playerCreation,placement,{
    debug:false,chasers:current=>chasers.create(current),camera:angle=>camera.initialize(angle),
+   prepareAlternate:prepareAlternatePlayer,
    restorePlayer:actor=>savePositions.restorePlayer(actor),restoreChasers:()=>savePositions.restoreChasers(),
    floor:actor=>publisher.sampleActiveFloor(...actor.model.position).height,
    noFloorMode(){modeQueue.request(1,0,160);startFadeToColor(binding.fade,1,0,savePalette,true);},

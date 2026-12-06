@@ -23,7 +23,7 @@ import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
-import {NativePlayerFormChange,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
+import {NativePlayerFormChange,NativePlayerAura,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
 import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
 import {NativeWorldLoop,type NativeWorldClock} from '../../src/runtime/native-world-loop.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
@@ -69,6 +69,7 @@ import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES,NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
 import {NativePlayerStateExit} from '../../src/runtime/native-player-state-exit.ts';
 import {prepareNativePlayerPrepass} from '../../src/runtime/native-player-prepass.ts';
+import {continueNativePlayerState} from '../../src/runtime/native-player-state-continuation.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
@@ -7566,6 +7567,94 @@ test('Steam POST_OBJ save point opens the existing slot writer on the real playe
   }finally{
    slots.dispose();if(player)factory.releaseAttachments(player);pool.lifecycle.players.player=null;
    pool.lifecycle.releaseAll();await contexts.pop(0);hud.dispose();ui.dispose();resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam direct alternate-player entry publishes and releases the shared form emitter',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,params,flash,stock,lin]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','params','FlashTexUV','kotodama'].map(name=>'data/_dat/'+name+'64.bnd'),
+   'data/_scr/ha/e69_000_003.lin',
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const {b,g,contexts}=fixture(1,0x100000),game=b.game,file=decodeLin(lin);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(81).file),1000);
+  const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:(id:number)=>game.flags[id>>>5]>>>(id&31)&1,work22:()=>game.work[22]};
+  const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const fail=()=>assert.fail('Unexpected regular-form owner');
+  const exit=new Map<number,(a:NativeWorldActor)=>void>();
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:exit,releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+  const actors=pool.lifecycle,memory=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  initializeNativeCameraStaticState(memory);initializeNativeUiStaticState(memory);
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),random=NativeRandom.seeded(0);
+  const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),aura=new NativePlayerAura(resources,particles);
+  const input=new NativeCameraInput(memory,()=>2,{frame:0,sampledFrame:0,x:0,y:0,width:1,height:1,sensitivity:5,captured:false},null);
+  const camera=new NativePlayerCamera(memory,actors.players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
+  const ui=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),
+   worldFlags:()=>b.world.flags,resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),load:path=>reader.bytes(path,{maxBytes:64*1024*1024}),
+   texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {...t,resource:t};},releaseTexture:()=>{},occupied:()=>false});
+  const hud=new NativeGameUi(ui,game,memory,new NativeFlashTable(flash),()=>2),kotodama=new NativeKotodamaReset(stock);
+  hud.kotodamaData=kotodama;kotodama.reset(game);memory.word(0x7b936e,2);memory.word(0x7b93d0,3);
+  const aiming=new NativePlayerAiming(pool,memory,ui),preloader=new NativeCharacterPreloader(characters,resources,config);
+  let cancel=false,musicStarts=0;
+  const state=new NativePlayerStateEntry(pool,placement,game,characters,params,memory,{
+   alternate500:fail,spawnEffect64:a=>aura.update(a,NATIVE_FORM_EFFECT),
+   healthRoot:()=>hud.health.requireRoot(),discardContinuation:a=>{aura.cancelEntry(a);aiming.disposePrefix();},
+   continueAfterD0BE0(actor){
+    assert.ok(particles.uses(resources.effects.get(NATIVE_FORM_EFFECT)!));
+    if(cancel)throw Error('Cancelled after allocating the initial emitter');
+    return continueNativePlayerState(actor,game,memory,hud,aiming,kotodama,params,()=>actors.players.player as NativePoolActor|null,()=>{musicStarts++;});
+   }});
+  const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>b.world.flags,work22:config.work22,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+   preload:id=>preloader.prepare(id),update:fail,enterState1:a=>state.enter(a),discardStateEntry:a=>state.discardPrefix(a),
+   motionBanks:(a,bank)=>bindNativePlayerMotionBanks(pool,a,characters,bank),camera:heading=>camera.initialize(heading??0)});
+  const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{globals:memory,motion,random,collision:()=>map,cue:fail});
+  const stateExit=new NativePlayerStateExit(pool,game,memory,state,aiming);
+  exit.set(1,a=>{aura.update(a as NativePoolActor,0);stateExit.exit(a as NativePoolActor);});
+  exit.set(2,a=>chasers.exit(a as NativePoolActor));
+  const commands=new NativeContextCommands(contexts,tables,{work:game.work,flags:game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   read,{create:fail,tag:fail},null);
+  const playerCommand=new NativePlayerCommand(contexts,game,factory,placement,{debug:false,chasers:current=>chasers.create(current),
+   camera:heading=>camera.initialize(heading),floor:fail,restorePlayer:fail,restoreChasers:fail,noFloorMode:fail,scheduleAC1D0:fail,prepareAlternate:()=>aura.prepare()});
+  commands.bindPlayer(playerCommand);
+  const vm=new LinMachine(file,{work:game.work,flags:game.flags,nativeGlobals:g,nativeBoot:game.nativeBoot,chaserSlots:game.chaserSlots,stateOwnership:'shared',host:commands});
+  const run=(pc:number)=>{vm.enterBorrowed(pc);return vm.step();};
+  const drain=(frames:number)=>{for(let i=0;i<frames;i++){particles.advanceEmitters(32);particles.advanceParticles(32,1);}};
+  try{
+   for(const pc of [30,77,87])assert.equal(run(pc).kind,'continue');
+   assert.equal(game.nativeBoot.playerModelId,5);
+   const start=decodeLinInstructionAt(file,107),ids=Array.from({length:3},(_,i)=>start.operands[i*2]*256+start.operands[i*2+1]) as [number,number,number];
+   await commands.event(ids[0]);
+   await prepareNativePlayerPrepass(contexts,game,ids,id=>preloader.prepare(id),false,()=>aura.prepare());
+   for(const id of [256,267,273,274,277])await resources.model(id);
+   assert.ok(resources.effects.has(NATIVE_FORM_EFFECT));assert.equal(particles.pools.emitterCount,0);
+   b.world.flags=0;await hud.prepare();game.work[22]=4;
+   cancel=true;
+   await assert.rejects(factory.createPlayer(game,()=>true,true),/Cancelled after allocating/);
+   assert.equal(particles.pools.emitterCount,0);assert.equal(actors.size,0);assert.equal(memory.cameraBody,null);
+   cancel=false;
+   assert.equal(run(107).kind,'yield');await commands.settled();const ack=vm.step();assert.equal(ack.kind,'continue',JSON.stringify(ack));
+   const player=actors.players.player as NativePoolActor,model=player.model!,resource=resources.effects.get(NATIVE_FORM_EFFECT)!;
+   assert.equal(player.characterId,5);assert.equal(player.stateId,1);assert.equal(memory.readByte(0x786609),1);assert.equal(musicStarts,1);
+   assert.equal(player.workView.getUint32(220,true),NATIVE_FORM_EFFECT);assert.equal(player.workView.getUint32(232,true),3);
+   assert.equal(particles.pools.emitterCount,1);assert.ok(aura.follow(player));drain(18);
+   const view=camera.state.output,logicalWidth=960,logicalHeight=544;
+   const projection=nativeCameraMatrices({eye:[view[0],view[1],view[2]],target:[view[3],view[4],view[5]],yaw:view[6],pitch:view[7],roll:0,
+    zoom:view[8],near:.05,far:100,fov:1,logicalWidth,logicalHeight,specialUp:false,shakeTicks:0});
+   const sprites=()=>particles.sprites({...projection,logicalWidth,logicalHeight});
+   const first=sprites();assert.ok(first.length>0);assert.ok(first.some(p=>Math.abs(p.position[0]-model.position[0])<3));
+   placement.place(player,[model.position[0]+12,model.position[1],model.position[2]],0);assert.ok(aura.follow(player));drain(24);
+   assert.ok(sprites().some(p=>Math.abs(p.position[0]-model.position[0])<3));
+   actors.clearPlayers();
+   assert.equal(player.workView.getUint32(220,true),0);assert.equal(actors.owns(player),false);
+   drain(240);assert.equal(particles.uses(resource),false);assert.equal(particles.pools.particleCount,0);
+  }finally{
+   actors.clearPlayers();actors.releaseAll();if(memory.cameraBody)pool.releaseBody(memory.cameraBody);
+   await contexts.pop(0);hud.dispose();ui.dispose();resources.dispose();
   }
  }finally{await reader.close();}
 });

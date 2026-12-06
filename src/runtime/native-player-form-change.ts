@@ -3,10 +3,59 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {NativeUiResource,NativeUiResources,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
+import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
+import type {NativeCharacterResources} from './native-character-preload.ts';
 
 export const NATIVE_FORM_MOVIES=['geno_henshin.pak','geno_kaijo.pak'] as const;
 export const NATIVE_FORM_CUES=[0,41,42,831,868,869,870,871,872] as const;
 export const NATIVE_FORM_EFFECT=64;
+type AuraLease={actor:NativePoolActor;generation:number;effect:number;handle:NativeEmitterHandle};
+
+/** 0603E6 and 059B93 publish the same form-effect slot in the common BPE pool. */
+export class NativePlayerAura<T>{
+ private lease?:AuraLease;
+ private readonly resources:NativeCharacterResources<T>;
+ private readonly particles:NativeBpeRuntime<T>;
+ constructor(resources:NativeCharacterResources<T>,particles:NativeBpeRuntime<T>){
+  this.resources=resources;this.particles=particles;
+ }
+ async prepare(){
+  if(!this.resources.effects.has(NATIVE_FORM_EFFECT))await this.resources.effect(NATIVE_FORM_EFFECT);
+  this.particles.prepare(this.resources.effects.get(NATIVE_FORM_EFFECT)!);
+ }
+ private current(actor:NativePoolActor){
+  const lease=this.lease;
+  if(lease&&(lease.actor!==actor||lease.generation!==actor.allocationGeneration))throw Error('Native 06AF10 stale player emitter owner');
+  return lease;
+ }
+ update(actor:NativePoolActor,effect:number,replace=false){
+  const lease=this.current(actor),work=actor.workView;
+  if(lease?.effect===effect&&!replace&&lease.handle.alive())return effect;
+  if(!lease&&work.getUint32(220,true)&&work.getUint32(220,true)!==0xffffffff)throw Error('Native 06AF10 unknown player emitter');
+  const resource=effect?this.resources.effects.get(effect):undefined;
+  if(effect&&(!resource||!actor.model))throw Error('Native 059B93 form emitter resource or model unavailable');
+  lease?.handle.stop();this.lease=undefined;
+  if(!resource){work.setUint32(220,0,true);return 0;}
+  const model=actor.model!,handle=this.particles.start(resource,[...model.position],model.heading);
+  if(handle)this.lease={actor,generation:actor.allocationGeneration,effect,handle};
+  const key=handle?effect:0xffffffff;work.setUint32(220,key,true);
+  return key;
+ }
+ follow(actor:NativePoolActor){
+  const lease=this.current(actor),work=actor.workView;
+  if(!lease){if(work.getUint32(220,true)===0xffffffff)work.setUint32(220,0,true);return false;}
+  if(lease.handle.alive()){
+   if(!actor.model)throw Error('Native 058100 player emitter model unavailable');
+   lease.handle.move([...actor.model.position]);
+  }else{this.lease=undefined;work.setUint32(220,0,true);}
+  return true;
+ }
+ cancelEntry(actor:NativePoolActor){
+  this.current(actor)?.handle.cancelBeforeUpdate();this.lease=undefined;
+  actor.workView.setUint32(220,0,true);
+ }
+}
+
 const TRANSFORM=19;
 type FormId=1|5;
 type Bindings<T>={

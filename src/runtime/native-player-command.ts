@@ -8,7 +8,7 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import {nativeBearing,type Point3} from './player-controller.ts';
 type Coordinates=readonly[number,number,number];
-export type NativePlayerCommandDependencies={debug:boolean;chasers:(current:()=>boolean)=>void|Promise<void>;camera:(angle:number)=>void;restorePlayer:(actor:NativePoolActor)=>void;restoreChasers:()=>void;floor:(actor:NativePoolActor)=>number;noFloorMode:()=>void;scheduleAC1D0:(current:()=>boolean)=>void|Promise<void>;revealSavedWorld?:()=>void;restoreSavedTimers?:(current:()=>boolean)=>void|Promise<void>;};
+export type NativePlayerCommandDependencies={debug:boolean;chasers:(current:()=>boolean)=>void|Promise<void>;camera:(angle:number)=>void;restorePlayer:(actor:NativePoolActor)=>void;restoreChasers:()=>void;floor:(actor:NativePoolActor)=>number;noFloorMode:()=>void;scheduleAC1D0:(current:()=>boolean)=>void|Promise<void>;revealSavedWorld?:()=>void;restoreSavedTimers?:(current:()=>boolean)=>void|Promise<void>;prepareAlternate?:()=>Promise<void>;};
 
 const f=Math.fround;
 function distanceSquared(a:Point3,b:Point3){
@@ -109,8 +109,10 @@ export class NativePlayerCommand<T>{
   * browser's state-1 owner will need a different resident player. */
  async prepareAutomaticPlacement(current:()=>boolean){
   await this.factory.prepareCharacter(1,current);
-  const model=this.game.flags[500>>>5]>>>(500&31)&1?4:this.game.nativeBoot.playerModelId;
+  const scripted=!!(this.game.flags[500>>>5]>>>(500&31)&1),model=scripted?4:this.game.nativeBoot.playerModelId;
   if(!this.deps.debug&&model!==1)await this.factory.prepareCharacter(model,current);
+  if(!this.deps.debug&&!scripted&&(model<1||model>3))await this.deps.prepareAlternate?.();
+  if(!current())throw Error('Native 0738E0 player preparation cancelled');
  }
  /** 070870 uses 024A10, BCB40/BCAA0 and 024120(0), without the regular
   * LIN command's chaser, save-position or camera-heading side effects. */
