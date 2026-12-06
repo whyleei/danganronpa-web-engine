@@ -39,7 +39,7 @@ const rejectedEffect={accepted:false,stop(){},done:Promise.resolve()};
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
 export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority,sheets){
- let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
+ let context,bgm,bgmGain,bgmEnvelope,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
  const voiceRequests=new Map();
  const categories=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
@@ -284,11 +284,17 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   for(const id of selections.keys())if(sheets?.effectSheet(id)===sheet)selections.delete(id);
   for(const id of pendingCues.keys())if(sheets?.effectSheet(id)===sheet)pendingCues.delete(id);
  }
- async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
+ async function releaseBgm(rate){
+  if(!bgm)return;
+  const old=bgm,oldGain=bgmGain,oldEnvelope=bgmEnvelope;
+  bgm=undefined;bgmGain=undefined;bgmEnvelope=undefined;bgmVolume=undefined;bgmId=-1;
+  if(rate&&context&&oldGain){const now=context.currentTime;oldGain.gain.cancelScheduledValues(now);oldGain.gain.setValueAtTime(oldGain.gain.value,now);oldGain.gain.linearRampToValueAtTime(0,now+rate/60);await new Promise(r=>setTimeout(r,rate*1000/60));}
+  old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();oldEnvelope?.disconnect();
+ }
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
  function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
  function changeBgmVolume(volume,rate){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.request(volume,rate));}
- async function playBgm(id,volume,rate,current=()=>true){
+ async function playBgm(id,volume,rate,current=()=>true,fadeIn=0){
   if(disposed||!current())return;
   const generation=++bgmGeneration;
   if(id===bgmId&&bgm&&!bgm.ended)return;
@@ -305,11 +311,17 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
    element.addEventListener('ended',()=>{if(bgm===element){element.currentTime=start;void element.play().catch(e=>onStatus(e.message));}});
   }
   bgmGain=context.createGain();bgmVolume=createBgmVolume(volume);applyBgmVolume(volume);
-  context.createMediaElementSource(element).connect(bgmGain).connect(outputFor(cue.categoryId));
+  const output=outputFor(cue.categoryId);
+  const envelope=bgmEnvelope=fadeIn?context.createGain():undefined;
+  if(envelope){envelope.gain.value=0;bgmGain.connect(envelope).connect(output);}
+  else bgmGain.connect(output);
+  context.createMediaElementSource(element).connect(bgmGain);
   try{
    await element.play();
    if(bgm!==element||generation!==bgmGeneration)return;
-   if(current())bgmId=id;else await releaseBgm(0);
+   if(!current()){await releaseBgm(0);return;}
+   bgmId=id;
+   if(envelope){const now=context.currentTime;envelope.gain.setValueAtTime(0,now);envelope.gain.linearRampToValueAtTime(1,now+Math.trunc(1000*fadeIn/60)/1000);}
   }
   catch(error){if(bgm===element){await releaseBgm(0);throw error;}}
  }

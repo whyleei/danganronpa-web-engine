@@ -4469,6 +4469,10 @@ test('Steam form movies replace real player and companion parts at the native cu
    texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {...t,resource:t};},timelineAudio:()=>{}});
   const hud=new NativeGameUi(ui,b.game,globals,new NativeFlashTable(flash),()=>2);
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},cues:number[]=[],music:number[]=[],overlay:boolean[]=[];
+  let playingCue=52;
+  const musicRequests:Promise<void>[]=[];
+  const audio=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>true,currentCue:()=>playingCue,
+   start:async id=>{music.push(id);playingCue=id;},stop:()=>assert.fail('Unexpected form transition stop')}});
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),attackCues:number[]=[];
   const hitKinds:number[]=[],effectsPlayed:number[]=[];
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
@@ -4490,7 +4494,8 @@ test('Steam form movies replace real player and companion parts at the native cu
   const auraChanges:number[]=[];
   const switchAt:number[]=[];
   const change=new NativePlayerFormChange({globals,ui,random:NativeRandom.seeded(0),prepare:async()=>{},clearAimUi:()=>{},
-   setOverlayVisible:visible=>overlay.push(visible),play:id=>cues.push(id),changeMusic:id=>music.push(id),updateCamera:()=>{},
+   setOverlayVisible:visible=>overlay.push(visible),play:id=>cues.push(id),
+   changeMusic:()=>musicRequests.push(audio.changePlayerBgm(()=>true)),updateCamera:()=>{},
    swap(actor,id){
     switchAt.push(actor.workView.getInt32(92,true));
     const surface=actor.model!.u32(140),marker=actor.u32(1376);
@@ -4733,7 +4738,8 @@ test('Steam form movies replace real player and companion parts at the native cu
      globals.byte(0x7b9360,0);
     }
    }
-   assert.deepEqual(switchAt,[640,640]);assert.deepEqual(music,[5,1]);assert.deepEqual(overlay,[false,true,false,true]);
+   await Promise.all(musicRequests);
+   assert.deepEqual(switchAt,[640,640]);assert.deepEqual(music,[9,52]);assert.deepEqual(overlay,[false,true,false,true]);
    assert.ok(cues[0]>=868&&cues[0]<=872);assert.deepEqual(cues.slice(1),[41,831,42]);
    assert.ok(auraChanges.includes(64));
    // CE520 also tears down a published handle before phase 2 starts its movie.
@@ -5984,9 +5990,9 @@ test('Steam 7008 restores deferred BGM and 7030/24 changes only the live cue gai
    assert.deepEqual([...fade.operands],[0,0x24,0,25,0,45,0,0]);
    const {b,v,at,g,vm}=fixture();
    const starts:number[][]=[],stops:number[]=[];
-   let playing=false,allows=false,current=true,finishStart:(()=>void)|undefined;
-   const host=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>playing,playerAllows:()=>allows,
-    start:(id,volume,rate)=>{starts.push([id,volume,rate]);return new Promise<void>(resolve=>{finishStart=()=>{playing=true;resolve();};});},
+   let playing=false,allows=false,current=true,cue=-1,finishStart:(()=>void)|undefined;
+   const host=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>playing,currentCue:()=>cue,playerAllows:()=>allows,
+    start:(id,volume,rate,_current,fadeIn)=>{starts.push(fadeIn===undefined?[id,volume,rate]:[id,volume,rate,fadeIn]);return new Promise<void>(resolve=>{finishStart=()=>{playing=true;cue=id;resolve();};});},
     volume:(volume,rate)=>{volumes.push([volume,rate]);gain.request(volume,rate);},stop:rate=>{stops.push(rate);playing=false;},
    }});
    g.scriptFlags=0;v.setUint8(at(0x760752),255);v.setInt32(at(0x7ebcd0),-1,true);
@@ -6027,6 +6033,43 @@ test('Steam 7008 restores deferred BGM and 7030/24 changes only the live cue gai
    await host.restorePlayBgm(()=>current);
    assert.deepEqual(stops,[30]);
    assert.equal(v.getInt32(at(0x7b97bc),true),255);
+
+   // 056AD0 changes the cue while the current form is still published.
+   starts.length=0;
+   b.game.nativeBoot.playerModelId=3;
+   b.game.flags[477>>>5]|=1<<(477&31);
+   await host.changePlayerBgm(()=>true);
+   assert.deepEqual(starts,[]);
+   b.game.flags[477>>>5]&=~(1<<(477&31));
+   cue=63;
+   assert.ok(reader.index.assets.some(asset=>asset.path===resolveNativeBgm(sound,9).awbPath));
+   const entering=host.changePlayerBgm(()=>true);
+   assert.equal(v.getInt32(at(0x7ebcd0),true),63);
+   assert.deepEqual(starts,[[9,100,0,45]]);
+   finishStart!();await entering;
+   b.game.nativeBoot.playerModelId=5;allows=false;
+   assert.deepEqual(host.execute(start,vm),{yield:false});
+   assert.equal(v.getInt32(at(0x7ebcd0),true),52);
+   assert.deepEqual(starts,[[9,100,0,45]]);
+   const returning=host.changePlayerBgm(()=>true);
+   assert.equal(v.getInt32(at(0x7ebcd0),true),-1);
+   assert.deepEqual(starts,[[9,100,0,45],[52,100,0,45]]);
+   finishStart!();await returning;
+   await host.changePlayerBgm(()=>true);
+   await host.changePlayerBgm(()=>false);
+   assert.equal(starts.length,2);
+   v.setInt32(at(0x7ebcd0),52,true);cue=9;
+   const alreadyPlaying=host.changePlayerBgm(()=>true,true);
+   assert.equal(v.getInt32(at(0x7ebcd0),true),52);
+   finishStart!();await alreadyPlaying;
+   cue=63;
+   const startingAlternate=host.changePlayerBgm(()=>true,true);
+   assert.equal(v.getInt32(at(0x7ebcd0),true),63);
+   finishStart!();await startingAlternate;
+   b.game.nativeBoot.playerModelId=1;
+   await host.changePlayerBgm(()=>true,true);
+   assert.equal(v.getInt32(at(0x7ebcd0),true),-1);
+   assert.deepEqual(starts.slice(2),[[9,100,0,45],[9,100,0,45]]);
   }
  }finally{await reader.close();}
 });

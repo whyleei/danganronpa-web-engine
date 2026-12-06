@@ -485,21 +485,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    else{formAura=undefined;actor.workView.setUint32(220,0,true);}
    return true;
   }
-  function changeFormMusic(form){
-   const saved=playerStartup.readDword(0x7ebcd0,true);
-   let id;
-   if(form===5){
-    if(binding.game.flags[477>>>5]&(1<<(477&31)))return;
-    playerStartup.dword(0x7ebcd0,sound.currentBgm());id=9;
-   }else{
-    if(saved===-1)return;
-    playerStartup.dword(0x7ebcd0,-1);id=saved;
-   }
-   void sound.playBgm(id,100,0).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
-  }
+  const requestPlayerMusic=initializing=>{void gameplay.changePlayerBgm(()=>!controller.signal.aborted,initializing).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});};
   playerForm=new NativePlayerFormChange({
    globals:playerStartup,ui:uiResources,random:globals.random,clearAimUi:()=>aiming.releaseBoneLinkNative(),
-   setOverlayVisible:visible=>gameUi.showGameplayOverlay(visible),play:playEffect,changeMusic:changeFormMusic,
+   setOverlayVisible:visible=>gameUi.showGameplayOverlay(visible),play:playEffect,
+   changeMusic:()=>requestPlayerMusic(false),
    updateCamera:()=>camera.update(),
    async prepare(form){
     await characterPreloader.prepare(form);
@@ -549,7 +539,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const alternateGauge={gain:charge=>gameUi.gainAlternateGauge(charge),recharge:(progress,threshold,rng)=>gameUi.rechargeAlternateGauge(progress,threshold,rng),drain:progress=>gameUi.drainAlternateGauge(progress)};
   const playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,batterySkillRows:()=>skillRows,playerForm,updateAlternateAura,scissors,alternateGauge,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:playEffect,weaponMenu,playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAlternateAim:input?()=>{const handle=sound.startEffect(92,100);void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});return handle;}:undefined,playShockLoop:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,showHitImpact:input?position=>particleRuntime.start(playerHitEffect(),position):undefined,interruptWorldCamera:()=>worldCamera.requestEnd(),playFallCue:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,requestGameOver:(actor,noAttacker)=>gameOver.request(actor,noAttacker),playAimCue:playEffect,aimInput:cameraInput,shots,kotodama:kotodamaData,controlledEnemy:input?{start:style=>{void gameUi.startControlledEnemy(style).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});},update:(elapsed,seconds,delta)=>gameUi.updateControlledEnemy(elapsed,seconds,delta),stop:()=>gameUi.stopControlledEnemy(),release:()=>placedEnemies.releaseControl()}:undefined,showShot:selection=>gameUi.showShot(selection),endRapidShot:()=>gameUi.endRapidShot(),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});
   aiming=new NativePlayerAiming(actorPool,playerStartup,uiResources,()=>shots?.clear());
-  stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:missing('060BD0'),spawnEffect64:missing('06AFE0'),healthRoot:()=>healthHud.requireRoot(),discardContinuation:()=>aiming.disposePrefix(),continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player)});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>{playerForm.cancel(a);scissors.release(a);updateAlternateAura(a,0,false);playerUpdate.releaseWeaponMenu(a);playerUpdate.releaseShockSound(a);playerUpdate.releaseAlternateAimSound(a);playerUpdate.releaseRectTraversal(a);playerUpdate.releaseActorUse(a);placedEnemies?.releaseControl();gameUi.stopControlledEnemy(false);stateExit.exit(a);});playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],special81:missing('023B10'),update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,{globals:playerStartup,motion:motionOwner,random:globals.random,collision:()=>publisher.active?.collision??null,cue:playEffect,
+  stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:missing('060BD0'),spawnEffect64:missing('06AFE0'),healthRoot:()=>healthHud.requireRoot(),discardContinuation:()=>aiming.disposePrefix(),continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player,()=>requestPlayerMusic(true))});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>{playerForm.cancel(a);scissors.release(a);updateAlternateAura(a,0,false);playerUpdate.releaseWeaponMenu(a);playerUpdate.releaseShockSound(a);playerUpdate.releaseAlternateAimSound(a);playerUpdate.releaseRectTraversal(a);playerUpdate.releaseActorUse(a);placedEnemies?.releaseControl();gameUi.stopControlledEnemy(false);stateExit.exit(a);});playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],special81:missing('023B10'),update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,{globals:playerStartup,motion:motionOwner,random:globals.random,collision:()=>publisher.active?.collision??null,cue:playEffect,
    hitVoice:playPositionedEffect,hitLoop:(id,position)=>{
     if(!eventSound)throw Error('Native061610 positional sound owner unavailable');
     return eventSound.play({id,position,...mix(position)});
@@ -1043,7 +1033,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    nativeVoice:{memory:binding.memory,busy:()=>sound?.voiceBusy()??false},
    timer:{get enabled(){return playerStartup.readByte(0x76a173)===1;},set enabled(value){playerStartup.byte(0x76a173,Number(value));}},
    effects:sound?{play:playEffect,stop:sound.stopEffects}:undefined,
-   nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),
+   nativeBgm:{memory:binding.memory,playing:()=>sound?.playing()||cleanup.bgmPlaying(),currentCue:sound?.currentBgm,
     playerAllows:()=>((binding.game.nativeBoot.playerModelId-1)&65535)<=2&&playerStartup.readWord(0x317d90)!==5,
     stop:rate=>{if(sound?.playing())void sound.stopBgm(rate);else cleanup.stopBgm(rate);},start:sound?.playBgm,
     volume:(volume,rate)=>sound?.changeBgmVolume(volume,rate)}});

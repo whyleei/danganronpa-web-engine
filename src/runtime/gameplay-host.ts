@@ -28,7 +28,7 @@ export class GameplayHost implements LinHost {
  private adapters:{freeze?(frozen:boolean):void;scriptControl?(frozen:boolean,changeHud:boolean):void;voice?(v:{speaker:number;bank:number;line:number;volume:number}):Promise<void>;bgm?(id:number,volume:number,rate:number):Promise<void>;stopBgm?(rate:number):void;timer?:{enabled:boolean};
   nativeVoice?:{memory:Uint8Array;busy:()=>boolean};
   effects?:{play:(id:number,volume:number)=>void;stop:()=>void};
-  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number,current?:()=>boolean)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
+  nativeBgm?:{memory:Uint8Array;playing:()=>boolean;currentCue?:()=>number;stop:(rate:number)=>void;start?:(id:number,volume:number,rate:number,current?:()=>boolean,fadeIn?:number)=>Promise<void>;volume?:(volume:number,rate:number)=>void;playerAllows?:()=>boolean}};
  private pending?:{offset:number;ready:boolean;error?:string;commit?:()=>void};
  constructor(adapters:GameplayHost['adapters']={}){this.adapters=adapters;}
  get timerVisible(){return (this.adapters.timer??this.localTimer).enabled;}
@@ -122,6 +122,36 @@ export class GameplayHost implements LinHost {
   if(!Number.isInteger(nativeDelta)||nativeDelta<0||nativeDelta>192)throw new Error('Invalid game delta');
   if(!((m.nativeGlobals?.world.flags??0)&0x4000)&&this.timerVisible&&m.work[24]>0)
    m.work[24]=Math.max(0,m.work[24]-nativeDelta);
+ }
+ /** 060AC0 initializes the music for the selected form. 056AD0
+  * calls 057B00(1) before 057880 replaces the player form instead.
+  * 7008 and AC1D0 can replace the saved cue while the alternate form is active. */
+ async changePlayerBgm(current:()=>boolean,initializing=false){
+  if(!current())return;
+  const b=this.adapters.nativeBgm;
+  if(!b)throw Error('Native 057B00 BGM owner unavailable');
+  const v=new DataView(b.memory.buffer,b.memory.byteOffset,b.memory.byteLength),at=(a:number)=>a-0x760750;
+  const normal=((v.getUint16(at(0x7b9364),true)-1)&65535)<=2;
+  const saved=at(0x7ebcd0);
+  let cue:number;
+  if(normal!==initializing){
+   const flag=v.getUint32(at(0x7b97f8+(477>>>5)*4),true);
+   if(flag&(1<<(477&31))){
+    if(initializing)v.setInt32(saved,-1,true);
+    return;
+   }
+   if(!b.currentCue||!b.start)throw Error('Native 057B00 BGM owner unavailable');
+   const previous=b.currentCue();
+   if(!initializing||(previous!==-1&&previous!==9))v.setInt32(saved,previous,true);
+   cue=9;
+  }else{
+   cue=v.getInt32(saved,true);
+   if(initializing){v.setInt32(saved,-1,true);return;}
+   if(cue===-1)return;
+   if(!b.start)throw Error('Native 057B00 BGM owner unavailable');
+   v.setInt32(saved,-1,true);
+  }
+  await b.start(cue,100,0,current,45);
  }
  /** AC1D0 phase 0 restores the ordinary mode's saved cue. The browser
   * waits for the existing audio preparation before resuming LIN. */
