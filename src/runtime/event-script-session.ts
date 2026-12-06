@@ -38,6 +38,7 @@ export class EventScriptSession {
  private stack:{machine:LinMachine;host:LinHost;script:[number,number,number]}[]=[];
  private adapters:EventScriptAdapters;private task?:Promise<void>;private generation=0;private frame=0;
  private suspendedSample?:{delta:number;frame:number};
+ private profile?:{parent:LinMachine;child?:LinMachine;returned:()=>void};
  private scriptState:Pick<LinInitialState,'work'|'flags'|'nativeGlobals'|'nativeBoot'|'chaserSlots'>;
  constructor(file:NativeEventFile,state:Pick<LinInitialState,'work'|'flags'|'nativeGlobals'|'nativeBoot'|'chaserSlots'>,adapters:EventScriptAdapters,dispatchClock?:EventDispatchClock){
   if(state.nativeGlobals?.contextOwner&&state.nativeGlobals.contextOwner!==adapters.contexts)throw Error('Legacy EventScriptSession cannot own canonical native contexts');
@@ -55,7 +56,19 @@ export class EventScriptSession {
  private request(record:MScriptRecord){
   if(this.phase!=='running'||this.contextDepth>=8)throw new Error('Native event script context stack overflow/busy');
   this.adapters.scriptRequested?.(record);
-  const token=++this.generation,ids=record.script.slice() as [number,number,number];this.phase='loading';
+  this.loadOwnedScript([...record.script],()=>this.adapters.scriptStarted?.(record));
+ }
+ /** ADFE0 uses the same A5DC0 owned stack as an MSCRIPT, without advancing
+  * the EV track's script-start marker. */
+ openProfile(ids:[number,number,number],parent:LinMachine,returned:()=>void){
+  if(this.adapters.contexts?.execution?.machine!==parent||this.profile||this.phase!=='running'||this.contextDepth>=8)
+   throw Error('Native ADFE0 cannot open an owned LIN profile');
+  const profile:NonNullable<EventScriptSession['profile']>={parent,returned};
+  this.profile=profile;
+  this.loadOwnedScript(ids,machine=>{profile.child=machine;});
+ }
+ private loadOwnedScript(ids:[number,number,number],started:(machine:LinMachine)=>void){
+  const token=++this.generation;this.phase='loading';
   this.record({frame:this.frame,effect:'load-script',script:ids});
   const contexts=this.adapters.contexts;
   this.task=Promise.resolve().then(async()=>{if(contexts){await contexts.pushOwned(ids);return contexts.file;}return loadedLin(await this.adapters.loadScript(scriptName(ids)));}).then(file=>{
@@ -70,7 +83,7 @@ export class EventScriptSession {
     pushBorrowedContext:(resume,entry)=>{if(this.contextDepth>=8)throw new Error('Native event script context stack overflow');if(contexts)contexts.borrowExecution(resume,entry);else host.pushBorrowedContext?.(resume,entry);},
     popBorrowedContext:()=>{if(contexts)contexts.popBorrowedExecution();else host.popBorrowedContext?.();},resetContexts:()=>host.resetContexts?.(),teardown:host.teardown
    };
-   const machine=new LinMachine(file,{...this.scriptState,stateOwnership:'shared',host:routed,scriptHost:true});if(contexts)contexts.bindExecution(machine,host);else{if(machine.nativeGlobals)initializeNativeLinLoad(machine.nativeGlobals);this.stack.push({machine,host,script:ids});}this.adapters.scriptStarted?.(record);this.phase='running';
+   const machine=new LinMachine(file,{...this.scriptState,stateOwnership:'shared',host:routed,scriptHost:true});if(contexts)contexts.bindExecution(machine,host);else{if(machine.nativeGlobals)initializeNativeLinLoad(machine.nativeGlobals);this.stack.push({machine,host,script:ids});}started(machine);this.phase='running';
   }).catch(e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});
  }
  /** One simulation update; loading holds event time. Native event pump runs
@@ -98,7 +111,21 @@ export class EventScriptSession {
       if(this.adapters.contexts&&this.contextDepth)throw Error('Native A3130 left live EV LIN contexts');
       this.stack=[];this.phase=this.timeline.activeCount?'running':'complete';
      }).catch(error=>{if(token===this.generation){this.phase='faulted';this.error=error instanceof Error?error.message:String(error);}});
-    }else if(event.kind==='return'){if(this.adapters.contexts){this.phase='loading';const token=this.generation;this.task=this.adapters.contexts.pop(0).then(()=>{if(token===this.generation)this.phase='running';},e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});}else{context.host.resetContexts?.();this.stack.pop();}}
+    }else if(event.kind==='return'){
+     const contexts=this.adapters.contexts;
+     if(contexts){
+      this.phase='loading';const token=this.generation;
+      this.task=contexts.pop(0).then(()=>{
+       if(token!==this.generation)return;
+       const profile=this.profile;
+       if(profile?.child===vm){
+        if(contexts.execution?.machine!==profile.parent)throw Error('Native AEEB0 profile parent LIN no longer owns the active context');
+        this.profile=undefined;profile.returned();
+       }
+       this.phase='running';
+      }).catch(e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});
+     }else{context.host.resetContexts?.();this.stack.pop();}
+    }
     else if(event.kind==='blocked'){this.phase='blocked';this.error=event.reason;}
     else if(event.kind==='transition'||event.kind==='call'){this.phase='blocked';this.error='Event-owned script call/replacement not recovered';}
     if(!this.loading&&!this.timeline.activeCount&&!this.contextDepth)this.phase='complete';
@@ -110,5 +137,5 @@ export class EventScriptSession {
  }
  completeMovie(offset:number){if(this.phase!=='running'||!this.machine)throw new Error('Event session has no active movie');this.machine.completeMovie(offset);}
  async settled(){await this.task;}
- stop(){if(this.phase==='stopped')return;++this.generation;this.phase='stopped';this.adapters.contexts?.cancelLoads();this.adapters.dialogue?.reset();for(const c of this.stack)c.host.resetContexts?.();this.stack=[];}
+ stop(){if(this.phase==='stopped')return;++this.generation;this.phase='stopped';this.profile=undefined;this.adapters.contexts?.cancelLoads();this.adapters.dialogue?.reset();for(const c of this.stack)c.host.resetContexts?.();this.stack=[];}
 }

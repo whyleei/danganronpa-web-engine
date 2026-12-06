@@ -6,6 +6,7 @@ import {initializeNativeResultFlash,initializeNativeResultRoseCutIn,nativeResult
 import {NativeTaskStack,type NativeTaskCallback} from './native-task-stack.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
+import {NativeProfileOverlay,type NativeProfileBindings} from './native-profile-overlay.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -170,6 +171,7 @@ export class NativeLinFlash<T>{
  private puzzleRevision=0;
  private finisher?:Finisher<T>;
  private resultBonus?:{sourceText:string;slot?:FlashSlot<T>};
+ private profiles?:NativeProfileOverlay<T>;
  private controllerLocked=false;
  private controllerHudHidden=false;
  private controllerOwnsSlot=false;
@@ -182,6 +184,11 @@ export class NativeLinFlash<T>{
   if(this.puzzleBindings)throw Error('Native A2080 puzzle owner already bound');
   this.puzzleBindings=bindings;
  }
+ bindProfiles(bindings:NativeProfileBindings){
+  if(this.profiles)throw Error('Native profile UI already bound');
+  this.profiles=new NativeProfileOverlay(this.ui,this.globals,this.modalTask,bindings);
+ }
+ profileWork(){return this.profiles?.work()??[];}
  get puzzleCapture(){return this.puzzle?.capture;}
  get puzzleCameraRevision(){return this.puzzleRevision;}
  /** A5590 -> F1E50/F1E90. The gauge shares the regular LLFS display pass. */
@@ -274,6 +281,10 @@ export class NativeLinFlash<T>{
  execute(command:LinInstruction,machine?:{file:LinFile}){
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x3c)return this.executeControllerChoice(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x35)return this.executeResultBonus(command,machine?.file);
+  if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x30){
+   if(!this.profiles)throw Error('Native 09F570/30 profile UI owner unavailable');
+   return this.profiles.execute(command);
+  }
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x43)return this.executeFinisher(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x47)return this.executeResultGroup(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x39){
@@ -321,7 +332,7 @@ export class NativeLinFlash<T>{
   record.seekLabel(this.table.label(mode));
   return {yield:false};
  }
- get blocksDispatch(){return this.modalTask.count>0||this.modalCompletionPumped;}
+ get blocksDispatch(){return this.modalTask.count>0||this.modalCompletionPumped||!!this.profiles?.finishedTask;}
  get finisherVisible(){return !!this.finisher?.visible;}
  private modalOnce(action:()=>void):NativeTaskCallback<null>{return phase=>{
   if(phase===1){action();this.modalTask.pop();}
@@ -623,24 +634,25 @@ export class NativeLinFlash<T>{
   const record=state.record;
   if(record&&this.ui.records[record.id]===record)this.ui.release(record.id);
  }
- private modalEventResource(){
-  if(this.finisher?.visible)return this.finisher.record;
-  if(this.controllerOwnsSlot)return this.slots[CONTROLLER_CHOICE_SLOT]?.resource;
-  if(this.puzzle?.slot!==undefined)return this.slots[this.puzzle.slot]?.resource;
-  const bonusSlot=this.resultBonus?.slot;
-  if(bonusSlot&&this.slots[RESULT_BONUS_SLOT]===bonusSlot)return bonusSlot.resource;
+ private *eventFlashResources(){
+  for(const slot of this.slots){
+   const record=slot?.resource;
+   if(record&&this.ui.records[record.id]===record)yield record;
+  }
+  const record=this.finisher?.record;
+  if(record&&this.finisher?.visible&&this.ui.records[record.id]===record)yield record;
  }
  advanceModalEventUi(){
-  const record=this.modalEventResource();
-  if(record)this.ui.advanceOwnedResource(record.id);
+  for(const record of this.eventFlashResources())this.ui.advanceOwnedResource(record.id);
  }
  modalEventWork():NativeUiGeometry<T>[]{
   const work:NativeUiGeometry<T>[]=[];
-  this.modalEventResource()?.appendQuadWork(work,this.ui.textures);
+  for(const record of this.eventFlashResources())record.appendQuadWork(work,this.ui.textures);
   return work;
  }
  private clearModal(){
   this.modalTask.reset();
+  this.profiles?.clear();
   this.modalCompletionPumped=false;
   if(this.resultBonus){
    const slot=this.resultBonus.slot;
@@ -729,7 +741,13 @@ export class NativeLinFlash<T>{
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
   this.modalCompletionPumped=!!(this.puzzle||this.resultBonus);
-  try{if(!this.resultBonus)this.advanceFlash();this.modalTask.pump();}
+  if(this.profiles)this.profiles.finishedTask=false;
+  const hadTask=!!this.modalTask.count;
+  try{
+   if(!this.resultBonus)this.advanceFlash();
+   this.modalTask.pump();
+   if(!hadTask)this.profiles?.advanceInput();
+  }
   catch(error){this.clearModal();throw error;}
  }
  private advanceFlash(){

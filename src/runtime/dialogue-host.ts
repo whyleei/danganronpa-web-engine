@@ -79,6 +79,7 @@ export class DialogueHost implements LinHost {
  speakerId=-1;sourceText='';fullText='';text='';runs:DialogueRun[]=[];
  textIndex=-1;revealing=false;active=false;waiting=false;waitTicks=0;revision=0;
  private glyphs:Glyph[]=[];private cursor=0;private accumulated=0;private speakerActive=false;
+ private lineOrigin?:{machine:LinMachine;offset:number};
  private options:DialogueOptions;private localTextSpeed=1;private localWindow:DialogueWindowState={open:false,openingTicks:0};
  private get windowState(){return this.options.windowState??this.localWindow;}
  get visible(){return this.windowState.open;}
@@ -94,6 +95,7 @@ export class DialogueHost implements LinHost {
  get currentOneShot(){return this.oneShots[0];}
  get oneShotBusy(){return this.oneShots.length>0;}
  get canAdvance(){return this.waiting&&!this.revealing;}
+ get profileLineOwner(){return this.active?this.lineOrigin?.machine:undefined;}
  setTextSpeed(speed:number){if(!Number.isInteger(speed)||speed<0||speed>0x7fffffff)throw new Error('Invalid dialogue text speed');this.textSpeed=speed;}
  /** External 2706/2707/2709 are input-device queries (A0F70/116F90),
   * so this host deliberately supplies no fabricated flag values. */
@@ -109,7 +111,7 @@ export class DialogueHost implements LinHost {
    case 0x7001:{if(this.openingTicks>0)return {yield:true,nextOffset:c.offset};
     const index=word(p),source=vm.file.texts[index];if(typeof source!=='string')throw new Error('Missing LIN dialogue text '+index);
     const parsed=decodeDialogue(source); // validate before publishing or advancing PC
-    this.textIndex=index;this.sourceText=source;this.glyphs=parsed.glyphs;this.fullText=parsed.glyphs.map(g=>g.value).join('');this.cursor=0;this.text='';this.runs=[];this.accumulated=0;this.waitTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
+    this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.sourceText=source;this.glyphs=parsed.glyphs;this.fullText=parsed.glyphs.map(g=>g.value).join('');this.cursor=0;this.text='';this.runs=[];this.accumulated=0;this.waitTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
    }
    case 0x700c:this.waiting=true;this.waitTicks=480;this.revision++;return {yield:true};
    case 0x7030:if(word(p)===0x0a)return this.executeOneShot(c,vm);return undefined;
@@ -198,8 +200,27 @@ export class DialogueHost implements LinHost {
   if(this.waiting){this.waitTicks=Math.max(0,this.waitTicks-nativeDelta);if(input.advance){this.waiting=false;this.active=false;this.revision++;}return {hold:true};}
   return {hold:false};
  }
- private clearLine(){this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.cursor=0;this.accumulated=0;}
+ private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.cursor=0;this.accumulated=0;}
  /** B3230 replaces the active text buffer while keeping the message window lease. */
  clearActiveLine(){this.active=false;this.waiting=false;this.revealing=false;this.waitTicks=0;this.clearLine();this.revision++;}
+ /** ADFE0 closes the window before the child LIN takes it. AEEB0 force
+  * reveals the previous line and re-arms its authored 700C after return. */
+ takeProfileLine(owner:LinMachine){
+  const origin=this.lineOrigin;
+  if(origin?.machine!==owner||!this.active)throw Error('Native ADFE0 profile source dialogue unavailable');
+  const {sourceText,fullText,textIndex,speakerId,speakerActive,visible,glyphs}=this;
+  if(visible)this.options.onWindow?.(false);
+  if(speakerActive)this.options.onSpeaker?.(-1,speakerId);
+  this.visible=false;this.speakerActive=false;this.openingTicks=0;this.clearActiveLine();
+  return ()=>{
+   origin.machine.resumeProfileLine(origin.offset);
+   if(visible)this.options.onWindow?.(true);
+   if(speakerActive)this.options.onSpeaker?.(speakerId,this.speakerActive?this.speakerId:-1);
+   this.visible=visible;this.speakerActive=speakerActive;this.speakerId=speakerId;
+   this.lineOrigin=origin;this.sourceText=sourceText;this.fullText=this.text=fullText;this.textIndex=textIndex;
+   this.glyphs=glyphs;this.cursor=glyphs.length;this.runs=runsFor(glyphs);
+   this.active=true;this.revealing=this.waiting=false;this.openingTicks=this.waitTicks=this.accumulated=0;this.revision++;
+  };
+ }
  reset(){this.visible=false;this.speakerId=-1;this.speakerActive=false;this.clearLine();this.revealing=false;this.active=false;this.waiting=false;this.openingTicks=0;this.waitTicks=0;this.clearOneShots();this.revision++;}
 }

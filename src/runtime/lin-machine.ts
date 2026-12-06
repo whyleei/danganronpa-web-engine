@@ -54,6 +54,13 @@ export class LinMachine {
   get pc() { return this.#pc; }
   get contextDepth() { return 1+this.#borrowedReturns.length; }
   get pending() { return this.#pending; }
+  /** AEEB0 restores the line with a forced reveal and dispatches again
+   * from the first command following its original 7001. */
+  resumeProfileLine(offset:number) {
+    const line=decodeLinInstructionAt(this.file,offset);
+    if(this.#pending||line.opcode!==0x7001||this.#pc<line.nextOffset)throw Error('Native AEEB0 profile line is no longer resumable');
+    this.#pc=line.nextOffset;
+  }
   /** A7DD0/AFA80 and A6840 share the active script and resource slots.
    * A pending native terminal wait may be interrupted; active I/O may not. */
   enterBorrowed(entryOffset:number,wrapper?:Pick<BorrowedWrapper,'enter'|'leave'>):()=>boolean {

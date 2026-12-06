@@ -50,7 +50,7 @@ export function createGameInput(canvas){
    const choiceDirection=Number(taps.has('ArrowRight'))-Number(taps.has('ArrowLeft')),movieSkip=taps.has('Escape'),worldCameraShortcut=taps.has('KeyX');
    const upTap=taps.has('ArrowUp')||taps.has('KeyW'),downTap=taps.has('ArrowDown')||taps.has('KeyS');
    const leftTap=taps.has('ArrowLeft')||taps.has('KeyA'),rightTap=taps.has('ArrowRight')||taps.has('KeyD');
-   const weaponMenuKey=taps.has('KeyQ'),formKey=taps.has('KeyR'),dodgeKey=taps.has('ShiftLeft')||taps.has('ShiftRight');
+   const weaponMenuKey=taps.has('KeyQ'),formKey=taps.has('KeyR'),profileKey=taps.has('KeyA'),dodgeKey=taps.has('ShiftLeft')||taps.has('ShiftRight');
    const menuArrows=weaponMenu?Number(held('ArrowUp'))*0x1000|Number(held('ArrowRight'))*0x2000|
     Number(held('ArrowDown'))*0x4000|Number(held('ArrowLeft'))*0x8000:0;
    worldCameraFallback=taps.has('F1');
@@ -59,7 +59,8 @@ export function createGameInput(canvas){
    const padCancel=!!pad?.buttons[1]?.pressed,dodgePressed=dodgeKey||padCancel&&!menuCancelHeld;
    const menuCancel=movieSkip||padCancel&&!menuCancelHeld;
    menuCancelHeld=padCancel;
-   const menuPad=!!pad?.buttons[2]?.pressed,weaponMenuPressed=weaponMenuKey||(menuPad&&!weaponMenuHeld);
+   const menuPad=!!pad?.buttons[2]?.pressed,menuPadEdge=menuPad&&!weaponMenuHeld;
+   const weaponMenuPressed=weaponMenuKey||menuPadEdge,profilePressed=profileKey||menuPadEdge;
    weaponMenuHeld=menuPad;
    const padForm=!!pad?.buttons[3]?.pressed,formPressed=formKey||(padForm&&!padFormHeld);
    padFormHeld=padForm;
@@ -83,7 +84,7 @@ export function createGameInput(canvas){
     left:leftTap||menuLeft&&!menuLeftHeld,right:rightTap||menuRight&&!menuRightHeld,upHeld:menuUp,downHeld:menuDown};
    menuUpHeld=menuUp;menuDownHeld=menuDown;menuLeftHeld=menuLeft;menuRightHeld=menuRight;
    aimEdge=fireEdge=false;lookX=lookY=0;
-   return {x,y,cameraYaw:yaw,running,enabled,choiceDirection,movieSkip,aimHeld:aimHeld||padAim,aimPressed,fireHeld:fireHeld||padFire,firePressed,look,stickLook,dpadDown,dpad,dpadPressed,weaponMenuPressed,weaponMenuCancel,formPressed,dodgePressed,worldCameraShortcut,worldCameraCancel,menu,menuCancel};
+   return {x,y,cameraYaw:yaw,running,enabled,choiceDirection,movieSkip,aimHeld:aimHeld||padAim,aimPressed,fireHeld:fireHeld||padFire,firePressed,look,stickLook,dpadDown,dpad,dpadPressed,weaponMenuPressed,weaponMenuCancel,profilePressed,formPressed,dodgePressed,worldCameraShortcut,worldCameraCancel,menu,menuCancel};
   },dispose(){reset();for(const remove of listeners.splice(0))remove();}
  };
 }

@@ -770,6 +770,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    owns:actor=>actors.owns(actor),release:actor=>actors.release(actor),
    hud:visible=>gameUi.showWorldCameraHud(visible),pauseDialogue:pauseScriptDialogue,lock:lockScriptPresentation
   });
+  linFlash.bindProfiles({
+   dialogue:()=>dialogue,device:deviceMode,fade:binding.fade,palette:readFadePalette(params),
+   stopVoice:()=>modeCall(0xbdc80),playCue:playEffect,
+   openScript(ids,parent,returned){
+    if(!installedMode?.session)throw Error('Native ADFE0 profile needs the active Steam EV LIN owner');
+    installedMode.session.openProfile(ids,parent,returned);
+   },
+  });
   gameUi.bindChoice({
    lock:lockScriptPresentation,hud:visible=>gameUi.showWorldCameraHud(visible),interruptCamera:()=>worldCamera.requestEnd(),
    captureReady:()=>screenEffects.transition(1,false),sound:playEffect,
@@ -861,7 +869,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      const showSkill=!(playerStartup.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
      if(showSkill)skillReward.advanceEventUi();
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
-      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork().concat(linFlash.modalEventWork()):[],showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
+      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork().concat(linFlash.modalEventWork()):[],linFlash.profileWork(),showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
     additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText(),linFlash.resultBonusText(flashTable)),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
@@ -937,7 +945,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55]});
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
+    width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),linFlash.profileWork(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
     additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{

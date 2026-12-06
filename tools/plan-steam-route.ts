@@ -42,6 +42,7 @@ import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVE
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
+import {NATIVE_PROFILE_FILE} from '../src/runtime/native-profile-overlay.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
 
 type Request={path:string;options:{format:string;[key:string]:unknown};references?:string[]};
@@ -539,6 +540,13 @@ try{
     add('data/_dat/FlashTexUV64.bnd',{format:'bin'});
     add('data/_font/ha/FontNormal.table',{format:'bin'});
     add('data/_font/ha/FontNormal.btx',{format:'png'});
+   }
+   if(opcode===0x7030&&word(p)===0x30){
+    const ids=[word(p,2),word(p,4),word(p,6)] as [number,number,number];
+    if(ids.some(Boolean)){
+     add(nativeFlashResourcePath(NATIVE_PROFILE_FILE,28,3),{format:'bin'});
+     scriptQueue.push(scriptName(ids));
+    }
    }
    if(opcode===0x7030&&word(p)===0x2b){
     const eventId=word(p,2),group=word(p,4);

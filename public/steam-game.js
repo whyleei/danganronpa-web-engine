@@ -547,7 +547,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
    g.word(0x80352c,actionMask|(input.aimHeld?aimMask:0)|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|input.dpad);
-   g.word(0x80352e,actionMask|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|controlEdge|
+   const profileEdge=input.profilePressed&&binding.modeState.submode===1?0x80:0;
+   g.word(0x80352e,actionMask|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|controlEdge|profileEdge|
     (input.firePressed?fireMask:0)|input.dpadPressed);
   },
   canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),
