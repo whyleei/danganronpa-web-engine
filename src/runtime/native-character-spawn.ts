@@ -492,8 +492,8 @@ class PlacedEnemyController {
   this.finisherRelease=true;
  }
  private requireFinisherReaction(){
-  // 20D188, 20F448, 20EF48 and 20F948 share the hit, release and death virtuals.
-  if(this.rescue||![0,3,4,6].includes(this.nativeKind))
+  // Steam class 0–7 share virtual +0x178 (036A60) and +0xc0 (036AB0).
+  if(this.rescue||this.nativeKind<0||this.nativeKind>7||this.nativeKind===2&&!this.grenades)
    throw Error('Native036A60/036AB0 finisher reaction unavailable for enemy class '+this.nativeKind);
  }
  /** 04DAF0 → 03FF60(12) queues a zero-damage interruption on the attacker. */
@@ -523,6 +523,9 @@ class PlacedEnemyController {
    actor.stageFlags&=~1;
    if(this.state===8)frame.releaseControl();
    this.clearPrimaryActions();
+   // Class 1/2/5/7's action dispatchers clear these movement bits
+   // before 039AC0 installs the shared hold sequence.
+   if(this.kind===1||this.kind===2||this.kind===5||this.kind===7)actor.physics!.flags&=0xdfef;
    this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
    this.hitSelection=17;
    this.weakDefeat=false;
@@ -2924,10 +2927,16 @@ class PlacedEnemyController {
   if(this.reinforcementDefeat){this.startReinforcementDefeat(frame);this.updates++;return;}
   if(this.finisherRelease){
    const defeated=work.getInt16(80,true)<=0;
-   this.clearPrimaryActions();
    this.finisherRelease=false;
-   if(defeated)this.startDeathClip(frame); // 037D40 skips action 25 from the hold.
-   else this.startRecovery(frame);
+   if(defeated&&this.grenades)this.startFallSequence(); // 064990 queues 25, 15, 29 from action 39.
+   else{
+    this.clearPrimaryActions();
+    if(!defeated)this.startRecovery(frame);
+    else{
+     if(this.kind===1)this.setScoutAlarm(false); // 06A850 releases SE 168 and restores the alarm clip.
+     this.startDeathClip(frame); // 037D40 skips action 25 from the hold.
+    }
+   }
    this.updates++;
    return;
   }

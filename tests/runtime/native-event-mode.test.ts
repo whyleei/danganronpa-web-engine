@@ -1498,7 +1498,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
    const combat=new DataView(params.buffer,params.byteOffset,params.byteLength),combatBase=Number(combat.getBigUint64(24,true));
    const attackRandom=NativeRandom.seeded(0),sfx:number[]=[],bursts:WorldPoint[]=[];
    const controlStyles:number[]=[];
-   const reactions:number[]=[],experience:Array<[number,boolean]>=[],defeats:Array<[NativePoolActor,number]>=[];
+   const reactions:number[]=[],enemyEffects:number[]=[],experience:Array<[number,boolean]>=[],defeats:Array<[NativePoolActor,number]>=[];
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,surfaceGlobals,
     beginControl:style=>controlStyles.push(style),
@@ -1506,7 +1506,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     grenadeEffects:{enemyDamage:combat.getInt32(combatBase+1288,true),sound:id=>sfx.push(id),explode:(position,heading)=>{
      bursts.push(position);particles.start(resources.effects.get(150)!,position,heading);
     }},
-    enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+    enemyEffect:(id,position,heading)=>{enemyEffects.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
     shock:{...nativeEnemyShockTiming(combat,combatBase),cue:id=>sfx.push(id),
      effect:(id,position,heading)=>particles.start(resources.effects.get(id)!,[...position],heading)},
     impact:(_position,selection)=>reactions.push(selection),weakShot:{show:()=>reactions.push(100),charge:()=>reactions.push(101),spark:unexpected},
@@ -1784,6 +1784,34 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     enemies.updateControllers(0,{...damageClock},pose,motions);
     assert.equal(cut.workView.getInt16(80,true),cutHp-30);
     enemies.discard(cut);
+
+    for(const lethal of [false,true]){
+     const finished=spawnGrenadeEnemy() as NativePoolActor;
+     const hp=()=>finished.workView.getInt16(80,true),action=()=>finished.workView.getInt16(190,true);
+     const generation=finished.allocationGeneration,originalHp=hp();
+     const [x,y,z]=finished.model!.position;
+     const cuesBefore=sfx.length,effectsBefore=enemyEffects.length;
+     assert.ok(enemies.offerFinisherHit(finished,generation,[x+2,y,z],lethal?originalHp:30));
+     enemies.updateControllers(2,damageClock,pose,motions);
+     assert.equal(action(),39);assert.equal(hp(),originalHp);
+     assert.equal(finished.model!.channels[0]!.clip,nativeEnemyMotionClip(2,63));
+     for(let n=0;n<8;n++)stunnedTick();
+     assert.equal(action(),39);assert.equal(hp(),lethal?0:originalHp-30);
+     assert.equal(enemyEffects.length,effectsBefore);
+     enemies.releaseFinisherTarget(finished,generation-1);stunnedTick();assert.equal(action(),39);
+     enemies.releaseFinisherTarget(finished,generation);stunnedTick();
+     assert.equal(action(),lethal?25:26);
+     if(!lethal){enemies.discard(finished);continue;}
+     const states=new Set([action()]);
+     for(let n=0;n<480&&pool.lifecycle.owns(finished);n++){
+      stunnedTick();states.add(action());
+     }
+     assert.deepEqual([...states],[25,15,29]);
+     assert.equal(pool.lifecycle.owns(finished),false);
+     assert.deepEqual(enemyEffects.slice(effectsBefore),[30,23]);
+     assert.ok(sfx.slice(cuesBefore).includes(50025)&&sfx.slice(cuesBefore).includes(162));
+     assert.deepEqual(defeats.at(-1),[finished,2]);assert.deepEqual(experience.at(-1),[200,false]);
+    }
 
     const controlled=spawnGrenadeEnemy() as NativePoolActor;
     const controlHero=factory.createResidentCharacter(1)!;
@@ -3627,6 +3655,20 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
        };
        const hazardCueCount=()=>projectileCues.filter(cue=>cue===670).length;
+       const heldBall=spawnFall();assert.ok(heldBall instanceof NativePoolActor);
+       try{
+        const generation=heldBall.allocationGeneration,initialHp=heldBall.workView.getInt16(80,true);
+        const [x,y,z]=heldBall.model!.position;
+        assert.ok(enemies.offerFinisherHit(heldBall,generation,[x+2,y,z],30));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(heldBall.workView.getInt16(190,true),39);
+        for(let n=0;n<8;n++)advanceHazardControllers();
+        assert.equal(heldBall.workView.getInt16(80,true),initialHp-30);
+        assert.equal(heldBall.model!.channels[0]!.clip,nativeEnemyMotionClip(5,63));
+        enemies.releaseFinisherTarget(heldBall,generation);
+        advanceHazardControllers();
+        assert.equal(heldBall.workView.getInt16(190,true),26);
+       }finally{enemies.discard(heldBall);}
        for(const [id,x,y,splashId] of [[47,299.4,59,679],[65,-82.56181,-25.932062,673]] as const){
         const falling=spawnFall();assert.ok(falling instanceof NativePoolActor);
         const contact=()=>falling.physics!.ignoreMask&0x1000000;
@@ -4117,6 +4159,23 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.equal(pool.lifecycle.owns(shot),false);
        assert.equal(projectileCues.at(-1),180);
       }finally{enemies.discard(controlled);enemies.discard(opponent);}
+      const finished=create();
+      assert.ok(finished instanceof NativePoolActor);
+      const generation=finished.allocationGeneration,initialHp=finished.workView.getInt16(80,true);
+      const [fx,fy,fz]=finished.model!.position;
+      const previousBlasts=explosions.filter(id=>id===150).length;
+      assert.ok(enemies.offerFinisherHit(finished,generation,[fx+2,fy,fz],initialHp));
+      enemies.updateControllers(2,clock,pose,motion);
+      assert.equal(finished.workView.getInt16(190,true),39);
+      for(let n=0;n<8;n++)frame();
+      assert.equal(finished.workView.getInt16(80,true),0);
+      assert.equal(finished.model!.channels[0]!.clip,nativeEnemyMotionClip(7,63));
+      enemies.releaseFinisherTarget(finished,generation);
+      frame();assert.equal(finished.workView.getInt16(190,true),28);
+      for(let n=0;n<240&&pool.lifecycle.owns(finished);n++)frame();
+      assert.ok(!pool.lifecycle.owns(finished));assert.equal(recordedDefeats.at(-1),39);
+      assert.equal(deathEffects.at(-1),17);
+      assert.equal(explosions.filter(id=>id===150).length,previousBlasts);
      }finally{
       if(pool.lifecycle.owns(flyer))enemies.discard(flyer);
       pool.lifecycle.players.player=null;factory.releaseAttachments(defender);pool.lifecycle.release(defender);
@@ -5024,6 +5083,15 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     assert.ok(effect&&particles.uses(effect));
     assert.equal(sirenChannel.clip,1);
     assert.equal(alarms,1);assert.equal(stops,0);
+    const beforeFinisher=hp();
+    assert.ok(enemies.offerFinisherHit(scout,scout.allocationGeneration,from,beforeFinisher));
+    enemies.updateControllers(2,{...clock},pose,motion);
+    assert.equal(scout.workView.getInt16(190,true),39);assert.equal(sirenChannel.clip,1);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(hp(),0);assert.equal(stops,0);
+    enemies.releaseFinisherTarget(scout,scout.allocationGeneration);
+    enemies.updateControllers(0,{...clock},pose,motion);
+    assert.equal(scout.workView.getInt16(190,true),28);assert.equal(sirenChannel.clip,0);
     enemies.discard(scout);
     assert.equal(branch(3897),3976);
     assert.equal(actors.owns(siren),false);assert.equal(stops,1);
