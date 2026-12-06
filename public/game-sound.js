@@ -1,6 +1,4 @@
-function automationValue(curve,seconds){
- const time=seconds*1000-curve.startMs;
- const {points}=curve;
+function graphValue(points,time){
  if(time<=points[0][0])return points[0][1];
  for(let i=1;i<points.length;i++){
   const [end,value]=points[i];
@@ -8,6 +6,8 @@ function automationValue(curve,seconds){
  }
  return points.at(-1)[1];
 }
+
+function automationValue(curve,seconds){return graphValue(curve.points,seconds*1000-curve.startMs);}
 
 function scheduleAutomation(parameter,curve,elapsed,when){
  parameter.setValueAtTime(automationValue(curve,elapsed),when);
@@ -34,7 +34,7 @@ function detunedOffset(curve,from,to){
 }
 
 const MAX_SOUND_EFFECTS=32;
-const rejectedEffect={accepted:false,stop(){},done:Promise.resolve()};
+const rejectedEffect={accepted:false,stop(){},setControl(){},done:Promise.resolve()};
 
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
@@ -131,12 +131,12 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   if(waves.some(wave=>wave.categoryId!==categoryId))throw Error('ACB cue output categories differ');
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null;
-   const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set();
-   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,sheet,pausePlayback,resumePlayback};
+   const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set(),controlledPitch=new Map();
+   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,sheet,pausePlayback,resumePlayback,updateControls};
    let elapsed=0,playbackStart=null;
    function cancelSource(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
    function clearSources(){
-    for(const {source,level} of sources.values()){cancelSource(source);level?.disconnect();}
+    for(const {source,level,controlLevel} of sources.values()){cancelSource(source);level?.disconnect();controlLevel?.disconnect();}
     for(const timer of timers.values())cancelSource(timer);
     sources.clear();timers.clear();
    }
@@ -151,7 +151,32 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
    function pausePlayback(){
     if(playbackStart===null)return;
     elapsed+=context.currentTime-playbackStart;
+    for(const pitch of controlledPitch.values())advanceOffset(pitch,elapsed);
     playbackStart=null;clearSources();
+   }
+   function advanceOffset(state,time){
+    if(time<=state.at)return;
+    state.offset+=detunedOffset(state.automation,state.at,time)*state.rate;
+    state.at=time;
+   }
+   function namedValue(graph,unbound){
+    const input=effectRequest?.controls.get(graph.name);
+    return input===undefined?unbound:graphValue(graph.points,input);
+   }
+   function applyControls(item,position,now,name){
+    const {source,controlLevel,ampGraph,pitchGraph,pitchState,when}=item;
+    const at=Math.max(now,when);
+    if(pitchGraph&&(name===undefined||name===pitchGraph.name)){
+     advanceOffset(pitchState,position);
+     pitchState.rate=2**(namedValue(pitchGraph,0)/1200);
+     source.playbackRate.setValueAtTime(pitchState.rate,at);
+    }
+    if(ampGraph&&(name===undefined||name===ampGraph.name))controlLevel.gain.setValueAtTime(namedValue(ampGraph,1),at);
+   }
+   function updateControls(name){
+    if(playbackStart===null)return;
+    const now=context.currentTime,position=elapsed+(now-playbackStart);
+    for(const item of sources.values())applyControls(item,position,now,name);
    }
    function completeIfReady(){
     if(ended.size===buffers.length&&acted.size===actions.length)finish();
@@ -178,14 +203,24 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
       const wave=waves[i],delay=(wave.startMs??0)/1000;
       if(ended.has(i))continue;
       const pitch=wave.automation?.find(c=>c.kind==='detune'),amplitude=wave.automation?.find(c=>c.kind==='gain');
+      const pitchGraph=wave.namedControls?.find(c=>c.kind==='detune'),ampGraph=wave.namedControls?.find(c=>c.kind==='gain');
       const waveTime=Math.max(delay,elapsed),when=now+(waveTime-elapsed);
       let offset=detunedOffset(pitch,delay,waveTime);
+      let pitchState;
+      if(pitchGraph){
+       pitchState=controlledPitch.get(i);
+       if(!pitchState)controlledPitch.set(i,pitchState={at:waveTime,offset,automation:pitch,rate:1});
+       offset=pitchState.offset;
+      }
       if(!wave.loop&&offset>=buffer.duration){ended.add(i);continue;}
       const source=context.createBufferSource();source.buffer=buffer;
-      const level=amplitude?context.createGain():null;
-      sources.set(i,{source,level});
+      const level=amplitude?context.createGain():null,controlLevel=ampGraph?context.createGain():null;
+      const item={source,level,controlLevel,ampGraph,pitchGraph,pitchState,when};
+      sources.set(i,item);
       if(pitch)scheduleAutomation(source.detune,pitch,waveTime,when);
-      if(amplitude){scheduleAutomation(level.gain,amplitude,waveTime,when);level.connect(gain);}
+      if(amplitude){scheduleAutomation(level.gain,amplitude,waveTime,when);level.connect(controlLevel??gain);}
+      controlLevel?.connect(gain);
+      applyControls(item,waveTime,now);
       if(wave.loop){
        source.loop=true;
        const low=wave.loopStartSample===undefined?0:wave.loopStartSample/wave.sampleRate;
@@ -193,10 +228,10 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
        source.loopStart=low;source.loopEnd=high;
        if(offset>=high&&high>low)offset=low+(offset-low)%(high-low);
       }
-      source.connect(level??gain);
+      source.connect(level??controlLevel??gain);
       source.onended=()=>{
        if(sources.get(i)?.source!==source)return;
-       sources.delete(i);source.disconnect();level?.disconnect();ended.add(i);
+       sources.delete(i);controlledPitch.delete(i);source.disconnect();level?.disconnect();controlLevel?.disconnect();ended.add(i);
        completeIfReady();
       };
       source.start(when,offset);
@@ -251,7 +286,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   const sheet=sheets?.effectSheet(id);
   if(sheets&&!sheets.active(sheet))return rejectedEffect;
   const handle=new AbortController();
-  const effectRequest={priority:effectPriority?.(id),paused:false,sheet};
+  const effectRequest={priority:effectPriority?.(id),paused:false,sheet,controls:new Map()};
   const signal=AbortSignal.any([controller.signal,options.signal??controller.signal,handle.signal]);
   const release=()=>{effects.delete(handle);};
   effects.set(handle,effectRequest);
@@ -259,7 +294,12 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   const done=short('se',{id},volume,{...options,signal,effectRequest}).catch(error=>{
    if(!handle.signal.aborted)throw error;
   }).finally(()=>{signal.removeEventListener('abort',release);release();});
-  return {accepted:true,stop:()=>handle.abort(),pause(paused){
+  return {accepted:true,stop:()=>handle.abort(),setControl(name,value){
+   if(!effects.has(handle))return;
+   if(typeof name!=='string'||!name||!Number.isFinite(value)||value<0||value>1)throw Error('Invalid named AISAC control');
+   effectRequest.controls.set(name,value);
+   for(const record of voices)if(record.effectRequest===effectRequest)record.updateControls(name);
+  },pause(paused){
    if(!effects.has(handle))return;
    effectRequest.paused=paused;
    for(const record of voices)if(record.effectRequest===effectRequest)

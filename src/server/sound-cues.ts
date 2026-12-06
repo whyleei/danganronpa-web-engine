@@ -4,7 +4,9 @@ import {nativeSoundVoiceCue,type NativeVoice} from '../runtime/native-event-soun
 export type {NativeVoice};
 export type NativeSoundCue={cueId:number;sheetId:number;acbPath:string;awbPath:string};
 export type AcbAutomation={kind:'gain'|'detune';startMs:number;points:[timeMs:number,value:number][]};
-export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;categoryId?:number;startMs:number;automation?:readonly AcbAutomation[];parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
+export type AcbNamedControl={kind:AcbAutomation['kind'];name:string;points:[control:number,value:number][]};
+type AcbGraph=AcbAutomation|AcbNamedControl;
+export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;categoryId?:number;startMs:number;automation?:readonly AcbAutomation[];namedControls?:readonly AcbNamedControl[];parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
 function integer(n:number,label:string,max=0x7fffffff){if(!Number.isInteger(n)||n<0||n>max)throw new Error('Invalid '+label);return n;}
 class SoundData {
  readonly b:Buffer;constructor(b:Buffer){this.b=b;if(b.length>32*1024*1024)throw new Error('Sound table byte limit');}
@@ -60,7 +62,7 @@ export class AcbWaveResolver {
  }
  /** 1930F0 publishes elapsed sequence time as control 2000+row. A47DC
   * decodes GraphTable types 1/2 as linear amplitude and signed pitch cents. */
- private sequenceAutomation(sequence:UtfRow,startMs:number,inherited:readonly AcbAutomation[],controlMap:boolean):readonly AcbAutomation[]{
+ private sequenceAutomation(sequence:UtfRow,startMs:number,inherited:readonly AcbGraph[],controlMap:boolean):readonly AcbGraph[]{
   const ids=sequence.LocalAisacs;
   if(!Buffer.isBuffer(ids)||!ids.length){
    if(controlMap)throw new Error('ACB cue control map has no local graph');
@@ -68,12 +70,14 @@ export class AcbWaveResolver {
   }
   if(ids.length%2||ids.length>16)throw new Error('ACB local AISAC references outside supported layout');
   const automation=[...inherited];
-  let unboundControl=false;
+  let namedControl=false;
   for(let at=0;at<ids.length;at+=2){
    const index=ids.readUInt16BE(at),aisac=this.row('AisacTable',index);
    const mode=number(aisac,'Type'),control=number(aisac,'ControlId');
-   const unbound=mode===0&&controlMap&&this.table('AisacControlNameTable').some(row=>number(row,'AisacControlId')===control);
-   if((!unbound&&(mode!==1||control!==2000+index))||aisac.RandomRange!==0||
+   const external=mode===0&&controlMap?this.table('AisacControlNameTable').find(row=>number(row,'AisacControlId')===control):undefined;
+   const name=external?.AisacControlName;
+   if(external&&(typeof name!=='string'||!name||name.length>128))throw new Error('Invalid ACB AISAC control name');
+   if((!external&&(mode!==1||control!==2000+index))||aisac.RandomRange!==0||
     number(aisac,'AutoModulationIndex')!==65535||number(aisac,'DefaultControlFlag')!==0)
     throw new Error('ACB AISAC control mode not supported');
    const graphs=binary(aisac,'GraphIndexes');
@@ -82,7 +86,7 @@ export class AcbWaveResolver {
     const graph=this.row('GraphTable',graphs.readUInt16BE(n)),type=number(graph,'Type');
     if(type!==1&&type!==2)throw new Error('ACB AISAC graph type not supported: '+type);
     const kind=type===1?'gain':'detune';
-    if(!unbound&&automation.some(c=>c.kind===kind))throw new Error('ACB overlapping AISAC graphs not supported');
+    if(automation.some(c=>c.kind===kind&&('name' in c)===Boolean(external)))throw new Error('ACB overlapping AISAC graphs not supported');
     const controls=binary(graph,'Controls'),destinations=binary(graph,'Destinations'),curve=binary(graph,'Curve');
     const count=controls.length/4;
     if(!Number.isInteger(count)||!count||count>64||destinations.length!==2*count||curve.length!==2*count)
@@ -90,18 +94,17 @@ export class AcbWaveResolver {
     const points:AcbAutomation['points']=[];
     for(let i=0;i<count;i++){
      const time=controls.readFloatBE(4*i),value=destinations.readInt16BE(2*i)/(type===1?10000:1);
-     if(!Number.isFinite(time)||time<0||time<=(points.at(-1)?.[0]??-1)||curve.readUInt16BE(2*i)!==100||(type===1&&value<0))
+     if(!Number.isFinite(time)||time<0||external&&time>1||time<=(points.at(-1)?.[0]??-1)||curve.readUInt16BE(2*i)!==100||(type===1&&value<0))
       throw new Error('ACB AISAC point or curve not supported');
      points.push([time,value]);
     }
-    // 1AD960 registers the type 0 graph but installs a control only with a
-    // default flag or a parameter value. 18C47C bypasses an unbound graph.
-    // The cue API has no live external control value for this sequence.
-    if(unbound)unboundControl=true;
+    // 1AD960 registers the type 0 graph. 18C47C bypasses it until
+    // an external value is installed when DefaultControlFlag is clear.
+    if(typeof name==='string'){automation.push({kind,name,points});namedControl=true;}
     else automation.push({kind,startMs,points});
    }
   }
-  if(controlMap&&!unboundControl)throw new Error('ACB cue control map has no external graph');
+  if(controlMap&&!namedControl)throw new Error('ACB cue control map has no external graph');
   return automation;
  }
  private walk(cueId:number,previous:AcbSelection,random:()=>number,allTracks:boolean):AcbPlayback{
@@ -206,7 +209,7 @@ export class AcbWaveResolver {
    if(cuePath.has(id)||cuePath.size>=8)throw new Error('Cyclic or nested ACB cue limit');
    cuePath.add(id);
    const path=new Set<string>(),waves:AcbWave[]=[],actions:AcbAction[]=[];
-   const reference=(type:number,index:number,commands:AcbWave['parameterCommands'],startMs:number,automation:readonly AcbAutomation[]=[],categoryId?:number)=>{
+   const reference=(type:number,index:number,commands:AcbWave['parameterCommands'],startMs:number,automation:readonly AcbGraph[]=[],categoryId?:number)=>{
     if(--remaining<0||path.size>=16)throw new Error('ACB reference limit');
     const key=type+'_'+index;
     if(path.has(key))throw new Error('Cyclic ACB reference');
@@ -216,7 +219,10 @@ export class AcbWaveResolver {
       if(!allTracks&&waves.length>=32)throw new Error('ACB simultaneous wave limit');
       const wave=this.wave(index,cue,commands,startMs);
       if(categoryId!==undefined)wave.categoryId=categoryId;
-      if(automation.length)wave.automation=automation;
+      const timeCurves=automation.filter((c):c is AcbAutomation=>!('name' in c));
+      const namedCurves=automation.filter(c=>'name' in c);
+      if(timeCurves.length)wave.automation=timeCurves;
+      if(namedCurves.length)wave.namedControls=namedCurves;
       waves.push(wave);
      }else if(type===2){
       const synth=this.row('SynthTable',index),items=binary(synth,'ReferenceItems'),next=[...commands];

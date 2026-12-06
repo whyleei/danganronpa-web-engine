@@ -12,7 +12,8 @@ export const NATIVE_DEATH_RESCUE_LIN='e00_000_101.lin';
 export const NATIVE_DEATH_RESCUE_CUES=[28,819,820,821,822,823,1119,1120,1121,1122,1129] as const;
 type RescueResult=0|1|2;
 type RescueStage='idle'|'intro'|'attempt'|'feedback'|'done';
-type RescueBindings={cue:(id:number)=>void;startClock:()=>{stop():void}|undefined;hud:(label:0|1|2|3|4)=>void};
+type RescueClock={stop():void;setControl(name:string,value:number):void};
+type RescueBindings={cue:(id:number)=>void;startClock:()=>RescueClock|undefined;hud:(label:0|1|2|3|4)=>void};
 
 /** 04C490 uses the original PARAMS64 windows. No game clock is advanced
  * while the auxiliary UI owns 802BE8 bit 2. */
@@ -39,7 +40,7 @@ export class NativeDeathRescue<T>{
  private remaining=0;
  private feedback=0;
  private result?:RescueResult;
- private sound?:{stop():void};
+ private sound?:RescueClock;
  private readonly ui:NativeUiResources<T>;
  private readonly game:NativeGameState;
  private readonly globals:NativePlayerStartupGlobals;
@@ -80,7 +81,9 @@ export class NativeDeathRescue<T>{
   const g=this.globals;
   if(this.stage==='attempt'){
    const {wideStart,wideEnd,narrowStart,narrowEnd}=this.timing!;
-   const speed=g.readFloat(0x7b93cc),time=this.remaining=f(this.remaining-f(speed*32));
+   const speed=g.readFloat(0x7b93cc),time=this.remaining=Math.max(0,f(this.remaining-f(speed*32)));
+   // 04E706–04E71A publishes the remaining fraction to the current SE slot.
+   this.sound?.setControl('deadCircle_speed',f(time/this.timing!.duration));
    if(!pressed&&time>0)return;
    let result:RescueResult=0;
    if(pressed&&wideStart>=time&&time>=wideEnd)

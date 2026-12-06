@@ -1048,11 +1048,14 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
      const initialSpeed=outcome==='timeout'?1.5:1;
      globals.float(0x7b93cc,initialSpeed);globals.word(0x7b936e,0);globals.word(0x7b93d0,outcome==='empty'?0:2);
      let continued=false,revived=false,stops=0,ringPackets=0,rescueMotion=false,coveredRestore=false;
+     const clockControl:number[]=[];
      const readEvents:string[]=[];
      const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
       async readEvent(path){readEvents.push(path);return outcome==='paid'?prepareEventArtifact(await read(path)):read(path);},
       work22:()=>0,cue:id=>rescueCues.push(id),effect:()=>undefined});
-     const rescue=new NativeDeathRescue(ui,b.game,globals,params,{cue:id=>rescueCues.push(id),startClock:()=>({stop(){stops++;}}),hud:id=>hud.push(id)});
+     const rescue=new NativeDeathRescue(ui,b.game,globals,params,{cue:id=>rescueCues.push(id),
+      startClock:()=>({stop(){stops++;},setControl(name,value){assert.equal(name,'deadCircle_speed');clockControl.push(value);}}),
+      hud:id=>hud.push(id)});
      const gameOver=new NativeGameOver(globals,actors,characters,b.fade,palette,fail,{
       menu:{prepare:()=>{continued=true;},open:()=>true,advance:()=>undefined,dispose:()=>{}},
       enter:()=>{b.world.flags|=0x20004010;for(const a of originals)a.stageFlags|=2;},
@@ -1084,6 +1087,9 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
       assert.equal(revived,success,JSON.stringify({outcome,state:rescue.status,guidePcs:[...guidePcs],cues:rescueCues}));
       assert.equal(continued,!success);
       assert.equal(rescueMotion,success);assert.ok(ringPackets>=361);assert.equal(stops,1);
+      assert.ok(clockControl[0]>0.98&&clockControl[0]<1);
+      assert.ok(clockControl.slice(1).every((value,i)=>value<clockControl[i]));
+      if(outcome==='timeout')assert.equal(clockControl.at(-1),0);
       assert.equal(b.game.playerHealth,success?1:0);assert.equal(b.game.playerBattery,outcome==='paid'?1:outcome==='empty'?0:2);
       if(success){
        assert.equal(coveredRestore,true);assert.equal(gameOver.deathWorld,false);

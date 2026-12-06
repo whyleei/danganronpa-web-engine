@@ -263,6 +263,48 @@ test('AISAC ramps apply to source pitch and volume and resume at the detuned sam
  }finally{effect.stop();await effect.done;audio.dispose();}
 });
 
+test('Steam named AISAC controls update the actual rescue loop and preserve its sample position',{skip:!existsSync('dataset.local.json')},async t=>{
+ const cpk=await localCpkReader();
+ t.after(()=>cpk.close());
+ const cue=resolveNativeSe(await cpk.bytes('data/_dat/sound64.bnd'),1119);
+ const playback=new AcbWaveResolver(await cpk.bytes(cue.acbPath)).resolvePlayback(cue.cueId);
+ const wave=playback.waves[0];
+ assert.equal(wave.waveId,462);assert.equal(wave.loop,true);
+ assert.deepEqual(wave.namedControls,[{name:'deadCircle_speed',kind:'detune',points:[[0,2400],[1,-2400]]}]);
+ assert.equal(wave.automation,undefined);
+ let now=1;
+ const rates:number[]=[],starts:number[]=[];
+ class TestAudioContext {
+  get currentTime(){return now;}
+  state='running';destination={};
+  async decodeAudioData(){return {duration:wave.duration};}
+  createGain(){return {gain:{value:0},connect(){},disconnect(){}};}
+  createBufferSource(){return {playbackRate:{setValueAtTime(value:number){rates.push(value);}},
+   onended:null,connect(){},disconnect(){},stop(){},start(_when:number,offset:number){starts.push(offset);}};}
+  close(){return Promise.resolve();}
+ }
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:TestAudioContext,configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ t.mock.method(globalThis,'fetch',async(url:string)=>url.startsWith('/api/sound')?Response.json({...cue,...playback}):
+  new Response(Uint8Array.of(1),{headers:{'content-length':'1'}}));
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:async()=>'/asset'},new AbortController(),()=>{},createBgmVolume);
+ const effect=audio.startEffect(1119);
+ try{
+  effect.setControl('deadCircle_speed',1);
+  await settle();
+  assert.deepEqual(starts,[0]);assert.deepEqual(rates,[.25]);
+  now=1.04;effect.setControl('deadCircle_speed',.5);
+  now=1.06;effect.pause(true);
+  effect.setControl('deadCircle_speed',0);
+  now=2;effect.pause(false);
+  assert.ok(Math.abs(starts[1]-.03)<1e-9);
+  assert.deepEqual(rates,[.25,1,4]);
+  assert.throws(()=>effect.setControl('deadCircle_speed',1.5),/Invalid named AISAC control/);
+ }finally{effect.stop();await effect.done;audio.dispose();}
+});
+
 test('BGM cancels a pending Continue cue and changes gain on the next live stream',async t=>{
  let releaseUrl!:(url:string)=>void,seenUrl!:()=>void;
  const assetRequested=new Promise<void>(resolve=>{seenUrl=resolve;});
