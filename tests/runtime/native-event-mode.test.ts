@@ -204,6 +204,37 @@ test('AF910 and LIN pop join an in-flight EV release without disposing twice',as
  finish();await Promise.all([release,pop]);assert.equal(releases,1);
 });
 
+test('Steam EV consumer failure finishes concurrent context release and clears the remaining resources',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const raw=await reader.bytes('data/_evt/mp00_fr00_00_r0.ev8');
+  const {contexts,h}=fixture(1,0x100000);
+  const first=new NativeEventDataResource(1,0,raw),second=new NativeEventDataResource(2,0,prepareEventArtifact(raw));
+  await contexts.loadEvent(1,async()=>first);
+  await contexts.loadEvent(2,async()=>second);
+  const task=first.runtime.tasks.find(task=>task.type===31)!;
+  const fail=Error('Injected EV consumer failure'),order:number[]=[];
+  let finish!:()=>void;
+  const waiting=new Promise<void>(resolve=>{finish=resolve;});
+  first.attachConsumer(async()=>{order.push(1);await waiting;throw fail;});
+  first.attachConsumer(()=>{assert.ok(task.rectangles);order.push(2);});
+  second.attachConsumer(()=>{order.push(3);});
+  const release=contexts.releaseEvent(1)!;
+  const pop=contexts.pop(0);
+  const faults=Promise.all([assert.rejects(release,error=>error===fail),assert.rejects(pop,error=>error===fail)]);
+  await flushIo();
+  const closing=first.dispose();
+  assert.equal(first.dispose(),closing);
+  assert.equal(first.ready,false);assert.equal(second.ready,true);
+  assert.throws(()=>first.attachConsumer(()=>assert.fail('closed resource accepted owner')),/consumer lifetime/);
+  await assert.rejects(first.prepare(),/closing or disposed/);
+  assert.deepEqual(order,[1]);
+  finish();await faults;
+  assert.deepEqual(order,[1,2,3]);assert.equal(task.active,false);assert.equal(task.rectangles,undefined);
+  assert.equal(h.depth,8);assert.equal(second.ready,false);assert.throws(()=>first.file,/has been released/);
+ }finally{await reader.close();}
+});
+
 test('A8180 cancellation releases a borrowed load and makes its owned slot reusable',async()=>{
  const {b,contexts}=fixture(1,0);
  const pc=contexts.pc;

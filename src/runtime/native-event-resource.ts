@@ -8,14 +8,14 @@ import type {NativeEventTimeControl} from './event-timeline.ts';
  * construction are explicit later owners.
  * Unknown native chunk converters never become successful empty data. */
 export class NativeEventDataResource implements NativeContextResource {
- readonly flags:number;readonly id:number;private source:Uint8Array;private decoded?:NativeEventFile;private disposed=false;private runtimeReady=false;private failure:unknown;private consumers:(()=>void|Promise<void>)[]=[];
+ readonly flags:number;readonly id:number;private source:Uint8Array;private decoded?:NativeEventFile;private closing?:Promise<void>;private runtimeReady=false;private failure:unknown;private consumers:(()=>void|Promise<void>)[]=[];
  placements:Placement[]=[];animations:SceneAnimationRecord[][]=[];scripts:MScriptRecord[][]=[];volumes:RectVolume[]=[];
  readonly timeControl:NativeEventTimeControl={frozen:false,releaseRequested:false};
  readonly runtime:NativeEventTasks; constructor(id:number,flags:number,source:Uint8Array,manager:NativeEventManager=null,scripts?:NativeEventScriptRegistry){this.id=id;this.flags=flags;this.source=source;this.runtime=new NativeEventTasks(manager,scripts);}
- get ready(){return this.runtimeReady&&!this.disposed;}
- get file(){if(!this.decoded||this.disposed)throw Error('Native EV data is not prepared or has been released');return this.decoded;}
+ get ready(){return this.runtimeReady&&!this.closing;}
+ get file(){if(!this.decoded)throw Error('Native EV data is not prepared or has been released');return this.decoded;}
  async prepare(){
-  if(this.disposed)throw Error('Native EV resource already disposed');
+  if(this.closing)throw Error('Native EV resource already closing or disposed');
   if(this.failure)throw this.failure;
   if(this.runtimeReady)return;
   const prepared=isPreparedEvent(this.source)?readPreparedEvent(this.source):undefined;
@@ -32,8 +32,17 @@ export class NativeEventDataResource implements NativeContextResource {
   }
   catch(error){this.failure=error;throw error;}
  }
- attachConsumer(dispose:()=>void|Promise<void>){if(this.disposed||typeof dispose!=='function')throw Error('Native EV consumer lifetime required');this.consumers.push(dispose);}
- async dispose(){if(this.disposed)return;for(const dispose of this.consumers)await dispose();this.consumers=[];this.runtime.dispose();this.decoded=undefined;this.source=new Uint8Array(0);this.placements=[];this.animations=[];this.scripts=[];this.volumes=[];this.disposed=true;}
+ attachConsumer(dispose:()=>void|Promise<void>){if(this.closing||typeof dispose!=='function')throw Error('Native EV consumer lifetime required');this.consumers.push(dispose);}
+ dispose(){return this.closing??=Promise.resolve().then(()=>this.destroy());}
+ private async destroy(){
+  const errors:unknown[]=[];
+  for(const dispose of this.consumers){try{await dispose();}catch(error){errors.push(error);}}
+  this.consumers=[];
+  try{this.runtime.dispose();}
+  finally{this.decoded=undefined;this.source=new Uint8Array(0);this.placements=[];this.animations=[];this.scripts=[];this.volumes=[];}
+  if(errors.length===1)throw errors[0];
+  if(errors.length)throw new AggregateError(errors,'Native EV consumers failed to release');
+ }
 }
 export async function loadNativeEventResource(tables:NativeSceneTables,id:number,load:(path:string)=>Promise<Uint8Array>,manager:NativeEventManager,scripts?:NativeEventScriptRegistry){if(manager===undefined)throw Error('Native EV manager owner must be explicit');const record=tables.event(id);return new NativeEventDataResource(id,record.flags,await load('data/_evt/'+record.file),manager,scripts);}
 

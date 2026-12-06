@@ -162,9 +162,20 @@ export class NativeScriptContexts {
  }
  setPendingIo(io:Promise<void>){this.frame().io=io;}
  async pop(mode:0|1=0){if(mode!==0)throw Error('Native global mode1 context graphics cleanup not restored');const depth=this.host.depth,at=this.at(),f=this.frame();if(this.borrowed){this.removeBorrowed(depth,at,f);return;}if(this.view.getInt32(at+8,true)>0&&!f.io)throw Error('Native pending script IO owner missing');this.cancelLoads();f.closing=true;this.setDepth(depth+1);
-  f.execution?.released?.();if(f.io){await f.io;this.view.setUint32(at+8,0,true);}for(let i=0;i<4;i++){const event=f.events[i];const releasing=f.eventReleases?.get(event.id);if(releasing){await releasing;continue;}if(event.id&&event.resource&&!f.eventPending?.has(event.id)){await event.resource.dispose();event.resource=undefined;this.view.setBigUint64(at+56+i*16,0n,true);}}
+  const errors:unknown[]=[];
+  try{f.execution?.released?.();}catch(error){errors.push(error);}
+  if(f.io){try{await f.io;}catch(error){errors.push(error);}finally{this.view.setUint32(at+8,0,true);}}
+  for(const [index,event] of f.events.entries()){
+   const releasing=f.eventReleases?.get(event.id);
+   if(releasing){try{await releasing;}catch(error){errors.push(error);}continue;}
+   if(!event.id||!event.resource||f.eventPending?.has(event.id))continue;
+   try{await event.resource.dispose();}catch(error){errors.push(error);}
+   finally{event.resource=undefined;this.view.setBigUint64(at+56+index*16,0n,true);}
+  }
    if(depth+1<8&&this.view.getUint16(at,true)===0&&this.view.getUint16(at+2,true)===0&&[101,104].includes(this.view.getUint16(at+4,true))){const parent=this.at(depth+1);this.view.setUint16(0x7b972c-BASE,this.view.getUint16(parent,true),true);this.view.setUint32(0x7b972e-BASE,this.view.getUint32(parent+2,true),true);}
   this.globals.scriptFlags=(this.globals.scriptFlags&~0x4000)>>>0;this.view.setBigUint64(at+32,0n,true);this.frames[depth]=undefined;
+  if(errors.length===1)throw errors[0];
+  if(errors.length)throw new AggregateError(errors,'Native LIN context cleanup failed');
  }
  async pushOwned(ids:[number,number,number]){const generation=this.loadGeneration,previousDepth=this.host.depth,previous=this.frames[previousDepth],file=loadedLin(await this.load(scriptName(ids)));if(generation!==this.loadGeneration||this.host.depth!==previousDepth||this.frames[previousDepth]!==previous||previous?.closing)throw Error('Native script load cancelled by context change');if(this.host.depth===8){this.host.commit(ids,file,'load');this.attachCurrent(file);return;}
   const depth=this.host.depth-1;if(depth<0)throw Error('Native script context stack overflow');const at=this.at(depth);this.setDepth(depth);this.host.state.globals.fill(0,at,at+STRIDE);ids.forEach((id,i)=>{this.view.setUint16(at+2*i,id,true);this.view.setUint16(0x7b972c-BASE+2*i,id,true);});this.view.setUint32(at+12,file.bytecodeOffset,true);this.view.setUint32(at+16,file.bytecodeOffset,true);this.view.setUint32(at+24,file.textOffset,true);this.view.setUint32(0x76a400-BASE,0,true);this.frames[depth]={file,events:Array.from({length:4},()=>({id:0,flags:0}))};initializeNativeLinLoad(this.globals);
@@ -218,7 +229,9 @@ export class NativeScriptContexts {
   };
   if(!resource){clear();return;}
   const releases=frame.eventReleases??=new Map();
-  const release=Promise.resolve().then(()=>resource.dispose()).then(clear).finally(()=>releases.delete(id));
+  const release=Promise.resolve().then(()=>resource.dispose()).finally(()=>{
+   try{clear();}finally{releases.delete(id);}
+  });
   releases.set(id,release);
   return release;
  }
@@ -272,8 +285,8 @@ export class NativeScriptContexts {
    return event;
   }catch(error){
    if(!valid()&&event.resource){
-    await event.resource.dispose();
-    if(this.frames[owned]===frame&&frame.events[slot].id===id)this.writeEvent(owned,slot,{id:0,flags:0});
+    try{await event.resource.dispose();}
+    finally{if(this.frames[owned]===frame&&frame.events[slot].id===id)this.writeEvent(owned,slot,{id:0,flags:0});}
    }else (frame.eventFailures??=new Map()).set(id,error);
    throw error;
   }finally{
