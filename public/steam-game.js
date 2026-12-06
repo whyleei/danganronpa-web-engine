@@ -526,7 +526,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    dialogueAdvanceHeld=input.dialogueAdvanceHeld;
    dialogueAutoToggle=input.toggleDialogueAuto;
    dialogueRevealHeld=input.running;
-   dialogueSkipHeld=input.running&&input.dpadDown;
+   dialogueSkipHeld=input.scriptAccelerate;
    const touchFinisher=inputEdge&&session.finisherVisible&&session.gameInput.device==='touch';
    finisherFireEdge=input.firePressed||touchFinisher;
    if(touchFinisher)inputEdge=false;
@@ -562,12 +562,14 @@ export async function prepareSteamGame(canvas,controller,notify){
    const weaponMenuCancel=weaponMenu&&input.weaponMenuCancel?0x40:0;
    const controlEdge=players.selectedController!==-1&&input.enabled&&binding.modeState.submode===0
     ?(input.firePressed?g.readWord(0x7b92f0):0)|(input.menuCancel?g.readWord(0x7b92ec):0):0;
-   // 116460 includes VK_END/D-pad down in the shared held-button sample.
-   const runMask=input.running&&((input.enabled&&binding.modeState.submode===0)||input.dpadDown)?g.readWord(0x7b92cc):0;
+   const ordinaryRun=input.enabled&&binding.modeState.submode===0;
+   const runButton=g.readWord(0x7b92cc);
+   const runMask=input.sampledRun&&(ordinaryRun||input.scriptAccelerate)?runButton:0;
+   const runEdge=ordinaryRun&&input.runPressed?runButton:0;
    g.word(0x80352c,actionMask|(input.aimHeld?aimMask:0)|cameraShortcut|(input.fireHeld?fireMask:0)|
     runMask|input.dpad);
    const profileEdge=input.profilePressed&&binding.modeState.submode===1?0x80:0;
-   g.word(0x80352e,actionMask|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|controlEdge|profileEdge|
+   g.word(0x80352e,actionMask|runEdge|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|controlEdge|profileEdge|
     (input.firePressed?fireMask:0)|input.dpadPressed);
    passwordTick=session.advancePassword(sample.integerDelta);
   },

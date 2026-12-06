@@ -22,6 +22,8 @@ import {LinMachine} from '../../src/runtime/lin-machine.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
+// @ts-expect-error Buildless input module uses the port's browser entry point.
+import {createGameInput} from '../../public/game-input.js';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
 test('Steam 7030/26 opens the authored kill list, scrolls, and commits its selection through the archive owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader(),read=(name:string)=>reader.bytes(name);
@@ -1144,7 +1146,22 @@ test('Steam 7006 runs the five original help movies and the device-specific inst
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
 });
-test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tracks and cleanup',{skip:!existsSync('dataset.local.json')},async()=>{
+test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tracks and cleanup',{skip:!existsSync('dataset.local.json')},async t=>{
+ const doc=Object.assign(new EventTarget(),{querySelector:()=>null});
+ const pad={connected:false,axes:[0,0,0,0],buttons:Array.from({length:17},()=>({pressed:false}))};
+ for(const [key,value] of Object.entries({document:doc,window:new EventTarget(),
+  HTMLButtonElement:class {},HTMLElement:class {},navigator:{getGamepads:()=>[pad]}})){
+  const previous=Object.getOwnPropertyDescriptor(globalThis,key);
+  Object.defineProperty(globalThis,key,{value,configurable:true});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,key,previous);else Reflect.deleteProperty(globalThis,key);});
+ }
+ const input=createGameInput(new EventTarget());
+ const key=(type:string,code:string)=>doc.dispatchEvent(Object.assign(new Event(type),{code,repeat:false}));
+ const publish=(g:NativePlayerStartupGlobals)=>{
+  const sample=input.sample(0,false);
+  g.word(0x80352c,sample.dpad|(sample.scriptAccelerate?0x40:0));
+  return sample;
+ };
  const reader=await localCpkReader();
  try{
   const params=await reader.bytes('data/_dat/params64.bnd');
@@ -1160,14 +1177,25 @@ test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tra
     interruptWorldCamera:()=>effects.push('camera'),
     pauseOneShot:paused=>effects.push(paused?'pause':'resume'),playCue:cue=>effects.push(cue)
    });
-   g.dword(0x76075c,0x20000);g.word(0x80352c,0x4040);
+   g.dword(0x76075c,0x20000);
    const [start]=commands;assert.equal(start.operands[3],1);
    assert.deepEqual(flash.execute(start),{yield:true,nextOffset:start.offset});
    assert.ok(g.readDword(0x7ebba0)&0x8000000);assert.ok(g.readDword(0x76075c)&0x40000);
    await settleIo();flash.advance();assert.deepEqual(flash.execute(start),{yield:false});
    const rec=owner.get(g.readDword(0x76a0bc)),textureCount=owner.textures.size;
+   key('keydown','KeyZ');key('keydown','End');
+   assert.equal(publish(g).runPressed,true);assert.equal(publish(g).runPressed,false);
+   assert.equal(input.takeAction(),false);
    flash.advance();
    assert.equal(rec.v.getFloat32(140,true),id===1000?1:8);
+   key('keyup','KeyZ');key('keyup','End');
+   pad.connected=true;pad.buttons[13].pressed=true;pad.buttons[1].pressed=true;
+   assert.equal(publish(g).scriptAccelerate,false);flash.advance();assert.equal(rec.v.getFloat32(140,true),1);
+   pad.buttons[1].pressed=false;pad.buttons[0].pressed=true;
+   assert.equal(publish(g).scriptAccelerate,true);flash.advance();assert.equal(rec.v.getFloat32(140,true),id===1000?1:8);
+   assert.equal(input.takeAction(),true);
+   pad.buttons[0].pressed=false;pad.buttons[13].pressed=false;pad.connected=false;
+   assert.equal(publish(g).scriptAccelerate,false);flash.advance();assert.equal(rec.v.getFloat32(140,true),1);
    if(id===1000){assert.equal(rec.v.getInt16(56,true),640);assert.equal(rec.v.getUint32(288,true),4106);}
    const firstWait=commands[1];
    assert.deepEqual(flash.execute(firstWait),{yield:true,nextOffset:firstWait.offset});
@@ -1186,7 +1214,7 @@ test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tra
    assert.deepEqual(effects,id===1000?['camera','pause',1026,'resume']:['pause',1032,1026,'resume']);
    owner.dispose();
   }
- }finally{await reader.close();}
+ }finally{input.dispose();await reader.close();}
 });
 test('Steam 7006 kotodama acquisition binds all eight original atlas rows and releases the shared flash slot',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();

@@ -279,6 +279,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   // 09AE50 -> 09B2F0, default Steam keyboard/mouse combat bindings.
   playerStartup.dword(0x7b92c4,1);
   playerStartup.dword(0x7b92c8,2);
+  playerStartup.dword(0x7b92cc,0x40);
   playerStartup.dword(0x7b92d0,32);
   playerStartup.dword(0x7b92d4,0x10);
   playerStartup.dword(0x7b92e0,0x80); // Steam 09AEC8 / 09B336.
