@@ -58,6 +58,7 @@ export type NativeAiSequenceBackend={
  landed?:()=>boolean;noFloor?:()=>boolean;refreshGround?:()=>void;
  setBodyPassThrough?:(value:boolean)=>void;setDirectImpulse?:(value:boolean)=>void;
  impactReached?:()=>boolean;prepareLandingFloor?:()=>void;preserveImpulse?:()=>void;
+ setActionFlag?:(bit:number)=>void;
  startEffect?:(id:number,slot:number,bone:number)=>void;hideModel?:()=>void;
  attachModel?:(id:number,slot:number,bank:number,bone:number)=>void;
  animateModel?:(clip:number,slot:number,reuse:boolean)=>void;
@@ -114,6 +115,7 @@ export function updateNativeAiSequence(s:NativeAiSequenceState,backend:NativeAiS
   if(op===64){if(!backend.hideModel)throw Error('Native02CB63 AI visibility owner unavailable');backend.hideModel();s.pc++;continue;}
   if(op===68){if(!backend.preserveImpulse)throw Error('Native02CB90 AI momentum owner unavailable');backend.preserveImpulse();s.pc++;continue;}
   if(op===69){if(!backend.locomotionScale)throw Error('Native02AA70 AI speed multiplier owner unavailable');backend.locomotionScale(word(pc+1)/100);s.pc+=2;continue;}
+  if(op===70){if(!backend.setActionFlag)throw Error('Native02CC06 AI action flags owner unavailable');backend.setActionFlag(word(pc+1));s.pc+=2;continue;}
   if(op===73){if(!backend.retainCue)throw Error('Native02BFE0 retained cue owner unavailable');backend.retainCue(word(pc+1));s.pc+=2;continue;}
   if(op===74){if(!backend.stopRetainedCue)throw Error('Native02BFE0 retained cue owner unavailable');backend.stopRetainedCue();s.pc++;continue;}
   throw new Error('Native AI sequence opcode not recovered: '+op+' at word '+pc);

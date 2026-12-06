@@ -30,7 +30,7 @@ import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_CROSSING_CUES,NATIVE_CHASER_DOOR_CUE
 import {NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from '../src/runtime/dialogue-host.ts';
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
-import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_BALL_PROJECTILE_CUES,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_CUES} from '../src/runtime/native-enemy-grenades.ts';
+import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_BALL_PROJECTILE_CUES,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_CUES,NATIVE_HAZARD_SPLASH_MODELS,NATIVE_HAZARD_SPLASH_CUE} from '../src/runtime/native-enemy-grenades.ts';
 import {nativeBallEnemy,nativeControlEnemyStyle,nativeFlyingEnemy,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_BALL_CUES,NATIVE_BALL_FALL_MODEL,NATIVE_BALL_FALL_EFFECT,NATIVE_FLYING_CUES,NATIVE_FLYING_APPROACH_MODEL,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
@@ -234,7 +234,7 @@ try{
   for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
- let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false,scoutAssetsPlanned=false,authoredWaitPlanned=false,rampageAssetsPlanned=false;
+ let grenadeAssetsPlanned=false,rescueAssetsPlanned=false,jumpAssetsPlanned=false,shieldAssetsPlanned=false,scoutAssetsPlanned=false,authoredWaitPlanned=false,rampageAssetsPlanned=false,hazardAssetsPlanned=false;
  async function event(id:number){
   if(followedEvents.has(id))return;
   followedEvents.add(id);
@@ -280,6 +280,12 @@ try{
     motionFiles(tables.motions(character.id));
     const enemyType=characterRows.getInt16(characterRowsStart+72*character.id+2,true);
     const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType),ordinary=nativeOrdinaryEnemy(enemyType),grenade=nativeGrenadeEnemy(enemyType),ball=nativeBallEnemy(enemyType),flying=nativeFlyingEnemy(enemyType);
+    if(placement.type==='character'&&!hazardAssetsPlanned&&
+      (ordinary||scout||grenade||shield||ball||flying||enemyType===NATIVE_JUMP_ENEMY_TYPE||enemyType===NATIVE_RAMPAGE_ENEMY_TYPE||nativeRescueKind(enemyType)!==null)){
+     hazardAssetsPlanned=true;
+     for(const id of NATIVE_HAZARD_SPLASH_MODELS)model(id);
+     await cue(resolveNativeSe(sound,NATIVE_HAZARD_SPLASH_CUE),true);
+    }
     const controlStyle=nativeControlEnemyStyle(enemyType);
     if(placement.type==='character'&&controlStyle>=0){
      add(nativeUiResourcePath(nativeControlledPortrait(controlStyle),23,3),{format:'bin'});

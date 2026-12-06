@@ -2766,7 +2766,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const {b,g,h,contexts}=fixture(1,0x100000);
    const random=NativeRandom.seeded(31);g.random=random;
    await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
-   const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   let map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,
     read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
@@ -3180,6 +3180,83 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         for(let n=0;n<100&&pool.lifecycle.owns(falling);n++)fallFrame();
         assert.ok(!pool.lifecycle.owns(falling));assert.equal(recordedDefeats.at(-1),38);
        }finally{enemies.discard(falling);}
+       const safeMap=map;
+       const advanceHazardControllers=()=>{
+        enemies.updateControllers(0,clock,sweepPose,motion);
+        for(const actor of pool.lifecycle.ordered())if(actor instanceof NativePoolActor&&actor.model){
+         motion.update(actor.model,clock);actor.model.flags&=~0x1000;
+        }
+        enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
+       };
+       const hazardCueCount=()=>projectileCues.filter(cue=>cue===670).length;
+       for(const [id,x,y,splashId] of [[47,299.4,59,679],[65,-82.56181,-25.932062,673]] as const){
+        const falling=spawnFall();assert.ok(falling instanceof NativePoolActor);
+        const contact=()=>falling.physics!.ignoreMask&0x1000000;
+        const body=falling.physics!,model=falling.model!;
+        try{
+         const [fx,fy,fz]=model.position;
+         placement.heading(falling,0);
+         assert.ok(enemies.offerStandardHit(falling,[fx+2,fy,fz],[fx+.2,fy,fz],0,100,false,8));
+         enemies.updateControllers(2,clock,sweepPose,motion);
+         assert.equal(falling.workView.getInt16(190,true),47);
+         // Run the actual knockdown clip to the temporarily unfiltered sample.
+         for(let n=0;n<200&&(!n||contact());n++)advanceHazardControllers();
+         assert.equal(contact(),0);
+         map=new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000);
+         const scratch={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+         const water={...map.sampleFloor(x,y,map.noFloor,0,false,scratch)};
+         const base={...map.sampleFloor(x,y,map.noFloor,0x1000000,false,scratch)};
+         assert.ok(water.mask&0x1000000);assert.equal(base.mask>>>28,splashId===673?11:15);
+         // Supply a descending sample at the real map face to isolate the
+         // collision and effect path from authored positioning and AI.
+         placement.place(falling,[x,y,water.height+.25],0);
+         body.groundHeight=water.height;body.verticalVelocity=-.125;
+         const before=hazardCueCount();
+         advanceHazardControllers();assert.ok(contact());assert.equal(body.groundHeight,Math.fround(water.height-20));
+         const splash=[...pool.lifecycle.ordered()].find(a=>a.id===splashId);
+         assert.ok(splash instanceof NativePoolActor);
+         assert.equal(splash.model!.position[2],base.height);
+         assert.equal(splash.model!.heading,model.heading);
+         assert.equal(splash.model!.channels[0]!.clip,0);assert.equal(hazardCueCount(),before+1);
+         advanceHazardControllers();assert.equal(hazardCueCount(),before+1);
+         const generation=splash.allocationGeneration;
+         enemies.discard(falling);
+         assert.ok(pool.lifecycle.owns(splash));
+         for(let n=0;n<100&&pool.lifecycle.owns(splash);n++)advanceHazardControllers();
+         assert.equal(splash.allocationGeneration,generation);assert.ok(!pool.lifecycle.owns(splash));
+        }finally{enemies.discard(falling);map=safeMap;}
+       }
+       const recoveryEvent=new NativeEventFile(await read('data/_evt/'+tables.event(634).file));
+       const recoveryRow=recoveryEvent.placements().find(p=>p.type==='character'&&p.group===2)!;
+       const allocateRecovery=await enemies.prepareGenerated(recoveryRow.data,recoveryRow.chunk,id=>preload.prepare(id));
+       const recovering=allocateRecovery();assert.ok(recovering instanceof NativePoolActor);
+       try{
+        map=new NativeMapCollision(await read('data/_map/'+tables.map(47).file),1000);
+        const x=299.4,y=59;
+        const landing=map.sampleFloor(x,y,map.noFloor,0,false,{height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0});
+        assert.ok(landing.mask&0x1000000);
+        placement.place(recovering,[x,y,landing.height],0);placement.heading(recovering,0);
+        const body=recovering.physics!,channel=recovering.model!.channels[0]!;
+        const action=()=>recovering.workView.getInt16(190,true);
+        const airClips=[57,60].map(id=>nativeEnemyMotionClip(0,id));
+        const before=hazardCueCount();
+        assert.ok(enemies.offerStandardHit(recovering,[x+2,y,0],[x+.2,y,0],0,100,true));
+        enemies.updateControllers(2,clock,sweepPose,motion);assert.equal(action(),47);
+        for(let n=0;n<160&&action()===47;n++){
+         // Supply the measured support result to the controller at landing.
+         if(airClips.includes(channel.clip)){
+          body.verticalVelocity=0;body.floorMask=landing.mask;body.groundHeight=landing.height;
+         }
+         advanceHazardControllers();
+        }
+        assert.equal(action(),26);assert.equal(channel.clip,nativeEnemyMotionClip(0,77));
+        assert.equal(hazardCueCount(),before+1);
+        assert.ok([...pool.lifecycle.ordered()].some(a=>a.id===679));
+        for(let n=0;n<199;n++)advanceHazardControllers();
+        assert.equal(action(),26);assert.equal(hazardCueCount(),before+1);
+        for(let n=0;n<5&&action()===26;n++)advanceHazardControllers();
+        assert.notEqual(action(),26);
+       }finally{enemies.discard(recovering);map=safeMap;}
       }finally{
        aiChoice=undefined;aiArgument=0;
        enemies.clearProjectiles();

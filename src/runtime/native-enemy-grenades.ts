@@ -22,6 +22,8 @@ export const NATIVE_BALL_PROJECTILE_CUES=[179,235,236] as const;
 export const NATIVE_FLYING_PROJECTILE_MODELS=[64,684] as const;
 export const NATIVE_FLYING_PROJECTILE_EFFECTS=[46,86,87,88,89] as const;
 export const NATIVE_FLYING_PROJECTILE_CUES=[180,247,248] as const;
+export const NATIVE_HAZARD_SPLASH_MODELS=[673,679] as const;
+export const NATIVE_HAZARD_SPLASH_CUE=670;
 const f=Math.fround,mul=(a:number,b:number)=>f(f(a)*f(b)),add=(a:number,b:number)=>f(f(a)+f(b)),sub=(a:number,b:number)=>f(f(a)-f(b)),div=(a:number,b:number)=>f(f(a)/f(b));
 type ActorRef={actor:NativePoolActor;generation:number};
 type ProjectileMomentum={lateral:number;forward:number;spinX:number;spinY:number};
@@ -30,7 +32,8 @@ type EnemyGrenade={kind:'grenade';body:ActorRef;effect:ActorRef|null;thrower:Act
 type FlyingCharge={ticks:number;duration:number;effect:NativeEmitterHandle|undefined};
 type EnemyContactProjectile=ProjectileMomentum&{kind:'contact';body:ActorRef;holder:ActorRef|null;trail:NativeEmitterHandle|undefined;
  lift:number;delay:number;left:number;radius:number;hitKind:number;hitCue:number;damage:number;mask:number;previous:WorldPoint;charge?:FlyingCharge};
-type EnemyProjectile=EnemyGrenade|EnemyContactProjectile;
+type EnemyHazardSplash={kind:'splash';body:ActorRef;holder:null};
+type EnemyProjectile=EnemyGrenade|EnemyContactProjectile|EnemyHazardSplash;
 export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;enemyDamage:number};
 export type NativeContactProjectileEffects={spread:number;start:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined};
 type EnemyProjectileContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean,hitKind?:number)=>void;
@@ -71,6 +74,28 @@ export class NativeEnemyProjectilePool<T>{
  reserveNext(){
   const index=this.freeSlot();
   if(index>=0)this.next=(index+1)%this.entries.length;
+ }
+ /** 02AA70/039AC0 -> 030FA0/030F30. Splash animation lives in the
+  * same native registry as projectiles and outlives the falling actor. */
+ startHazardSplash(surface:11|15,position:WorldPoint,heading:number,cueOrigin:WorldPoint){
+  const {pool,effects}=this;
+  if(!effects)throw Error('Native 041380 hazard splash sound owner unavailable');
+  const slot=this.freeSlot();
+  const actor=slot>=0?pool.allocate(NATIVE_HAZARD_SPLASH_MODELS[surface===11?0:1],8):null;
+  if(actor){
+   try{
+    const {model,physics:body}=actor,channel=model?.channels[0];
+    if(!model||!body||!channel)throw Error('Native 030FA0 hazard splash parts unavailable');
+    this.placement.place(actor,position,0);
+    this.placement.heading(actor,heading);
+    body.flags|=0x8000;
+    model.flags=0;
+    requestNativeActorMotion(actor,0);
+    this.entries[slot]={kind:'splash',body:{actor,generation:actor.allocationGeneration},holder:null};
+    this.next=(slot+1)%this.entries.length;
+   }catch(error){pool.lifecycle.release(actor);throw error;}
+  }
+  effects.sound(NATIVE_HAZARD_SPLASH_CUE,cueOrigin);
  }
  attach(owner:NativePoolActor,hand:0|1|null){
   const index=this.freeSlot();
@@ -316,6 +341,12 @@ export class NativeEnemyProjectilePool<T>{
    if(!map)throw Error('Native031610 projectile collision owner unavailable');
    const actor=entry.body.actor,source=entry.holder?.actor??actor;
    applyNativeActorSurface(actor,source,this.globals,map,this.floor,clock.integerDelta);
+   if(entry.kind==='splash'){
+    const model=actor.model!,channel=model.channels[0]!;
+    if(channel.flags&1)this.release(entry); // 02EBB0 ends on the resolved motion's completion bit.
+    else if(model.parent)model.flags=0x2000;
+    continue;
+   }
    if(entry.kind==='contact'){this.advanceContactProjectile(entry,clock);continue;}
    const flight=entry.flight;
    if(flight)this.advanceMomentum(actor,flight,clock.normalizedDelta);
@@ -369,7 +400,7 @@ export class NativeEnemyProjectilePool<T>{
   const slot=this.entries.indexOf(entry);
   if(slot<0)return;
   if(entry.kind==='contact'){entry.charge?.effect?.stop();entry.trail?.stop();}
-  else if(entry.effect&&this.live(entry.effect))this.pool.lifecycle.release(entry.effect.actor);
+  else if(entry.kind==='grenade'&&entry.effect&&this.live(entry.effect))this.pool.lifecycle.release(entry.effect.actor);
   if(this.live(entry.body))this.pool.lifecycle.release(entry.body.actor);
   this.entries[slot]=null;
  }
