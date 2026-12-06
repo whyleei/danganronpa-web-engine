@@ -11,10 +11,11 @@ import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeDecelerate,na
 import {nativeActorContactMovement,nativeBodyMovementView,readNativeActorMovement,writeNativeActorMovement} from './native-body-movement.ts';
 import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
+import {nativeAiAngleWithin,nativeEnemyTargetReachable} from './native-enemy-ai.ts';
 import {nativeControllerCameraActor} from './native-player-camera.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
 import {nativeRectFacing,type NativeActorPlacement} from './native-actor-placement.ts';
-import type {NativeWorldActor} from './native-world-state.ts';
+import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeUiSolidWork} from './native-ui-resource.ts';
 import {NATIVE_SCISSOR_CHARGE_AURAS,type NativePlayerScissors} from './native-player-scissors.ts';
 import {NATIVE_FORM_EFFECT} from './native-player-form-change.ts';
@@ -884,9 +885,9 @@ export class NativePlayerUpdate{
   const channel=model?.channels[1];
   if(!model||!body||!owners||!pose||!channel)throw Error('Native053FC0 aim motion/pose owner unavailable');
   const selection=g.readWord(0x7b9372);
-  const assist=!!(g.readDword(0x7b93f4)&0x800000)&&selection!==6&&selection!==7;
+  const assist=this.game.hasSkill(23)&&selection!==6&&selection!==7;
   if(channel.clip!==24){
-   if(assist&&!(g.readDword(0x7ebbc4)&4))throw Error('Native053FC0 aim-assist target query unavailable');
+   const target=assist&&!(g.readDword(0x7ebbc4)&4)?this.aimAssistTarget(actor,owners):null;
    if(!owners.playAimCue)throw Error('Native053FC0 aim sound owner unavailable');
    const clip=owners.motion.findClip(model,24);
    if(!clip)throw Error('Native053FC0 aim ready clip 24 unavailable');
@@ -896,12 +897,19 @@ export class NativePlayerUpdate{
    requestNativePlayerMotion(actor,24,1,true,false,owners.motion);
    requestNativePlayerMotion(actor,24,0,true,false,owners.motion);
    const pitch=g.readFloat(0x2e440c),pi=f(Math.PI);
-   const desired=f(f(f(-pitch*180)/pi)-10);
+   let desired=f(f(f(-pitch*180)/pi)-10);
+   if(target?.model){
+    const from=model.position,to=target.model.position;
+    const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]),dz=f(to[2]-from[2]);
+    const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+    body.heading=model.heading=f(Math.atan2(dy,dx));
+    desired=f(f(-f(Math.atan2(dz,distance))*180)/pi);
+   }
    const clamped=Math.min(w.getFloat32(84,true),Math.max(w.getFloat32(80,true),desired));
    g.float(0x2e44fc,Math.trunc(f(f(pitch*360)/f(2*pi))));
    g.float(0x2e4500,clamped);
    w.setInt32(92,0,true);w.setInt32(96,32*nativeMotionClipDurationFrames(clip),true);
-   w.setUint32(100,w.getUint32(100,true)&~0x40000000,true);
+   w.setUint32(100,(w.getUint32(100,true)&~0x40000000)|(target?0x40000000:0),true);
    for(const chaser of chasers){
     if(!(chaser instanceof NativePoolActor))throw Error('Native063E70 invalid chaser');
     const bits=4|(((chaser.characterId-1)&65535)>2?8:0);
@@ -911,7 +919,8 @@ export class NativePlayerUpdate{
    g.float(0x2e44f0,nativeDegreesToRadians(f(g.readFloat(0x7ebbf0)-clamped)));
    owners.playAimCue(109);
   }
-  if(!assist||!(w.getUint32(100,true)&0x40000000)){
+  const snapped=assist&&!!(w.getUint32(100,true)&0x40000000);
+  if(!snapped){
    const heading={heading:w.getFloat32(68,true),targetHeading:w.getFloat32(72,true),turnRate:w.getFloat32(76,true)};
    nativeTurn(heading,{targetHeading:g.readFloat(0x2e44ec),normalizedDelta:clock.normalizedDelta,multiplier:1,epsilon:.06981316953897476});
    w.setFloat32(68,heading.heading,true);w.setFloat32(72,heading.targetHeading,true);
@@ -920,6 +929,7 @@ export class NativePlayerUpdate{
   const total=w.getInt32(96,true),elapsed=w.getInt32(92,true),ended=!!(channel.flags&1);
   g.dword(0x2e4510,ended?total:elapsed);g.dword(0x2e4514,total);
   if(ended){
+   if(!snapped)body.heading=model.heading=g.readFloat(0x2e44ec);
    const v=new DataView(this.params.buffer,this.params.byteOffset,this.params.length),base=Number(v.getBigUint64(24,true));
    w.setInt32(92,32*v.getInt32(base+12,true),true);
    const weapon=actor.attachments[2];
@@ -932,6 +942,29 @@ export class NativePlayerUpdate{
   }
   g.dword(0x2e4504,2);
   this.trace.push('053FC0-ready-aim');
+ }
+ /** 05418D searches from the existing goal camera position, then the ready
+  * state turns the player's model/body toward that target just once. */
+ private aimAssistTarget(player:NativePoolActor,owners:NativePlayerUpdateOwners){
+  const g=this.g,actors=owners.actors;
+  const origin:WorldPoint=[g.readFloat(0x2e4418),g.readFloat(0x2e441c),g.readFloat(0x2e4420)];
+  const yaw=g.readFloat(0x2e4430),radius=f(f(g.readDword(0x2e43e4,true))*f(.01));
+  let best=f(radius*radius),result:NativePoolActor|null=null;
+  for(const controller of actors.players.controllers){
+   if(!controller)continue;
+   const target=controller.actor;
+   if(!(target instanceof NativePoolActor)||!target.model||!actors.owns(target))throw Error('Native040460 invalid aim target actor');
+   if(!target.workView.getInt16(80,true)||!(target.flags&4)||target.flags&16)continue;
+   const to=target.model.position,dx=f(to[0]-origin[0]),dy=f(to[1]-origin[1]),squared=f(f(dx*dx)+f(dy*dy));
+   if(squared>=best)continue;
+   const bearing=f(Math.atan2(dy,dx));
+   if(!nativeAiAngleWithin(yaw,nativeWrapAngle(f(bearing+f(-3.1241393))),nativeWrapAngle(f(bearing+f(Math.PI)))))continue;
+   const map=owners.collision();
+   if(!map)throw Error('Native027C90 aim collision owner unavailable');
+   if(!nativeEnemyTargetReachable(player,target,map,()=>actors.ordered(),this.surfaceSample,f(Math.sqrt(squared)),origin,{ignored:player,below:10,above:10}))continue;
+   result=target;best=squared;
+  }
+  return result;
  }
  /** 054480 keeps the existing weapon lease and drives the upper channel.
   * Fire and reload edges remain explicit until their state owners are bound. */

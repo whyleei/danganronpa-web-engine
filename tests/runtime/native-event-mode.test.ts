@@ -6365,7 +6365,7 @@ test('Steam selector25 draws weighted gacha rewards and launches pickups from li
  }finally{await reader.close();}
 });
 
-test('05E3D0 applies the Steam SKILL64 aim modifiers and uses the sampled sprint input', {skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam aiming uses the SKILL64 modifiers, sprint input and a live EVENT634 target', {skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(a=>a.path));
@@ -6386,16 +6386,22 @@ test('05E3D0 applies the Steam SKILL64 aim modifiers and uses the sampled sprint
   const stop=()=>assert.fail('Unexpected player creation callback');
   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],
    modelVisibility:()=>0,preload:id=>prepare.prepare(id),special81:stop,enterState1:stop,motionBanks:stop,camera:stop,update:stop});
+  const random=NativeRandom.seeded(7),cues:number[]=[];
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>collision,
+   loadTuning:()=>read('data/_dat/enemy64.bnd'),async loadAi(){
+    const inputs=await Promise.all(['Choice','Char','Action'].map(k=>read('data/_dat/AIData'+k+'Tbl64.bnd')));
+    return {selection:new NativeAiSelection(inputs[0],inputs[1],inputs[2]),random,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false};
+   }});
   try{
    await prepare.prepare(1);
    const actor=factory.createResidentCharacter(1)!,model=actor.model!,body=actor.physics!;
    bindNativePlayerMotionBanks(pool,actor,characters,1);
    const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
    let sprint=false;
-   const update=new NativePlayerUpdate(g,game,params,NativeRandom.seeded(7),undefined,{
+   const update=new NativePlayerUpdate(g,game,params,random,undefined,{
     actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
     updateWeaponCounter:()=>{},aimInput:{poll:()=>{},rawType:()=>0},skillValues:()=>skills,
-    aimSprintHeld:()=>sprint,
+    aimSprintHeld:()=>sprint,playAimCue:id=>cues.push(id),
    });
    update.bindPose(new NativeModelPose(pool));
    owners.player=actor;game.nativeBoot.playerModelId=1;game.work[22]=6;
@@ -6423,7 +6429,40 @@ test('05E3D0 applies the Steam SKILL64 aim modifiers and uses the sampled sprint
    g.dword(0x7b93f4,0);
    update.update(actor,tick);
    assert.equal(model.channels[0]?.speed,32);
-  }finally{pool.lifecycle.clearPlayers();pool.lifecycle.releaseAll();resources.dispose();}
+
+   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
+   await prepare.prepare(tables.characterByName(row.name).id);
+   const target=await enemies.create(row.data,row.chunk) as NativePoolActor;
+   const to=target.model!.position,from:WorldPoint=[to[0],to[1]-1.5,to[2]-.25];
+   placement.place(actor,from,0);
+   from.forEach((value,axis)=>g.float(0x2e4418+4*axis,value));
+   g.float(0x2e4430,Math.PI/2);g.float(0x2e44ec,0);g.float(0x2e440c,0);
+   g.dword(0x2e43e4,500);g.dword(0x7b93f4,1<<23);g.float(0x803520,0);
+   const upper=model.channels[1],ready=()=>{actor.word(36,11);upper.clip=0;upper.flags=0;update.update(actor,tick);};
+   ready();
+   assert.equal(actor.workView.getUint32(100,true)&0x40000000,0x40000000);
+   assert.equal(model.heading,Math.fround(Math.PI/2));assert.equal(body.heading,model.heading);
+   assert.ok(Math.abs(g.readFloat(0x2e4500)+Math.atan2(to[2]-model.position[2],1.5)*180/Math.PI)<.0001);
+   upper.flags|=1;update.update(actor,tick);
+   assert.equal(actor.u16(36),12);assert.equal(model.heading,Math.fround(Math.PI/2));
+   g.word(0x7b9372,6);ready();
+   assert.equal(actor.workView.getUint32(100,true)&0x40000000,0);
+   assert.equal(g.readFloat(0x2e4500),-10);
+   g.float(0x2e44ec,.5);upper.flags|=1;update.update(actor,tick);
+   assert.equal(model.heading,.5);assert.equal(body.heading,.5);
+   g.word(0x7b9372,0);g.dword(0x2e43e4,100);ready();
+   assert.equal(actor.workView.getUint32(100,true)&0x40000000,0);
+   g.dword(0x2e43e4,500);g.dword(0x7ebbc4,4);ready();
+   assert.equal(actor.workView.getUint32(100,true)&0x40000000,0);
+   g.dword(0x7ebbc4,0);
+   g.word(0x7b9372,0);target.workView.setInt16(80,0,true);ready();
+   assert.equal(actor.workView.getUint32(100,true)&0x40000000,0);
+   assert.equal(g.readFloat(0x2e4500),-10);
+   assert.deepEqual(cues,[109,109,109,109,109]);
+  }finally{
+   for(const controller of owners.controllers)if(controller)enemies.discard(controller.actor);
+   pool.lifecycle.clearPlayers();pool.lifecycle.releaseAll();resources.dispose();
+  }
  }finally{await reader.close();}
 });
 
