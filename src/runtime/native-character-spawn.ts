@@ -272,7 +272,8 @@ class PlacedEnemyController {
  private sightLossEnabled=true;
  private acceptsCombatNotice=true; // 03E790 initializes +4754, consumed by 035F30.
  private sightDelay:number|undefined;
- private sight?:{phase:2|3|5;ticks:number;turn?:Position};
+ private sight?:{phase:2|3|5;ticks:number;point?:Position};
+ private sightReturn?:{point:Position;section:number;cursor:number};
  private notice?:{actor:NativePoolActor;generation:number;ticks:number;closing:boolean};
  private allyNotice?:{actor:NativePoolActor;generation:number;position:Position;waiting:boolean};
  private readonly noticeBasis=Float32Array.of(6,0,0,0,0,6,0,0,0,0,6,0,0,0,0,1);
@@ -1143,6 +1144,8 @@ class PlacedEnemyController {
  private ai(frame:ClassZeroFrame){
   const state=this.sequence;
   if(this.state===2&&this.sight?.phase===5){this.advanceSightSearch(frame);return;}
+  if(this.state===5&&this.sight?.phase===5){this.advanceSightReturn(frame);return;}
+  if(this.state===6&&this.sight?.phase===5){this.advanceSightWander(frame);return;}
   if(this.state===9){
    const action=this.resumeAction;
    if(!action)throw Error('Native03CF60 recovery action unavailable');
@@ -2123,7 +2126,8 @@ class PlacedEnemyController {
  private advanceSightCombat(frame:ClassZeroFrame){
   const {actor,aiOwner,attack,sequencePool,sightDelay}=this;
   const player=frame.player,model=actor.model!;
-  const sight=this.state===3&&this.sight?.phase!==5||this.state===2&&this.sight?.phase===5?this.sight:undefined;
+  const searching=this.state===2||this.state===5||this.state===6;
+  const sight=(this.sight?.phase===5?searching:this.state===3)?this.sight:undefined;
   if(!this.rampage||this.state!==1&&!sight||this.sightWarmup||this.passThrough||
    sightDeferredActions.has(actor.workView.getInt16(190,true)))return;
   if(!aiOwner)throw Error('Native039480 combat sight owner unavailable');
@@ -2163,6 +2167,9 @@ class PlacedEnemyController {
    this.notice={actor:marker,generation:marker.allocationGeneration,ticks:30,closing:false};
   }
   attack.playCue(156);
+  // 03CF60(1) → virtual 104 (038AE0) keeps the last ordinary XY, work+280
+  // and the queue's read index. Reacquiring a target during search keeps them.
+  if(this.state===1)this.sightReturn={point:[...model.position],section:actor.workView.getInt32(280,true),cursor:this.cursor};
   this.sightDelay=undefined;
   this.clearPrimaryActions();
   this.commands=null;this.waitTicks=null;this.sequence.words=null;this.scriptPoint=null;this.damageNotice=null;
@@ -2186,10 +2193,10 @@ class PlacedEnemyController {
  /** 03D740 runs a search turn and idle while no target passes 039480. */
  private advanceSightSearch(frame:ClassZeroFrame){
   const sight=this.sight!,{actor}=this,model=actor.model!,work=actor.workView;
-  if(sight.turn){
-   const goal=nativeBearing([...model.position],[...sight.turn]);
+  if(sight.point){
+   const goal=nativeBearing([...model.position],[...sight.point]);
    if(Math.abs(nativeAngleDifference(model.heading,goal))<=f(Math.PI/180)){
-    sight.turn=undefined;
+    sight.point=undefined;
     work.setInt16(190,32,true);
     this.startSequence(rescueIdle);
    }else{
@@ -2198,17 +2205,62 @@ class PlacedEnemyController {
    }
   }
   this.advanceTargetSequence(frame);
-  if(sight.turn||this.sequence.words){
-   if(sight.ticks>0)sight.ticks--;
-   else throw Error('Native03D740 class6 search expiry action 48 unavailable');
+  if(sight.point||this.sequence.words){
+   if(sight.ticks>0){sight.ticks--;return;}
+   const route=this.sightReturn;
+   if(!route)throw Error('Native038AE0 class6 authored return point unavailable');
+   // 03D740 → 039AC0(48) → 02A1F0 uses approach sequence 25 and no
+   // general duration limit. The tighter limit runs only inside the outer ring.
+   this.clearPrimaryActions();this.sequence.words=null;sight.point=undefined;
+   this.state=5;sight.ticks=1800;
+   work.setInt16(190,48,true);
+   this.beginApproach(route.point,1.5,-1,300,true);
+   this.targetMotion(frame,16);
    return;
   }
   if(!frame.player?.model)return;
   // 0045E0 adds the RNG integer directly to the heading, then stores a world point.
   const heading=nativeWrapAngle(f(model.heading+this.aiOwner!.random.inclusive(-30,30)));
   const [x,y,z]=model.position;
-  sight.turn=[f(x+f(Math.cos(heading))),f(y+f(Math.sin(heading))),z];
+  sight.point=[f(x+f(Math.cos(heading))),f(y+f(Math.sin(heading))),z];
   work.setInt16(190,45,true);
+ }
+ /** 03CF60(5) restores the POST_ENM section and read index after action 48. */
+ private advanceSightReturn(frame:ClassZeroFrame){
+  const sight=this.sight!,route=this.sightReturn;
+  if(!route||!this.approach)throw Error('Native03CF60 class6 return action unavailable');
+  this.advanceApproach(frame,route.point);
+  if(this.approach){
+   if(sight.ticks>0)sight.ticks--;
+   else this.startSightWander(frame);
+   return;
+  }
+  this.clearPrimaryActions();this.sequence.words=null;
+  this.state=1;this.sight=undefined;this.sightReturn=undefined;this.enteredPlayerCombat=false;
+  this.useTarget(null);
+  const work=this.actor.workView;
+  work.setFloat32(40,0,true);work.setFloat32(44,0,true);
+  work.setInt32(280,route.section,true);
+  this.loadCommands();
+  this.cursor=route.cursor;
+  this.startScriptAction(frame,this.commands![this.cursor++]);
+ }
+ /** 03D4D6 / 03D4F3 → 039AC0(30) → 02A0C0 / 027590. */
+ private startSightWander(frame:ClassZeroFrame){
+  const sight=this.sight!,rng=this.aiOwner!.random,[x,y,z]=this.actor.model!.position;
+  this.clearPrimaryActions();this.sequence.words=null;
+  this.state=6;sight.ticks=300;
+  sight.point=[f(x+rng.float(-5,5)),f(y+rng.float(-5,5)),z];
+  this.actor.workView.setInt16(190,30,true);
+  this.targetMotion(frame,2);
+ }
+ private advanceSightWander(frame:ClassZeroFrame){
+  const sight=this.sight!,goal=sight.point;
+  if(!goal)throw Error('Native02A0C0 class6 wander point unavailable');
+  const [x,y]=this.actor.model!.position,dx=f(goal[0]-x),dy=f(goal[1]-y);
+  if(!sight.ticks||f(f(dx*dx)+f(dy*dy))<f(1.69)){this.startSightWander(frame);return;}
+  sight.ticks--;
+  this.stepApproach({goal},frame,false);
  }
  /** 039250 switches the native sign to clip 2 and retires its actor. */
  private updateNotice(frame:ClassZeroFrame){
@@ -2301,7 +2353,8 @@ class PlacedEnemyController {
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  const sightRecovery=this.sight?.phase===5&&(command===48&&this.state===5||command===30&&this.state===6);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&!sightRecovery&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;

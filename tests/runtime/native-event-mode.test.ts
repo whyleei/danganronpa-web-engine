@@ -1956,6 +1956,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const rampageDrops:(readonly[number,number]|null)[]=[],rampageExp:number[]=[],rampageDefeatFx:number[]=[];
   const aiData=await Promise.all(['Choice','Char','Action'].map(kind=>read('data/_dat/AIData'+kind+'Tbl64.bnd')));
   const selection=new NativeAiSelection(aiData[0],aiData[1],aiData[2]);
+  const controllerRandom=NativeRandom.seeded(2);
   let callbacksEnabled=true,scanDisabled=false;
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const companionCues:number[]=[],companionStops:number[]=[];
@@ -1965,7 +1966,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    callbacksEnabled:()=>callbacksEnabled,surfaceGlobals:globals,
-   loadAi:async()=>({selection,random:NativeRandom.seeded(2),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled}),
+   loadAi:async()=>({selection,random:controllerRandom,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled}),
    playAttackCue:(id,kind)=>{
     if(kind===6)rampageCues.push([id,kind]);
     if(id===50029)allyNoticeCues.push(kind);
@@ -2298,6 +2299,41 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(enemies.inScriptCombat(lookout,ordinary.record),true);
        assert.deepEqual(rampageCues.slice(ordinaryCueStart),[[50023,6],[156,6],[50023,6],[156,6]]);
        assert.equal(activeNotice()?.model?.parent,lookout.model);
+
+       // Allow the native search to expire. Only the combat displacement
+       // is supplied here; return movement is produced by the live controller.
+       const rngWords=controllerRandom.words.slice(),rngIndex=controllerRandom.index;
+       placement.place(newHero,hiddenPoint,0);
+       placement.place(lookout,[ox,oy-(prepared?4:1.8),oz],0);
+       for(let n=0;n<retainedTicks+1850&&reaction(lookout)!==48;n++)frame();
+       assert.equal(reaction(lookout),48);
+       assert.equal(lookout.model!.channels[0]!.clip,nativeEnemyMotionClip(6,16));
+       const returnBody=lookout.physics!,returnModel=lookout.model!;
+       const distance=()=>Math.hypot(ox-returnModel.position[0],oy-returnModel.position[1]);
+       const beforeReturn=distance();
+       assert.ok(beforeReturn>1.5);
+       if(prepared){
+        // Hold the physics position outside the outer radius to reproduce
+        // a blocked route until the controller's own timeout expires.
+        for(let n=0;n<1800;n++){frame();returnBody.pendingMovement.fill(0);assert.equal(reaction(lookout),48);}
+        frame();assert.equal(reaction(lookout),30);
+        assert.equal(returnModel.channels[0]!.clip,nativeEnemyMotionClip(6,2));
+        returnBody.pendingMovement.fill(0);
+        for(let n=0;n<4&&!Math.hypot(...returnBody.pendingMovement);n++)frame();
+        assert.ok(Math.hypot(...returnBody.pendingMovement)>0);
+       }else{
+        const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+        for(let n=0;n<180&&reaction(lookout)===48;n++){
+         frame();solver.advance(returnBody,[],clock);
+         for(let axis=0;axis<3;axis++)returnModel.position[axis]=returnBody.position[axis];
+        }
+        assert.ok(distance()<1.5,`Return displaced ${beforeReturn} → ${distance()}`);
+        // The actual row's action 33 was dispatched before alerting. Restoring
+        // the indexed queue reaches its end without replaying that action.
+        assert.equal(reaction(lookout),0);
+       }
+       assert.equal(pool.lifecycle.players.controllers.some(c=>c?.actor===lookout),true);
+       controllerRandom.words.set(rngWords);controllerRandom.index=rngIndex;
       }finally{
        selection.select=originalSelect;
        enemies.discard(lookout);
