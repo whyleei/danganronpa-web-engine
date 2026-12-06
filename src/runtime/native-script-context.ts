@@ -213,15 +213,64 @@ export class NativeScriptContexts {
   releases.set(id,release);
   return release;
  }
- /** A8220/09E540. EVENT flag4 needs A8450 callback registration; it is never
-  * silently replaced by successful empty callbacks. */
- async loadEvent(id:number,create:(id:number)=>Promise<NativeContextResource>,registerCallbacks?:(event:NativeContextEvent)=>Promise<void>|void){const current=this.host.depth,owned=this.ownerDepth(),frame=this.frame(owned),caller=this.frame(current),events=frame.events,temporary=this.borrowed&&!(this.globals.world.flags&0x100000);if(frame.eventFailures?.has(id))throw frame.eventFailures.get(id);if(frame.eventPending?.has(id)||frame.eventReleases?.has(id))throw Error('Native EV resource preparation or release is still pending');let slot=events.findIndex(e=>e.id===id);if(slot>=0){const found=this.frame(owned).events[slot];if(id&&!found.resource)throw Error('Native EV resource still pending or failed');if(temporary){this.globals.world.flags=(this.globals.world.flags|0x100000)>>>0;this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;for(let i=0;i<4;i++)this.writeEvent(current,i,events[i]);}return found;}slot=events.findIndex(e=>e.id===0);if(slot<0)throw Error('Native EV slot capacity4 exceeded');if(!Number.isInteger(id)||id<=0||id>65535)throw Error('Invalid native EV ID');const event:NativeContextEvent={id,flags:1};this.writeEvent(owned,slot,event);(frame.eventPending??=new Set()).add(id);try{
-  if(temporary)this.globals.world.flags=(this.globals.world.flags|0x100000)>>>0;
-  event.resource=await create(id);if(!event.resource||typeof event.resource.prepare!=='function'||typeof event.resource.dispose!=='function')throw Error('Native EV resource lifecycle required');const valid=()=>!frame.closing&&this.frames[owned]===frame&&!caller.closing&&this.frames[current]===caller;if(!valid()){await event.resource.dispose();event.resource=undefined;throw Error('Native EV load cancelled by context change');}this.writeEvent(owned,slot,event);
-  if(this.globals.world.flags&0x100000){await event.resource.prepare();if(!valid()){await event.resource.dispose();event.resource=undefined;throw Error('Native EV preparation cancelled by context change');}event.flags&=0xff00;this.writeEvent(owned,slot,event);if(current!==owned)this.writeEvent(current,slot,event);if(event.resource.flags&4){if(temporary)throw Error('Native temporary borrowed EV callback context owner unavailable');if(!registerCallbacks)throw Error('Native A8450 event callback registry owner missing');await registerCallbacks(event);}}
-  if(temporary){this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;for(let i=0;i<4;i++)this.writeEvent(current,i,this.frame(owned).events[i]);}
-  return event;
-  }catch(error){if((frame.closing||caller.closing)&&event.resource){await event.resource.dispose();event.resource=undefined;}(frame.eventFailures??=new Map()).set(id,error);throw error;}finally{frame.eventPending.delete(id);if(temporary&&(frame.closing||caller.closing))this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;}
+ /** A8220/09E540 followed by A8180 when dispatch must wait for a normal
+  * load. The same async command barrier includes A8180 before LIN resumes. */
+ async loadEvent(id:number,create:(id:number)=>Promise<NativeContextResource>,registerCallbacks?:(event:NativeContextEvent)=>Promise<void>|void,prepareBeforeDispatch=false){
+  const current=this.host.depth,owned=this.ownerDepth(),frame=this.frame(owned),caller=this.frame(current);
+  const events=frame.events,prepass=!!(this.globals.world.flags&0x100000),temporary=this.borrowed&&!prepass;
+  const prepare=prepass||temporary||prepareBeforeDispatch;
+  if(frame.eventFailures?.has(id))throw frame.eventFailures.get(id);
+  if(frame.eventPending?.has(id)||frame.eventReleases?.has(id))throw Error('Native EV resource preparation or release is still pending');
+  let slot=events.findIndex(e=>e.id===id);
+  let event:NativeContextEvent;
+  if(slot>=0){
+   event=events[slot];
+   if(id&&!event.resource)throw Error('Native EV resource still pending or failed');
+   if(!prepare||!(event.flags&1)){
+    if(temporary)for(let i=0;i<4;i++)this.writeEvent(current,i,events[i]);
+    return event;
+   }
+   event={...event};
+  }else{
+   slot=events.findIndex(e=>e.id===0);
+   if(slot<0)throw Error('Native EV slot capacity4 exceeded');
+   if(!Number.isInteger(id)||id<=0||id>65535)throw Error('Invalid native EV ID');
+   event={id,flags:1};
+   this.writeEvent(owned,slot,event);
+  }
+  const pending=frame.eventPending??=new Set();pending.add(id);
+  const valid=()=>!frame.closing&&this.frames[owned]===frame&&!caller.closing&&this.frames[current]===caller;
+  try{
+   if(temporary)this.globals.world.flags=(this.globals.world.flags|0x100000)>>>0;
+   const resource=event.resource??await create(id);
+   if(!resource||typeof resource.prepare!=='function'||typeof resource.dispose!=='function')throw Error('Native EV resource lifecycle required');
+   event.resource=resource;
+   if(!valid())throw Error('Native EV load cancelled by context change');
+   this.writeEvent(owned,slot,event);
+   if(prepare){
+    await resource.prepare();
+    if(!valid())throw Error('Native EV preparation cancelled by context change');
+    event.flags&=0xff00;this.writeEvent(owned,slot,event);
+    if(current!==owned)this.writeEvent(current,slot,event);
+    if(resource.flags&4){
+     if(temporary)throw Error('Native temporary borrowed EV callback context owner unavailable');
+     if(!registerCallbacks)throw Error('Native A8450 event callback registry owner missing');
+     await registerCallbacks(event);
+     if(!valid())throw Error('Native EV callback registration cancelled by context change');
+    }
+   }
+   if(temporary)for(let i=0;i<4;i++)this.writeEvent(current,i,events[i]);
+   return event;
+  }catch(error){
+   if(!valid()&&event.resource){
+    await event.resource.dispose();
+    if(this.frames[owned]===frame&&frame.events[slot].id===id)this.writeEvent(owned,slot,{id:0,flags:0});
+   }else (frame.eventFailures??=new Map()).set(id,error);
+   throw error;
+  }finally{
+   pending.delete(id);
+   if(temporary)this.globals.world.flags=(this.globals.world.flags&~0x100000)>>>0;
+  }
  }
 }
 

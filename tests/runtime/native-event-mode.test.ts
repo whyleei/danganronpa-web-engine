@@ -201,6 +201,57 @@ test('AF910 and LIN pop join an in-flight EV release without disposing twice',as
  finish();await Promise.all([release,pop]);assert.equal(releases,1);
 });
 
+test('A8180 cancellation releases a borrowed load and makes its owned slot reusable',async()=>{
+ const {b,contexts}=fixture(1,0);
+ const pc=contexts.pc;
+ contexts.borrow(pc);
+ let finish!:()=>void,releases=0;
+ const preparing=new Promise<void>(resolve=>{finish=resolve;});
+ const load=contexts.loadEvent(7,async()=>({flags:0,prepare:()=>preparing,dispose:()=>{releases++;}}),undefined,true);
+ await flushIo();assert.equal(contexts.eventsAt(7)[0].id,7);
+ await contexts.pop(0);
+ finish();await assert.rejects(load,/cancelled by context change/);
+ assert.equal(b.world.flags&0x100000,0);assert.equal(contexts.events[0].id,0);assert.equal(releases,1);
+ const event=await contexts.loadEvent(7,async()=>({flags:0,prepare:async()=>{},dispose:()=>{releases++;}}),undefined,true);
+ assert.equal(event.flags,0);
+ await contexts.pop(0);assert.equal(releases,2);
+});
+
+test('Steam 7022 prepares late owned EV tasks before the next VM command',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [table,source]=await Promise.all([reader.bytes('data/_dat/event64.bnd'),reader.bytes('data/_scr/ha/e77_000_004.lin')]);
+  const tables=new NativeSceneTables(table,table,table,table);
+  for(const [pc,id] of [[2545,379],[1353,991]] as const){
+   const file=id===991?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   const c=decodeLinInstructionAt(file,pc);
+   assert.equal(c.opcode,0x7022);assert.equal(c.operands[0]*256+c.operands[1],id);
+   const {b,g,h,contexts}=fixture(1,0);
+   await contexts.pop(0);h.commit([77,0,4],file);contexts.attachCurrent(file);
+   const path='data/_evt/'+tables.event(id).file,raw=await reader.bytes(path);
+   const bytes=id===991?prepareEventArtifact(raw):raw;
+   let resolve!: (bytes:Uint8Array)=>void,reads=0;
+   const pending=new Promise<Uint8Array>(ready=>{resolve=ready;});
+   const host=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async name=>{assert.equal(name,path);reads++;return pending;},
+    {create:()=>assert.fail('7022 must not spawn actors'),tag:()=>{}},null);
+   const vm=new LinMachine(file,{host,stateOwnership:'shared',work:b.game.work,flags:b.game.flags,nativeGlobals:g});
+   const run=()=>{vm.enterBorrowed(pc);return vm.step();};
+   assert.equal(run().kind,'yield');assert.equal(vm.pc,pc);assert.equal(contexts.events[0].flags,1);
+   resolve(bytes);await host.settled();assert.equal(host.preparationError,null);
+   const event=contexts.events[0].resource as NativeEventDataResource;
+   assert.ok(event.ready&&event.runtime.tasks.some(task=>task.active));
+   assert.equal(contexts.events[0].flags,0);assert.equal(b.world.flags,0);
+   assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,id===991?file.bytecodeOffset:c.nextOffset);
+   if(id===991)assert.ok(contexts.callbacks.some(entry=>entry.eventId===id));
+   assert.equal(run().kind,'yield');await host.settled();
+   assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,c.nextOffset);
+   assert.equal(contexts.events[0].resource,event);assert.equal(reads,1);
+   await contexts.pop(0);assert.equal(event.ready,false);
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 7029 resolves the current slot before the installed EV and older LIN frames',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

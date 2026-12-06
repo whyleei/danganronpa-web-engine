@@ -124,7 +124,15 @@ export class NativeContextCommands {
  bindParticleWorld(owner:NonNullable<NativeContextCommands['particleWorld']>){if(this.particleWorld)throw Error('Native particle world already bound');this.particleWorld=owner;}
  readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn;private manager:NativeEventManager;
  constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:NativeCharacterSpawn|NativeAsyncCharacterSpawn,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
- async event(id:number){await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);});}
+ private async loadEvent(id:number,prepareBeforeDispatch:boolean){
+  let rewind:number|undefined;
+  await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{
+   registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);
+   rewind=this.contexts.pc;
+  },prepareBeforeDispatch);
+  return rewind;
+ }
+ async event(id:number){await this.loadEvent(id,false);}
  async characters(id:number,group:number,recordId=0){const slot=this.contexts.events.find(e=>e.id===id);if(!slot||!(slot.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native character EV runtime task owner unavailable');await spawnNativeEventCharactersAsync(slot.resource.runtime,id,group,recordId,this.actors);}
  /** 09F1E0/A0A30 run POST_ENM prepass before B5390 requests the use indicator. */
  private async preloadActorUse(c:LinInstruction){
@@ -679,7 +687,7 @@ export class NativeContextCommands {
  async settled(){await this.task;}
  private waitForCommand(c:LinInstruction,execution:Promise<unknown>){
   const p:NonNullable<NativeContextCommands['pending']>={offset:c.offset,opcode:c.opcode,ready:false,failed:false};this.pending=p;
-  const returnsOffset=c.opcode===0x702d||c.opcode===0x7045||c.opcode===0x7030&&word(c.operands)===0x25;
+  const returnsOffset=c.opcode===0x7022||c.opcode===0x702d||c.opcode===0x7045||c.opcode===0x7030&&word(c.operands)===0x25;
   this.task=execution.then(result=>{if(returnsOffset&&typeof result==='number')p.nextOffset=result;p.ready=true;},error=>{p.failed=true;p.error=error;});
   return {yield:true,nextOffset:c.offset};
  }
@@ -753,7 +761,7 @@ export class NativeContextCommands {
  }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   const selector=c.opcode===0x7030?word(c.operands):-1;
-  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14)return p.nextOffset===undefined?{yield:c.opcode===0x7022||c.opcode===0x7028}:{yield:false,nextOffset:p.nextOffset};}
+  if(this.pending){const p=this.pending;if(c.offset!==p.offset||c.opcode!==p.opcode)throw Error('Native context command changed while pending');if(p.failed)throw p.error??Error('Native context resource preparation failed');if(!p.ready)return {yield:true,nextOffset:c.offset};this.pending=undefined;if(c.opcode!==0x700b&&selector!==0xf&&selector!==0x14){const yieldAfter=c.opcode===0x7022||c.opcode===0x7028;return p.nextOffset===undefined?{yield:yieldAfter}:{yield:yieldAfter,nextOffset:p.nextOffset};}}
   if(c.opcode===0x7028&&c.operands[2]===255){
    if(!m||m.file!==this.contexts.file)throw Error('Native AF910 LIN/context owner mismatch');
    const g=this.contexts.globals,events=this.contexts.events,inline=!!(g.scriptFlags&0x80000);
@@ -1020,7 +1028,7 @@ export class NativeContextCommands {
   }
   if(c.opcode===0x7026&&!this.playerOwner)throw Error('Native A7AF0 normal player allocation/placement owner unavailable');if(![0x701d,0x7022,0x7026,0x7027].includes(c.opcode))return undefined;
   const eventId=c.operands[0]*256+c.operands[1];
-  const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.event(eventId):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
+  const execution=c.opcode===0x701d?this.placeObjects(eventId,c.operands[2]*256+c.operands[3]):c.opcode===0x7022?this.loadEvent(eventId,true):c.opcode===0x7026?this.playerOwner!.execute([eventId,c.operands[2]*256+c.operands[3],c.operands[4]*256+c.operands[5]]):this.characters(eventId,c.operands[2]);
   return this.waitForCommand(c,execution);
  }
  readonly prepassHandlers=new Map<number,(c:LinInstruction)=>Promise<void>|void>([[0x7022,c=>this.event(c.operands[0]*256+c.operands[1])],[0x7027,c=>this.characters(c.operands[0]*256+c.operands[1],c.operands[2])],[0x701d,c=>this.placeObjects(c.operands[0]*256+c.operands[1],c.operands[2]*256+c.operands[3])],[0x702b,c=>this.preloadWcm(c)],[0x702c,c=>this.prepareTbxRecords(this.tbxSelection(c.operands))],[0x702e,c=>this.placePowerSwitches(c)],[0x703c,c=>this.preloadParticles(c)],[0x703d,c=>this.placeDetectObject(c)],[0x702d,c=>this.preloadActorUse(c)],[0x703e,c=>this.preloadActorUse(c)],[0x703f,c=>this.prepareTypedResource(c)],[0x7045,async c=>{await this.placeStoryObject(c,this.contexts.file);}],...[0x7046,0x7047,0x7048,0x7049].map((opcode):[number,(c:LinInstruction)=>Promise<void>|void]=>[opcode,async c=>{
