@@ -3160,7 +3160,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         assert.equal(fallAction(),47);assert.equal(fallHp(),hpBeforeFall);
         assert.equal(falling.physics!.halfX,Math.fround(halfWidth*.5));assert.equal(falling.physics!.height,Math.fround(bodyHeight*.5));
         assert.equal(ballRollCues.at(-1),228);assert.equal(explosions.at(-1),141);
-        let moved=false,lifted=false,attachment=false;
+        let moved=false,lifted=false,attachment=false,unfiltered=false,reclosed=false;
         for(let n=0;n<400&&fallAction()===47;n++){
          solver.advance(falling.physics!,[],clock);
          for(let axis=0;axis<3;axis++)falling.model!.position[axis]=falling.physics!.position[axis];
@@ -3168,8 +3168,11 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
          lifted||=falling.model!.position[2]>fz;
          fallFrame();
          attachment||=[...pool.lifecycle.ordered()].some(a=>a instanceof NativePoolActor&&a.id===302&&a.model?.parent===falling.model);
+         if(falling.physics!.ignoreMask&0x1000000)reclosed||=unfiltered;
+         else unfiltered=true;
         }
         assert.ok(moved&&lifted&&attachment);
+        assert.ok(unfiltered&&reclosed);
         assert.equal(fallAction(),28);assert.ok(fallHp()>0&&fallHp()<hpBeforeFall);
         assert.equal(ballRollStops.length,5);
         assert.ok(projectileEffectStops.includes(141));

@@ -1170,6 +1170,9 @@ class PlacedEnemyController {
   destination[0]=f(destination[0]+dx);destination[1]=f(destination[1]+dy);
   if(ground!==frame.collision.noFloor)body.groundHeight=ground;
   const ball=launch.ball;
+  // 02AA70 opens the hazard floor to the descending probe only while the
+  // motion marker's 0x400 flag is set. Ordinary landing restores the filter
+  // in the same controller tick, before the next body solve.
   if(ball?.sampleLandingFloor){
    body.ignoreMask&=~0x1000000;
    if(body.verticalVelocity<0&&f(model.position[2]-body.groundHeight)<.5){
@@ -1179,6 +1182,7 @@ class PlacedEnemyController {
     ball.sampleLandingFloor=false;
    }
   }
+  if(ball&&!ball.sampleLandingFloor)body.ignoreMask|=0x1000000;
   if(launch.lift){body.verticalVelocity=launch.lift;launch.lift=0;}
   else if(ground!==frame.collision.noFloor){
    if(launch.bounce&&body.contactFlags&2){
