@@ -347,7 +347,7 @@ export class NativeGameUi<T>{
     if(enabled){
      this.ui.advanceDialogueWindow(flags());
      if(this.ui.protectedHandles[1]>0)this.ui.advanceOwnedResource(this.ui.protectedHandles[1]);
-     this.ui.advanceOwnedResource(this.ui.protectedHandles[4]);
+     for(const index of [3,4])this.ui.advanceOwnedResource(this.ui.protectedHandles[index]);
      if(this.choice?.capture?.opacity)this.ui.advanceOwnedResource(this.choiceHandle);
     }
    },
@@ -356,7 +356,7 @@ export class NativeGameUi<T>{
     if(g.readByte(0x2fcf68))this.ui.submitDialogueWindow(flags(),work=>{
      const staged=[...work];
      if(this.ui.protectedHandles[1]>0)this.r(this.ui.protectedHandles[1]).appendQuadWork(staged,this.ui.textures);
-     this.r(this.ui.protectedHandles[4]).appendQuadWork(staged,this.ui.textures);
+     for(const index of [3,4])this.r(this.ui.protectedHandles[index]).appendQuadWork(staged,this.ui.textures);
      if(this.choice?.capture?.opacity)this.r(this.choiceHandle).appendQuadWork(staged,this.ui.textures);
      consume(staged);
     });

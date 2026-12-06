@@ -6,7 +6,7 @@ import {NativeArchiveReader} from './runtime/native-archive-reader.js';
 import {NativePortraits} from './runtime/native-portrait.js';
 import {NativeLinPictures} from './runtime/native-lin-picture.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
-import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming,NATIVE_DIALOGUE_ADVANCE_CUE} from './runtime/dialogue-host.js';
+import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming,NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
@@ -909,19 +909,35 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    :undefined});
    return {prepare,dispose(){try{gameUi.releaseChoice();}finally{fontOwner.dispose();}}};
   };
+  const autoDialogueEnabled=()=>!!(playerStartup.readDword(0x7b9360)&1);
+  const autoDialogueAllowed=()=>!playerStartup.readByte(0x7670a4)&&!(globals.scriptFlags&0x10000);
   const dialogue=new DialogueHost({
    nativeGlobals:globals,windowState:binding.dialogueWindow,
-   windowReady:dialoguePlayback.windowReady,onWindow:dialoguePlayback.onWindow,
+   windowReady:dialoguePlayback.windowReady,
+   onWindow:open=>{
+    dialoguePlayback.onWindow(open);
+    if(autoDialogueAllowed()&&autoDialogueEnabled()&&(!open||!(playerStartup.readDword(0x7ebba4)&0x40000000)))
+     uiResources.transitionDialogueIndicator(open,true);
+   },
    onWait:()=>{
     playerStartup.byte(0x760756,0);
     if(!playerStartup.readByte(0x76a194)&&(playerStartup.readByte(0x7670a4)||!(playerStartup.readDword(0x7b9360)&1)||!playerStartup.readByte(0x76709c)))
      uiResources.transitionDialogueIndicator(true);
    },
-   onAdvance:()=>{
-    if(uiResources.get(uiResources.protectedHandles[4]).bytes[3])uiResources.transitionDialogueIndicator(false);
+   onAdvance:wasActive=>{
+    if((!wasActive||!autoDialogueAllowed()||!autoDialogueEnabled())&&uiResources.get(uiResources.protectedHandles[4]).bytes[3])
+     uiResources.transitionDialogueIndicator(false);
     modeCall(0xbdc80);
     if(sound)playEffect(NATIVE_DIALOGUE_ADVANCE_CUE);
    },
+   autoAdvance:{enabled:autoDialogueEnabled,allowed:autoDialogueAllowed,voiceBusy:()=>sound?.voiceBusy()??false,
+    toggle:()=>{
+     const enabled=!autoDialogueEnabled();
+     playerStartup.dword(0x7b9360,playerStartup.readDword(0x7b9360)^1);
+     uiResources.transitionDialogueIndicator(enabled,true);
+     uiResources.transitionDialogueIndicator(!enabled);
+     if(sound)playEffect(NATIVE_DIALOGUE_AUTO_CUE);
+    }},
    oneShotTicks:decodeDialogueTiming(params),
    oneShotReady:()=>{
     if(!oneShotLayout||!sound)throw Error('Native B2C30 ONESHOT presentation/audio owner unavailable');

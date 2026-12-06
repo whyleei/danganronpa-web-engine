@@ -4,10 +4,12 @@ import type {NativeScriptGlobals} from './native-script-globals.ts';
 
 export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
-type Glyph={value:string;color:number|null};
-export type DialogueInput={forceReveal?:boolean;advance?:boolean;choiceDirection?:number};
-export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number};
+type Glyph={value:string;color:number|null;revealUnits:number};
+type DialogueLineState={active:boolean;revealing:boolean;revealTicks:number;dwellTicks:number};
+export type DialogueInput={forceReveal?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;choiceDirection?:number};
+export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number;line?:DialogueLineState};
 export const NATIVE_DIALOGUE_ADVANCE_CUE=3;
+export const NATIVE_DIALOGUE_AUTO_CUE=2;
 /** AB9A0 stores B88B0's 1/16-pixel cursor and decrements the active hold. */
 export function commitNativeDialogueCursor(runtime:DataView,cursor:readonly [number,number]|undefined,delta:number){
  if(!cursor||cursor.length!==2||!cursor.every(Number.isSafeInteger))throw Error('Native B88B0 glyph cursor unavailable');
@@ -31,7 +33,8 @@ export type DialogueOptions={
  onWindow?:(visible:boolean)=>void;
  onSpeaker?:(speaker:number,previous:number)=>void;
  onWait?:()=>void;
- onAdvance?:()=>void;
+ onAdvance?:(wasActive:boolean)=>void;
+ autoAdvance?:{enabled:()=>boolean;allowed:()=>boolean;voiceBusy:()=>boolean;toggle:()=>void};
  oneShotTicks?:readonly [number,number,number];
  onOneShotVoice?:(entry:DialogueOneShot)=>void;
  onOneShotSound?:(entry:DialogueOneShot)=>void;
@@ -47,21 +50,23 @@ const color=(n:number|null):DialogueColor=>n===3?'yellow':n===6?'blue':n===4?'ac
 /** Decode only the CLT language understood by AB620. The editor markup never
  * reaches innerHTML. Native font/palette IDs remain attached to the runs;
  * the browser's font, CSS colors and panel geometry are port presentation. */
-export function decodeDialogue(text:string):{glyphs:Glyph[];runs:DialogueRun[]}{
+export function decodeDialogue(text:string):{glyphs:Glyph[];runs:DialogueRun[];trailingRevealUnits:number}{
  const glyphs:Glyph[]=[],stack:(number|null)[]=[null];
+ let controls=0;
  for(let i=0;i<text.length;){
   if(text[i]==='<'){
    const match=/^<CLT\s*(\d*)>/.exec(text.slice(i));if(!match)throw new Error('Unsupported dialogue control at UTF16 '+i);
    if(match[1]){const id=Number(match[1]);if(!Number.isSafeInteger(id)||id>32767||stack.length>=9)throw new Error('Invalid dialogue color stack');stack.push(id);}
    else if(stack.length>1)stack.pop();else throw new Error('Unmatched dialogue color close');
-   i+=match[0].length;continue;
+   controls++;i+=match[0].length;continue;
   }
   // Original reveal reads UTF16 units. Keep surrogate pairs together for DOM
   // presentation so a modern localization never displays a broken surrogate.
-  const cp=text.codePointAt(i)!,value=String.fromCodePoint(cp);glyphs.push({value,color:stack.at(-1)!});i+=value.length;
+  const cp=text.codePointAt(i)!,value=String.fromCodePoint(cp);
+  glyphs.push({value,color:stack.at(-1)!,revealUnits:controls+value.length});controls=0;i+=value.length;
  }
  if(stack.length!==1)throw new Error('Unclosed dialogue color control');
- return {glyphs,runs:runsFor(glyphs)};
+ return {glyphs,runs:runsFor(glyphs),trailingRevealUnits:controls};
 }
 function runsFor(glyphs:readonly Glyph[]):DialogueRun[]{const out:DialogueRun[]=[];for(const glyph of glyphs){const last=out.at(-1);if(last?.sourceColor===glyph.color)last.text+=glyph.value;else out.push({text:glyph.value,color:color(glyph.color),sourceColor:glyph.color});}return out;}
 /** A3530 reads the first PARAMS64 BND array through header+24. The array
@@ -76,16 +81,23 @@ export function decodeDialogueTiming(data:Uint8Array):readonly [number,number,nu
  * 09BE30 starts reveal and yields at next PC. A3DB0/AB620 hold VM dispatch
  * while revealing. 09CC00 creates a separate input barrier; A7050 accepts an
  * advance edge and still holds that same update. 7011 stays with LinMachine.
- * Auto, skip, backlog, voice completion and native glyph rendering are separate.
+ * Auto shares the native line clocks and waits on the normal voice owner.
  */
 export class DialogueHost implements LinHost {
  speakerId=-1;sourceText='';fullText='';text='';runs:DialogueRun[]=[];
- textIndex=-1;revealing=false;active=false;revision=0;
+ textIndex=-1;revision=0;
  private glyphs:Glyph[]=[];private cursor=0;private accumulated=0;private speakerActive=false;
+ private trailingRevealUnits=0;private lastDelta=0;
  private lineOrigin?:{machine:LinMachine;offset:number};
  private options:DialogueOptions;private localTextSpeed=1;
  private localWindow={open:false,openingTicks:0,waiting:false,waitTicks:0};
+ private readonly localLine:DialogueLineState={active:false,revealing:false,revealTicks:0,dwellTicks:0};
  private get windowState(){return this.options.windowState??this.localWindow;}
+ private get line(){return this.options.windowState?.line??this.localLine;}
+ get active(){return this.line.active;}
+ set active(value:boolean){this.line.active=value;}
+ get revealing(){return this.line.revealing;}
+ set revealing(value:boolean){this.line.revealing=value;}
  get visible(){return this.windowState.open;}
  set visible(value:boolean){this.windowState.open=value;}
  get openingTicks(){return this.windowState.openingTicks;}
@@ -125,7 +137,7 @@ export class DialogueHost implements LinHost {
    case 0x7001:{if(this.openingTicks>0)return {yield:true,nextOffset:c.offset};
     const index=word(p),source=vm.file.texts[index];if(typeof source!=='string')throw new Error('Missing LIN dialogue text '+index);
     const parsed=decodeDialogue(source); // validate before publishing or advancing PC
-    this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.sourceText=source;this.glyphs=parsed.glyphs;this.fullText=parsed.glyphs.map(g=>g.value).join('');this.cursor=0;this.text='';this.runs=[];this.accumulated=0;this.waitTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
+    this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.sourceText=source;this.glyphs=parsed.glyphs;this.trailingRevealUnits=parsed.trailingRevealUnits;this.fullText=parsed.glyphs.map(g=>g.value).join('');this.cursor=0;this.text='';this.runs=[];this.accumulated=0;this.waitTicks=0;this.line.revealTicks=this.line.dwellTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
    }
    case 0x700c:{
     if((this.options.nativeGlobals?.scriptFlags??0)&0x10000)throw Error('Native 09CC00 special message wait unavailable');
@@ -199,6 +211,7 @@ export class DialogueHost implements LinHost {
  }
  private updateDialogue(nativeDelta:number,input:DialogueInput,advanceWindow:boolean,advanceOneShot=true):{hold:boolean}{
   if(!Number.isInteger(nativeDelta)||nativeDelta<0||nativeDelta>192)throw new Error('Invalid dialogue delta');
+  this.lastDelta=nativeDelta;
   if(advanceOneShot&&!this.revealing)this.advanceOneShot(nativeDelta);
   if(advanceWindow&&this.openingTicks>0)this.openingTicks=Math.max(0,this.openingTicks-nativeDelta);
   if(this.revealing){
@@ -207,24 +220,36 @@ export class DialogueHost implements LinHost {
     if(this.textSpeed>=32&&this.accumulated<this.textSpeed){this.accumulated+=nativeDelta;return {hold:true};}
    }
    let emitted=false;
-   while(this.cursor<this.glyphs.length){const g=this.glyphs[this.cursor++];this.text+=g.value;
+   while(this.cursor<this.glyphs.length){const g=this.glyphs[this.cursor++];this.text+=g.value;this.line.revealTicks+=g.revealUnits*nativeDelta;
     if(g.value!=='\n'&&g.value!=='\u3000'&&this.textSpeed!==0){emitted=true;if(!input.forceReveal)break;}
    }
    // Native AB620 observes the source NUL on its next iteration after a normal
    // final glyph; force/zero-speed/newline-only paths can finish immediately.
-   if(this.cursor>=this.glyphs.length&&(!emitted||input.forceReveal||this.textSpeed===0))this.revealing=false;
+   if(this.cursor>=this.glyphs.length&&(!emitted||input.forceReveal||this.textSpeed===0)){
+    this.line.revealTicks+=this.trailingRevealUnits*nativeDelta;this.revealing=false;
+   }
    this.runs=runsFor(this.glyphs.slice(0,this.cursor));this.accumulated=0;this.revision++;return {hold:true};
   }
   if(this.waiting){
-   if(input.advance){
+   const wasActive=this.active,auto=this.options.autoAdvance;
+   const automatic=auto?.allowed()&&auto.enabled()?auto:undefined;
+   let confirm=!!input.advance;
+   if(!confirm&&wasActive&&(automatic||input.advanceHeld)){
+    // A7050 compares before adding this tick, then queries BDC90 for auto.
+    if(this.line.dwellTicks<this.line.revealTicks+960)this.line.dwellTicks+=nativeDelta;
+    else confirm=!automatic||!automatic.voiceBusy();
+   }
+   if(confirm){
     this.waiting=false;this.active=false;this.revision++;
-    this.options.onAdvance?.();
-   }else this.waitTicks=Math.max(0,this.waitTicks-nativeDelta);
+    this.options.onAdvance?.(wasActive);
+   }else if(wasActive&&input.toggleAuto&&auto?.allowed())auto.toggle();
+   else if(!wasActive)this.waitTicks=Math.max(0,this.waitTicks-nativeDelta);
    return {hold:true};
   }
+  this.line.dwellTicks=0;
   return {hold:false};
  }
- private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.cursor=0;this.accumulated=0;}
+ private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.trailingRevealUnits=0;this.cursor=0;this.accumulated=0;this.line.revealTicks=this.line.dwellTicks=0;}
  /** B3230 replaces the active text buffer while keeping the message window lease. */
  clearActiveLine(){this.active=false;this.waiting=false;this.revealing=false;this.waitTicks=0;this.clearLine();this.revision++;}
  /** ADFE0 closes the window before the child LIN takes it. AEEB0 force
@@ -232,7 +257,7 @@ export class DialogueHost implements LinHost {
  takeProfileLine(owner:LinMachine){
   const origin=this.lineOrigin;
   if(origin?.machine!==owner||!this.active)throw Error('Native ADFE0 profile source dialogue unavailable');
-  const {sourceText,fullText,textIndex,speakerId,speakerActive,visible,glyphs}=this;
+  const {sourceText,fullText,textIndex,speakerId,speakerActive,visible,glyphs,trailingRevealUnits}=this;
   if(visible)this.options.onWindow?.(false);
   if(speakerActive)this.options.onSpeaker?.(-1,speakerId);
   this.visible=false;this.speakerActive=false;this.openingTicks=0;this.clearActiveLine();
@@ -242,7 +267,8 @@ export class DialogueHost implements LinHost {
    if(speakerActive)this.options.onSpeaker?.(speakerId,this.speakerActive?this.speakerId:-1);
    this.visible=visible;this.speakerActive=speakerActive;this.speakerId=speakerId;
    this.lineOrigin=origin;this.sourceText=sourceText;this.fullText=this.text=fullText;this.textIndex=textIndex;
-   this.glyphs=glyphs;this.cursor=glyphs.length;this.runs=runsFor(glyphs);
+   this.glyphs=glyphs;this.trailingRevealUnits=trailingRevealUnits;this.cursor=glyphs.length;this.runs=runsFor(glyphs);
+   this.line.revealTicks=glyphs.reduce((units,glyph)=>units+glyph.revealUnits,trailingRevealUnits)*this.lastDelta;
    this.active=true;this.revealing=this.waiting=false;this.openingTicks=this.waitTicks=this.accumulated=0;this.revision++;
   };
  }

@@ -22,7 +22,13 @@ export function bindNativeRuntimeStorage(memory:Uint8Array){
   get openingTicks(){return v.getInt16(0x767098-base,true);},set openingTicks(value){v.setInt16(0x767098-base,value,true);},
   get waiting(){return !!(v.getUint8(0x76075c-base)&0x10);},
   set waiting(value){const at=0x76075c-base;v.setUint8(at,(v.getUint8(at)&~0x10)|(value?0x10:0));},
-  get waitTicks(){return v.getInt32(0x76708c-base,true);},set waitTicks(value){v.setInt32(0x76708c-base,value,true);}
+  get waitTicks(){return v.getInt32(0x76708c-base,true);},set waitTicks(value){v.setInt32(0x76708c-base,value,true);},
+  line:{
+   get active(){return v.getUint8(0x76709c-base)!==0;},set active(value){v.setUint8(0x76709c-base,Number(value));},
+   get revealing(){return v.getUint8(0x76709b-base)!==0;},set revealing(value){v.setUint8(0x76709b-base,Number(value));},
+   get revealTicks(){return v.getInt32(0x767084-base,true);},set revealTicks(value){v.setInt32(0x767084-base,value,true);},
+   get dwellTicks(){return v.getInt32(0x767088-base,true);},set dwellTicks(value){v.setInt32(0x767088-base,value,true);}
+  }
  };
  const mapSlot=(at:number):NativeMapSlot=>({get id(){return v.getInt16(at-base,true);},set id(n:number){v.setInt16(at-base,n,true);},get status(){return v.getInt16(at+2-base,true);},set status(n:number){v.setInt16(at+2-base,n,true);}});
  const mapJob=(at:number):NativeMapJob=>({get id(){return v.getInt32(at-base,true);},set id(n:number){v.setInt32(at-base,n,true);},get option(){return v.getUint8(at+4-base);},set option(n:number){v.setUint8(at+4-base,n);},get busy(){return v.getUint8(at+5-base);},set busy(n:number){v.setUint8(at+5-base,n);}});

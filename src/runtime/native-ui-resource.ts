@@ -424,9 +424,9 @@ export class NativeUiResources<T> {
   if(open)resource.visible(true);
   resource.seekLabel(open?'fl_in':'fl_out');
  }
- /** E3220 uses the permanent message indicator with its authored labels. */
- transitionDialogueIndicator(open:boolean){
-  const resource=this.get(this.protectedHandles[4]);
+ /** E3220/E31D0 use the permanent indicators with their authored labels. */
+ transitionDialogueIndicator(open:boolean,automatic=false){
+  const resource=this.get(this.protectedHandles[automatic?3:4]);
   resource.seekLabel(open?'fl_in':'fl_out');
   if(open)resource.visible(true);
  }

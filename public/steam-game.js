@@ -26,6 +26,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 export async function prepareSteamGame(canvas,controller,notify){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
+ let dialogueAdvanceHeld=false,dialogueAutoToggle=false;
  let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
@@ -34,7 +35,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    inputEdge=false;
    if(advance&&session.dialogue.canAdvance)dialogueAdvanceDelivered=true;
    const direction=choiceDirection;choiceDirection=0;
-   return {advance,choiceDirection:direction};
+   const toggleAuto=dialogueAutoToggle;dialogueAutoToggle=false;
+   return {advance,advanceHeld:dialogueAdvanceHeld,toggleAuto,choiceDirection:direction};
   },
   takeArchiveInput:()=>{
    const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection};
@@ -509,6 +511,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    g.float(0x803528,0);
    inputSamples++;
    inputEdge=session.gameInput.takeAction();
+   dialogueAdvanceHeld=input.dialogueAdvanceHeld;
+   dialogueAutoToggle=input.toggleDialogueAuto;
    const touchFinisher=inputEdge&&session.finisherVisible&&session.gameInput.device==='touch';
    finisherFireEdge=input.firePressed||touchFinisher;
    if(touchFinisher)inputEdge=false;
@@ -536,7 +540,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    const aimMask=combatEnabled?(form===5?g.readWord(0x7b92f8):g.readWord(0x7b92c4)):0;
    const lockEdge=input.aimPressed&&form===5?aimMask:0;
    const fireMask=combatEnabled?g.readWord(0x7b92c8):0;
-   const cameraShortcut=input.worldCameraShortcut&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
+   const cameraShortcut=input.worldCameraShortcut&&!session.dialogue.busy&&binding.modeState.submode===0?g.readWord(0x7b92e8):0;
    const cameraCancel=input.worldCameraCancel&&(binding.world.flags&0x10000000)?0x40:0;
    const weaponMenuEdge=input.weaponMenuPressed&&binding.modeState.submode===0?g.readWord(0x7b92e0):0;
    const formEdge=input.formPressed&&input.enabled&&binding.modeState.submode===0?g.readWord(0x7b92d4):0;

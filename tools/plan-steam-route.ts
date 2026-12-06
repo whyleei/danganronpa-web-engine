@@ -24,7 +24,7 @@ import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
 import {NATIVE_RAPID_SHOT_CUES,NATIVE_RAPID_SHOT_EFFECTS,NATIVE_SHOCK_SHOT_CUES,NATIVE_SHOCK_SHOT_EFFECTS,NATIVE_SPREAD_SHOT_CUES,NATIVE_SPREAD_SHOT_EFFECTS,NATIVE_DETECT_SHOT_CUES,NATIVE_DETECT_SHOT_EFFECTS,NATIVE_DANCE_SHOT_CUES,NATIVE_DANCE_SHOT_EFFECTS,NATIVE_CONTROL_SHOT_CUES,NATIVE_CONTROL_SHOT_EFFECTS,NATIVE_CONTROL_SHOT_MODEL,NATIVE_STANDARD_OBJECT_HIT_CUE,NATIVE_STANDARD_SHOT_EFFECTS} from '../src/runtime/native-player-shots.ts';
 import {NATIVE_PLAYER_HIT_EFFECT,NATIVE_PLAYER_SHOCK_CUES,NATIVE_RECT_CROSSING_CUES,NATIVE_RECT_DOOR_CUES,NATIVE_TRAVERSAL_CUES} from '../src/runtime/native-player-update.ts';
 import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_CROSSING_CUES,NATIVE_CHASER_DOOR_CUES,NATIVE_CHASER_GAS_EFFECT,NATIVE_CHASER_HIT_CUES} from '../src/runtime/native-player-chasers.ts';
-import {NATIVE_DIALOGUE_ADVANCE_CUE} from '../src/runtime/dialogue-host.ts';
+import {NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from '../src/runtime/dialogue-host.ts';
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
@@ -632,7 +632,9 @@ try{
  if(usesSepia)for(const path of linUiAtlases)add(path,{format:'bin'});
  if(usesDialogueIndicator){
   add(NATIVE_DIALOGUE_FILES.indicator,{format:'bin'});
+  add(NATIVE_DIALOGUE_FILES.autoIndicator,{format:'bin'});
   await cue(resolveNativeSe(sound,NATIVE_DIALOGUE_ADVANCE_CUE),true);
+  await cue(resolveNativeSe(sound,NATIVE_DIALOGUE_AUTO_CUE),true);
  }
  const audit={scripts:[...observedScripts],events:[...followedEvents],maps:[...seenMaps],
   externalScripts:[...externalScripts],deferred:[...deferred,'Event UI, recursive actor dependencies and dynamic branches from compact trace'],

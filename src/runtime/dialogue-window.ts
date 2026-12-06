@@ -12,7 +12,7 @@ class Data {
  str(p:number,end:number){this.need(p,end-p);let at=p;while(at<end&&this.b[at])at++;if(at===end)throw new Error('Unterminated native UI label');return new TextDecoder().decode(this.b.subarray(p,at));}
 }
 export const NATIVE_DIALOGUE_VIEW={width:960,height:544,textX:51,textY:455} as const;
-export const NATIVE_DIALOGUE_FILES={window:'data/_flash/msg_pl.pak',name:'data/_flash/ha/msg_name.pak',indicator:'data/_flash/msg_icon.pak',names:'data/_scr/chr_name.bnu',fontRules:'data/_dat/Font_Rule64.bnd',fontNames:['FontNormal','FontDeco','FontKids']} as const;
+export const NATIVE_DIALOGUE_FILES={window:'data/_flash/msg_pl.pak',name:'data/_flash/ha/msg_name.pak',indicator:'data/_flash/msg_icon.pak',autoIndicator:'data/_flash/msg_pl_auto.pak',names:'data/_scr/chr_name.bnu',fontRules:'data/_dat/Font_Rule64.bnd',fontNames:['FontNormal','FontDeco','FontKids']} as const;
 export function nativeUiPak(data:Uint8Array):Uint8Array[]{const d=new Data(data),count=d.u32(0);if(count<1||count>64)throw new Error('Invalid UI PAK count');d.need(4,count*4);const out:Uint8Array[]=[];let previous=4+count*4;for(let i=0;i<count;i++){const at=d.u32(4+4*i),end=i+1<count?d.u32(8+4*i):data.length;if(at<previous||end<at)throw new Error('Invalid UI PAK member range');d.need(at,end-at);out.push(data.subarray(at,end));previous=end;}return out;}
 /** 127ED0: Fs/Ff use DXGI28 (RGBA); FS/FF use DXGI87 (BGRA).
  * Header12, optional256-entry palette, then linear texels. This decoder

@@ -21,7 +21,7 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
-test('Steam 700C plays the protected message indicator in the shared event UI and keeps its texture after confirm',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 700C submits both protected indicators and observes native auto timing and voice completion',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
  const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
@@ -34,9 +34,16 @@ test('Steam 700C plays the protected message indicator in the shared event UI an
   await owner.prepareGlobals();owner.initializeRootLinUi();
   const record=owner.get(owner.protectedHandles[4]),texture=record.textures[0];
   const file=decodeLin(await reader.bytes('data/_scr/ha/e00_020_100.lin'));
-  const command=decodeLinInstructions(file).find(c=>c.opcode===0x700c)!;
+  const commands=decodeLinInstructions(file),command=commands.find(c=>c.opcode===0x700c)!;
+  let voiced=true,automatic=false,advances=0;
+  const auto=owner.get(owner.protectedHandles[3]);
+  const label=(resource:NativeUiResource<number>)=>resource.movie.frames[resource.v.getUint32(128,true)].label;
   const host=new DialogueHost({windowState:b.dialogueWindow,onWait:()=>owner.transitionDialogueIndicator(true),
-   onAdvance:()=>owner.transitionDialogueIndicator(false)});
+   onAdvance:()=>{advances++;if(!automatic)owner.transitionDialogueIndicator(false);},
+   autoAdvance:{enabled:()=>automatic,allowed:()=>true,voiceBusy:()=>voiced,toggle:()=>{
+    automatic=!automatic;
+    owner.transitionDialogueIndicator(automatic,true);owner.transitionDialogueIndicator(!automatic);
+   }}});
   const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host});
   assert.deepEqual(host.execute(command,vm),{yield:true});
   assert.equal(record.movie.frames[record.v.getUint32(128,true)].label,'fl_in');
@@ -50,6 +57,28 @@ test('Steam 700C plays the protected message indicator in the shared event UI an
   assert.equal(host.updateScript(32,{advance:true}).hold,true);
   assert.equal(record.movie.frames[record.v.getUint32(128,true)].label,'fl_out');
   assert.equal(owner.get(record.id).textures[0],texture);
+  assert.equal(advances,1);
+  const text=commands.find(c=>c.opcode===0x7001)!;
+  const sourceText=file.texts[text.operands[0]*256+text.operands[1]]!;
+  const revealTicks=32*sourceText.replace(/<CLT[^>]*>/g,'\u0001').length;
+  const line=b.dialogueWindow.line!;
+  host.execute(text,vm);host.updateScript(32,{forceReveal:true});host.execute(command,vm);
+  assert.equal(line.revealTicks,revealTicks);
+  assert.equal(host.updateScript(32,{toggleAuto:true}).hold,true);
+  assert.equal(label(record),'fl_out');assert.equal(label(auto),'fl_in');assert.equal(line.dwellTicks,0);
+  let autoWork=0;
+  for(let i=0;i<16;i++){
+   playback.advanceUiPlayback();playback.stageUiGeometry(work=>{
+    autoWork+=work.filter(quad=>quad.bucket===4105&&quad.texture===auto.textures[0]).length;
+   });
+  }
+  assert.ok(autoWork>0);
+  for(let i=0;i<(revealTicks+960)/32;i++)assert.equal(host.updateScript(32).hold,true);
+  assert.equal(line.dwellTicks,revealTicks+960);
+  assert.equal(host.updateScript(32).hold,true);assert.equal(host.canAdvance,true);
+  voiced=false;
+  assert.equal(host.updateScript(32).hold,true);assert.equal(host.canAdvance,false);assert.equal(advances,2);
+  assert.equal(host.updateScript(32).hold,false);
   assert.deepEqual(freed,[]);
  }finally{owner.dispose();await reader.close();}
  assert.equal(freed.length,uploaded);
