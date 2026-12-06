@@ -60,7 +60,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind|15)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void;
  retainCue?:(id:number,position:()=>WorldPoint)=>{stop():void}|undefined};
@@ -361,6 +361,7 @@ class PlacedEnemyController {
   this.rescue=rescue;
   this.sequencePool=sequencePool;
   this.kind=kind;
+  if(kind===15)this.removalDelay=0; // 03E640 replaces 03E790's 30-sample delay.
   this.controlStyle=controlStyle;
   this.controlAttack=11+Math.max(0,Math.min(4,tuning.getInt16(220,true)-1));
   this.rampage=rampage;
@@ -1703,8 +1704,9 @@ class PlacedEnemyController {
     work.setInt16(190,20,true);
     return true;
    }
-   if(cmd?.command===33||cmd?.command===34)this.actor.physics!.flags|=0x2010;
   }
+  // 043140 and 0423E0 both protect scripted NPC routes during actions 33/34.
+  if((this.kind===15||this.rescue)&&(cmd?.command===33||cmd?.command===34))this.actor.physics!.flags|=0x2010;
   if(cmd?.command===59){
    work.setInt32(280,cmd.argument,true);
    work.setInt16(190,59,true);
@@ -3147,7 +3149,6 @@ class PlacedEnemyController {
    else {
     if(!frame.defeat)throw Error('Native 041C40 defeat tracking owner unavailable');
     const kind=this.nativeKind;
-    if(kind===15)throw Error('Native041C40 shop NPC defeat owner unavailable');
     frame.defeat.record(this.actor,kind);
     return true;
    }

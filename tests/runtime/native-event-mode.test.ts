@@ -435,7 +435,15 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
     modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,
     motionBanks:unexpected,camera:unexpected,update:unexpected});
    const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
-   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
+   const retirements:NativePoolActor[]=[];
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+    defeat:{effect:unexpected,drop:unexpected,experience:unexpected,record:(actor,kind)=>{
+     assert.equal(kind,15);
+     assert.equal(actor.workView.getInt16(190,true),29);
+     assert.ok(pool.lifecycle.owns(actor));
+     assert.deepEqual(b.game.recordEnemyDefeat(kind,actor.i16(56),actor.bytes[58],actor.bytes[59],actor.flags),[]);
+     retirements.push(actor);
+    }}});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>path===eventPath?(prepared?prepareEventArtifact(ev):ev):reader.bytes(path),{
     async create(record,chunk,current){
@@ -446,6 +454,7 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
     },tag:tagNativePlacedActor,discard:actor=>enemies.discard(actor),
    },null);
    commands.bindObjectResources(resources);
+   commands.bindEnemyScriptSection((actor,row,section)=>enemies.selectScriptSection(actor,row,section));
    const provision=decodeLinInstructionAt(file,2053);
    assert.equal(provision.opcode,0x703e);
    b.world.flags=0x100000;
@@ -588,6 +597,28 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    enemies.discard(secondSeller);await shop.settled();
    assert.ok(!shop.running&&!controlled);assert.equal(ui.textures.size,0);
    assert.equal([...pool.lifecycle.ordered()].filter(actor=>actor.id===NATIVE_ACTOR_USE_INDICATOR).length,0);
+   for(let at=0x634;at<0xe34;at+=4)nativeWorld.setInt16(at,-1,true);
+   await preloader.prepare(85);await commands.characters(729,8,1);
+   const retiring=currentEvent.runtime.placedEnemy(729,8,1)?.actor;
+   assert.ok(retiring instanceof NativePoolActor&&retiring.model&&retiring.physics);
+   const retireCommand=decodeLinInstructionAt(file,4295);
+   assert.equal(retireCommand.opcode,0x703a);assert.deepEqual(commands.execute(retireCommand),{yield:false});
+   const body=retiring.physics,model=retiring.model,start=[...model.position];
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   let movingSamples=0,reachedTerminal=false;
+   for(let i=0;i<900&&pool.lifecycle.owns(retiring);i++){
+    enemies.updateControllers(0,clock,pose,motion);
+    if(retiring.workView.getInt16(190,true)===34){assert.equal(body.flags&0x2010,0x2010);movingSamples++;}
+    reachedTerminal=retiring.workView.getInt16(190,true)===29;
+    solver.advance(body,[],clock);
+    for(let axis=0;axis<3;axis++)model.position[axis]=body.position[axis];
+    model.flags&=~0x1000;motion.update(model,clock);
+    enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
+    if(reachedTerminal)assert.ok(!pool.lifecycle.owns(retiring));
+   }
+   assert.ok(movingSamples>0&&reachedTerminal);assert.notDeepEqual([...model.position],start);
+   assert.deepEqual(retirements,[retiring]);assert.ok(!pool.lifecycle.owns(retiring));
+   assert.ok(b.game.isEnemyDefeated(729,8,1));
    pool.lifecycle.clearPlayers();assert.equal(pool.lifecycle.size,0);
    ui.dispose();while(h.depth<8)await contexts.pop();resources.dispose();
   }
