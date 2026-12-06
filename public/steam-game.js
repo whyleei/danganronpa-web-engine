@@ -468,7 +468,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    for(const item of displayRoots.values())displayTransform(item.matrix,item.previous??item,item,alpha);
    if(showOverlay){
     const camera=interpolatedInput??displayCamera.input;
-    writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ);
+    writeBnbTransform(backgroundPass.transform,map.overlay.background.radius,camera.eye,camera.far,camera.backgroundShakeZ,map.overlayYaw);
    }
    const draws=modelWorld.render(viewProjection,background,showOverlay?backgroundPass:undefined,fog,lighting,mapUvOffsets);
    mapDraws=draws.mapDraws;characterDraws=draws.skinnedDraws;

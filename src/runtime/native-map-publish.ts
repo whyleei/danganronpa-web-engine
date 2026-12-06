@@ -7,6 +7,7 @@ import type {ModelPrimitive} from './bnc-model.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import type {EventSoundBindings,EventSoundHandle} from './native-event-sound.ts';
+import {nativeDegreesToRadians,normalizeNativeCameraAngle} from './native-camera.ts';
 const f=Math.fround,BASE=0x760750;
 const rgb=(packed:number):LightRgb=>[(packed>>>16&255)/255,(packed>>>8&255)/255,(packed&255)/255];
 
@@ -72,6 +73,18 @@ export class NativeMapPublisher<T> {
   const r=Math.min(255,word(0)),g=Math.min(255,word(2)),b=Math.min(255,word(4)),a=Math.min(255,word(6));
   this.u32(0x802d48,(a<<24)|(r<<16)|(g<<8)|b);
   this.fl(0x802d4c,word(8)/100);this.fl(0x802d50,word(10)/100);
+  return {yield:false};
+ }
+ /** 09F570/22 → B0130 steps the active PSB7 descriptor's yaw. */
+ executeBackground(c:LinInstruction){
+  if(c.opcode!==0x7030||c.operands[0]!==0||c.operands[1]!==0x22)return;
+  const map=this.active;
+  if(map?.overlay?.background.packets.length){
+   const p=c.operands,angle=nativeDegreesToRadians(p[2]*256+p[3]);
+   const current=map.overlayYaw??0,difference=normalizeNativeCameraAngle(f(angle-current));
+   const step=f(f((p[4]*256+p[5])/1000)*this.v.getFloat32(0x802ca4-BASE,true));
+   if(Math.abs(difference)>f(.0017453294))map.overlayYaw=normalizeNativeCameraAngle(f(current+Math.max(-step,Math.min(step,difference))));
+  }
   return {yield:false};
  }
  /** BB5F0/BB7D0 apply MAPS64 scales. 09FB1E writes the alternate RGB
@@ -140,6 +153,7 @@ export class NativeMapPublisher<T> {
   if(id===null)return; // 075240 miss deliberately leaves the current map resident.
   const {slot,record,value}=await cache.prepareForEvent(id,current);
   if(!current())throw Error('Native event map publication cancelled');
+  value.overlayYaw=0; // 1063B0 initializes the new event descriptor.
   this.publish(record,value);
   cache.state.activeSlot=slot;
  }

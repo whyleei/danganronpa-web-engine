@@ -6,6 +6,7 @@ import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
 import {NativeEventSoundTable,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
 import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
+import {decodeBnbBackground,writeBnbTransform} from '../../src/runtime/bnb-map.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
 import {CharacterObject} from '../../src/runtime/character-object.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
@@ -65,6 +66,37 @@ test('Steam ambient map markers resolve positional cues and retain only the firs
   assert.ok(requests[2].position![2]<0);
   publisher.clearForGroup();
   assert.deepEqual(stopped,[2,3,4]);
+ }finally{await reader.close();}
+});
+
+test('Steam 7030/22 turns the active BNB toward both authored headings using the root clock',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,params,lin]=await Promise.all(['data/_dat/maps64.bnd','data/_dat/params64.bnd','data/_scr/ha/e42_000_000.lin'].map(path=>reader.bytes(path)));
+  const record=new NativeMapTable(maps).record(100);
+  const [source,sky]=await Promise.all([reader.bytes('data/_map/'+record.geometry),reader.bytes('data/_bg/'+record.overlay)]);
+  const memory=new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES),v=new DataView(memory.buffer),clock=0x802ca4-0x760750;
+  const publisher=new NativeMapPublisher(memory,params,{enabled:false}),background=decodeBnbBackground(sky);
+  assert.ok(background.packets.length);
+  const geometry=decodeBnmMap(source,true),collision=new NativeMapCollision(source,1000);
+  for(const file of [decodeLin(lin),readPreparedLin(prepareLinArtifact(lin))]){
+   const commands=decodeLinInstructions(file).filter(c=>c.opcode===0x7030&&c.operands[1]===0x22);
+   assert.deepEqual(commands.map(c=>[c.offset,...c.operands]),[[991,0,34,0,90,0,28,0,0],[1185,0,34,0,180,0,28,0,0]]);
+   const map={id:100,source,geometry,collision,textures:[],overlay:{background,textures:new Map()},overlayYaw:0};
+   publisher.publish(record,map);
+   v.setFloat32(clock,0,true);
+   assert.deepEqual(publisher.executeBackground(commands[0]),{yield:false});assert.equal(map.overlayYaw,0);
+   v.setFloat32(clock,.5,true);publisher.executeBackground(commands[0]);assert.equal(map.overlayYaw,Math.fround(Math.fround(.028)*.5));
+   v.setFloat32(clock,1,true);
+   for(let i=0;i<60;i++)publisher.executeBackground(commands[0]);
+   assert.equal(map.overlayYaw,Math.fround(Math.PI/2));
+   const matrix=identityMatrix();writeBnbTransform(matrix,background.radius,[1,2,3],300,1,map.overlayYaw);
+   assert.ok(Math.abs(matrix[0])<.00001&&matrix[1]>0&&matrix[4]===-matrix[1]);
+   assert.deepEqual([...matrix.slice(12)],[1,2,4,1]);
+   for(let i=0;i<60;i++)publisher.executeBackground(commands[1]);
+   assert.equal(map.overlayYaw,Math.fround(Math.PI));
+   assert.strictEqual(publisher.active?.collision,collision);
+  }
  }finally{await reader.close();}
 });
 

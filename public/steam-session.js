@@ -1044,7 +1044,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     throw Error('Native 09F570/41 ordinary checkpoint owner unavailable');
    return modeQueue.restartScriptCheckpoint(()=>modeCall(0xa3130));
   };
-  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
+  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??publisher.executeBackground(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{

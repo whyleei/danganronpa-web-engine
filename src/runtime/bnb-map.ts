@@ -80,11 +80,12 @@ export function decodeBnbBackground(source:Uint8Array):BnbBackground{
  return {radius:maxLength,textures,packets};
 }
 
-/** 117090 scales the sphere inside the current far plane and centers it
- * on the presented camera. Static PSB7 leaves yaw and local position zero. */
-export function writeBnbTransform(out:Float32Array,radius:number,eye:NativeVector,far:number,shakeZ:number){
+/** 117090 scales the sphere inside the far plane, rotates its descriptor
+ * around native Z, and centers it on the presented camera. */
+export function writeBnbTransform(out:Float32Array,radius:number,eye:NativeVector,far:number,shakeZ:number,yaw=0){
  const f=Math.fround,scale=f(far/f(radius+5));
  if(!(scale>0)||!Number.isFinite(scale))throw Error('Invalid native background scale');
- out[0]=out[5]=out[10]=scale;
+ out[0]=out[5]=f(scale*f(Math.cos(yaw)));out[10]=scale;
+ out[1]=f(scale*f(Math.sin(yaw)));out[4]=yaw===0?0:-out[1];
  out[12]=eye[0];out[13]=eye[1];out[14]=f(eye[2]+shakeZ);
 }

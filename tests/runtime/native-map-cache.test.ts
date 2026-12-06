@@ -82,12 +82,16 @@ test('Steam worker inherits the other map sky while DSOMAP publishes its own bac
   const publisher=new NativeMapPublisher<object>(b.memory,params,{enabled:false});
   await cache.bootstrap(187);
   const first=cache.buffers[0]!.value;
+  first.overlayYaw=.5;
   publisher.publish(table.record(187),first);
   assert.equal(table.record(187).group,table.record(103).group);
   assert.ok(first.overlay?.background.packets.length);
   cache.preload(103);await cache.settled();cache.update();
   const preloaded=cache.buffers[1]!.value;
   assert.strictEqual(preloaded.overlay,first.overlay);
+  assert.equal(preloaded.overlayYaw,.5);
+  preloaded.overlayYaw=1;
+  assert.equal(first.overlayYaw,.5);
   assert.notStrictEqual(preloaded.collision,first.collision);
   assert.deepEqual(skyReads,['data/_bg/bg05_go01_sky.bnb']);
 
@@ -111,6 +115,7 @@ test('Steam worker inherits the other map sky while DSOMAP publishes its own bac
   const final=publisher.active!;
   assert.equal(final.id,103);assert.equal(cache.currentId(),103);
   assert.strictEqual(final.geometry,preloaded.geometry);assert.strictEqual(final.collision,preloaded.collision);
+  assert.equal(final.overlayYaw,0);
   assert.ok(final.overlay?.background.packets.length);
   assert.notStrictEqual(final.overlay,first.overlay);
   assert.deepEqual(skyReads,['data/_bg/bg05_go01_sky.bnb','data/_bg/bg05_go00_sky.bnb','data/_bg/bg05_go00_sky.bnb']);

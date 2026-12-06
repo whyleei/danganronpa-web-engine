@@ -2,7 +2,7 @@ import {decodeBnmMap} from './bnm-map.ts';import {NativeMapCollision} from './na
 import type {NativeMapTextureName} from './native-map-table.ts';import type {NativeMapRequest} from './native-map-cache.ts';
 import {decodeBnbBackground,type BnbBackground} from './bnb-map.ts';
 export type NativeMapTexture<T>=NativeMapTextureName&{bankSlot:number;resource:T};
-export type PreparedNativeMap<T>={id:number;source:Uint8Array;geometry:ReturnType<typeof decodeBnmMap>;collision:NativeMapCollision;textures:NativeMapTexture<T>[];overlay?:{background:BnbBackground;textures:Map<number,T>}};
+export type PreparedNativeMap<T>={id:number;source:Uint8Array;geometry:ReturnType<typeof decodeBnmMap>;collision:NativeMapCollision;textures:NativeMapTexture<T>[];overlay?:{background:BnbBackground;textures:Map<number,T>};overlayYaw?:number};
 /** B7010's primary PSM9/texture preparation using existing geometry/collision
  * modules. Retains raw source for remaining native portal/material consumers.
  * Empty-map inheritance and full109F70 render representation are
@@ -60,7 +60,8 @@ export class NativeMapResources<T> {
     }
     overlay={background,textures:backgroundTextures};
    }
-   return {id:record.id,source,geometry,collision,textures,overlay};
+   const overlayYaw=initial||event?0:otherBuffer?.overlayYaw??0;
+   return {id:record.id,source,geometry,collision,textures,overlay,overlayYaw};
   }catch(error){
    const discarded=new Set([...added.map(slot=>this.textureBank[slot]!.resource),...addedBackground.map(file=>this.backgroundTextures.get(file)!)]);
    for(const slot of added){this.textureBank[slot]=undefined;this.used[slot]=0;}
