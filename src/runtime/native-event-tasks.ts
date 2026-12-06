@@ -3,15 +3,25 @@ import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeEventPoint,SceneAnimationRecord} from './scene-data.ts';
 import type {NativeEventSample} from './event-timeline.ts';
 import {evaluateNativeEventCamera} from './native-event-animation.ts';
-import type {NativeActorModel,NativePoolActor} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorModel} from './native-actor-pool.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {EventSoundHandle} from './native-event-sound.ts';
 export type NativeEventManager={eligible:(group:number,id:number)=>boolean}|null;
-export type NativeEventTask={type:number;chunk:number;eventId:number;group:number;active:boolean;memory:Uint8Array;records:Uint8Array[];rectangles?:Uint8Array;actors:(NativeWorldActor|null)[]|null;objectSerials?:Uint16Array;particleEmitters?:(NativeEmitterHandle|null)[];eventParticle?:NativeEmitterHandle|null;particleAttachment?:{task:NativeEventTask;model:NativeActorModel;generation:number;part:number};eventSound?:EventSoundHandle;manager:NativeEventManager;phase:'initialized'|'disposed';current:Uint8Array|null;modelActor?:{actor:NativePoolActor;generation:number};parentGeneration?:number;boneOverride?:{index:number;part:number;record:Uint8Array;rotation:[number,number,number]}};
+export type NativeEventTask={type:number;chunk:number;eventId:number;group:number;active:boolean;memory:Uint8Array;records:Uint8Array[];rectangles?:Uint8Array;actors:(NativeWorldActor|null)[]|null;objectSerials?:Uint16Array;enemyGenerations?:number[];particleEmitters?:(NativeEmitterHandle|null)[];eventParticle?:NativeEmitterHandle|null;particleAttachment?:{task:NativeEventTask;model:NativeActorModel;generation:number;part:number};eventSound?:EventSoundHandle;manager:NativeEventManager;phase:'initialized'|'disposed';current:Uint8Array|null;modelActor?:{actor:NativePoolActor;generation:number};parentGeneration?:number;boneOverride?:{index:number;part:number;record:Uint8Array;rotation:[number,number,number]}};
 /** A timeline can reach its terminal sample after the actor pool reused a slot. */
 export function liveNativeEventActor(task:NativeEventTask){
  const slot=task.modelActor;
  return slot?.actor.serial&&slot.generation===slot.actor.allocationGeneration?slot.actor:undefined;
+}
+/** 06E350/070380 publish a borrowed actor. Keep the allocation epoch so a
+ * subsequently recycled JavaScript pool object cannot answer for that row. */
+export function publishNativeEventEnemy(task:NativeEventTask,index:number,actor:NativeWorldActor){
+ const handles=task.actors,generations=task.enemyGenerations;
+ if(!handles||!generations)throw Error('Native POST_ENM actor table unavailable');
+ const previous=handles[index],generation=generations[index];
+ handles[index]=actor;
+ generations[index]=actor instanceof NativePoolActor?actor.allocationGeneration:0;
+ return ()=>{handles[index]=previous;generations[index]=generation;};
 }
 const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTCOLOR',22],['OBJTYP_DSOCHR',23],['OBJTYP_EVTMDL',24],['OBJTYP_EVTPTC',25],['OBJTYP_EVTSE',26],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_PLIST',30],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_TBX',35],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
 const eventColorAddresses=[0x802d68,0x802d64,0x802d78,0x802d7c,0x802d48,0x802d44];
@@ -56,6 +66,7 @@ export class NativeEventTasks {
    if(type===32||type===33||type===38){v.setUint8(144,records.length);v.setInt32(148,records[0].length,true);if(type===33||type===38){v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}}
    if(type===35){v.setUint8(144,records.length);v.setInt32(148,2632,true);v.setInt32(112,8*records.length+4,true);v.setInt32(120,records.length,true);}
    if(type===38)task.objectSerials=new Uint16Array(records.length);
+   if(type===33)task.enemyGenerations=Array(records.length).fill(0);
    // CEvtActPOSTWCM virtual48 (073B00) keeps records at +232/240/244.
    if(type===34){v.setUint8(240,records.length);v.setInt32(244,2636,true);}
    if(type===39){v.setUint8(168,records.length);v.setInt32(172,2600,true);v.setInt32(136,8*records.length+4,true);v.setInt32(144,records.length,true);task.particleEmitters=Array(records.length).fill(null);}
@@ -74,7 +85,9 @@ export class NativeEventTasks {
   for(let i=0;i<count;i++){
    const record=task.records[i];
    if((record[10]|record[11]<<8)!==id)continue;
-   return {record,actor:task.actors?.[i]??null};
+   const actor=task.actors?.[i]??null;
+   const retired=actor instanceof NativePoolActor&&(!actor.serial||actor.allocationGeneration!==task.enemyGenerations?.[i]);
+   return {record,actor:retired?null:actor,retired};
   }
  }
  /** 06C180 searches the first active type 30 owner for the requested group. */
@@ -179,7 +192,7 @@ export class NativeEventTasks {
  }
  /** 04F9D0 virtual32 ->0701D0 virtual72 ->071710 frees task storage,
   * not actors themselves. The world actor owner retains those identities. */
- dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type===39){v.setInt32(136,0,true);task.particleEmitters=undefined;}else if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;}
+ dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type===39){v.setInt32(136,0,true);task.particleEmitters=undefined;}else if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.enemyGenerations=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;}
 }
 /** 09E790 ->06C5D0 ->06E350. The06BCF0 actor factory is a REQUIRED owner.
  * Its returned actor is the same common actor/model/body object used by world.
@@ -195,7 +208,7 @@ export async function spawnNativeEventCharactersAsync(tasks:NativeEventTasks,eve
     if(actor)owner.discard?.(actor);
     throw Error('Native character task disposed during preparation');
    }
-   if(actor){if(t.actors)t.actors[i]=actor;if(group<100&&recordId<100)owner.tag(actor,eventId,group,recordId);}
+   if(actor){publishNativeEventEnemy(t,i,actor);if(group<100&&recordId<100)owner.tag(actor,eventId,group,recordId);}
   }
  }
 }
@@ -203,7 +216,7 @@ export function spawnNativeEventCharacters(tasks:NativeEventTasks,eventId:number
  for(const t of tasks.tasks){if(!t.active||t.phase!=='initialized'||t.type!==33||(eventId>0&&t.eventId!==eventId)||(group>0&&t.group!==group))continue;
   const count=(t.records.length<<24)>>24;for(let i=0;i<count;i++){const r=t.records[i],v=new DataView(r.buffer,r.byteOffset,r.length),recordId=v.getUint16(10,true);if(!r[2560]||(id>0&&recordId!==id))continue;
    if(t.manager&&!t.manager.eligible(t.group,recordId))continue;
-   const actor=owner.create(r,t.chunk);if(actor){if(t.actors)t.actors[i]=actor;if(group<100&&recordId<100)owner.tag(actor,eventId,group,recordId);}
+   const actor=owner.create(r,t.chunk);if(actor){publishNativeEventEnemy(t,i,actor);if(group<100&&recordId<100)owner.tag(actor,eventId,group,recordId);}
   }
  }
 }

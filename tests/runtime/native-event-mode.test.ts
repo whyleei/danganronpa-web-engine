@@ -3773,10 +3773,20 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    enemy.workView.setInt16(80,maximum-1,true);
    assert.deepEqual(commands.execute(health),{yield:false});
    assert.equal(b.game.work[6],Math.trunc(100*(maximum-1)/maximum));
+   const oldGeneration=enemy.allocationGeneration,oldModel=enemy.id;
    pool.lifecycle.releaseController(0);
    enemies.publishScriptCounts(b.game.work);
    assert.deepEqual([...b.game.work.subarray(10,13)],[0,0,0]);
    commands.execute(health);assert.equal(b.game.work[6],0);
+   const replacements=[pool.allocate(oldModel),pool.allocate(oldModel)];
+   try{
+    assert.ok(replacements.includes(enemy)&&enemy.serial);
+    assert.ok(enemy.allocationGeneration>oldGeneration);
+    const event=contexts.events.find(e=>e.id===654)!.resource as NativeEventDataResource;
+    const retired=event.runtime.placedEnemy(654,2,1)!;
+    assert.equal(retired.actor,null);assert.equal(retired.retired,true);
+    commands.execute(health);assert.equal(b.game.work[6],0);
+   }finally{for(const replacement of replacements)if(replacement)pool.lifecycle.release(replacement);}
 
    map=new NativeMapCollision(await read('data/_map/'+tables.map(114).file),1000);
    b.world.flags=0x100000;

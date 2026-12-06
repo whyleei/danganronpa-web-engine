@@ -1,7 +1,7 @@
 import type {NativeEventManager,NativeEventTask} from './native-event-tasks.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';import type {NativeScriptContexts} from './native-script-context.ts';import {nativeScanLin,type NativeLinScanState} from './native-lin-scan.ts';import {NativeItemTable,type NativeItemRecipe,type NativeSceneTables,type Placement} from './scene-data.ts';
 import {decodeLinInstructionAt,linGachaItems,linPointDropItems,readLinArgumentBlock,type LinFile,type LinInstruction} from '../formats/lin.ts';
-import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
+import {loadNativeEventResource,NativeEventDataResource} from './native-event-resource.ts';import {registerNativeEventCallbacks} from './native-event-callbacks.ts';import {publishNativeEventEnemy,spawnNativeEventCharactersAsync,type NativeCharacterSpawn,type NativeAsyncCharacterSpawn} from './native-event-tasks.ts';
 import {controlNativeEventTime} from './event-timeline.ts';
 import {finishNativeInlineEvent,type NativeInlineEvent} from './native-inline-event.ts';
 import type {NativeTowerChallenge,NativeTowerConfig} from './native-tower-challenge.ts';
@@ -405,10 +405,10 @@ export class NativeContextCommands {
   for(const [index,create] of prepared){
    const recordId=task.records[index][10]|task.records[index][11]<<8;
    if(task.manager&&!task.manager.eligible(task.group,recordId))continue;
-   const previous=handles[index],actor=create();
+   const actor=create();
    if(!actor)continue;
-   handles[index]=actor;
-   rollback.push(()=>{handles[index]=previous;this.actors.discard!(actor);});
+   const undo=publishNativeEventEnemy(task,index,actor);
+   rollback.push(()=>{undo();this.actors.discard!(actor);});
   }
  }
  /** 086670 selects virtual +64 in EV chunk order before the first sample. */
@@ -1136,8 +1136,8 @@ export class NativeContextCommands {
    if(!this.enemyCondition||index>=this.scan.work.length)throw Error('Native 0A1EE0 enemy condition or work owner unavailable');
    const resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
    const placed=resource instanceof NativeEventDataResource?resource.runtime.placedEnemy(eventId,p[2],p[3]):undefined;
-   if(!placed?.actor)throw Error('Native 0A1EE0 POST_ENM actor unavailable');
-   this.scan.work[index]=this.enemyCondition(placed.actor,placed.record,p[5]!==0);
+   if(!placed||(!placed.actor&&!placed.retired))throw Error('Native 0A1EE0 POST_ENM actor unavailable');
+   this.scan.work[index]=placed.actor?this.enemyCondition(placed.actor,placed.record,p[5]!==0):0;
    return {yield:false};
   }
   if(c.opcode===0x704d){
