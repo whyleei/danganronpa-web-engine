@@ -128,6 +128,15 @@ export class NativeScriptContexts {
  /** A8450 registry layout. Native EV pointers stay in resource sidecars. */
  installCallbacks(callbacks:readonly WorldTrigger[]){if(callbacks.length>64)throw Error('Native callback capacity exceeded');const depth=this.host.depth,at=this.at();this.frame().callbacks=callbacks.slice();this.view.setUint32(at+3208,callbacks.length,true);for(let i=0;i<callbacks.length;i++){const c=callbacks[i],p=at+136+48*i;this.view.setUint8(p,c.group);this.view.setUint8(p+1,c.id);this.view.setInt16(p+2,c.action,true);this.view.setUint32(p+16,c.entryOffset,true);[c.minimum[0],c.minimum[1],c.maximum[0],c.maximum[1],c.centerZ,c.zTolerance].forEach((v,j)=>this.view.setFloat32(p+20+4*j,v,true));}if(callbacks.length&&this.borrowed){const owner=this.ownerDepth(),target=this.at(owner);this.host.state.globals.copyWithin(target+136,at+136,at+136+48*callbacks.length);this.view.setUint32(target+3208,callbacks.length,true);this.frame(owner).callbacks=callbacks.slice();}}
  eventsAt(depth:number):readonly NativeContextEvent[]{this.at(depth);return this.frame(depth).events;}
+ /** 09EC26 records mode 4's retained EV slot after 086E70 finishes. */
+ retainPlayedEvent(resource:NativeContextResource){
+  const current=this.host.depth,owned=this.ownerDepth();
+  const index=this.events.findIndex(e=>e.resource===resource);
+  if(index<0||this.frame(owned).events[index].resource!==resource)throw Error('Native 09EC26 EV slot unavailable');
+  const write=(depth:number)=>{const event=this.frame(depth).events[index];this.writeEvent(depth,index,{...event,flags:(event.flags&255)|0x100});};
+  write(current);
+  if(current!==owned)write(owned);
+ }
  attachCurrent(file:LinFile){const at=this.at();if(this.view.getUint32(at+12,true)!==file.bytecodeOffset)throw Error('Native context file/start mismatch');if(this.frames[this.host.depth])throw Error('Native context already has a resource owner');this.frames[this.host.depth]={file,events:Array.from({length:4},()=>({id:0,flags:0}))};}
  private writeEvent(depth:number,index:number,event:NativeContextEvent){const at=this.at(depth)+56+index*16;this.view.setUint16(at+8,event.id,true);this.view.setUint16(at+10,event.flags,true);this.frame(depth).events[index]={...event};}
  borrow(entryOffset:number){const parent=this.host.depth;if(parent<=0||parent>=8)throw Error('Native script context stack overflow');const frame=this.frame(),source=this.at(parent);if(entryOffset<frame.file.bytecodeOffset||entryOffset>frame.file.bytecodeEnd)throw Error('Invalid native borrowed entry');const depth=parent-1,target=this.at(depth);this.setDepth(depth);this.host.state.globals.copyWithin(target,source,source+STRIDE);this.frames[depth]={file:frame.file,events:frame.events.map(e=>({...e})),io:frame.io};this.view.setUint32(target+16,entryOffset,true);this.view.setUint32(target+3208,0,true);this.view.setUint8(target+28,1);}

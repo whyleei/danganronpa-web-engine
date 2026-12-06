@@ -25,6 +25,8 @@ export type EventScriptAdapters={
  animationEnd?:EventTimelineCallbacks['animationEnd'];
  staticChunks?:EventTimelineCallbacks['staticChunks'];
  timeControl?:NativeEventTimeControl;
+ /** An inline EV starts below a live parent LIN and can only run its children. */
+ parentDepth?:number;
 };
 /** Shared event-owned LIN stack, recovered from 086BC0/074DA0/A5DC0.
  * Caller must establish the event owner/mode and its resources first. This
@@ -49,21 +51,23 @@ export class EventScriptSession {
   this.work=state.work;this.flags=state.flags;this.scriptState=state;this.adapters=adapters;
   this.timeline=new NativeEventTimeline(file,{dialogueBusy:()=>adapters.dialogueBusy()||!!adapters.dialogue?.busy,script:r=>this.request(r),animation:adapters.animation,animationEnd:adapters.animationEnd,staticChunks:adapters.staticChunks},dispatchClock,adapters.timeControl);
  }
- get machine(){return this.adapters.contexts?this.adapters.contexts.execution?.machine:this.stack.at(-1)?.machine;}
+ get machine(){return this.adapters.contexts?this.activeContext?.machine:this.stack.at(-1)?.machine;}
+ private get activeContext(){return this.contextDepth>0?this.adapters.contexts?.execution:undefined;}
  private get loading(){return this.phase==='loading';}
  get preparing(){return this.loading;}
  private record(entry:(typeof this.trace)[number]){this.trace.push(entry);if(this.trace.length>2048)this.trace.shift();}
- get contextDepth(){return this.adapters.contexts?8-this.adapters.contexts.host.depth:this.stack.reduce((n,c)=>n+c.machine.contextDepth,0);}
+ get contextDepth(){return this.adapters.contexts?(this.adapters.parentDepth??8)-this.adapters.contexts.host.depth:this.stack.reduce((n,c)=>n+c.machine.contextDepth,0);}
+ private get stackFull(){return this.adapters.contexts?this.adapters.contexts.host.depth<=0:this.contextDepth>=8;}
  start(delta:number,frame:number){if(this.phase!=='ready')throw new Error('Event session already started');this.timeline.start(delta,frame);this.phase='running';}
  private request(record:MScriptRecord){
-  if(this.phase!=='running'||this.contextDepth>=8)throw new Error('Native event script context stack overflow/busy');
+  if(this.phase!=='running'||this.stackFull)throw new Error('Native event script context stack overflow/busy');
   this.adapters.scriptRequested?.(record);
   this.loadOwnedScript([...record.script],()=>this.adapters.scriptStarted?.(record));
  }
  /** ADFE0 uses the same A5DC0 owned stack as an MSCRIPT, without advancing
   * the EV track's script-start marker. */
  openProfile(ids:[number,number,number],parent:LinMachine,returned:()=>void){
-  if(this.adapters.contexts?.execution?.machine!==parent||this.profile||this.phase!=='running'||this.contextDepth>=8)
+  if(this.activeContext?.machine!==parent||this.profile||this.phase!=='running'||this.stackFull)
    throw Error('Native ADFE0 cannot open an owned LIN profile');
   const profile:NonNullable<EventScriptSession['profile']>={parent,returned};
   this.profile=profile;
@@ -87,28 +91,39 @@ export class EventScriptSession {
      this.record({frame:this.frame,effect:'event-control:'+id+','+mode,pc:c.offset});return {yield:false};
     }return undefined;},
     readFlag:id=>host.readFlag?.(id),
-    pushBorrowedContext:(resume,entry)=>{if(this.contextDepth>=8)throw new Error('Native event script context stack overflow');if(contexts)contexts.borrowExecution(resume,entry);else host.pushBorrowedContext?.(resume,entry);},
+    pushBorrowedContext:(resume,entry)=>{if(this.stackFull)throw new Error('Native event script context stack overflow');if(contexts)contexts.borrowExecution(resume,entry);else host.pushBorrowedContext?.(resume,entry);},
     popBorrowedContext:()=>{if(contexts)contexts.popBorrowedExecution();else host.popBorrowedContext?.();},resetContexts:()=>host.resetContexts?.(),teardown:host.teardown
    };
    const machine=new LinMachine(file,{...this.scriptState,stateOwnership:'shared',host:routed,scriptHost:true});if(contexts)contexts.bindExecution(machine,host);else{if(machine.nativeGlobals)initializeNativeLinLoad(machine.nativeGlobals);this.stack.push({machine,host,script:ids});}started(machine);this.phase='running';
   }).catch(e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});
  }
+ /** 09E860 pumps only the parent's EV tasks. Normal A3DB0 executes an opened
+  * child on a following sample, after the original parent command yields. */
+ updateInlineTimeline(delta:number,frame:number){
+  if(this.adapters.parentDepth===undefined||this.contextDepth!==0||this.phase!=='running')
+   throw Error('Native 086E70 inline timeline requires its parent LIN');
+  this.frame=frame;
+  return this.timeline.update(delta,frame);
+ }
  /** One simulation update; loading holds event time. Native event pump runs
   * before the LIN dispatch. Render cadence is deliberately not involved. */
- update(delta:number,frame:number,options:{holdScript?:boolean;holdTimeline?:boolean;dialogueInput?:DialogueInput}={}):LinEvent|undefined{
+ update(delta:number,frame:number,options:{holdScript?:boolean;holdTimeline?:boolean;dialogueInput?:DialogueInput;acknowledging?:boolean}={}):LinEvent|undefined{
   if(this.phase!=='running')return;const resume=this.suspendedSample;if(resume){delta=resume.delta;frame=resume.frame;this.suspendedSample=undefined;}this.frame=frame;
   let pumped=false;
   try{
    if(!resume&&!options.holdTimeline)this.timeline.update(delta,frame);if(this.loading){this.suspendedSample={delta,frame};return;}if(options.holdScript)return;
-   const context=this.adapters.contexts?this.adapters.contexts.execution:this.stack.at(-1);
+   const context=this.adapters.contexts?this.activeContext:this.stack.at(-1);
    pumped=!!context;
-   const input=options.dialogueInput??this.adapters.takeDialogueInput?.()??{};
-   if(this.adapters.updateModal?.(delta,input)||this.adapters.dialogue?.updateScript(delta,input).hold)return;
+   if(this.adapters.parentDepth===undefined){
+    const input=options.dialogueInput??this.adapters.takeDialogueInput?.()??{};
+    if(this.adapters.updateModal?.(delta,input)||this.adapters.dialogue?.updateScript(delta,input).hold)return;
+   }
    if(context){const vm=context.machine;if(vm.nativeGlobals&&nativeScriptFadeBlocked(vm.nativeGlobals))return {kind:'yield',offset:vm.pc,reason:'script-fade'};if(consumeNativeScriptDelay(this.work,delta))return {kind:'yield',offset:vm.pc,reason:'script-delay'};
-    this.adapters.beforeScriptDispatch?.(delta,vm);
+    if(!options.acknowledging)this.adapters.beforeScriptDispatch?.(delta,vm);
     const event=vm.run(2048).event;
     if(this.adapters.contexts)this.adapters.contexts.pc=vm.pc;this.record({frame,effect:'script-update',script:context.script,pc:vm.pc,event});
     if(event.kind==='teardown'){
+     if(this.adapters.parentDepth!==undefined)throw Error('Native inline MSCRIPT must return to its parent LIN');
      pumped=false;
      this.phase='loading';const token=this.generation;
      this.task=Promise.resolve().then(async()=>{
@@ -144,5 +159,8 @@ export class EventScriptSession {
  }
  completeMovie(offset:number){if(this.phase!=='running'||!this.machine)throw new Error('Event session has no active movie');this.machine.completeMovie(offset);}
  async settled(){await this.task;}
- stop(){if(this.phase==='stopped')return;++this.generation;this.phase='stopped';this.profile=undefined;this.adapters.contexts?.cancelLoads();this.adapters.dialogue?.reset();for(const c of this.stack)c.host.resetContexts?.();this.stack=[];}
+ stop(){if(this.phase==='stopped')return;++this.generation;this.phase='stopped';this.profile=undefined;
+  if(this.adapters.parentDepth===undefined||this.contextDepth>0)this.adapters.contexts?.cancelLoads();
+  if(this.adapters.parentDepth===undefined)this.adapters.dialogue?.reset();
+  for(const c of this.stack)c.host.resetContexts?.();this.stack=[];}
 }

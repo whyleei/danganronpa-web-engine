@@ -55,6 +55,8 @@ import {NativeEventFile,NativeItemTable,NativeLocalizedTextTable,NativeSceneTabl
 import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES,layoutNativeDialogue} from '../../src/runtime/dialogue-window.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
+import {NativeEventPlayback} from '../../src/runtime/native-event-playback.ts';
+import {NativeInlineEvent} from '../../src/runtime/native-inline-event.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
@@ -6013,6 +6015,104 @@ test('Steam 7030/38 assigns posted Detect object flags and runs its actual motio
     for(const actor of pool.lifecycle.ordered())pool.lifecycle.release(actor);
     await contexts.pop(0);resources.dispose();
    }
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam 7028/4 runs original inline EVTMDL, DSOCHR and child MSCRIPT before 7028/255',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,sound]=await Promise.all(['maps','event','character','pchr','ptcl','sound'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps),soundTable=new NativeEventSoundTable(sound);
+  const paths=new Set(reader.index.assets.map(a=>a.path));
+  for(const [id,mapId,childCount] of [[379,114,2],[380,114,2],[385,115,2],[386,115,2],[390,116,2],[391,116,0]] as const){
+   const prepared=id%2===0||id===391,section=mapId-114;
+   const bytes=await read(`data/_scr/ha/e77_00${section}_004.lin`);
+   const loadLin=async(name:string)=>{const raw=await read('data/_scr/ha/'+name);return prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);};
+   const file=prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes);
+   const path='data/_evt/'+tables.event(id).file,raw=await read(path),artifact=prepared?prepareEventArtifact(raw):raw;
+   const {b,g,h,contexts,v,at,queue}=fixture(1,0,{},loadLin);
+   await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
+   v.setFloat32(at(0x802ca0),32,true);
+   const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async file=>decodeBtx(await read(file),file),async file=>paths.has(file),()=>{});
+   const preloader=new NativeCharacterPreloader(characters,resources,state);
+   const unexpected=()=>assert.fail('Unexpected player callback');
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+   {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),pose=new NativeModelPose(pool);
+   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
+    modelVisibility:()=>0,preload:character=>preloader.prepare(character),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async file=>file===path?artifact:read(file),{create:unexpected,tag:unexpected},null);
+   const common={placement,motion,owns:(a:NativePoolActor)=>pool.lifecycle.owns(a),release:(a:NativePoolActor)=>pool.lifecycle.release(a)};
+   const cues:EventSoundRequest[]=[],clock={delta:32,frame:1},samples={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{
+    eventModels:{...common,preload:model=>resources.ensureEventModel(model),allocate:model=>pool.allocate(model)},
+    eventCharacters:{...common,pose:()=>pose,preloadCharacter:character=>preloader.prepare(character),preloadMotionSet:bank=>preloader.prepareMotionSet(bank),
+     createCharacter:character=>factory.createResidentCharacter(character),bindMotionSet:(a,bank)=>bindNativePlayerMotionBanks(pool,a,characters,bank),
+     release:a=>{factory.releaseAttachments(a);common.release(a);}},
+    eventSound:{table:soundTable,position:()=>[0,0,0],mix:()=>({volume:100,pan:0}),play:cue=>{cues.push(cue);return {stop(){}};}},
+   });
+   const bgm:number[]=[],gameplay=new GameplayHost({bgm:async cue=>{bgm.push(cue);}}),fade=new NativeFadeHost(b.fade,new Uint32Array(256),b.modeState,g,()=>{});
+   const host={execute:(...args:Parameters<NativeContextCommands['execute']>)=>commands.execute(...args)??
+    (args[1]?fade.execute(args[0],args[1]):undefined)??gameplay.execute(args[0],args[1]!) };
+   const gates:boolean[]=[];
+   const inline=new NativeInlineEvent(contexts,playback,{
+    clock:()=>clock,createHost:()=>host,loadScript:loadLin,dialogueBusy:()=>false,holdScript:()=>false,
+    enter:()=>gates.push(true),leave:()=>gates.push(false),clearVoice:()=>{},
+    requireMap:mapName=>assert.equal(mapTable.eventMapId(mapName),mapId),
+   });
+   commands.bindInlineEvent(inline);commands.bindInlineEventResume(()=>gates.push(false));
+   const parent=new ScriptSession(contexts.file,{...b.game,nativeGlobals:g,host},h,loadLin);
+   try{
+    const declared=decodeLinInstructions(file).filter(c=>c.operands[0]*256+c.operands[1]===id);
+    const load=declared.find(c=>c.opcode===0x7022)!;
+    const begin=declared.find(c=>c.opcode===0x7028&&c.operands[2]===4)!;
+    const end=declared.find(c=>c.opcode===0x7028&&c.operands[2]===255)!;
+    assert.ok(load&&begin&&end);
+    parent.machine.enterBorrowed(load.offset);
+    assert.equal(parent.update(clock.delta)?.kind,'yield',parent.error);await commands.settled();
+    assert.equal(parent.update(clock.delta)?.kind,'yield',parent.error);
+    const start=begin.offset;
+    parent.machine.enterBorrowed(start);
+    const parentDepth=h.depth;
+    assert.equal(parent.update(clock.delta)?.kind,'yield',parent.error);await commands.settled();
+    assert.equal(commands.preparationError,null);assert.equal(parent.update(clock.delta)?.kind,'yield',parent.error);
+    const scope=inline.session!;
+    assert.ok(scope);assert.equal(parent.machine.pc,start);assert.equal(contexts.execution?.machine,parent.machine);
+    assert.equal(b.world.flags&0x10,0x10);assert.equal(g.scriptFlags&0x80000,0x80000);
+    assert.equal(contexts.activeEvent,null);assert.equal(queue.pending,false);
+    const resource=contexts.events.find(event=>event.id===id)!.resource as NativeEventDataResource;
+    // The program's camera must move off its initial all-zero state.
+    assert.ok(v.getFloat32(at(0x802ce4),true)>0);
+    let maxActors=0,retained=false;
+    for(let i=0;i<700&&parent.machine.pc!==end.nextOffset;i++){
+     clock.frame++;
+     const child=inline.childActive;
+     const ticks=scope.timeline.tracks.map(track=>track.ticks);
+     const event=child?inline.advanceChild():parent.update(clock.delta);
+     assert.notEqual(event?.kind,'blocked',parent.error);
+     await inline.settled();
+     if(child){assert.equal(parent.machine.pc,start);assert.deepEqual(scope.timeline.tracks.map(track=>track.ticks),ticks);}
+     if(commands.hasPendingCommand){
+      await commands.settled();assert.equal(commands.preparationError,null);
+      if(inline.childActive)inline.advanceChild(true);else parent.update(clock.delta);
+     }
+     retained||=contexts.events.some(event=>event.resource===resource&&event.flags===0x100);
+     advanceFade(b.fade,clock.delta);
+     maxActors=Math.max(maxActors,pool.lifecycle.size);
+     for(const a of pool.lifecycle.ordered())if(a.model)motion.update(a.model as NativeActorModel,samples);
+    }
+    assert.equal(parent.machine.pc,end.nextOffset,`EVENT${id}`);assert.ok(retained);
+    assert.equal(contexts.execution?.machine,parent.machine);assert.equal(h.depth,parentDepth);
+    assert.equal(scope.trace.filter(step=>step.effect==='load-script').length,childCount);
+    assert.ok(maxActors>=1);assert.ok(cues.length>=1);assert.equal(pool.lifecycle.size,0);
+    assert.equal(b.world.flags&0x10,0);assert.equal(g.scriptFlags&0x80000,0);
+    assert.equal(resource.ready,false);assert.deepEqual(gates,[true,false]);assert.equal(queue.pending,false);
+   }finally{while(h.depth<8)await contexts.pop(0);pool.lifecycle.releaseAll();resources.dispose();}
   }
  }finally{await reader.close();}
 });

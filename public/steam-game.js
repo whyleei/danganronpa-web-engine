@@ -368,7 +368,8 @@ export async function prepareSteamGame(canvas,controller,notify){
   if(session.session.phase==='loading')return;
   if(session.session.phase==='returned'&&session.host.depth===8)return;
   if(session.session.phase!=='running')unavailable('0860B0 LIN '+session.session.phase);
-  lastLin=session.session.update(clock.integerDelta,eligibleWorldCallbacks,acknowledging?undefined:()=>session.advancePlayTimer(clock.integerDelta));
+  lastLin=session.inlineEvent.childActive?session.inlineEvent.advanceChild(acknowledging):
+   session.session.update(clock.integerDelta,eligibleWorldCallbacks,acknowledging?undefined:()=>session.advancePlayTimer(clock.integerDelta));
   if(lastLin?.kind==='blocked'||lastLin?.kind==='call')throw Error(session.session.error);
   if(lastLin?.kind!=='teardown'&&lastLin?.reason!=='mode-transition')session.advanceScriptWorld(clock.integerDelta);
  }
@@ -581,7 +582,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    session.installedMode?.setClock(sample.integerDelta,frame);
   },
   completePhase3(){
-   if(session.session.phase==='loading')return false;
+   if(session.session.phase==='loading'||session.inlineEvent.preparing)return false;
+   session.inlineEvent.checkScript();
    if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);
    if(!session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand)return true;
    const error=session.mapTransition.preparationError??session.commands.preparationError;
@@ -591,7 +593,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    // command may execute further instructions and start the next operation.
    updateMainLin(true);
    phase3Acknowledgements++;
-   return !session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand;
+   return !session.inlineEvent.preparing&&!session.mapTransition.hasPendingCommand&&!session.commands.hasPendingCommand;
   },
   completeIo(){
    // Map cache acknowledges completed IO before the next LIN command can
@@ -729,9 +731,9 @@ export async function prepareSteamGame(canvas,controller,notify){
   phases:{phase3:phase3Count,phase4:phase4Count,phase5:phase5Count,lastEntered:lastPhase,phase3Acknowledgements},
   lastLin,coordinates:session.host.depth<8?session.contexts.coordinates:null,
   linFile:session.host.depth<8?scriptName(session.contexts.coordinates):null,
-  pc:session.host.depth<8?session.contexts.pc:null,scriptPhase:session.installedMode?.session?.phase??session.session.phase,
+  pc:session.host.depth<8?session.contexts.pc:null,scriptPhase:session.installedMode?.session?.phase??session.inlineEvent.session?.phase??session.session.phase,
   lastEventLin:session.installedMode?.lastEvent??null,
-  canonicalVm:session.host.depth<8&&session.contexts.execution?.machine===(session.installedMode?.session?.machine??session.session.machine),
+  canonicalVm:session.host.depth<8&&session.contexts.execution?.machine===(session.installedMode?.session?.machine??session.inlineEvent.session?.machine??session.session.machine),
   activeMap:session.publisher.active?.id??null,actors:actors.size,player:players.player?.poolIndex??null,
   placedActors:actors.placedCount,enemyControllers:players.controllers.filter(Boolean).map(({actor,updates})=>({
    slot:actor.poolIndex,serial:actor.serial,character:actor.characterId,state:actor.stateId,
