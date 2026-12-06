@@ -11,7 +11,7 @@ type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;
- duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
+ duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
 type EmitterTrack={track:Track;cooldown:number;duration:number;delay:number;position:Point;heading:number};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:EmitterTrack[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
@@ -63,7 +63,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
     returnAcceleration:mode===7?spread(at+24,.001):undefined};
   });
   const flags=v.getUint32(176,true);
-  if(flags&~0x1d61)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
+  if(flags&~0x1d63)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
   const animation=resource.effect.animations[v.getUint16(2,true)];
   const channels=Array.from({length:bytes[175]+1},(_,i)=>{
    const channel=bytes[161]+i;
@@ -94,7 +94,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   return {axes,interval,life,motionLife,count,
    offset:[180,188,196].map(at=>checked([f(float(at)*.01),f(float(at+4)*.01)])),
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
-   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),
+   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),wind:!!(flags&2),
    followPosition:!!(flags&0x20),followHeading:!!(flags&0x40),randomRoll:!!(flags&0x800),
    alignTravel:!!(flags&0x1000),groundPlane:!!(flags&0x400),tintRgb:!!(flags&0x100),keys};
  });
@@ -266,6 +266,11 @@ export class NativeBpeRuntime<T>{
    }
    for(let axis=0;p.remaining>0&&moving&&axis<3;axis++){
     const motion=track.axes[axis],v=p.velocity[axis],a=p.acceleration[axis];
+    const drift=track.wind?f(f(wind[axis]*10)*p.windScale):0;
+    // FDFA7/FE374 apply wind per update. The wave and distance modes
+    // move their base, while linear and finite-travel modes move the offset.
+    if(drift&&(motion.mode===2||motion.mode===3||motion.mode===4||motion.mode===6))
+     p.origin[axis]=f(p.origin[axis]+drift);
     if(motion.mode===0){p.position[axis]=f(p.position[axis]+f(v*scale));p.velocity[axis]=f(v+f(a*scale));}
     if(motion.mode===2){
      p.velocity[axis]=f(v+f(a*scale));
@@ -306,12 +311,11 @@ export class NativeBpeRuntime<T>{
      p.distance[axis]=f(p.distance[axis]-Math.abs(step));
      if(p.distance[axis]<=0)p.remaining=0;
      else{
-      p.direction[axis]=f(p.direction[axis]+step);
+      p.direction[axis]=f(f(p.direction[axis]+step)+drift);
       p.position[axis]=f(p.origin[axis]+p.direction[axis]);
      }
-     continue;
     }
-    p.position[axis]=f(p.position[axis]+f(wind[axis]*p.windScale));
+    if(drift&&(motion.mode===0||motion.mode===5))p.position[axis]=f(p.position[axis]+drift);
    }
    if(p.remaining<=0){p.emitter.particles--;this.particles[i]=undefined;this.pools.particleBits[i>>>5]&=~(1<<(i&31));}
    else this.pools.particleWords[count++]=i;

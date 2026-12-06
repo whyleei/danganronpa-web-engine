@@ -262,3 +262,52 @@ test('Steam charge effects integrate mode 7 toward their origin and retire spent
  }finally{await reader.close();}
 });
 
+test('Steam BPE wind flag affects linear, base-relative and finite-travel axes',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const ptcl=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(ptcl,ptcl,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   const camera={nativeViewProjection:identityMatrix(),logicalWidth:960,logicalHeight:544};
+   for(const id of [88,120]){
+    await resources.effect(id);
+    const source=resources.effects.get(id)!;
+    const authored=nativeBpeSpriteTracks(source);
+    assert.ok(authored.every(track=>!track.wind));
+    const modes=new Set(authored.flatMap(track=>track.axes.map(axis=>axis.mode)));
+    assert.deepEqual(modes,id===88?new Set([7,0]):new Set([2,5]));
+    const prepare=(wind:boolean)=>({...source,effect:{...source.effect,emitters:source.effect.emitters.map(data=>{
+     const copy=Buffer.from(data);
+     copy[160]=copy[174]=50;
+     if(wind)copy.writeUInt32LE(copy.readUInt32LE(176)|2,176);
+     return copy;
+    })}});
+    const create=(wind:boolean)=>{
+     const runtime=new NativeBpeRuntime(NativeRandom.seeded(5)),emitter=runtime.start(prepare(wind),[2,3,4])!;
+     runtime.advanceEmitters(32);
+     return {runtime,emitter};
+    };
+    const on=create(true),off=create(false),zero=create(false);
+    for(let frame=1;frame<=2;frame++){
+     const drift:[number,number,number]=[.125,-.25,0];
+     on.runtime.advanceParticles(32,1,drift);off.runtime.advanceParticles(32,1,drift);zero.runtime.advanceParticles(32,1);
+     const moved=on.runtime.sprites(camera),unchanged=off.runtime.sprites(camera);
+     assert.deepEqual(unchanged,zero.runtime.sprites(camera));
+     assert.ok(moved.length);
+     assert.equal(moved.length,unchanged.length);
+     for(const [i,sprite] of moved.entries()){
+      assert.ok(Math.abs(sprite.position[0]-unchanged[i].position[0]-frame*.625)<.00001);
+      assert.ok(Math.abs(sprite.position[1]-unchanged[i].position[1]+frame*1.25)<.00001);
+      assert.equal(sprite.position[2],unchanged[i].position[2]);
+     }
+    }
+    for(const {runtime,emitter} of [on,off,zero]){
+     emitter.stop();
+     for(let i=0;i<256&&emitter.alive();i++){runtime.advanceEmitters(32);runtime.advanceParticles(32,1);}
+     assert.equal(runtime.pools.emitterCount,0);assert.equal(runtime.pools.particleCount,0);
+    }
+   }
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+

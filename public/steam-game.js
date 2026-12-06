@@ -312,7 +312,8 @@ export async function prepareSteamGame(canvas,controller,notify){
    particleRuntime.advanceEmitters(sample.integerDelta);
   },
   particleUpdate(sample){
-   particleRuntime.advanceParticles(sample.integerDelta,sample.floatingDelta/32);
+   particleRuntime.advanceParticles(sample.integerDelta,sample.floatingDelta/32,
+    [g.readFloat(0x7ecbc8),g.readFloat(0x7ecbcc),g.readFloat(0x7ecbd0)]);
    g.word(0x7ecbb0,particles.particleCount);
    const remaining=g.readDword(0x7ecbb8,true)-sample.integerDelta;
    g.dword(0x7ecbb8,remaining>0?remaining:320);
