@@ -6,6 +6,7 @@ import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts
 import {NATIVE_PLAYER_STARTUP_BASE,type NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';
 import {NATIVE_RESCUE_HIT_CUES,NATIVE_RESCUE_HIT_EFFECT,type NativePlacedEnemies} from './native-character-spawn.ts';
+import {NATIVE_PLAYER_HIT_EFFECT} from './native-player-update.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
@@ -91,7 +92,7 @@ export class NativePlayerShots<T>{
  get active(){return this.liveCount>0;}
  async prepare(){
   if(!this.pool.resources.models.has(NATIVE_CONTROL_SHOT_MODEL))await this.pool.resources.model(NATIVE_CONTROL_SHOT_MODEL);
-  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DANCE_SHOT_EFFECTS,...NATIVE_CONTROL_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS]){
+  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DANCE_SHOT_EFFECTS,...NATIVE_CONTROL_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS,NATIVE_PLAYER_HIT_EFFECT]){
    if(!this.pool.resources.effects.has(id))await this.pool.resources.effect(id);
    this.effects.prepare(this.resource(id));
   }
@@ -296,6 +297,7 @@ export class NativePlayerShots<T>{
   this.playPositionedCue(damaging?hitCue:guardCue,[...origin]);
  }
  enemyImpact(origin:readonly [number,number,number],selection=0,damaging=true){
+  if(selection===7){this.spawnImpact(NATIVE_PLAYER_HIT_EFFECT,origin,.5);return;}
   // The enemy reaction path owns its standard non-positional cue.
   if(damaging&&(selection===0||selection>=6||selection<0)){
    this.spawnImpact(impactId,origin);

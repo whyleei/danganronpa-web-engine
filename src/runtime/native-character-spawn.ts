@@ -432,7 +432,8 @@ class PlacedEnemyController {
     this.pendingHit=null;
     return;
    }
-   if(![0,6,15,16].includes(hit.selection))throw Error('Native067A60 class6 hit kind unavailable: '+hit.selection);
+   // Virtual +288 and +336 both tail-call +272 (038870) for this class.
+   if(![0,1,2,6,7,9,15,16].includes(hit.selection))throw Error('Native067A60 class6 hit kind unavailable: '+hit.selection);
   }
   if(this.state===8)frame.releaseControl(); // 0371A0 calls virtual 576 before dispatching the hit.
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
@@ -541,7 +542,8 @@ class PlacedEnemyController {
    else this.startFlinch();
    frame.notifyHit(actor,bearing,this.noticeRadius);
    if(weak){this.attack.playCue(101);frame.weakShot!.charge();}
-   else if(hit.selection!==7&&hit.selection!==8&&!this.hitEffectCooldown){
+   else if(hit.selection===7)this.emitMeleeImpact(frame,hit);
+   else if(hit.selection!==8&&!this.hitEffectCooldown){
     if(!frame.impact)throw Error('Native0321E0 class2 impact owner unavailable');
     frame.impact(hit.origin,hit.selection);this.hitEffectCooldown=4;
    }
@@ -569,7 +571,8 @@ class PlacedEnemyController {
    this.attack.playCue(101);frame.weakShot!.charge();
    if(this.effectBone>0)frame.weakShot!.spark(hit.origin);
   }
-  else if(hit.selection!==7&&!this.hitEffectCooldown&&!(this.rampage&&work.getInt16(190,true)===55)){
+  else if(hit.selection===7)this.emitMeleeImpact(frame,hit);
+  else if(!this.hitEffectCooldown&&!(this.rampage&&work.getInt16(190,true)===55)){
    frame.impact!(hit.origin,hit.selection);this.hitEffectCooldown=4;
   }
   if(!hit.powered){
@@ -577,6 +580,12 @@ class PlacedEnemyController {
    if(this.rampage)frame.notifyHit(actor,hit.bearing,this.noticeRadius);
    this.restoreDefaultTarget(frame.player);
   }
+ }
+ /** 0379A0 kind 7 emits a contact and the target actor's cue without the four-tick gun cooldown. */
+ private emitMeleeImpact(frame:ClassZeroFrame,hit:StandardHit){
+  if(!frame.impact||!this.attack)throw Error('Native0379A0 melee effect or cue owner unavailable');
+  frame.impact(hit.origin,7);
+  this.attack.playCue(101);
  }
  /** 037C30 uses resistance-scaled power as the duration of action 27. */
  private applyDanceHit(frame:ClassZeroFrame,hit:StandardHit){
@@ -711,7 +720,8 @@ class PlacedEnemyController {
   try{
    const attachPosition=this.shockPosition(frame);
    if(jumpChain)visuals.voice=assets.startJumpShockCue!([...model.position]);
-   visuals.primary=assets.effect(jumpChain?NATIVE_JUMP_CHAIN_EFFECT:NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0],attachPosition,model.heading);
+   const variantEffect=!direct&&(jumpChain||this.rampage); // 067B60 overrides the action 49 emitter, not 92.
+   visuals.primary=assets.effect(variantEffect?NATIVE_JUMP_CHAIN_EFFECT:NATIVE_CLASS_ZERO_SHOCK_EFFECTS[0],attachPosition,model.heading);
    if(direct){
     visuals.attached=assets.effect(NATIVE_CLASS_ZERO_SHOCK_EFFECTS[1],attachPosition,model.heading);
     const child=assets.allocate(),childModel=child?.model;

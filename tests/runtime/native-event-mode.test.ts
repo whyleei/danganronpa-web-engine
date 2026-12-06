@@ -1373,6 +1373,10 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    party.enterBorrowed(111);assert.equal(party.step().kind,'continue');assert.deepEqual([...game.chaserSlots],[1,0]);
    await preloader.prepare(4);await preloader.prepare(1);await preloader.prepare(tables.characterByName(row.name).id);
    await resources.model(256);await shots.prepare();
+   const meleeFx=resources.effects.get(9)!;
+   shots.enemyImpact(row.position,7);
+   assert.ok(particles.uses(meleeFx));assert.deepEqual(shotCues,[]);
+   particles.retire(meleeFx);
    const player=factory.createResidentCharacter(4)!;actors.players.player=player;
    placement.heading(player,Math.PI/2);
    await chasers.create();
@@ -2159,6 +2163,42 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(scissorTarget.physics!.verticalVelocity,lift);
       }
       enemies.discard(scissorTarget);
+      const meleeTarget=await enemies.create(scissorRow.data,scissorRow.chunk) as NativePoolActor;
+      const melee=pool.lifecycle.players.controllers.find(c=>c?.actor===meleeTarget)!;
+      assert.ok('offerEnemyMelee' in melee&&typeof melee.offerEnemyMelee==='function');
+      const meleePoint:WorldPoint=[...meleeTarget.model!.position],meleeSource:WorldPoint=[meleePoint[0]+1,meleePoint[1],meleePoint[2]];
+      const meleeHp=meleeTarget.workView.getInt16(80,true),meleeScale=meleeTarget.workView.getInt16(224,true);
+      const priorMeleeCues=rampageCues.length,priorMeleeImpacts=impacts.length;
+      melee.offerEnemyMelee(meleeSource,meleePoint,30);
+      melee.offerEnemyMelee(meleeSource,meleePoint,500);
+      enemies.updateControllers(2,clock,poses,motion);
+      assert.equal(reaction(meleeTarget),23); // kind 7 skips the wake filter even in ordinary state.
+      assert.deepEqual(rampageCues.slice(priorMeleeCues),[[50024,6],[101,6]]);
+      assert.deepEqual(impacts.slice(priorMeleeImpacts),[7]);
+      frame();
+      assert.equal(meleeTarget.workView.getInt16(80,true),meleeHp-Math.trunc(30*meleeScale/100));
+      if(prepared){
+       const hp=meleeTarget.workView.getInt16(80,true),scale=meleeTarget.workView.getInt16(214,true);
+       assert.ok(enemies.offerStandardHit(meleeTarget,meleeSource,meleePoint,0,15,false,2));
+       enemies.updateControllers(2,clock,poses,motion);
+       assert.equal(reaction(meleeTarget),92);
+       assert.ok(particles.uses(resources.effects.get(48)!));
+       frame();assert.equal(meleeTarget.workView.getInt16(80,true),hp-Math.trunc(15*scale/100));
+       enemies.discard(meleeTarget);
+       const chained=await enemies.create(scissorRow.data,scissorRow.chunk) as NativePoolActor;
+       const controller=pool.lifecycle.players.controllers.find(c=>c?.actor===chained)!;
+       assert.ok('offerChainShock' in controller&&typeof controller.offerChainShock==='function');
+       controller.offerChainShock(meleeSource,20);
+       enemies.updateControllers(2,clock,poses,motion);
+       assert.equal(reaction(chained),49);
+       const chainEffect=resources.effects.get(49)!;
+       assert.ok(particles.uses(chainEffect));
+       enemies.discard(chained);
+       for(let n=0;n<180&&particles.uses(chainEffect);n++){
+        particles.advanceEmitters(32);particles.advanceParticles(32,1);
+       }
+       assert.equal(particles.uses(chainEffect),false);
+      }else enemies.discard(meleeTarget);
       await commands.characters(event,2,2);
       const sleeper=pool.lifecycle.players.controllers.find(c=>c!==null)!.actor as NativePoolActor;
       const hp=sleeper.workView.getInt16(80,true),point:WorldPoint=[...sleeper.model!.position];
@@ -2183,12 +2223,14 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
       assert.deepEqual(impacts,impact);
       if(prepared){
        const p:WorldPoint=[...sleeper.model!.position];
-       assert.ok(enemies.offerStandardHit(sleeper,[p[0]+1,p[1],p[2]],p,0,14,false,0));
+       const rapidDamage=Math.trunc(14*sleeper.workView.getInt16(212,true)/100);
+       assert.ok(rapidDamage>0);
+       assert.ok(enemies.offerStandardHit(sleeper,[p[0]+1,p[1],p[2]],p,0,14,false,1));
        enemies.updateControllers(2,clock,poses,motion);
        assert.equal(reaction(sleeper),23);
        assert.deepEqual(rampageCues.at(-1),[50024,6]);
        frame();
-       assert.equal(sleeper.workView.getInt16(80,true),hp-14);
+       assert.equal(sleeper.workView.getInt16(80,true),hp-rapidDamage);
        assert.ok(enemies.offerStandardHit(sleeper,[p[0]+1,p[1],p[2]],p,0,hp,false,0));
        enemies.updateControllers(2,clock,poses,motion);
        frame();
