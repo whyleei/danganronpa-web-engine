@@ -4,8 +4,102 @@ import type {NativePlayerCreation} from './native-player-creation.ts';
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import {NativeEventDataResource} from './native-event-resource.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
+import type {NativePlayerStartupGlobals} from './native-player-state.ts';
+import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
+import {nativeBearing,type Point3} from './player-controller.ts';
 type Coordinates=readonly[number,number,number];
 export type NativePlayerCommandDependencies={debug:boolean;chasers:(current:()=>boolean)=>void|Promise<void>;camera:(angle:number)=>void;restorePlayer:(actor:NativePoolActor)=>void;restoreChasers:()=>void;floor:(actor:NativePoolActor)=>number;noFloorMode:()=>void;scheduleAC1D0:(current:()=>boolean)=>void|Promise<void>;};
+
+const f=Math.fround;
+function distanceSquared(a:Point3,b:Point3){
+ const x=f(a[0]-b[0]),y=f(a[1]-b[1]);
+ return f(f(x*x)+f(y*y));
+}
+
+/** 09AB00 / 09AAB0 / 09AA20 use the existing checkpoint and chaser
+ * globals. Actor and model leases remain with the world. */
+export class NativeSavePositions {
+ private readonly memory:NativePlayerStartupGlobals;
+ private readonly actors:NativeActorLifecycle;
+ private readonly placement:Pick<NativeActorPlacement,'place'>;
+ private readonly camera:(angle:number)=>void;
+ private readonly maxDistanceSquared:number;
+ constructor(memory:NativePlayerStartupGlobals,actors:NativeActorLifecycle,placement:Pick<NativeActorPlacement,'place'>,
+  camera:(angle:number)=>void,params:Uint8Array){
+  this.memory=memory;this.actors=actors;this.placement=placement;this.camera=camera;
+  const table=new DataView(params.buffer,params.byteOffset,params.byteLength),base=Number(table.getBigUint64(24,true));
+  if(!Number.isSafeInteger(base)||base<32||base+32>params.length)throw Error('Native 09AB00 PARAMS64 unavailable');
+  const distance=f(f(table.getInt32(base+28,true))*f(.01));this.maxDistanceSquared=f(distance*distance);
+ }
+ private model(actor:NativePoolActor){
+  if(!this.actors.owns(actor)||!actor.model||!actor.physics)throw Error('Native checkpoint actor lease unavailable');
+  return actor.model;
+ }
+ private historyPoint(history:Float32Array,index:number):Point3{
+  return [history[index*3],history[index*3+1],history[index*3+2]];
+ }
+ private writePoint(at:number,p:Point3){p.forEach((value,i)=>this.memory.float(at+i*4,value));}
+ private readPoint(at:number):Point3{return [this.memory.readFloat(at),this.memory.readFloat(at+4),this.memory.readFloat(at+8)];}
+ capture(){
+  const {memory:g,actors}=this,{player,chasers}=actors.players;
+  if(!(player instanceof NativePoolActor))throw Error('Native 09AB00 player owner unavailable');
+  const model=this.model(player);
+  const saved:({position:Point3;heading:number}|null)[]=[];
+  let displaced:{position:Point3;history:Float32Array;index:number}|undefined;
+  for(const actor of chasers.slice(0,2)){
+   if(!actor){saved.push(null);continue;}
+   if(!(actor instanceof NativePoolActor))throw Error('Native 09AB00 chaser owner unavailable');
+   const chaser=this.model(actor);
+   if(displaced){
+    const next=displaced.index-2,index=next<0?next+255:next;
+    const position=this.historyPoint(displaced.history,index);
+    saved.push({position,heading:nativeBearing(position,displaced.position)});continue;
+   }
+   const target=actor.followTarget;
+   if(!target)throw Error('Native 09AB00 chaser follow target unavailable');
+   const targetPosition:Point3=[...this.model(target).position];
+   if(distanceSquared(chaser.position,targetPosition)<this.maxDistanceSquared){
+    saved.push({position:[...chaser.position],heading:chaser.heading});continue;
+   }
+   const history=actor.followHistory,start=actor.workView.getUint16(110,true);
+   if(!history||history.length!==768||start>255)throw Error('Native 062F10 chaser history unavailable');
+   let index=start;
+   do{
+    if(distanceSquared(targetPosition,this.historyPoint(history,index))>=this.maxDistanceSquared){
+     index=(index+1)&255;break;
+    }
+    index=(index-1)&255;
+   }while(index!==start);
+   const position=this.historyPoint(history,index);
+   saved.push({position,heading:nativeBearing(position,targetPosition)});
+   displaced={position,history,index};
+  }
+  this.writePoint(0x7b9920,player.physics!.position);
+  g.float(0x7b992c,model.heading);g.float(0x7b9930,g.readFloat(0x802cdc));
+  g.word(0x7b9732,0);g.dword(0x7b9734,0);g.dword(0x7b991c,1);
+  for(const [i,entry] of saved.entries()){
+   this.writePoint(0x7eaac8+12*i,entry?.position??[0,0,0]);
+   g.float(0x7eaae0+4*i,entry?.heading??0);g.dword(0x7eaae8+4*i,Number(entry!==null));
+  }
+ }
+ restorePlayer(actor:NativePoolActor){
+  const model=this.model(actor),g=this.memory;
+  this.placement.place(actor,this.readPoint(0x7b9920),2);
+  model.heading=g.readFloat(0x7b992c);model.placementRevision++;
+  this.camera(g.readFloat(0x7b9930));g.dword(0x7b991c,0);
+ }
+ restoreChasers(){
+  const g=this.memory;
+  if(g.readByte(0x7eaac6)<25)return;
+  this.actors.players.chasers.slice(0,2).forEach((actor,i)=>{
+   if(!actor||!g.readDword(0x7eaae8+4*i))return;
+   if(!(actor instanceof NativePoolActor))throw Error('Native 09AA20 chaser owner unavailable');
+   const model=this.model(actor);
+   this.placement.place(actor,this.readPoint(0x7eaac8+12*i),2);
+   model.heading=g.readFloat(0x7eaae0+4*i);model.placementRevision++;
+  });
+ }
+}
 /** 09E6D0 ->A7AF0 ->06C980. Uses canonical EV tasks and world player.
  * All downstream effects are required; missing dependencies never mean success. */
 export class NativePlayerCommand<T>{

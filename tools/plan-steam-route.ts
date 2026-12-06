@@ -559,14 +559,14 @@ try{
     for(const id of NATIVE_HIDDEN_KID_EFFECTS)effect(id);
     for(const id of [...NATIVE_HIDDEN_KID_CUES,92,93])await cue(resolveNativeSe(sound,id),true);
    }
-   if(opcode===0x7030&&(word(p)===0x2d||word(p)===0x40)){
+   if(opcode===0x702f||opcode===0x7030&&(word(p)===0x2d||word(p)===0x40)){
     add(nativeFlashResourcePath('sys_pl.pak',28,3),{format:'bin'});
     add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
     add('data/_dat/FlashTexUV64.bnd',{format:'bin'});
     add('data/_font/ha/FontNormal.table',{format:'bin'});
     add('data/_font/ha/FontNormal.btx',{format:'png'});
     await cue(resolveNativeSe(sound,2),true);
-    if(word(p)===0x2d)await cue(resolveNativeSe(sound,5),true);
+    if(opcode===0x702f||word(p)===0x2d)await cue(resolveNativeSe(sound,5),true);
    }
    if(opcode===0x7030&&word(p)===0x12){
     add(nativeFlashResourcePath(NATIVE_LIN_CUTIN_PAK,27,3),{format:'bin'});

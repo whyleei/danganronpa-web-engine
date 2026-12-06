@@ -7,6 +7,8 @@ import {NativeTaskStack,type NativeTaskCallback} from './native-task-stack.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import {NativeProfileOverlay,type NativeProfileBindings} from './native-profile-overlay.ts';
+import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
+import {NativeLocalizedTextTable} from './scene-data.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -18,6 +20,28 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
 type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:'owned'|'nested';kotodamaUv?:readonly Uint8Array[];controllerUv?:readonly Uint8Array[]};
+type SavePrompt={prompt:string;options:readonly [string,string]};
+/** AF040 selects two prompt rows and two button rows from STRINGS64. */
+export function readNativeSavePrompt(source:Uint8Array,language:number):SavePrompt{
+ const table=new NativeLocalizedTextTable(source);
+ const [first,second,yes,no]=[262,263,265,266].map(id=>table.read(id,language));
+ if(!first||!second||!yes||!no)throw Error('Native AF040 localized save prompt or options unavailable');
+ return {prompt:first+'\n'+second,options:[yes,no]};
+}
+type SaveBindings={
+ prepare:()=>Promise<SavePrompt>;
+ open:(prompt:SavePrompt,result:(selected:0|1)=>void)=>void;
+ cancel:()=>void;
+ lock:()=>(cancelled:boolean)=>void;
+ fade:FadeState;
+ palette:Uint32Array;
+ save:(backgroundAlreadyHidden:boolean)=>void;
+};
+type SavePromptTask={
+ text?:SavePrompt;error?:{cause:unknown};opened?:boolean;selected?:0|1;
+ unlock?:(cancelled:boolean)=>void;
+ restoreBackground?:(cancelled:boolean)=>void;restoreFlag?:(cancelled:boolean)=>void;
+};
 type ControllerChoiceInput={up:boolean;down:boolean;left:boolean;right:boolean;confirm:boolean};
 type ControllerChoiceBindings={
  input:()=>ControllerChoiceInput;setFlag:(id:number,enabled:boolean)=>void;
@@ -172,6 +196,8 @@ export class NativeLinFlash<T>{
  private finisher?:Finisher<T>;
  private resultBonus?:{sourceText:string;slot?:FlashSlot<T>};
  private profiles?:NativeProfileOverlay<T>;
+ private saveBindings?:SaveBindings;
+ private savePrompt?:SavePromptTask;
  private controllerLocked=false;
  private controllerHudHidden=false;
  private controllerOwnsSlot=false;
@@ -187,6 +213,10 @@ export class NativeLinFlash<T>{
  bindProfiles(bindings:NativeProfileBindings){
   if(this.profiles)throw Error('Native profile UI already bound');
   this.profiles=new NativeProfileOverlay(this.ui,this.globals,this.modalTask,bindings);
+ }
+ bindSave(bindings:SaveBindings){
+  if(this.saveBindings)throw Error('Native 09F4D0 save owner already bound');
+  this.saveBindings=bindings;
  }
  profileWork(){return this.profiles?.work()??[];}
  get puzzleCapture(){return this.puzzle?.capture;}
@@ -279,6 +309,7 @@ export class NativeLinFlash<T>{
  prepareDoorCutIn(){this.begin(0,1000);}
  get doorCutInPending(){return this.globals.readDword(BASE,true)>0;}
  execute(command:LinInstruction,machine?:{file:LinFile}){
+  if(command.opcode===0x702f)return this.executeSave(command.operands[0]!==0);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x3c)return this.executeControllerChoice(command);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x35)return this.executeResultBonus(command,machine?.file);
   if(command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x30){
@@ -338,6 +369,58 @@ export class NativeLinFlash<T>{
   if(phase===1){action();this.modalTask.pop();}
   return 0;
  };}
+ /** 09F4D0 queues AC120, optional AC170, AF040, optional AC2A0 and AC0D0. */
+ private executeSave(darkBackground:boolean):{yield:boolean;nextOffset?:number}{
+  const b=this.saveBindings,g=this.globals,tasks=this.modalTask;
+  if(!b||tasks.count||this.savePrompt)throw Error('Native 09F4D0 modal owner unavailable');
+  const state:SavePromptTask={};
+  this.savePrompt=state;
+  void b.prepare().then(text=>{if(this.savePrompt===state)state.text=text;},cause=>{
+   if(this.savePrompt===state)state.error={cause};
+  });
+  tasks.push(this.modalOnce(()=>{
+   state.unlock?.(false);
+   this.savePrompt=undefined;
+  }));
+  if(darkBackground)tasks.push(phase=>{
+   if(phase===0)startFadeToColor(b.fade,15,0,b.palette,true);
+   if(phase===1&&!(b.fade.worldFlags&0x400000)){
+    state.restoreBackground?.(false);state.restoreBackground=undefined;tasks.pop();
+   }
+   return 0;
+  });
+  tasks.push(phase=>{
+   if(phase===0){
+    if(!state.text)return 1;
+    const at=0x76075c,bit=0x400000,prior=g.readDword(at)&bit;
+    state.restoreFlag=cancelled=>g.dword(at,(g.readDword(at)&~bit)|(cancelled?prior:0));
+    g.dword(at,g.readDword(at)|bit);
+    b.open(state.text,result=>{if(this.savePrompt===state)state.selected=result;});
+    state.opened=true;
+   }
+   if(phase===1&&state.selected!==undefined){
+    if(state.selected===0)b.save(g.readDword(0x7ebbc0)===0);
+    tasks.pop();
+   }
+   if(phase===2){state.restoreFlag?.(false);state.restoreFlag=undefined;}
+   return 0;
+  });
+  if(darkBackground)tasks.push(phase=>{
+   if(phase===0){
+    if(b.fade.worldFlags&0x800000)startFadeFromColor(b.fade,15,0,b.palette);
+    const background=g.readDword(0x7ebbc0),at=0x7ebba0,bit=0x10000,wasHidden=g.readDword(at)&bit;
+    g.dword(0x76a408,background);g.dword(0x7ebbc0,0);g.dword(at,g.readDword(at)|bit);
+    state.restoreBackground=cancelled=>{
+     g.dword(0x7ebbc0,background);
+     g.dword(at,(g.readDword(at)&~bit)|(cancelled?wasHidden:0));
+    };
+   }
+   if(phase===1)tasks.pop();
+   return 0;
+  });
+  tasks.push(this.modalOnce(()=>{state.unlock=b.lock();}));
+  return {yield:true};
+ }
  /** B3230 consumes the 7001 within the argument block and installs the
   * AE1A0 → AEA70 → AEB10 → AEB40 → AC4F0 callbacks on the LIN task stack. */
  private executeResultBonus(command:LinInstruction,file:LinFile|undefined){
@@ -653,6 +736,12 @@ export class NativeLinFlash<T>{
  private clearModal(){
   this.modalTask.reset();
   this.profiles?.clear();
+  const save=this.savePrompt;
+  if(save){
+   this.savePrompt=undefined;
+   if(save.opened)this.saveBindings!.cancel();
+   save.restoreFlag?.(true);save.restoreBackground?.(true);save.unlock?.(true);
+  }
   this.modalCompletionPumped=false;
   if(this.resultBonus){
    const slot=this.resultBonus.slot;
@@ -740,10 +829,11 @@ export class NativeLinFlash<T>{
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
-  this.modalCompletionPumped=!!(this.puzzle||this.resultBonus);
+  this.modalCompletionPumped=!!(this.puzzle||this.resultBonus||this.savePrompt);
   if(this.profiles)this.profiles.finishedTask=false;
   const hadTask=!!this.modalTask.count;
   try{
+   if(this.savePrompt?.error)throw Error('Native AF040 save confirmation preparation failed',{cause:this.savePrompt.error.cause});
    if(!this.resultBonus)this.advanceFlash();
    this.modalTask.pump();
    if(!hadTask)this.profiles?.advanceInput();

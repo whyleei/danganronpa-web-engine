@@ -9,7 +9,8 @@ import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/nati
 import {decodeNativeUiTexture,layoutNativeDialogue,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
-import {NativeLinFlash} from '../../src/runtime/native-lin-flash.ts';
+import {NativeLinFlash,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
+import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
@@ -19,6 +20,90 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
+test('Steam 702F uses actual system UI and holds the LIN until decline, cancellation or save handoff',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [pak,params,strings,uv,font]=await Promise.all([
+   'data/_flash/ha/sys_pl.pak','data/_dat/params64.bnd','data/_dat/strings64.bnd',
+   'data/_dat/FlashTexUV64.bnd','data/_dat/Font_Rule64.bnd',
+  ].map(path=>reader.bytes(path)));
+  const text=readNativeSavePrompt(strings,3),palette=readFadePalette(params),rules=new NativeFontRules(font);
+  for(const [name,action,hidden] of [
+   ['e00_021_000','decline',false],['e50_010_001','accept',false],
+   ['e84_101_005','decline',true],['e84_101_005','cancel',true],
+  ] as const){
+   const source=await reader.bytes('data/_scr/ha/'+name+'.lin');
+   const file=hidden?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
+   const commands=decodeLinInstructions(file).filter(c=>c.opcode===0x702f);
+   assert.equal(commands.length,1);
+   const command=commands[0];
+   assert.equal(command.operands[0],Number(hidden));
+   const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   initializeNativeUiStaticState(g);
+   g.dword(0x7ebbc0,7);
+   if(hidden)b.world.flags=0x800000;
+   let uploaded=0,captures=0;
+   const {owner,freed}=backend({load:async path=>{assert.equal(path,'data/_flash/ha/sys_pl.pak');return pak;},
+    texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:++uploaded};}});
+   const ui=new NativeGameUi(owner,b.game,g,new NativeFlashTable(uv),()=>2);
+   const flash=new NativeLinFlash(owner,g,params,async()=>true);
+   const lockResults:boolean[]=[],saveResults:boolean[]=[],cues:number[]=[];
+   const unavailable=()=>{throw Error('AF040 must use its parent task for controls');};
+   ui.bindChoice({lock:unavailable,hud:unavailable,interruptCamera:unavailable,captureReady:()=>{captures++;},sound:id=>cues.push(id)});
+   flash.bindSave({
+    async prepare(){await ui.prepareChoice();return text;},
+    open:({prompt,options},result)=>ui.openSystemChoice(prompt,options,result),
+    cancel:()=>ui.resetChoice(),fade:b.fade,palette,
+    lock(){b.world.flags|=0x8010;return cancelled=>{b.world.flags&=~0x8010;lockResults.push(cancelled);};},
+    save(hideBackground){saveResults.push(hideBackground);throw Error('Save slot task unavailable in this test');},
+   });
+   const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',
+    host:{execute:c=>flash.execute(c),suspended:()=>flash.blocksDispatch}});
+   vm.enterBorrowed(command.offset);
+   assert.equal(vm.step().kind,'yield');
+   assert.equal(vm.pc,command.nextOffset);
+   let quads=0;
+   const tick=(input={})=>{
+    ui.updateChoice(32,input);
+    flash.advance();
+    if(b.world.flags&0x400000)advanceFade(b.fade,32);
+    quads+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;
+   };
+   try{
+    tick();
+    assert.equal(b.world.flags&0x8010,0x8010);
+    await settleIo();
+    for(let i=0;i<200&&ui.choiceStatus?.phase!=='waiting';i++)tick();
+    assert.equal(ui.choiceStatus?.phase,'waiting');
+    assert.equal(flash.blocksDispatch,true);assert.equal(captures,1);assert.ok(quads>0);
+    assert.equal(g.readDword(0x76075c)&0x8400000,0x400000);
+    assert.deepEqual(ui.choiceText(rules).map(t=>t.sourceText),[...text.prompt.split('\n'),...text.options]);
+    assert.equal(b.world.flags&0x10000,hidden?0x10000:0);
+    assert.equal(g.readDword(0x7ebbc0),hidden?0:7);
+    if(action==='cancel')flash.clear();
+    else{
+     if(action==='decline')tick({choiceDirection:1});
+     tick({advance:true});
+     if(action==='accept'){
+      assert.throws(()=>{for(let i=0;i<200;i++)tick();},/Save slot task unavailable/);
+      assert.deepEqual(saveResults,[false]);
+     }else{
+      for(let i=0;i<200&&flash.blocksDispatch;i++)tick();
+      assert.equal(flash.blocksDispatch,false);assert.equal(b.world.flags&0xc00000,hidden?0x800000:0);
+      assert.deepEqual(cues,[5,2]);
+     }
+    }
+    assert.equal(ui.choiceStatus,null);assert.equal(g.readDword(0x76075c)&0x400000,0);
+    assert.equal(b.world.flags&0x18010,0);assert.equal(g.readDword(0x7ebbc0),7);
+    assert.deepEqual(lockResults,[action!=='decline']);
+    if(action!=='accept')assert.deepEqual(saveResults,[]);
+   }finally{
+    flash.clear();ui.dispose();assert.equal(owner.textures.size,0);assert.equal(freed.length,uploaded);owner.dispose();
+   }
+  }
+ }finally{await reader.close();}
+});
 test('Steam 7030/40 and 2D share the authored system prompt, capture and input lifetime',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

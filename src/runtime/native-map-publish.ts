@@ -161,8 +161,21 @@ export class NativeMapPublisher<T> {
    this.i32(timer,32*random.inclusive(2,5));
   }
  }
+ /** FB610 publishes the floor result even when the probe misses. */
+ sampleActiveFloor(x:number,y:number,z:number){
+  if(!this.active)throw Error('Native FB610 active map unavailable');
+  return this.sampleFloor(this.active,x,y,z,{height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0});
+ }
+ private sampleFloor(map:PreparedNativeMap<T>,x:number,y:number,z:number,scratch:Parameters<PreparedNativeMap<T>['collision']['sampleFloor']>[5]){
+  const floor=map.collision.sampleFloor(x,y,z,0,false,scratch);
+  this.u16(0x803dc0,floor.polygon);
+  this.u32(0x803dc4,floor.mask);
+  this.u32(0x803dc8,floor.surface);
+  this.v.setUint8(0x802bdb-BASE,floor.part);
+  return floor;
+ }
  private buildNavigation(m:NativeMapMetadata,map:PreparedNativeMap<T>){const flags=this.memory.subarray(0x7fe810-BASE,0x7fe810-BASE+128),count=Math.min(128,m.navigationCount),scratch={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};flags.fill(0);let published=0;
-  for(let i=0;i<count;i++){const at=0x7fe890-BASE+i*60,p=i*3,x=m.positions[p],y=m.positions[p+1],z=m.positions[p+2];if(x===0&&y===0&&z===0){this.v.setInt8(at+4,-2);continue;}flags[i]=1;this.memory.set(m.neighbors.subarray(i*12,i*12+12),at+4);const floor=map.collision.sampleFloor(x,y,z,0,false,scratch);this.u16(0x803dc0,floor.polygon);this.u32(0x803dc4,floor.mask);this.u32(0x803dc8,floor.surface);this.v.setUint8(0x802bdb-BASE,floor.part);if(floor.height<1000)m.positions[p+2]=floor.height;this.v.setUint32(at,floor.polygon<0?0:floor.mask&this.word(0x802b54),true);published=i+1;}
+  for(let i=0;i<count;i++){const at=0x7fe890-BASE+i*60,p=i*3,x=m.positions[p],y=m.positions[p+1],z=m.positions[p+2];if(x===0&&y===0&&z===0){this.v.setInt8(at+4,-2);continue;}flags[i]=1;this.memory.set(m.neighbors.subarray(i*12,i*12+12),at+4);const floor=this.sampleFloor(map,x,y,z,scratch);if(floor.height<1000)m.positions[p+2]=floor.height;this.v.setUint32(at,floor.polygon<0?0:floor.mask&this.word(0x802b54),true);published=i+1;}
   this.i32(0x7ee7e0,published);
   for(let i=0;i<published;i++)if(flags[i])for(let j=0;j<12;j++){const neighbor=m.neighbors[i*12+j];if(neighbor<0)break;if(neighbor>=m.navigationCount)throw Error('Native navigation neighbor outside map');const p=i*3,q=neighbor*3,dx=f(m.positions[p]-m.positions[q]),dy=f(m.positions[p+1]-m.positions[q+1]),dz=f(m.positions[p+2]-m.positions[q+2]),distance=f(Math.sqrt(f(f(f(dy*dy)+f(dx*dx))+f(dz*dz))));this.v.setFloat32(0x7fe890-BASE+i*60+16+4*j,distance,true);}
   for(let i=0;i<64;i++){this.v.setUint8(0x800910-BASE+i,0);this.v.setInt8(0x800890-BASE+2*i,-1);}

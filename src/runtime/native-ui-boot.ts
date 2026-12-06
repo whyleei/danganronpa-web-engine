@@ -15,6 +15,7 @@ type ChoiceBindings={
  captureReady:()=>void;sound:(id:number)=>void;
 };
 type ChoicePhase='lock'|'hide-hud'|'delay'|'capture'|'opening'|'waiting'|'closing'|'finish'|'show-hud'|'unlock';
+type ChoiceText={prompt:string;options:readonly string[];flag:number|null};
 const uv=(b:Uint8Array,n:number):readonly[number,number]=>{if(n<0||16*n+4>b.length)throw Error('Native HUD BCT outside source');const v=view(b);return [v.getUint16(n*16,true),v.getUint16(n*16+2,true)];};
 const HELP_TEXTURES={
  1:[
@@ -51,7 +52,8 @@ export class NativeGameUi<T>{
  private choiceLoad?:{job:Promise<void>;error?:{cause:unknown}};
  private choiceBindings?:ChoiceBindings;
  private choice?:{
-  choice:ReturnType<typeof readLinChoice>|ReturnType<typeof readLinConfirmation>;machine:LinMachine;
+  choice:ChoiceText;machine?:LinMachine;
+  onResult?:(selected:0|1)=>void;
   phase:ChoicePhase;wait:number;captureTicks:number;capture?:{opacity:number};selected:0|1;
   unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;
  };
@@ -173,7 +175,7 @@ export class NativeGameUi<T>{
  resetChoice(){
   const c=this.choice;
   if(!c)return;
-  if(c.started)this.setChoiceFlag(c.activeBit);
+  if(c.started&&!c.onResult)this.setChoiceFlag(c.activeBit);
   if(c.hudHidden)this.choiceBindings!.hud(true);
   c.unlock?.(true);
   this.choice=undefined;
@@ -208,13 +210,20 @@ export class NativeGameUi<T>{
   if(selector===0x40&&(this.globals.readDword(0x7ebba0)&0x10000000))this.choiceBindings.interruptCamera();
   const choice=selector===0x2d?readLinChoice(machine.file,command):readLinConfirmation(machine.file,command);
   if(choice.flag!==null&&choice.flag>=machine.flags.length*32)throw Error('Native choice flag outside canonical storage');
+  this.openChoice(choice,selector===0x2d?1:0,machine);
+  return {yield:true,nextOffset:choice.resumeOffset};
+ }
+ /** AF040 shares F2DC0. Its parent task owns the lock and script flag. */
+ openSystemChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
+  this.openChoice({prompt,options,flag:null},0,undefined,onResult);
+ }
+ private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void){
+  if(this.choiceHandle<0||!this.choiceBindings||this.choice)throw Error('Native F2DC0 choice owner is unavailable');
   const r=this.r(this.choiceHandle);
-  r.visible(false);
-  r.seekLabel('fl_stop');
-  this.choice={choice,machine,wait:1920,captureTicks:4,selected:selector===0x2d?1:0,phase:'lock',
+  r.visible(false);r.seekLabel('fl_stop');
+  this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:onResult?'capture':'lock',
    hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
   this.lastChoice=null;
-  return {yield:true,nextOffset:choice.resumeOffset};
  }
  private setChoiceFlag(active:boolean){
   const g=this.globals;
@@ -233,7 +242,7 @@ export class NativeGameUi<T>{
     if(c.wait>0)c.wait-=delta;else c.phase='capture';
     break;
    case 'capture':
-    if(!c.started){this.setChoiceFlag(true);c.started=true;}
+    if(!c.started){if(!c.onResult)this.setChoiceFlag(true);c.started=true;}
     if(c.captureTicks>0)c.captureTicks--;
     else{c.capture={opacity:0};b.captureReady();c.phase='opening';}
     break;
@@ -243,13 +252,13 @@ export class NativeGameUi<T>{
      if(enabled){r.visible(true);r.seekLabel('fl_in');}
     }
     if(stopped()){
-     if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,0,c.machine.nativeGlobals);
+     if(c.choice.flag!==null)writeNativeScriptFlag(c.machine!.flags,c.choice.flag,0,c.machine!.nativeGlobals);
      c.phase='waiting';
     }
     break;
    case 'waiting':
     if(input.advance){
-     if(c.choice.flag!==null)writeNativeScriptFlag(c.machine.flags,c.choice.flag,Number(c.selected===0),c.machine.nativeGlobals);
+     if(c.choice.flag!==null)writeNativeScriptFlag(c.machine!.flags,c.choice.flag,Number(c.selected===0),c.machine!.nativeGlobals);
      this.lastChoice={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
      b.sound(2);c.phase='closing';
     }else if(!one&&input.choiceDirection){
@@ -263,7 +272,9 @@ export class NativeGameUi<T>{
     c.alpha=Math.max(0,c.alpha-8*delta);
     if(!enabled||stopped()){r.visible(false);r.seekLabel('fl_stop');c.phase='finish';}
     break;
-   case 'finish':this.setChoiceFlag(false);c.started=false;c.capture=undefined;c.phase='show-hud';break;
+   case 'finish':
+    if(c.onResult){this.choice=undefined;c.onResult(c.selected);return true;}
+    this.setChoiceFlag(false);c.started=false;c.capture=undefined;c.phase='show-hud';break;
    case 'show-hud':b.hud(true);c.hudHidden=false;c.phase='unlock';break;
    case 'unlock':c.unlock?.(false);this.choice=undefined;return true;
   }

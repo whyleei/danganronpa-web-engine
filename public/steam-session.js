@@ -1,5 +1,5 @@
 import {NativeModeCleanup,executeNativeLinTeardown,isNativeScriptCheckpointRestart} from './runtime/native-mode-cleanup.js';
-import {NativeLinFlash} from './runtime/native-lin-flash.js';
+import {NativeLinFlash,readNativeSavePrompt} from './runtime/native-lin-flash.js';
 import {NativeLinCutIn} from './runtime/native-lin-cutin.js';
 import {NativeSkillReward} from './runtime/native-skill-reward.js';
 import {NativeArchiveReader} from './runtime/native-archive-reader.js';
@@ -46,7 +46,7 @@ import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
-import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand} from './runtime/native-player-command.js';
+import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
 import {NativeContextCommands} from './runtime/native-context-commands.js';
 import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_JUMP_CHAIN_CUE,NATIVE_SCOUT_ALARM_CUE} from './runtime/native-character-spawn.js';
@@ -555,7 +555,15 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     particleRuntime.prepare(characterResources.effects.get(NATIVE_CHASER_GAS_EFFECT));
    },
    hitEffect:position=>particleRuntime.start(characterResources.effects.get(NATIVE_CHASER_GAS_EFFECT),position)
-  });stateExits.set(2,a=>chasers.exit(a));commands.bindPlayer(new NativePlayerCommand(contexts,binding.game,playerCreation,placement,{debug:false,chasers:current=>chasers.create(current),camera:angle=>camera.initialize(angle),restorePlayer:missing('09AAB0'),restoreChasers:missing('09AA20'),floor:missing('FB610'),noFloorMode:missing('BBBF0/002630'),scheduleAC1D0:current=>gameplay.restorePlayBgm(()=>current()&&!controller.signal.aborted)}));
+  });stateExits.set(2,a=>chasers.exit(a));
+  const savePalette=readFadePalette(params),savePositions=new NativeSavePositions(playerStartup,actors,placement,angle=>camera.initialize(angle),params);
+  commands.bindPlayer(new NativePlayerCommand(contexts,binding.game,playerCreation,placement,{
+   debug:false,chasers:current=>chasers.create(current),camera:angle=>camera.initialize(angle),
+   restorePlayer:actor=>savePositions.restorePlayer(actor),restoreChasers:()=>savePositions.restoreChasers(),
+   floor:actor=>publisher.sampleActiveFloor(...actor.model.position).height,
+   noFloorMode(){modeQueue.request(1,0,160);startFadeToColor(binding.fade,1,0,savePalette,true);},
+   scheduleAC1D0:current=>gameplay.restorePlayBgm(()=>current()&&!controller.signal.aborted)
+  }));
   playerUpdate.bindTraversal({placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),
    chaserDoor:(target,heading)=>chasers.enterDoor(target,heading),doorCutIn:{prepare:()=>linFlash.prepareDoorCutIn(),pending:()=>linFlash.doorCutInPending}});
   camera.bindTraversalTuning(params);
@@ -781,6 +789,18 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   gameUi.bindChoice({
    lock:lockScriptPresentation,hud:visible=>gameUi.showWorldCameraHud(visible),interruptCamera:()=>worldCamera.requestEnd(),
    captureReady:()=>screenEffects.transition(1,false),sound:playEffect,
+  });
+  linFlash.bindSave({
+   async prepare(){
+    const [source]=await Promise.all([bytes(noticeFiles.strings),gameUi.prepareChoice()]);
+    return readNativeSavePrompt(source,3);
+   },
+   open:({prompt,options},result)=>gameUi.openSystemChoice(prompt,options,result),
+   cancel:()=>gameUi.resetChoice(),lock:lockScriptPresentation,fade:binding.fade,palette:savePalette,
+   save(){
+    if(players.player)savePositions.capture();
+    throw Error('Native 098300/09B620 save slot task and storage owner unavailable');
+   }
   });
   const hiddenKids=new NativeHiddenKids({
    pool:actorPool,ui:uiResources,globals:playerStartup,effects:particleRuntime,pose:()=>eventPose,random:globals.random,

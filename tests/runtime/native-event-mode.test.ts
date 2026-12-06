@@ -12,6 +12,7 @@ import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runti
 import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
+import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
 import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
 import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
@@ -1588,6 +1589,79 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    if(globals.aimingBody)pool.releaseBody(globals.aimingBody);
    resources.dispose();
   }
+ }finally{await reader.close();}
+});
+
+test('Steam checkpoint records and restores shared actors and probes the actual map floor',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [maps,events,characters,models,params]=await Promise.all(
+   ['maps','event','character','pchr','params'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const tables=new NativeSceneTables(maps,events,characters,models),record=new NativeMapTable(maps).record(101);
+  const [source,ev]=await Promise.all([read('data/_map/'+record.geometry),read('data/_evt/'+tables.event(635).file)]);
+  const original=new NativeEventFile(ev).placements().find(p=>p.type==='player'&&p.group===50&&p.id===1);
+  assert.ok(original);
+  const {b,contexts}=fixture(1,0),game=b.game;
+  const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const publisher=new NativeMapPublisher(b.memory,params,{enabled:false}),collision=new NativeMapCollision(source,1000);
+  publisher.publish(record,{id:101,source,geometry:decodeBnmMap(source,true),collision,textures:[]});
+  const {pool,players,factory,resources}=createNativePlayerFixture();
+  const placement=new NativeActorPlacement(()=>publisher.active!.collision,()=>0,()=>0);
+  const player=pool.allocate(1)!,chaser=pool.allocate(2)!,second=pool.allocate(3)!;
+  players.player=player;players.chasers=[chaser,second];
+  const model=player.model!,body=player.physics!,[x,y,z]=original.position;
+  const camera:number[]=[],operations:string[]=[];
+  const reset=(heading:number)=>{camera.push(heading);operations.push('camera');};
+  const saves=new NativeSavePositions(g,pool.lifecycle,placement,reset,params);
+  const command=new NativePlayerCommand(contexts,game,factory,placement,{
+   debug:false,chasers:()=>{operations.push('chasers');},camera:reset,
+   restorePlayer:actor=>saves.restorePlayer(actor),restoreChasers:()=>saves.restoreChasers(),
+   floor:actor=>{operations.push('floor');return publisher.sampleActiveFloor(...actor.model!.position).height;},
+   noFloorMode:()=>operations.push('no-floor'),scheduleAC1D0:()=>{operations.push('music');},
+  });
+  try{
+   placement.place(player,original.position,2);
+   model.position[0]=x+0.25;model.heading=0.75;body.heading=0.25;
+   g.float(0x802cdc,-1.5);g.byte(0x7eaac6,25);
+   game.setPlacementCoordinates([635,50,1]);
+   placement.place(chaser,[1000,1000,z],0);chaser.followTarget=player;
+   chaser.followHistory=new Float32Array(768);
+   chaser.followHistory.set([x,y,z],0);
+   chaser.followHistory.set([x+0.5,y,z],253*3);
+   chaser.followHistory.set([x,y+0.25,z],254*3);
+   chaser.followHistory.set([x+1000,y,z],255*3);
+   chaser.workView.setInt16(110,0,true);
+   second.followTarget=player;
+   saves.capture();
+   assert.deepEqual(game.placementCoordinates,[0,0,0]);
+   assert.equal(g.readDword(0x7b991c),1);
+   assert.equal(g.readFloat(0x7b9920),x);assert.equal(g.readFloat(0x7b992c),0.75);
+   assert.equal(g.readFloat(0x7b9930),-1.5);
+   assert.equal(g.readFloat(0x7eaac8),x);
+   // 062EF0 adds 255 for a negative index. Starting at zero gives slot 253.
+   assert.equal(g.readFloat(0x7eaad4),Math.fround(x+0.5));
+   assert.equal(g.readDword(0x7eaae8),1);assert.equal(g.readDword(0x7eaaec),1);
+   game.snapshot();
+   placement.place(player,[9999,9999,7],0);model.heading=0;
+   g.dword(0x7b991c,0);g.float(0x7b9920,-400);
+   game.restore();
+   await command.execute([0,0,0]);
+   assert.equal(players.player,player);assert.equal(player.model,model);assert.equal(player.physics,body);
+   assert.deepEqual(operations,['camera','floor','chasers']);
+   assert.deepEqual(camera,[-1.5]);assert.equal(body.position[0],x);assert.equal(body.position[1],y);
+   assert.equal(model.heading,0.75);assert.equal(body.heading,0.25);assert.equal(g.readDword(0x7b991c),0);
+   assert.equal(chaser.model!.position[0],x);
+   const floor=publisher.sampleActiveFloor(...model.position);
+   assert.ok(floor.height<1000);assert.equal(g.readWord(0x803dc0),floor.polygon);
+   assert.equal(g.readDword(0x803dc4),floor.mask);
+   players.chasers[1]=null;saves.capture();assert.equal(g.readDword(0x7eaaec),0);
+   assert.equal(g.readFloat(0x7eaad4),0);
+   g.float(0x7b9920,9999);g.float(0x7b9924,9999);operations.length=0;
+   await command.execute([0,0,0]);
+   assert.deepEqual(operations,['camera','floor','no-floor']);
+   assert.equal(b.world.flags&0x440,0x440);
+  }finally{players.player=null;players.chasers=[null,null];pool.lifecycle.releaseAll();resources.dispose();}
  }finally{await reader.close();}
 });
 
