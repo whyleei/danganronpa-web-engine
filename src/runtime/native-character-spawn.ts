@@ -713,22 +713,36 @@ class PlacedEnemyController {
    frame.impact(hit.origin,4);this.hitEffectCooldown=4;
   }
  }
- /** 0371A0(10) scales with resistance 7. For the ordinary controller,
-  * +352 -> 038780 -> 037570 queues action 47 then 26 with impulse 120. */
+ /** 0371A0(10) scales with resistance 7 before calling the recipient's +352.
+  * The shared 038780 calls virtual +264, which differs for a rolling ball. */
  private applyBallFallImpact(frame:ClassZeroFrame,hit:StandardHit){
   const {actor,attack}=this,work=actor.workView;
-  if(this.kind!==0||this.rescue)throw Error('Native 0371A0(10) target controller reaction unavailable: '+this.nativeKind);
-  if(!attack)throw Error('Native 038780 ball fall impact cue unavailable');
+  if(this.kind===15)throw Error('Native 0371A0(10) passive recipient reaction unavailable: '+this.nativeKind);
   if(this.state===8)frame.releaseControl();
   this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
   this.hitSelection=10;this.weakDefeat=false;this.cautiousSight=false;
-  attack.playCue(50024);
-  frame.notifyHit(actor,hit.bearing,this.noticeRadius);
-  this.startLaunch(hit.bearing,.12,.035,frame);
-  this.restoreDefaultTarget(frame.player);
   const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(224,true))/100);
-  this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
   this.pendingHit=null;
+  if(this.rescue){
+   // 042280 -> 0422B0 -> 037630 queues the voiced action 23 without a generic impact.
+   this.rescue.voice([...actor.model!.position]);
+   this.startFlinch();
+  }else{
+   if(!attack)throw Error('Native 038780 ball fall impact cue unavailable');
+   const shieldAttached=this.shieldAttached;
+   const scoutAlert=this.kind===1&&this.state<=9&&!!(610&(1<<this.state));
+   attack.playCue(50024);
+   // With a shield, 069E90 skips the 03F870 broadcast and keeps its target.
+   if(!shieldAttached)frame.notifyHit(actor,hit.bearing,this.noticeRadius);
+   if(this.kind===5)this.startBallForcedFall(hit.bearing);
+   else this.startLaunch(hit.bearing,.12,.035,frame);
+   if(shieldAttached)this.noticeDamage(hit.bearing,frame.collision);
+   else this.restoreDefaultTarget(frame.player);
+   this.scoutAlertQueued=scoutAlert; // 06A760 appends action 31 after +264 installed the reaction.
+   // 0664F0 schedules a terminal fall without subtracting damage through 02BA00.
+   if(this.kind===5)return;
+  }
+  this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
  }
  /** 0379A0 kind 7 emits a contact and the target actor's cue without the four-tick gun cooldown. */
  private emitMeleeImpact(frame:ClassZeroFrame,hit:StandardHit){
