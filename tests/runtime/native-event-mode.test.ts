@@ -2715,10 +2715,11 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
    const preload=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
     preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
-   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true});
+   const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
+    surfaceGlobals:startup,beginControl:unexpected});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>path===eventPath?data:read(path),{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
-   const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const light=[0xa0806040,0xc0907050];startup.dword(0x802d68,light[0]);startup.dword(0x802d78,light[1]);
    const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>player,()=>false,()=>false);
    commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
@@ -2778,6 +2779,22 @@ test('Steam type 6 challenge caps PLIST beams at real map collision and signals 
      for(let i=0;i<60;i++)challenge.update(32);
      const clearFlag=871;assert.equal(b.game.flags[clearFlag>>>5]>>>(clearFlag&31)&1,1);
      assert.deepEqual([startup.readDword(0x802d68),startup.readDword(0x802d78)],light);
+     const pose=new NativeModelPose(pool),motion=new NativeModelMotion();
+     for(const [group,id,style,secondary] of [[15,34,23,true],[13,36,25,false]] as const){
+      const row=owned.placements.find(p=>p.type==='character'&&p.group===group&&p.id===1)!;
+      const generate=await enemies.prepareGenerated(row.data,row.group,id=>preload.prepare(id));
+      const metal=generate();assert.ok(metal instanceof NativePoolActor);
+      assert.equal(metal.characterId,id);assert.equal(metal.eventPlacement,row.data);
+      assert.ok(metal.physics);assert.equal(!!metal.model!.channels[1],secondary);
+      const controller=pool.lifecycle.players.controllers.find(entry=>entry?.actor===metal)!;
+      assert.equal((controller as {controlStyle?:number}).controlStyle,style);
+      const primary=metal.model!.channels[0];
+      enemies.updateControllers(0,clock,pose,motion);
+      assert.equal(metal.model!.channels[0],primary);
+      assert.ok(metal.workView.getInt16(80,true)>0);
+      enemies.discard(metal);
+      assert.equal(pool.lifecycle.players.controllerCount,0);assert.equal(pool.lifecycle.owns(metal),false);
+     }
     }
     await contexts.releaseEvent(id);assert.equal(challenge.active,false);assert.equal(challenge.frameBeams.length,0);
    }finally{pool.lifecycle.releaseAll();while(h.depth<8)await contexts.pop(0);resources.dispose();}

@@ -64,6 +64,10 @@ type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void};
 type GrenadeOwner=Pick<NativeEnemyGrenades<unknown>,'has'|'attach'|'launch'|'drop'|'release'|'reserveNext'|'selfBlast'>;
 export const NATIVE_GRENADE_ENEMY_TYPE=11;
+// 0285C0 keeps the two metal portraits distinct. 03F350 normalizes their
+// controller constructors to the same classes as the ordinary variants.
+export function nativeOrdinaryEnemy(type:number){return type===6||type===34;}
+export function nativeGrenadeEnemy(type:number){return type===NATIVE_GRENADE_ENEMY_TYPE||type===36;}
 export const NATIVE_SCOUT_ALARM_CUE=168;
 export const NATIVE_AUTHORED_WAIT_CUE=1168;
 export function nativeScoutEnemy(type:number){return type===9||type===35;}
@@ -76,7 +80,9 @@ export function nativeControlEnemyStyle(type:number){
   case NATIVE_GRENADE_ENEMY_TYPE:return 2;
   case NATIVE_JUMP_ENEMY_TYPE:return 3;
   case 17:return 4;
+  case 34:return 23;
   case 35:return 24;
+  case 36:return 25;
   case 37:return 26;
   case 70:return 34;
   default:return -1;
@@ -2693,7 +2699,7 @@ export class NativePlacedEnemies<T> {
   if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
-  const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:type===NATIVE_GRENADE_ENEMY_TYPE?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:nativePassiveNpc(type)?15:0,rescueKind=nativeRescueKind(type);
+  const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:nativeGrenadeEnemy(type)?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:nativePassiveNpc(type)?15:0,rescueKind=nativeRescueKind(type);
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE;
   const grenades=kind===2?new NativeEnemyGrenades(actor,this.projectiles!):undefined;
   const slot=owners.controllers.indexOf(null);
@@ -2944,9 +2950,9 @@ export class NativePlacedEnemies<T> {
  }
  private async prepareController(record:Uint8Array,id:number){
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
-  const type=this.chars.getInt16(row+2,true),scout=nativeScoutEnemy(type),grenade=type===NATIVE_GRENADE_ENEMY_TYPE,jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
+  const type=this.chars.getInt16(row+2,true),ordinary=nativeOrdinaryEnemy(type),scout=nativeScoutEnemy(type),grenade=nativeGrenadeEnemy(type),jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,passiveNpc=nativePassiveNpc(type);
-  if(type!==6&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!passiveNpc)throw Error('Native03DEA0 unverified enemy class for character '+id);
+  if(!ordinary&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!passiveNpc)throw Error('Native03DEA0 unverified enemy class for character '+id);
   if(grenade&&!this.bindings.surfaceGlobals)throw Error('Native00DB50 grenade surface owner unavailable');
   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.bindings.loadAi&&(this.ai??=this.bindings.loadAi()),
    !rescue&&!passiveNpc&&this.bindings.prepareDrops?.(record,rampage?6:scout?1:grenade?2:jump?3:shield?4:0),
@@ -2956,7 +2962,7 @@ export class NativePlacedEnemies<T> {
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_SWING_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_CAPTURE_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_ENEMY_NOTICE_MODEL),
-   ...(shield||this.bindings.beginControl&&(type===6||scout)?NATIVE_GUARD_ATTACK_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
+   ...(shield||this.bindings.beginControl&&(ordinary||scout)?NATIVE_GUARD_ATTACK_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
    rescue&&this.factory.pool.resources.ensureEventModel(NATIVE_RESCUE_HEALTH_MODEL),
    rescue&&this.bindings.rescueImpact&&!this.factory.pool.resources.effects.has(NATIVE_RESCUE_HIT_EFFECT)&&this.factory.pool.resources.effect(NATIVE_RESCUE_HIT_EFFECT)]);
   return {row,tuning,ai};
