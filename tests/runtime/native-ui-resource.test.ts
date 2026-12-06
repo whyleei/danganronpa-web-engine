@@ -7,7 +7,7 @@ import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResou
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,initializeNativeScriptStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
-import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
+import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,nativeScriptDialogueOrigin,nativeUiPak,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
@@ -24,6 +24,8 @@ import {NativeSaveSlots,NATIVE_SAVE_BACKGROUNDS,restoreNativeSave,type NativeSav
 import {SteamGameRoot} from '../../src/runtime/steam-game-root.ts';
 import type {NativeWorldLoop} from '../../src/runtime/native-world-loop.ts';
 import {NativeModeQueue} from '../../src/runtime/native-mode-queue.ts';
+import {NativeFadeHost} from '../../src/runtime/native-fade-host.ts';
+import {GameplayHost} from '../../src/runtime/gameplay-host.ts';
 import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';
 import {scriptName,ScriptSession,ScriptTransitionHost} from '../../src/runtime/script-host.ts';
 import {nativeGameEntryScript} from '../../src/runtime/native-game-state.ts';
@@ -39,6 +41,144 @@ import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises
 // @ts-expect-error Buildless input module uses the port's browser entry point.
 import {createGameInput} from '../../public/game-input.js';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
+test('Steam novel LIN keeps successive lines on the original page and animates the real wait icon',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [chapter,params,flash,ruleBytes,atlas,metrics]=await Promise.all([
+   'data/_scr/ha/novel_ch01.pak','data/_dat/params64.bnd','data/_dat/FlashTexUV64.bnd','data/_dat/Font_Rule64.bnd',
+   'data/_font/ha/FontNormal.btx','data/_font/ha/FontNormal.table',
+  ].map(read));
+  const source=nativeUiPak(chapter)[0],raw=decodeLin(source),program=decodeLinInstructions(raw);
+  const turn=program.find(c=>c.opcode===0x704c)!;
+  const before=program.find(c=>c.nextOffset===turn.offset)!;
+  assert.equal(before.opcode,0x700c);
+  const fontAtlas=decodeBtx(atlas,'data/_font/ha/FontNormal.btx'),rules=new NativeFontRules(ruleBytes);
+  const fonts=new Map([[0,new NativeBitmapFont(metrics,fontAtlas.width,fontAtlas.height)]]);
+  const snapshots=[];
+  for(const file of [raw,readPreparedLin(prepareLinArtifact(source))]){
+   const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+   b.modeState.submode=2;
+   initializeNativeScriptStorage(b.scriptGlobals);
+   const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   g.byte(0x7b931d,3);
+   const host=new ScriptTransitionHost({globals:b.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,
+    containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never});
+   const globals=host.bindGlobals({...b,gameFlags:b.game.gameFlags}),contexts=new NativeScriptContexts(host,globals,read);
+   host.commit([0,0,0],file,'load');contexts.attachCurrent(file);
+   let uploads=0;
+   const {owner,freed}=backend({load:read,texture:async data=>{
+    const {width,height}=decodeNativeUiTexture(data);return {width,height,resource:++uploads};
+   }});
+   const gameUi=new NativeGameUi(owner,b.game,g,new NativeFlashTable(flash),()=>2);
+   const fade=new NativeFadeHost(b.fade,readFadePalette(params),b.modeState,globals,()=>{});
+   const bgm:number[]=[];
+   const gameplay=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>false,stop:()=>assert.fail('Unexpected novel BGM stop'),
+    start:async id=>{bgm.push(id);}
+   }});
+   const pictures=new NativeLinPictures(owner,3,()=>2,async()=>true,async path=>{
+    const {width,height}=decodeBtx(await read(path),path);return {width,height,resource:++uploads};
+   },globals);
+   const iconId=await owner.load('novel_icon.pak',27),icon=owner.get(iconId),unbind=gameUi.bindScriptDialogueIcon(iconId);
+   const waits:Parameters<NativeGameUi<number>['showScriptDialogueIcon']>[]=[];
+   let ordinary=0,advances=0;
+   const dialogue=new DialogueHost({nativeGlobals:globals,windowState:b.dialogueWindow,scriptText:b.scanMetadata,
+    onWindow:()=>ordinary++,onWait:()=>ordinary++,onAdvance:()=>advances++,
+    scriptIndicator:{show:(...args)=>{waits.push(args);gameUi.showScriptDialogueIcon(...args);},hide:()=>gameUi.hideScriptDialogueIcon()}
+   });
+   const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,host:{
+    execute:(c,m)=>dialogue.execute(c,m)??pictures.execute(c)??fade.execute(c,m)??gameplay.execute(c,m)
+   }},host,read);
+   const memory=new DataView(b.memory.buffer);
+   const frame=(input={})=>{
+    pictures.advance(32);
+    if(!dialogue.updateScript(32,input).hold)session.update(32);
+    assert.equal(session.phase,'running',session.error);
+    const page=dialogue.scriptPresentation;
+    if(globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-32);
+    else if(dialogue.active&&page){
+     const layout=layoutNativeDialogue(page.sourceText,rules,fonts,nativeScriptDialogueOrigin(page,rules,fonts,960));
+     commitNativeDialogueCursor(memory,[layout.endX*16,layout.endY*16],32);
+    }
+    const work=owner.advanceDisplayPass(0).concat(owner.advanceDisplayPass(1));
+    fade.advance(32);
+    return work;
+   };
+   try{
+    frame();
+    await pictures.settled();
+    let centered=false,iconWork=0,previousLines=0;
+    for(let tick=0;tick<400&&session.machine.pc!==turn.offset;tick++){
+     const page=dialogue.scriptPresentation;
+     if(page?.centerSource){
+      const {x}=nativeScriptDialogueOrigin(page,rules,fonts,960);
+      assert.ok(x>87);centered=true;
+     }
+     previousLines=Math.max(previousLines,page?.sourceText.split('\n').length??0);
+     if(dialogue.waiting)frame({advance:true});
+     else frame();
+    }
+    assert.equal(session.machine.pc,turn.offset);
+    assert.equal(contexts.pc,turn.offset);
+    assert.equal(dialogue.waitTicks,32);
+    assert.equal(dialogue.waiting,true);
+    assert.equal(globals.scriptFlags&0x30,0x30);
+    assert.ok(centered&&previousLines>1);
+    assert.deepEqual(waits.at(-1),[true,true,true]);
+    assert.equal(icon.bytes[3],1);
+    assert.equal(icon.v.getFloat32(60,true),896);
+    assert.equal(icon.v.getFloat32(64,true),480);
+    for(let tick=0;tick<5;tick++)iconWork+=frame({advanceHeld:true,advance:true}).filter(q=>icon.textures.includes(q.texture!)).length;
+    assert.ok(iconWork>0);
+    assert.equal(dialogue.waiting,true);
+    assert.equal(dialogue.waitTicks,0);
+    assert.equal(session.machine.pc,turn.offset);
+    frame();
+    assert.equal(globals.scriptFlags&0x30,0x10);
+    frame({advance:true});
+    assert.equal(icon.bytes[3],0);
+    assert.equal(dialogue.waiting,false);
+    assert.equal(session.machine.pc,turn.offset);
+    assert.equal(dialogue.active,true);
+    assert.ok(dialogue.text.length>0);
+    frame();
+    assert.equal(session.machine.pc,turn.nextOffset);
+    assert.equal(b.scanMetadata.page,1);
+    assert.equal(dialogue.scriptPresentation?.sourceText,'');
+    assert.equal(ordinary,0);
+    assert.ok(advances>0);
+    const second=program.find(c=>c.offset===368)!;
+    for(let tick=0;tick<300&&session.machine.pc!==second.nextOffset;tick++){
+     frame(dialogue.waiting?{advance:true}:{forceReveal:true});
+     await Promise.resolve();
+    }
+    assert.equal(session.machine.pc,second.nextOffset);
+    assert.equal(b.scanMetadata.page,3);
+    assert.equal(dialogue.revealing,true);
+    assert.ok(dialogue.scriptPresentation?.sourceText===file.texts[3]);
+    frame({forceReveal:true});
+    assert.ok(dialogue.scriptPresentation?.sourceText===(file.texts[3]!+file.texts[4]!));
+    assert.deepEqual(bgm,[24]);
+    snapshots.push({pc:session.machine.pc,advances,iconWork,previousLines,waits});
+    owner.release(iconId);
+    assert.equal(await owner.load('novel_icon.pak',27),iconId);
+    const replacement=owner.get(iconId);
+    replacement.visible(true);
+    const previousX=replacement.v.getFloat32(60,true);
+    gameUi.showScriptDialogueIcon(true,true,true);
+    unbind();
+    assert.equal(replacement.bytes[3],1);
+    assert.equal(replacement.v.getFloat32(60,true),previousX);
+   }finally{
+    dialogue.reset();pictures.clear();await pictures.settled();
+    unbind();owner.release(iconId);await contexts.pop();gameUi.dispose();owner.dispose();
+   }
+   assert.equal(owner.textures.size,0);
+   assert.equal(freed.length,uploads);
+  }
+  assert.deepEqual(snapshots[0],snapshots[1]);
+ }finally{await reader.close();}
+});
 test('Steam chapter judgment uses PARAMS64, the saved grade and the actual LLFS task lifetime',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

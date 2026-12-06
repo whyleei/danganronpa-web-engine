@@ -1,5 +1,6 @@
 import type {NativeRandom} from './native-random.ts';
 export const NATIVE_UI_SEPIA_FLAG=4;
+export const NATIVE_SCRIPT_DIALOGUE_FLAG=0x10000;
 /** Shared flag containers may be accessors over world/save/backend state. */
 export type NativeFlagWord={flags:number};
 export type NativeScriptGlobals={

@@ -1,4 +1,4 @@
-import {NativeUiResources,type NativeUiGeometry} from './native-ui-resource.ts';
+import {NativeUiResources,type NativeUiGeometry,type NativeUiResource} from './native-ui-resource.ts';
 import {NativeHealthHud} from './native-health-hud.ts';
 import {NativeFlashTable,bindNativeMainHudTextures,NATIVE_KOTODAMA_UI_ORDER as ORDER,NATIVE_MAIN_HUD_FILES} from './native-flash-table.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';
@@ -48,6 +48,33 @@ export class NativeGameUi<T>{
  private live(){if(this.closed)throw Error('Native UI boot cancelled');}
  private async load(file:string,kind:number){this.live();const id=await this.ui.load(file,kind);if(this.closed){this.ui.release(id);throw Error('Native UI boot cancelled');}this.owned.push(id);return id;}
  private r(id:number){return this.ui.get(id);}
+ private scriptDialogueIcon?:NativeUiResource<T>;
+ /** The novel mode owns its UI lease. The dialogue pump borrows that exact
+  * record, including its generation, for the two wait-indicator labels. */
+ bindScriptDialogueIcon(id:number){
+  const icon=this.r(id);
+  if(this.scriptDialogueIcon)throw Error('Native 094560 script dialogue icon already bound');
+  this.scriptDialogueIcon=icon;
+  return ()=>{
+   if(this.scriptDialogueIcon!==icon)return;
+   this.hideScriptDialogueIcon();
+   this.scriptDialogueIcon=undefined;
+  };
+ }
+ private liveScriptDialogueIcon(){
+  const icon=this.scriptDialogueIcon;
+  return icon&&this.ui.records[icon.id]===icon&&icon.phase==='ready'?icon:undefined;
+ }
+ showScriptDialogueIcon(pageTurn:boolean,alignRight:boolean,alignBottom:boolean){
+  this.globals.byte(0x760756,0);
+  const icon=this.liveScriptDialogueIcon();
+  if(!icon)return;
+  icon.seekLabel(pageTurn?'fl_page':'fl_text');
+  icon.v.setFloat32(60,alignRight?896:this.globals.readDword(0x766bf8,true),true);
+  icon.v.setFloat32(64,alignBottom?480:this.globals.readDword(0x766bfc,true),true);
+  icon.visible(true);
+ }
+ hideScriptDialogueIcon(){this.liveScriptDialogueIcon()?.visible(false);}
  private choiceHandle=-1;
  private choiceLoad?:{job:Promise<void>;error?:{cause:unknown}};
  private choiceBindings?:ChoiceBindings;

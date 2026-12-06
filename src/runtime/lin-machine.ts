@@ -1,6 +1,6 @@
 import { decodeLinInstructionAt, type LinFile, type LinInstruction } from '../formats/lin.ts';
 import { copyBootState, resetBootModeZero,selectNativePlayerModel,writeNativeChaser, type NativeBootState } from './boot-state.ts';
-import {writeNativeScriptFlag,writeNativeScriptWork,type NativeScriptGlobals} from './native-script-globals.ts';
+import {NATIVE_SCRIPT_DIALOGUE_FLAG,writeNativeScriptFlag,writeNativeScriptWork,type NativeScriptGlobals} from './native-script-globals.ts';
 import {nativeConditionalNext,type NativeLinScanState} from './native-lin-scan.ts';
 
 export type LinEvent =
@@ -153,6 +153,13 @@ export class LinMachine {
         case 0x7036: this.#pc=this.#switch(be16(p),next);return {kind:'yield',offset,reason:'context-switch'};
         case 0x7030: {
           const selector=be16(p),value=be16(p,2);
+          if(selector===0x50)break; // 09F639 jump table points to the native leaf return.
+          if(selector===0x32){
+            const g=this.nativeGlobals;
+            if(!g)throw Error('Native selector32 script globals required');
+            g.scriptFlags=((g.scriptFlags&~NATIVE_SCRIPT_DIALOGUE_FLAG)|(value?NATIVE_SCRIPT_DIALOGUE_FLAG:0))>>>0;
+            break;
+          }
           if(selector===0x6){
             const g=this.nativeGlobals;
             if(!g||value&&!this.nativeBoot)throw Error('Native selector06 script and boot owners required');

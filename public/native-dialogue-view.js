@@ -1,4 +1,4 @@
-import {NativeDialogueMovie,NativeUiPlayer,nativeUiPak,decodeNativeUiTexture,NativeBitmapFont,NativeFontRules,layoutNativeDialogue,nativeSpeakerRect,nativeUiTextureRegion,NATIVE_DIALOGUE_FILES} from '/runtime/dialogue-window.js';
+import {NativeDialogueMovie,NativeUiPlayer,nativeUiPak,decodeNativeUiTexture,NativeBitmapFont,NativeFontRules,layoutNativeDialogue,nativeScriptDialogueOrigin,nativeSpeakerRect,nativeUiTextureRegion,NATIVE_DIALOGUE_FILES} from '/runtime/dialogue-window.js';
 const dialogueFontIds=rules=>new Set([1,2,5,6,9,10].map(id=>rules.rule(id).font));
 
 /** Drawing backend only. Native owners supply exact packet labels/frames and
@@ -107,8 +107,12 @@ export class NativeDialoguePresentation {
     return layout;
    };
    if(host){
-    const visibleGlyphs=Array.from(host.text).filter(c=>c!=='\r'&&c!=='\n').length;
-    const layout=stageText(host.sourceText,{visibleGlyphs,...(typeof origin==='function'?origin(host):origin)},4105);
+    const page=host.scriptPresentation;
+    const options=page?nativeScriptDialogueOrigin(page,fontRules,fonts,width):{
+     visibleGlyphs:Array.from(host.text).filter(c=>c!=='\r'&&c!=='\n').length,
+     ...(typeof origin==='function'?origin(host):origin)
+    };
+    const layout=stageText(page?.sourceText??host.sourceText,options,4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
    for(const {sourceText,x,y,width,height,alignment,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow,scale} of additionalText?.(sample)??[]){

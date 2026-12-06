@@ -17,6 +17,12 @@ export function bindNativeRuntimeStorage(memory:Uint8Array){
  const sentinel=byte(0x7eaac7),mode=byte(0x7eaac3),auxiliary=byte(0x7eaac5),options=byte(0x7eaab0);
  const aux:NativeGameAux={get sentinelByte(){return sentinel.value;},set sentinelByte(n:number){sentinel.value=n;},get modeByte(){return mode.value;},set modeByte(n:number){mode.value=n;},get auxiliaryByte(){return auxiliary.value;},set auxiliaryByte(n:number){auxiliary.value=n;},get optionsTag(){return options.value;},set optionsTag(n:number){options.value=n;}};
  const world=flag(0x7ebba0),platform787024=flag(0x787024),platform786FC8=flag(0x786fc8);
+ const scriptText={
+  counters:memory.subarray(0x76709d-base,0x7670a0-base),
+  get settingsByte(){return v.getUint8(0x7b931d-base);},
+  get page(){return v.getUint32(0x76a400-base,true);},
+  set page(value){v.setUint32(0x76a400-base,value,true);}
+ };
  const dialogueWindow:DialogueWindowState={
   get open(){return v.getUint8(0x7670a0-base)!==0;},set open(value){v.setUint8(0x7670a0-base,Number(value));},
   get openingTicks(){return v.getInt16(0x767098-base,true);},set openingTicks(value){v.setInt16(0x767098-base,value,true);},
@@ -36,7 +42,7 @@ export function bindNativeRuntimeStorage(memory:Uint8Array){
  const modeState:NativeGameMode={get mode(){return v.getInt32(0x7ebbac-base,true);},set mode(n:number){v.setInt32(0x7ebbac-base,n,true);},get submode(){return v.getInt32(0x7ebbb0-base,true);},set submode(n:number){v.setInt32(0x7ebbb0-base,n,true);}};
  const fade:FadeState={get worldFlags(){return world.flags;},set worldFlags(n:number){world.flags=n;},get color(){return v.getUint32(0x7eca80-base,true);},set color(n:number){v.setUint32(0x7eca80-base,n,true);},get rate(){return v.getInt32(0x7ecac0-base,true);},set rate(n:number){v.setInt32(0x7ecac0-base,n,true);},get progress(){return v.getInt32(0x7ecac4-base,true);},set progress(n:number){v.setInt32(0x7ecac4-base,n,true);},get direction(){return v.getInt32(0x7ecac8-base,true) as 0|1;},set direction(n:0|1){v.setInt32(0x7ecac8-base,n,true);}};
  const game=new NativeGameState(memory.subarray(0x7b9360-base,0x7b9360-base+NATIVE_GAME_STATE_BYTES),memory.subarray(0x786a90-base,0x786a90-base+NATIVE_GAME_STATE_BYTES),world,aux);
- return {memory,game,aux,world,platform787024,platform786FC8,modeState,fade,mapCache,dialogueWindow,scanMetadata:{counters:memory.subarray(0x76709d-base,0x7670a0-base),get settingsByte(){return v.getUint8(0x7b931d-base);}},get scriptTransitionMarker(){return v.getInt32(0x76075a-base,true);},scriptGlobals:memory.subarray(0,SCRIPT_GLOBAL_BYTES)};
+ return {memory,game,aux,world,platform787024,platform786FC8,modeState,fade,mapCache,dialogueWindow,scanMetadata:scriptText,get scriptTransitionMarker(){return v.getInt32(0x76075a-base,true);},scriptGlobals:memory.subarray(0,SCRIPT_GLOBAL_BYTES)};
 }
 /** A3530 storage prefix only. Subsequent UI/font/pool resource creation
  * remains an explicit dependency of the native owner. */

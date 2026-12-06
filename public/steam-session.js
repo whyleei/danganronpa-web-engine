@@ -996,7 +996,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const autoDialogueEnabled=()=>!!(playerStartup.readDword(0x7b9360)&1);
   const autoDialogueAllowed=()=>!playerStartup.readByte(0x7670a4)&&!(globals.scriptFlags&0x10000);
   const dialogue=new DialogueHost({
-   nativeGlobals:globals,windowState:binding.dialogueWindow,
+   nativeGlobals:globals,windowState:binding.dialogueWindow,scriptText:binding.scanMetadata,
+   scriptIndicator:{show:(page,right,bottom)=>gameUi.showScriptDialogueIcon(page,right,bottom),hide:()=>gameUi.hideScriptDialogueIcon()},
    windowReady:dialoguePlayback.windowReady,
    resultWindow:{open:ready=>linFlash.openResultTalk(ready),close:()=>linFlash.closeResultTalk()},
    onWindow:open=>{
@@ -1010,7 +1011,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      uiResources.transitionDialogueIndicator(true);
    },
    onAdvance:wasActive=>{
-    if((!wasActive||!autoDialogueAllowed()||!autoDialogueEnabled())&&uiResources.get(uiResources.protectedHandles[4]).bytes[3])
+    if(!dialogue.scriptOnly&&(!wasActive||!autoDialogueAllowed()||!autoDialogueEnabled())&&uiResources.get(uiResources.protectedHandles[4]).bytes[3])
      uiResources.transitionDialogueIndicator(false);
     modeCall(0xbdc80);
     if(sound)playEffect(NATIVE_DIALOGUE_ADVANCE_CUE);

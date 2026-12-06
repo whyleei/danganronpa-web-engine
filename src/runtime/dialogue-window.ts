@@ -73,13 +73,14 @@ export function nativeDialogueSpeakerStyle(params:Uint8Array){
 }
 /** Normal #l50#. sets line spacing. CLT maps to the recovered font rules,
  * never CSS's generic font or named colors. Native coordinates are1/16px. */
-export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:ReadonlyMap<number,NativeBitmapFont>,options:{visibleGlyphs?:number;speakerAlternate?:boolean;x?:number;y?:number;baseRule?:number;colorVariant?:number;nativeLineScale?:number;lineSpacing?:number;lineGap?:number;centerLines?:number}={}):{glyphs:NativeTextGlyph[];endX:number;endY:number}{
+export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:ReadonlyMap<number,NativeBitmapFont>,options:{visibleGlyphs?:number;speakerAlternate?:boolean;x?:number;y?:number;baseRule?:number;colorVariant?:number;nativeLineScale?:number;lineSpacing?:number;lineGap?:number;centerLines?:number}={}):{glyphs:NativeTextGlyph[];endX:number;endY:number;maxWidth:number}{
  const speakerRule=options.speakerAlternate?5:1;
  let rule=rules.rule(options.baseRule??speakerRule,options.colorVariant),x=16*(options.x??51),y=16*(options.y??455),visible=0;
  const start=x,out:NativeTextGlyph[]=[],stack:number[]=[];
  const normal=options.nativeLineScale===undefined?(options.baseRule??speakerRule):speakerRule;
- let firstGlyph=0;
+ let firstGlyph=0,maxWidth=0;
  const centerLine=()=>{
+  maxWidth=Math.max(maxWidth,Math.trunc((x-start-32)/16));
   if(options.centerLines===undefined)return;
   const dx=Math.trunc((options.centerLines-(x-start)/16)/2)-start/16;
   for(let i=firstGlyph;i<out.length;i++)out[i].x+=dx;
@@ -100,7 +101,16 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
   if(cp===32||cp===12288){x+=(cp===32?128:256)+32;continue;}
   const font=fonts.get(rule.font);if(!font)throw new Error('Native font atlas not loaded: '+rule.font);const glyph=font.glyph(cp),width=Math.trunc(16*glyph.width*scale/1000),height=Math.trunc(16*glyph.height*scale/1000);
   out.push({glyph,font:rule.font,rule,x:x/16,y:(y+Math.trunc(32*size/1000))/16,width:width/16,height:height/16});x+=width+32;
- }centerLine();return {glyphs:out,endX:x/16,endY:y/16};
+ }centerLine();return {glyphs:out,endX:x/16,endY:y/16,maxWidth};
+}
+
+/** 09BE30 measures only the new line for a centered page; the same origin
+ * applies to the retained text. Measure with B8870's rule 1. */
+export function nativeScriptDialogueOrigin(sample:{x:number;y:number;nativeLineScale:number;centerSource?:string},
+ rules:NativeFontRules,fonts:ReadonlyMap<number,NativeBitmapFont>,width:number){
+ const {x,y,nativeLineScale,centerSource}=sample;
+ const left=centerSource===undefined?x:Math.trunc((width-layoutNativeDialogue(centerSource,rules,fonts,{baseRule:1}).maxWidth)/2);
+ return {x:left,y,nativeLineScale,baseRule:1};
 }
 
 /** A3530/B2C30/AF430 use the position table and a separate portrait UV array. */

@@ -1,10 +1,11 @@
 import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';
-import type {NativeScriptGlobals} from './native-script-globals.ts';
+import {NATIVE_SCRIPT_DIALOGUE_FLAG,type NativeScriptGlobals} from './native-script-globals.ts';
+import {recordNativeLinTextMetadata} from './native-lin-scan.ts';
 
 export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
-type Glyph={value:string;color:number|null;revealUnits:number};
+type Glyph={value:string;color:number|null;revealUnits:number;endOffset:number};
 type DialogueLineState={active:boolean;revealing:boolean;revealTicks:number;dwellTicks:number};
 export type DialogueInput={forceReveal?:boolean;skipWait?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;choiceDirection?:number};
 export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number;line?:DialogueLineState};
@@ -30,6 +31,9 @@ export type DialogueOptions={
  resultWindow?:{open:(ready:()=>void)=>boolean;close:()=>boolean};
  /** Optional view over the shared script storage. */
  windowState?:DialogueWindowState;
+ scriptText?:{counters:Uint8Array;settingsByte:number;page:number};
+ /** 094560/094540 borrow the installed mode's icon when present. */
+ scriptIndicator?:{show:(pageTurn:boolean,alignRight:boolean,alignBottom:boolean)=>void;hide:()=>void};
  /** Native09DA90→E33A0 /09D810→E32F0/E3270/E3340 presentation calls. */
  onWindow?:(visible:boolean)=>void;
  onSpeaker?:(speaker:number,previous:number)=>void;
@@ -64,7 +68,7 @@ export function decodeDialogue(text:string):{glyphs:Glyph[];runs:DialogueRun[];t
   // Original reveal reads UTF16 units. Keep surrogate pairs together for DOM
   // presentation so a modern localization never displays a broken surrogate.
   const cp=text.codePointAt(i)!,value=String.fromCodePoint(cp);
-  glyphs.push({value,color:stack.at(-1)!,revealUnits:controls+value.length});controls=0;i+=value.length;
+  i+=value.length;glyphs.push({value,color:stack.at(-1)!,revealUnits:controls+value.length,endOffset:i});controls=0;
  }
  if(stack.length!==1)throw new Error('Unclosed dialogue color control');
  return {glyphs,runs:runsFor(glyphs),trailingRevealUnits:controls};
@@ -89,6 +93,8 @@ export class DialogueHost implements LinHost {
  textIndex=-1;revision=0;
  private glyphs:Glyph[]=[];private cursor=0;private accumulated=0;private speakerActive=false;
  private trailingRevealUnits=0;private lastDelta=0;
+ private pageSource='';private currentSource='';private previousRuns:DialogueRun[]=[];
+ private centered=false;
  private lineOrigin?:{machine:LinMachine;offset:number};
  private options:DialogueOptions;private localTextSpeed=1;
  private localWindow={open:false,openingTicks:0,waiting:false,waitTicks:0};
@@ -122,6 +128,18 @@ export class DialogueHost implements LinHost {
  get currentOneShot(){return this.oneShots[0];}
  get oneShotBusy(){return this.oneShots.length>0;}
  get canAdvance(){return this.waiting&&!this.revealing;}
+ get scriptOnly(){return !!((this.options.nativeGlobals?.scriptFlags??0)&NATIVE_SCRIPT_DIALOGUE_FLAG);}
+ private get pageWait(){return !!((this.options.nativeGlobals?.scriptFlags??0)&0x20);}
+ private set pageWait(value:boolean){
+  const globals=this.options.nativeGlobals;
+  if(globals?.scriptFlags!==undefined)globals.scriptFlags=((globals.scriptFlags&~0x20)|(value?0x20:0))>>>0;
+ }
+ get scriptPresentation(){
+  if(!this.scriptOnly)return undefined;
+  const end=!this.revealing?this.currentSource.length:this.glyphs[this.cursor-1]?.endOffset??0;
+  return {sourceText:this.pageSource+this.currentSource.slice(0,end),x:87,y:53,
+   nativeLineScale:this.options.scriptText?.settingsByte===0?61:55,centerSource:this.centered?this.currentSource:undefined};
+ }
  get profileLineOwner(){return this.active?this.lineOrigin?.machine:undefined;}
  setTextSpeed(speed:number){if(!Number.isInteger(speed)||speed<0||speed>0x7fffffff)throw new Error('Invalid dialogue text speed');this.textSpeed=speed;}
  /** External 2706/2707/2709 are input-device queries (A0F70/116F90),
@@ -133,8 +151,8 @@ export class DialogueHost implements LinHost {
     if(p[0]>2)throw new Error('Special dialogue window mode not recovered');
     if(p[0]){
      this.openingTicks=640;
-     if(!this.visible&&p[0]===2){
-      if((this.options.nativeGlobals?.scriptFlags??0)&0x10000)throw Error('Native 09DA90 script-only window unavailable');
+     if(this.scriptOnly)this.visible=true;
+     else if(!this.visible&&p[0]===2){
       const result=this.options.resultWindow;
       if(!result)throw Error('Native 7019 result dialogue task owner unavailable');
       if(!result.open(()=>{this.visible=true;this.revision++;}))return {yield:true,nextOffset:c.offset};
@@ -143,7 +161,11 @@ export class DialogueHost implements LinHost {
       this.options.onWindow?.(true);this.visible=true;
      }
     }else{
-     if(this.visible&&!this.options.resultWindow?.close())this.options.onWindow?.(false);
+     if(this.scriptOnly){
+      this.pageWait=false;
+      this.options.scriptIndicator?.hide();
+     }
+     else if(this.visible&&!this.options.resultWindow?.close())this.options.onWindow?.(false);
      if(this.speakerActive)this.options.onSpeaker?.(-1,this.speakerId);
      this.speakerActive=false;this.visible=false;this.active=false;this.waiting=false;this.revealing=false;
      this.openingTicks=0;this.waitTicks=0;this.clearLine();
@@ -154,15 +176,57 @@ export class DialogueHost implements LinHost {
    case 0x7001:{if(this.openingTicks>0)return {yield:true,nextOffset:c.offset};
     const index=word(p),source=vm.file.texts[index];if(typeof source!=='string')throw new Error('Missing LIN dialogue text '+index);
     const parsed=decodeDialogue(source); // validate before publishing or advancing PC
-    this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.sourceText=source;this.glyphs=parsed.glyphs;this.trailingRevealUnits=parsed.trailingRevealUnits;this.fullText=parsed.glyphs.map(g=>g.value).join('');this.cursor=0;this.text='';this.runs=[];this.accumulated=0;this.waitTicks=0;this.line.revealTicks=this.line.dwellTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
+    let prefix='';
+    this.centered=false;
+    if(this.scriptOnly){
+     const state=this.scriptText();
+     const lines=Math.max(0,state.counters[0]<<24>>24);
+     if(lines)state.counters[0]=0;
+     const breaks='\n'.repeat(lines);
+     this.pageSource=this.sourceText+breaks;
+     prefix=this.text+breaks;
+     this.previousRuns=breaks?this.runs.concat({text:breaks,color:'normal',sourceColor:null}):this.runs;
+     this.centered=state.counters[1]!==0;
+     state.counters[1]=0;
+    }else{this.pageSource='';this.previousRuns=[];}
+    this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.currentSource=source;this.sourceText=this.pageSource+source;
+    this.glyphs=parsed.glyphs;this.trailingRevealUnits=parsed.trailingRevealUnits;this.fullText=prefix+parsed.glyphs.map(g=>g.value).join('');
+    this.cursor=0;this.text=prefix;this.runs=this.previousRuns;this.accumulated=0;this.waitTicks=0;this.line.revealTicks=this.line.dwellTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
    }
    case 0x700c:{
-    if((this.options.nativeGlobals?.scriptFlags??0)&0x10000)throw Error('Native 09CC00 special message wait unavailable');
-    this.waiting=true;this.waitTicks=480;this.options.onWait?.();this.revision++;
+    this.waiting=true;
+    if(this.scriptOnly){
+     const {counters}=this.scriptText();
+     this.waitTicks=64;
+     this.pageWait=c.nextOffset+2<=vm.file.bytecodeEnd&&vm.file.data[c.nextOffset]===0x70&&vm.file.data[c.nextOffset+1]===0x4c;
+     const alignRight=counters[2]!==0,alignBottom=counters[0]!==0;
+     if(alignRight)counters[2]=0;
+     if(alignBottom)counters[0]=0;
+     this.options.scriptIndicator?.show(this.pageWait,alignRight,alignBottom);
+    }else{this.waitTicks=480;this.options.onWait?.();}
+    this.revision++;
     return {yield:true};
    }
-   case 0x7030:if(word(p)===0x0a)return this.executeOneShot(c,vm);return undefined;
+   case 0x704c:{
+    const state=this.scriptText();
+    state.page=(state.page+1)>>>0;state.counters[1]=0;
+    this.clearLine();this.revision++;return {yield:true};
+   }
+   case 0x7030:{
+    const selector=word(p);
+    if(selector===0x0a)return this.executeOneShot(c,vm);
+    if(selector>=0x4d&&selector<=0x4f){
+     recordNativeLinTextMetadata(this.scriptText(),selector,word(p.subarray(2)));
+     return {yield:false};
+    }
+    return undefined;
+   }
   }return undefined;
+ }
+ private scriptText(){
+  const state=this.options.scriptText;
+  if(!state)throw Error('Native script dialogue metadata owner unavailable');
+  return state;
  }
  executeOneShot(c:LinInstruction,vm:LinMachine){
   if(c.opcode!==0x7030||word(c.operands)!==0x0a)return undefined;
@@ -245,9 +309,11 @@ export class DialogueHost implements LinHost {
    if(this.cursor>=this.glyphs.length&&(!emitted||input.forceReveal||this.textSpeed===0)){
     this.line.revealTicks+=this.trailingRevealUnits*nativeDelta;this.revealing=false;
    }
-   this.runs=runsFor(this.glyphs.slice(0,this.cursor));this.accumulated=0;this.revision++;return {hold:true};
+   const runs=runsFor(this.glyphs.slice(0,this.cursor));
+   this.runs=this.previousRuns.length?this.previousRuns.concat(runs):runs;this.accumulated=0;this.revision++;return {hold:true};
   }
   if(this.waiting){
+   if(this.scriptOnly)return this.advanceScriptWait(nativeDelta,input,advanceWindow);
    const wasActive=this.active,auto=this.options.autoAdvance;
    const automatic=auto?.allowed()&&auto.enabled()?auto:undefined;
    let confirm=!!input.advance;
@@ -273,7 +339,32 @@ export class DialogueHost implements LinHost {
   this.line.dwellTicks=0;
   return {hold:false};
  }
- private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.trailingRevealUnits=0;this.cursor=0;this.accumulated=0;this.line.revealTicks=this.line.dwellTicks=0;}
+ private advanceScriptWait(delta:number,input:DialogueInput,advanceWindow:boolean){
+  const pageTurn=this.pageWait;
+  const held=!!(input.advanceHeld||input.forceReveal);
+  if(input.skipWait||!held)this.pageWait=false;
+  if(input.skipWait||!pageTurn||!held){
+   const repeat=input.forceReveal&&this.waitTicks===0;
+   let confirm=!!(input.advance||input.skipWait||repeat);
+   if(input.skipWait&&pageTurn)this.waitTicks=64;
+   else if(!input.advance&&(input.skipWait||repeat))this.waitTicks=repeat&&!input.skipWait?64:0;
+   if(!confirm&&this.active&&input.advanceHeld){
+    if(this.line.dwellTicks<this.line.revealTicks+960)this.line.dwellTicks+=delta;
+    else confirm=true;
+   }
+   if(confirm){
+    this.waiting=false;
+    this.options.scriptIndicator?.hide();
+    this.options.onAdvance?.(this.active);
+    this.revision++;
+   }
+  }
+  // AB9A0 consumes active waits in the submission phase. A7050 owns the
+  // countdown when there is no line to submit, including a stand-alone wait.
+  if(advanceWindow||this.waiting&&!this.active)this.waitTicks=Math.max(0,this.waitTicks-delta);
+  return {hold:true};
+ }
+ private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.pageSource='';this.currentSource='';this.previousRuns=[];this.centered=false;this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.trailingRevealUnits=0;this.cursor=0;this.accumulated=0;this.line.revealTicks=this.line.dwellTicks=0;}
  /** B3230 replaces the active text buffer while keeping the message window lease. */
  clearActiveLine(){this.active=false;this.waiting=false;this.revealing=false;this.waitTicks=0;this.clearLine();this.revision++;}
  /** ADFE0 closes the window before the child LIN takes it. AEEB0 force
@@ -296,5 +387,5 @@ export class DialogueHost implements LinHost {
    this.active=true;this.revealing=this.waiting=false;this.openingTicks=this.waitTicks=this.accumulated=0;this.revision++;
   };
  }
- reset(){this.visible=false;this.speakerId=-1;this.speakerActive=false;this.clearLine();this.revealing=false;this.active=false;this.waiting=false;this.openingTicks=0;this.waitTicks=0;this.clearOneShots();this.revision++;}
+ reset(){if(this.scriptOnly){if(this.waiting)this.options.scriptIndicator?.hide();this.pageWait=false;}this.visible=false;this.speakerId=-1;this.speakerActive=false;this.clearLine();this.revealing=false;this.active=false;this.waiting=false;this.openingTicks=0;this.waitTicks=0;this.clearOneShots();this.revision++;}
 }

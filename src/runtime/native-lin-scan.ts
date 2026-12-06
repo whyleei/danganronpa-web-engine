@@ -1,6 +1,13 @@
 import {decodeLinInstructionAt,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import {nativeExternalScriptFlag,type NativeScriptGlobals} from './native-script-globals.ts';
 export type NativeLinScanState={work:Int32Array;flags:Uint32Array;nativeGlobals?:NativeScriptGlobals;readFlag?:(id:number)=>number|undefined;metadata:{counters:Uint8Array;settingsByte:number}};
+/** 09F570 and AFB60 apply the same wrapping byte increments. */
+export function recordNativeLinTextMetadata(metadata:NativeLinScanState['metadata'],selector:number,argument:number){
+ const counts=metadata.counters;
+ if(selector===0x4d)counts[1]++;
+ else if(selector===0x4e&&(metadata.settingsByte!==1||argument===0))counts[0]++;
+ else if(selector===0x4f)counts[2]++;
+}
 const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
 function skip(file:LinFile,pc:number){if(pc+2>file.bytecodeEnd)throw Error('Truncated native conditional skip');const next=pc+(file.data[pc]===0x70&&file.data[pc+1]===0x4f?6:4);if(next>file.bytecodeEnd)throw Error('Truncated native conditional target');return next;}
 /** A0F70 is shared by execution AND AFB60 scanning. The scanner must consume
@@ -21,7 +28,7 @@ export function nativeScanLin(file:LinFile,targetOpcode:number,start:number,stat
  for(let at=start,n=0;at<end&&n<1000000;n++){
   const c=decodeLinInstructionAt(file,at);if(c.opcode===targetOpcode)return c;if(c.opcode===0x7025)return undefined;
   if(c.opcode===0x7032||c.opcode===0x7033){at=nativeConditionalNext(file,c,state);continue;}
-  if(c.opcode===0x7030){const selector=word(c.operands),argument=word(c.operands,2),counts=state.metadata.counters;if(selector===0x4d)counts[1]++;else if(selector===0x4e&&(state.metadata.settingsByte!==1||argument!==0))counts[0]++;else if(selector===0x4f)counts[2]++;}
+  if(c.opcode===0x7030)recordNativeLinTextMetadata(state.metadata,word(c.operands),word(c.operands,2));
   at=c.nextOffset;
  }
  return undefined;
