@@ -1,5 +1,5 @@
 import {NativeDialogueMovie,NativeUiPlayer,nativeUiPak,decodeNativeUiTexture,NativeBitmapFont,NativeFontRules,layoutNativeDialogue,nativeSpeakerRect,nativeUiTextureRegion,NATIVE_DIALOGUE_FILES} from '/runtime/dialogue-window.js';
-const dialogueFontIds=rules=>new Set([50,1,2,5,6,9,10].map(id=>rules.rule(id).font));
+const dialogueFontIds=rules=>new Set([1,2,5,6,9,10].map(id=>rules.rule(id).font));
 
 /** Drawing backend only. Native owners supply exact packet labels/frames and
  * dialogue state; this component does not invent panel geometry, UI timing,
@@ -106,7 +106,7 @@ export class NativeDialoguePresentation {
    };
    if(host){
     const visibleGlyphs=Array.from(host.text).filter(c=>c!=='\r'&&c!=='\n').length;
-    const layout=stageText(host.sourceText,{visibleGlyphs,...(typeof origin==='function'?origin():origin)},4105);
+    const layout=stageText(host.sourceText,{visibleGlyphs,...(typeof origin==='function'?origin(host):origin)},4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
    for(const {sourceText,x,y,width,height,alignment,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow} of additionalText?.(sample)??[]){

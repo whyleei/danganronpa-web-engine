@@ -7,7 +7,7 @@ import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResou
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
-import {decodeNativeUiTexture,layoutNativeDialogue,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
+import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
@@ -105,8 +105,9 @@ test('Steam 7019(2) runs actual result dialogue LIN, LLFS and glyph layout on th
  const {owner,freed}=backend({load:name=>read=reader.bytes(name),
   texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:1};}});
  try{
-  const [source,params,rules,metrics,atlas]=await Promise.all([
-   'data/_scr/ha/e00_000_102.lin','data/_dat/params64.bnd','data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx'
+  const [source,params,rules,metrics,atlas,kidsMetrics,kidsAtlas]=await Promise.all([
+   'data/_scr/ha/e00_000_102.lin','data/_dat/params64.bnd','data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx',
+   'data/_font/ha/FontKids.table','data/_font/ha/FontKids.btx'
   ].map(name=>reader.bytes(name)));
   const flash=new NativeLinFlash(owner,g,params,async name=>name===path);
   const host=new DialogueHost({windowState:b.dialogueWindow,
@@ -148,7 +149,15 @@ test('Steam 7019(2) runs actual result dialogue LIN, LLFS and glyph layout on th
   assert.equal(line.opcode,0x7001);
   vm.step();host.updateScript(32,{forceReveal:true});
   const {width,height}=decodeBtx(atlas,'data/_font/ha/FontNormal.btx');
-  const fontRules=new NativeFontRules(rules),fonts=new Map([[0,new NativeBitmapFont(metrics,width,height)]]);
+  const kids=decodeBtx(kidsAtlas,'data/_font/ha/FontKids.btx');
+  const fontRules=new NativeFontRules(rules),fonts=new Map([
+   [0,new NativeBitmapFont(metrics,width,height)],[2,new NativeBitmapFont(kidsMetrics,kids.width,kids.height)]
+  ]);
+  const style=nativeDialogueSpeakerStyle(params);
+  for(const [speaker,id,font] of [[0,1,0],[3,5,2]]){
+   const {glyphs}=layoutNativeDialogue(host.sourceText,fontRules,fonts,style(speaker));
+   assert.ok(glyphs.length>0&&glyphs.every(glyph=>glyph.rule.id===id&&glyph.font===font));
+  }
   const {glyphs}=layoutNativeDialogue(host.sourceText,fontRules,fonts,origin);
   assert.ok(glyphs.length>0);
   assert.ok(glyphs.every(glyph=>glyph.rule.id===60&&glyph.rule.color===fontRules.rule(60,1).color));

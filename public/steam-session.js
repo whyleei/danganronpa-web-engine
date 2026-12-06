@@ -44,7 +44,7 @@ import {NativeWorldCamera} from './runtime/native-world-camera.js';
 import {NativeHiddenKids} from './runtime/native-hidden-kids.js';
 import {writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
-import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
+import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,nativeDialogueSpeakerStyle,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
@@ -884,6 +884,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const {row,entry,slide,opacity}=layout;
    return [{sourceText:entry.sourceText,x:row.textX,y:row.textY+slide,bucket:4105,baseRule:row.baseRule,opacity,lineSpacing:row.lineSpacing}];
   }
+  const dialogueSpeakerStyle=nativeDialogueSpeakerStyle(params);
+  const dialogueOrigin=host=>({...dialogueSpeakerStyle(host.speakerId),...linFlash.resultTalkTextOrigin()});
   const preparePresentation=async()=>{
    await gameUi.prepareChoice();
    let fontOwner;
@@ -898,7 +900,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
       playerStartup.readByte(0x2fcf68)?linCutIn.eventWork():[],linFlash.modalEventWork(!!playerStartup.readByte(0x2fcf68)),linFlash.profileWork(),showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
-    origin:()=>linFlash.resultTalkTextOrigin(),
+    origin:dialogueOrigin,
     additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText(),linFlash.resultBonusText(flashTable)),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
@@ -1005,7 +1007,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55,60]});
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
-    origin:()=>linFlash.resultTalkTextOrigin(),
+    origin:dialogueOrigin,
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),linFlash.profileWork(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
     additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
