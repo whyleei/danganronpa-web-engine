@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {decodeLin} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';
-import {DialogueHost,decodeDialogue,decodeDialogueTiming} from '../../src/runtime/dialogue-host.ts';
+import {commitNativeDialogueCursor,DialogueHost,decodeDialogue,decodeDialogueTiming} from '../../src/runtime/dialogue-host.ts';
+import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {syntheticLin,command as op} from '../fixtures/lin.ts';
 function create(code:number[],texts:(string|null)[],host=new DialogueHost()){
  const vm=new LinMachine(decodeLin(syntheticLin(code,texts)),{work:new Int32Array(48),flags:new Uint32Array(64),host,scriptHost:true});
@@ -14,6 +15,26 @@ test('native dialogue reveal, 700C input barrier and accepted edge occupy separa
  tick();assert.equal(host.waiting,true);assert.equal(host.waitTicks,480);const afterWait=vm.pc;
  tick({advance:true});assert.equal(host.waiting,false);assert.equal(vm.pc,afterWait);assert.equal(vm.work[6],0);
  assert.equal(tick()?.kind,'return');assert.equal(vm.work[6],9);
+});
+test('native 700C phase 3 and visible phase 5 use the same hold word and confirm stops voice once',()=>{
+ const storage=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const view=new DataView(storage.memory.buffer),base=0x760750,events:string[]=[];
+ view.setUint32(0x76075c-base,0x2000,true);
+ const dialogue=new DialogueHost({windowState:storage.dialogueWindow,onWait:()=>events.push('wait'),onAdvance:()=>events.push('stop and cue')});
+ const {vm}=create([...op(0x700c),...op(0x7011)],[],dialogue);
+ assert.equal(vm.run().event.kind,'yield');
+ assert.equal(view.getUint32(0x76075c-base,true),0x2010);
+ assert.equal(view.getInt32(0x76708c-base,true),480);
+ assert.equal(dialogue.updateScript(32).hold,true);
+ commitNativeDialogueCursor(view,[32,48],32);
+ assert.equal(dialogue.waitTicks,416);
+ for(let i=0;i<13;i++)assert.equal(dialogue.updateScript(32).hold,true);
+ assert.equal(dialogue.canAdvance,true);assert.equal(dialogue.waitTicks,0);
+ assert.equal(dialogue.updateScript(32,{advance:true}).hold,true);
+ assert.equal(view.getUint32(0x76075c-base,true),0x2000);
+ assert.equal(dialogue.updateScript(32,{advance:true}).hold,false);
+ assert.deepEqual(events,['wait','stop and cue']);
+ assert.equal(vm.run().event.kind,'return');
 });
 test('force reveal does not accept the separate advance barrier or execute another instruction',()=>{
  const {host,vm,tick}=create([...op(0x7001,0,0),...op(0x700c),...op(0x7011)],['첫째\n둘째']);tick();const pc=vm.pc;

@@ -25,6 +25,7 @@ const weaponDirectionPriority=[7,1,5,3,0,4,6,2] as const;
 export const NATIVE_PLAYER_HIT_EFFECT=9;
 export const NATIVE_PLAYER_SHOCK_CUES=[787,73] as const;
 export const NATIVE_TRAVERSAL_CUES=[2,743,879] as const;
+export const NATIVE_RECT_CROSSING_CUES=[[2,794,795,879,881],[2,812,879]] as const;
 // 05225F dispatches by the door's PCHR model ID.
 const rectDoorCueRows:readonly (readonly [number,readonly number[]])[]=[
  [607,[396,397,416,429,436,559]], [608,[398,406,407,409,452,478,522,537]],

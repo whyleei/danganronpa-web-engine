@@ -19,7 +19,10 @@ export function bindNativeRuntimeStorage(memory:Uint8Array){
  const world=flag(0x7ebba0),platform787024=flag(0x787024),platform786FC8=flag(0x786fc8);
  const dialogueWindow:DialogueWindowState={
   get open(){return v.getUint8(0x7670a0-base)!==0;},set open(value){v.setUint8(0x7670a0-base,Number(value));},
-  get openingTicks(){return v.getInt16(0x767098-base,true);},set openingTicks(value){v.setInt16(0x767098-base,value,true);}
+  get openingTicks(){return v.getInt16(0x767098-base,true);},set openingTicks(value){v.setInt16(0x767098-base,value,true);},
+  get waiting(){return !!(v.getUint8(0x76075c-base)&0x10);},
+  set waiting(value){const at=0x76075c-base;v.setUint8(at,(v.getUint8(at)&~0x10)|(value?0x10:0));},
+  get waitTicks(){return v.getInt32(0x76708c-base,true);},set waitTicks(value){v.setInt32(0x76708c-base,value,true);}
  };
  const mapSlot=(at:number):NativeMapSlot=>({get id(){return v.getInt16(at-base,true);},set id(n:number){v.setInt16(at-base,n,true);},get status(){return v.getInt16(at+2-base,true);},set status(n:number){v.setInt16(at+2-base,n,true);}});
  const mapJob=(at:number):NativeMapJob=>({get id(){return v.getInt32(at-base,true);},set id(n:number){v.setInt32(at-base,n,true);},get option(){return v.getUint8(at+4-base);},set option(n:number){v.setUint8(at+4-base,n);},get busy(){return v.getUint8(at+5-base);},set busy(n:number){v.setUint8(at+5-base,n);}});

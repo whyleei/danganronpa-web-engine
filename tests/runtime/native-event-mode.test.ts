@@ -576,7 +576,8 @@ test('Steam 7030/30 opens all five original profile scripts and resumes the exac
     },texture:async bytes=>{
      const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};
     },releaseTexture:id=>{assert.ok(!released.has(id));released.add(id);},occupied:()=>false});
-   const dialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow});
+   let manualAdvances=0;
+   const dialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow,onAdvance:()=>{manualAdvances++;}});
    const flash=new NativeLinFlash(ui,startup,params,async path=>paths.has(path));
    const portraits=new NativePortraits(ui,startup,g,params,()=>reader.bytes('data/_dat/bustupanm64.bnd'),async path=>{
     const {width,height}=decodeBtx(await reader.bytes(path),path);return {width,height,resource:++decoded};
@@ -611,6 +612,8 @@ test('Steam 7030/30 opens all five original profile scripts and resumes the exac
      await tick();if(flash.blocksDispatch)await flushIo();
     }
     assert.ok(dialogue.canAdvance,`PC ${parent.pc}, loading ${loads}, handle ${startup.readDword(0x76a2fc)}, icon ${startup.readDword(0x76a308)}, target ${startup.readDword(0x76a30c)}, pending UI ${flash.blocksDispatch}`);
+    assert.equal(g.scriptFlags&0x10,0x10);
+    assert.equal(b.dialogueWindow.waitTicks,480);
     const parentText=dialogue.sourceText,speaker=dialogue.speakerId;
     const [icon]=flash.profileWork();assert.ok(icon?.texture);
     assert.equal(icon.bucket,4103);assert.equal(icon.positions[0],759);
@@ -627,6 +630,7 @@ test('Steam 7030/30 opens all five original profile scripts and resumes the exac
      if(flash.blocksDispatch||i%8===0)await flushIo();
     }
     assert.ok(returned&&packets>0);assert.equal(childLines,index<2?5:6);
+    assert.equal(manualAdvances,childLines);
     assert.equal(session.machine,parent);assert.equal(h.depth,depth);
     assert.equal(dialogue.active,false);
     for(let i=0;i<200&&!dialogue.canAdvance;i++)await tick();

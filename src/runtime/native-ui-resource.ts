@@ -424,6 +424,12 @@ export class NativeUiResources<T> {
   if(open)resource.visible(true);
   resource.seekLabel(open?'fl_in':'fl_out');
  }
+ /** E3220 uses the permanent message indicator with its authored labels. */
+ transitionDialogueIndicator(open:boolean){
+  const resource=this.get(this.protectedHandles[4]);
+  resource.seekLabel(open?'fl_in':'fl_out');
+  if(open)resource.visible(true);
+ }
  /** 07F2D0 playback of the active protected message slot.
   * Geometry submission and other resource classes have separate dependencies. */
  advanceDialogueWindow(gameFlags:number){

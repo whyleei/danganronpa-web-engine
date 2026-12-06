@@ -6,7 +6,7 @@ import {NativeArchiveReader} from './runtime/native-archive-reader.js';
 import {NativePortraits} from './runtime/native-portrait.js';
 import {NativeLinPictures} from './runtime/native-lin-picture.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
-import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming} from './runtime/dialogue-host.js';
+import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming,NATIVE_DIALOGUE_ADVANCE_CUE} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
@@ -912,6 +912,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const dialogue=new DialogueHost({
    nativeGlobals:globals,windowState:binding.dialogueWindow,
    windowReady:dialoguePlayback.windowReady,onWindow:dialoguePlayback.onWindow,
+   onWait:()=>{
+    playerStartup.byte(0x760756,0);
+    if(!playerStartup.readByte(0x76a194)&&(playerStartup.readByte(0x7670a4)||!(playerStartup.readDword(0x7b9360)&1)||!playerStartup.readByte(0x76709c)))
+     uiResources.transitionDialogueIndicator(true);
+   },
+   onAdvance:()=>{
+    if(uiResources.get(uiResources.protectedHandles[4]).bytes[3])uiResources.transitionDialogueIndicator(false);
+    modeCall(0xbdc80);
+    if(sound)playEffect(NATIVE_DIALOGUE_ADVANCE_CUE);
+   },
    oneShotTicks:decodeDialogueTiming(params),
    oneShotReady:()=>{
     if(!oneShotLayout||!sound)throw Error('Native B2C30 ONESHOT presentation/audio owner unavailable');

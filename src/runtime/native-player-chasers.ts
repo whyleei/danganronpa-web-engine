@@ -25,6 +25,7 @@ function distanceXY(a:ArrayLike<number>,b:ArrayLike<number>){
  return f(f(dx*dx)+f(dy*dy));
 }
 export const NATIVE_CHASER_DOOR_CUES=[824,816] as const;
+export const NATIVE_CHASER_CROSSING_CUES=[1093,1098,816,824] as const;
 export const NATIVE_CHASER_AIM_CUE=825;
 export const NATIVE_CHASER_HIT_CUES=[785,816,787,817,73,153] as const;
 export const NATIVE_CHASER_GAS_EFFECT=20;

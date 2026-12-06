@@ -6,7 +6,8 @@ export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
 type Glyph={value:string;color:number|null};
 export type DialogueInput={forceReveal?:boolean;advance?:boolean;choiceDirection?:number};
- export type DialogueWindowState={open:boolean;openingTicks:number};
+export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number};
+export const NATIVE_DIALOGUE_ADVANCE_CUE=3;
 /** AB9A0 stores B88B0's 1/16-pixel cursor and decrements the active hold. */
 export function commitNativeDialogueCursor(runtime:DataView,cursor:readonly [number,number]|undefined,delta:number){
  if(!cursor||cursor.length!==2||!cursor.every(Number.isSafeInteger))throw Error('Native B88B0 glyph cursor unavailable');
@@ -18,7 +19,7 @@ export function commitNativeDialogueCursor(runtime:DataView,cursor:readonly [num
 export type DialogueOneShot={serial:number;speakerId:number;textIndex:number;sourceText:string;text:string;lineCount:number;runs:DialogueRun[];voice:{speaker:number;bank:number;line:number;volume:number}|null;sound:{id:number;volume:number}|null;remainingTicks:number;opacity:number;voiceState:'none'|'pending'|'playing'|'ended'|'failed';started:boolean;slide:number;};
 export type DialogueOptions={
  /** Same scalar changed by701A/work3 and A5DC0. */
- nativeGlobals?:Pick<NativeScriptGlobals,'textSpeed'>;
+ nativeGlobals?:Pick<NativeScriptGlobals,'textSpeed'>&Partial<Pick<NativeScriptGlobals,'scriptFlags'>>;
  /** A3530 initializes 767094=1. Values >=32 wait in native delta units. */
  textSpeed?:number;
  /** A port UI can prepare its window asynchronously. Native 7019 retries its
@@ -29,6 +30,8 @@ export type DialogueOptions={
  /** Native09DA90→E33A0 /09D810→E32F0/E3270/E3340 presentation calls. */
  onWindow?:(visible:boolean)=>void;
  onSpeaker?:(speaker:number,previous:number)=>void;
+ onWait?:()=>void;
+ onAdvance?:()=>void;
  oneShotTicks?:readonly [number,number,number];
  onOneShotVoice?:(entry:DialogueOneShot)=>void;
  onOneShotSound?:(entry:DialogueOneShot)=>void;
@@ -77,15 +80,26 @@ export function decodeDialogueTiming(data:Uint8Array):readonly [number,number,nu
  */
 export class DialogueHost implements LinHost {
  speakerId=-1;sourceText='';fullText='';text='';runs:DialogueRun[]=[];
- textIndex=-1;revealing=false;active=false;waiting=false;waitTicks=0;revision=0;
+ textIndex=-1;revealing=false;active=false;revision=0;
  private glyphs:Glyph[]=[];private cursor=0;private accumulated=0;private speakerActive=false;
  private lineOrigin?:{machine:LinMachine;offset:number};
- private options:DialogueOptions;private localTextSpeed=1;private localWindow:DialogueWindowState={open:false,openingTicks:0};
+ private options:DialogueOptions;private localTextSpeed=1;
+ private localWindow={open:false,openingTicks:0,waiting:false,waitTicks:0};
  private get windowState(){return this.options.windowState??this.localWindow;}
  get visible(){return this.windowState.open;}
  set visible(value:boolean){this.windowState.open=value;}
  get openingTicks(){return this.windowState.openingTicks;}
  set openingTicks(value:number){this.windowState.openingTicks=value;}
+ get waiting(){return this.windowState.waiting??this.localWindow.waiting;}
+ set waiting(value:boolean){
+  if(this.windowState.waiting===undefined)this.localWindow.waiting=value;
+  else this.windowState.waiting=value;
+ }
+ get waitTicks(){return this.windowState.waitTicks??this.localWindow.waitTicks;}
+ set waitTicks(value:number){
+  if(this.windowState.waitTicks===undefined)this.localWindow.waitTicks=value;
+  else this.windowState.waitTicks=value;
+ }
  get textSpeed(){return this.options?.nativeGlobals?.textSpeed??this.localTextSpeed;}
  set textSpeed(n:number){if(this.options?.nativeGlobals)this.options.nativeGlobals.textSpeed=n;else this.localTextSpeed=n;}
  readonly oneShots:DialogueOneShot[]=[];private nextSerial=1;
@@ -113,7 +127,11 @@ export class DialogueHost implements LinHost {
     const parsed=decodeDialogue(source); // validate before publishing or advancing PC
     this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.sourceText=source;this.glyphs=parsed.glyphs;this.fullText=parsed.glyphs.map(g=>g.value).join('');this.cursor=0;this.text='';this.runs=[];this.accumulated=0;this.waitTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
    }
-   case 0x700c:this.waiting=true;this.waitTicks=480;this.revision++;return {yield:true};
+   case 0x700c:{
+    if((this.options.nativeGlobals?.scriptFlags??0)&0x10000)throw Error('Native 09CC00 special message wait unavailable');
+    this.waiting=true;this.waitTicks=480;this.options.onWait?.();this.revision++;
+    return {yield:true};
+   }
    case 0x7030:if(word(p)===0x0a)return this.executeOneShot(c,vm);return undefined;
   }return undefined;
  }
@@ -197,7 +215,13 @@ export class DialogueHost implements LinHost {
    if(this.cursor>=this.glyphs.length&&(!emitted||input.forceReveal||this.textSpeed===0))this.revealing=false;
    this.runs=runsFor(this.glyphs.slice(0,this.cursor));this.accumulated=0;this.revision++;return {hold:true};
   }
-  if(this.waiting){this.waitTicks=Math.max(0,this.waitTicks-nativeDelta);if(input.advance){this.waiting=false;this.active=false;this.revision++;}return {hold:true};}
+  if(this.waiting){
+   if(input.advance){
+    this.waiting=false;this.active=false;this.revision++;
+    this.options.onAdvance?.();
+   }else this.waitTicks=Math.max(0,this.waitTicks-nativeDelta);
+   return {hold:true};
+  }
   return {hold:false};
  }
  private clearLine(){this.lineOrigin=undefined;this.sourceText='';this.fullText='';this.text='';this.runs=[];this.textIndex=-1;this.glyphs=[];this.cursor=0;this.accumulated=0;}

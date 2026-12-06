@@ -7,6 +7,7 @@ import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../sr
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
 import {decodeNativeUiTexture,layoutNativeDialogue,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
+import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NativeLinFlash,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
@@ -20,6 +21,39 @@ import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
+test('Steam 700C plays the protected message indicator in the shared event UI and keeps its texture after confirm',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ let uploaded=0;
+ const {owner,freed}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path),
+  texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:++uploaded};}});
+ try{
+  const flash=new NativeFlashTable(await reader.bytes('data/_dat/FlashTexUV64.bnd'));
+  const gameUi=new NativeGameUi(owner,b.game,g,flash,()=>2),playback=gameUi.eventDialoguePlayback();
+  await owner.prepareGlobals();owner.initializeRootLinUi();
+  const record=owner.get(owner.protectedHandles[4]),texture=record.textures[0];
+  const file=decodeLin(await reader.bytes('data/_scr/ha/e00_020_100.lin'));
+  const command=decodeLinInstructions(file).find(c=>c.opcode===0x700c)!;
+  const host=new DialogueHost({windowState:b.dialogueWindow,onWait:()=>owner.transitionDialogueIndicator(true),
+   onAdvance:()=>owner.transitionDialogueIndicator(false)});
+  const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host});
+  assert.deepEqual(host.execute(command,vm),{yield:true});
+  assert.equal(record.movie.frames[record.v.getUint32(128,true)].label,'fl_in');
+  let submitted=0;
+  for(let i=0;i<16;i++){
+   playback.advanceUiPlayback();playback.stageUiGeometry(work=>{
+    submitted+=work.filter(quad=>quad.bucket===4105&&quad.texture===texture).length;
+   });
+  }
+  assert.ok(submitted>0);
+  assert.equal(host.updateScript(32,{advance:true}).hold,true);
+  assert.equal(record.movie.frames[record.v.getUint32(128,true)].label,'fl_out');
+  assert.equal(owner.get(record.id).textures[0],texture);
+  assert.deepEqual(freed,[]);
+ }finally{owner.dispose();await reader.close();}
+ assert.equal(freed.length,uploaded);
+});
 test('Steam 702F uses actual system UI and holds the LIN until decline, cancellation or save handoff',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
