@@ -98,6 +98,11 @@ export class NativeActorLifecycle {
  /** Read the live head again because a placement destructor can release children. */
  releaseAll(){while(this.head)this.release(this.head.allocation.actor);}
  private releasePlayer(actor:NativeWorldActor){const allocation=this.nodes.get(actor)?.allocation;if(!allocation)throw Error('Native player allocation missing');const state=allocation.stateId;if(state>0){if(!this.bindings.stateExit.has(state))throw Error('Native player state exit owner missing');this.bindings.stateExit.get(state)?.(actor);}if(!this.bindings.releasePlayerAttachments)throw Error('Native025280 player attachment owner missing');this.bindings.releasePlayerAttachments(actor);this.release(actor);}
+ discardPlayer(actor:NativeWorldActor){
+  if(this.players.player!==actor)throw Error('Native player cleanup identity changed');
+  this.releasePlayer(actor);
+  this.players.player=null;
+ }
  releaseController(index:number){const p=this.players,c=p.controllers[index];if(!c)return;
   c.dispose();p.controllers[index]=null;p.controllerCount--;c.releaseActor(c.actor);if(p.selectedController===index)p.selectedController=-1;
  }

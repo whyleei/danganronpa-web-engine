@@ -18,11 +18,16 @@ export class NativePlayerCreation<T> {
  private stage(stage:string,a:NativePoolActor){this.trace.push({stage,actor:a.poolIndex,character:a.characterId});}
  private visual(a:NativePoolActor){if(!a.model)throw Error('Native player model allocation missing');a.model.dword(248,a.model.u32(248)|0x80000000);if(this.bindings.modelVisibility()>=0)a.model.flags&=~2;}
  private releaseCancelled(a:NativePoolActor,generation:number){if(this.pool.lifecycle.owns(a)&&a.allocationGeneration===generation){this.bindings.discardStateEntry?.(a);this.releaseAttachments(a);this.pool.lifecycle.release(a);}}
+ async prepareCharacter(id:number,current:()=>boolean=()=>true){
+  const epoch=this.epoch;
+  this.live(epoch,undefined,undefined,current);
+  await this.bindings.preload(id);
+  this.live(epoch,undefined,undefined,current);
+ }
  /** 022920 ->024F60, BCB10 placement. This is also the shared character creator. */
  async createCharacter(id:number,current:()=>boolean=()=>true,discardOnFailure=false){
   this.live(this.epoch,undefined,undefined,current);
-  const epoch=this.epoch;
-  if(this.bindings.worldFlags()&0x100000){await this.bindings.preload(id);this.live(epoch,undefined,undefined,current);return null;}
+  if(this.bindings.worldFlags()&0x100000){await this.prepareCharacter(id,current);return null;}
   const build=this.constructCharacter(id,current,discardOnFailure);
   let step=build.next();
   while(!step.done){

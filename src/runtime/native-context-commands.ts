@@ -51,7 +51,9 @@ export class NativeContextCommands {
  private enemyGenerators?:NativeEnemyGeneratorBinding;
  private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
  private automaticCharacters=new WeakMap<NativeEventTask,Map<number,()=>NativeWorldActor|null>>();
- private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>;restoreFromBoundary?:()=>Promise<void>};
+ private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>;restoreFromBoundary?:()=>Promise<void>;
+  prepareAutomaticPlacement?:(current:()=>boolean)=>Promise<void>;
+  startAutomaticPlacement?:(record:Uint8Array,current:()=>boolean)=>Promise<{actor:NativeWorldActor;rollback:()=>void}|undefined>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
  private tower?:{owner:Pick<NativeTowerChallenge,'active'|'begin'|'beginSweep'|'signal'|'startGuardian'>;clock:()=>NativeWorldClock};
@@ -357,12 +359,30 @@ export class NativeContextCommands {
  }
  /** 086B50 selects virtual +56 after the event loader has built the task. */
  prepareEventPlacements(resource:NativeEventDataResource,task:NativeEventTask,current:()=>boolean){
+  if(task.type===32){
+   if(!this.playerOwner?.prepareAutomaticPlacement)throw Error('Native 0738E0 automatic player owner unavailable');
+   return this.playerOwner.prepareAutomaticPlacement(()=>task.active&&current());
+  }
   if(task.type===33)return this.prepareAutomaticCharacters(task,current);
   if(task.type===34)return this.prepareWcmRecords(this.wcmRecords(resource,0,task.chunk),current);
   if(task.type===35)return this.prepareTbxRecords(this.tbxRecords(resource,0,task.chunk),current);
   if(task.type===38)return this.prepareObjectRecords(this.objectRecords(resource,0,task.chunk),current);
   if(task.type===39)return this.prepareParticleRecords(this.particleRecords(resource,0,task.chunk),current,true);
   throw Error('Native 086B50 expected a posted placement task');
+ }
+ private async startAutomaticPlayers(task:NativeEventTask,current:()=>boolean,rollback:(()=>void)[]){
+  const owner=this.playerOwner;
+  if(!owner?.startAutomaticPlacement)throw Error('Native 070870 automatic player owner unavailable');
+  const count=task.records.length<<24>>24;
+  for(let index=0;index<count;index++){
+   const created=await owner.startAutomaticPlacement(task.records[index],()=>task.active&&current());
+   if(created){
+    const handles=task.actors,previous=handles?.[index]??null;
+    if(handles)handles[index]=created.actor;
+    rollback.push(()=>{if(handles)handles[index]=previous;created.rollback();});
+   }
+   if(!task.active||!current())throw Error('Native 070870 automatic player placement cancelled');
+  }
  }
  /** 073780 walks the signed record count; eligibility is sampled by 070380 at start. */
  private async prepareAutomaticCharacters(task:NativeEventTask,current:()=>boolean){
@@ -392,11 +412,15 @@ export class NativeContextCommands {
   }
  }
  /** 086670 selects virtual +64 in EV chunk order before the first sample. */
- startEventPlacements(resource:NativeEventDataResource){
+ startEventPlacements(resource:NativeEventDataResource,current=()=>resource.ready){
   const rollback:(()=>void)[]=[];
-  try{
-   for(const task of resource.runtime.tasks){
+  const tasks=resource.runtime.tasks;
+  const start=(from:number):void|Promise<void>=>{
+   for(let index=from;index<tasks.length;index++){
+    if(!current())throw Error('Native 086670 event placement cancelled');
+    const task=tasks[index];
     if(!task.active||task.eventId!==resource.id)continue;
+    if(task.type===32)return this.startAutomaticPlayers(task,current,rollback).then(()=>start(index+1));
     if(task.type===33)this.startAutomaticCharacters(task,rollback);
     if(task.type===34)this.startWcmRecords(this.wcmRecords(resource,0,task.chunk),work=>rollback.push(work));
     if(task.type===35)this.startTbxRecords(this.tbxRecords(resource,0,task.chunk),work=>rollback.push(work));
@@ -410,10 +434,11 @@ export class NativeContextCommands {
     }
     if(task.type===39)this.startParticleRecords(this.particleRecords(resource,0,task.chunk),work=>rollback.push(work));
    }
-  }catch(error){
-   for(const undo of rollback.reverse())undo();
-   throw error;
-  }
+  };
+  const undo=()=>{while(rollback.length)rollback.pop()!();};
+  const failed=(error:unknown):never=>{undo();throw error;};
+  try{const pending=start(0);return pending?pending.then(()=>undo,failed):undo;}
+  catch(error){return failed(error);}
  }
  private objectResource(id:number){
   const resource=this.contexts.events.find(e=>e.id===id)?.resource;

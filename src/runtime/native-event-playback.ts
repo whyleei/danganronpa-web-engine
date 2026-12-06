@@ -10,8 +10,11 @@ import {endNativeEventSound,sampleNativeEventSound,type EventSoundBindings} from
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
 import type {NativeContextCommands} from './native-context-commands.ts';
 import {nativeEventMapName} from './native-map-table.ts';
-type EventPlacements=Pick<NativeContextCommands,'prepareEventPlacements'|'startEventPlacements'>;
-const eventPlacementTypes=new Set([33,34,35,38,39]);
+type PlacementRollback=void|(()=>void);
+type EventPlacements=Pick<NativeContextCommands,'prepareEventPlacements'>&{
+ startEventPlacements:(resource:NativeEventDataResource,current:()=>boolean)=>PlacementRollback|Promise<PlacementRollback>;
+};
+const eventPlacementTypes=new Set([32,33,34,35,38,39]);
 // PLIST and RECT00 are consumed by lookup and interaction owners. Their
 // 086B50/086670 slots return without starting a timeline callback.
 const eventLookupTypes=new Set([30,31]);
@@ -59,11 +62,18 @@ export class NativeEventPlayback {
   resource.attachConsumer(()=>session.stop());
   return session;
  }
- start(resource:NativeEventDataResource,session:EventScriptSession,delta:number,frame:number){
+ start(resource:NativeEventDataResource,session:EventScriptSession,delta:number,frame:number,current=()=>resource.ready){
   if(session.phase!=='ready')throw Error('Native 086670 event playback already started or closed');
-  this.bindings.eventPlacements?.startEventPlacements(resource);
-  session.start(delta,frame);
-  this.publishCamera(resource);
+  const launch=(undo:PlacementRollback)=>{
+   try{
+    if(!current())throw Error('Native 086670 event playback cancelled');
+    session.start(delta,frame);
+    this.publishCamera(resource);
+   }catch(error){undo?.();throw error;}
+  };
+  const placements=this.bindings.eventPlacements?.startEventPlacements(resource,current);
+  if(placements&&typeof placements!=='function')return placements.then(launch);
+  launch(placements);
  }
  publishCamera(resource:NativeEventDataResource){resource.runtime.publishCamera(this.runtime);}
  async prepare(resource:NativeEventDataResource,current:()=>boolean,prepareMap=this.bindings.prepareEventMap){

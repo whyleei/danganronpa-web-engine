@@ -105,6 +105,34 @@ export class NativeSavePositions {
 export class NativePlayerCommand<T>{
  private ctx:NativeScriptContexts;private game:NativeGameState;private factory:NativePlayerCreation<T>;private placement:NativeActorPlacement;private deps:NativePlayerCommandDependencies;
  constructor(ctx:NativeScriptContexts,game:NativeGameState,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,deps:NativePlayerCommandDependencies){this.ctx=ctx;this.game=game;this.factory=factory;this.placement=placement;this.deps=deps;}
+ /** 0738E0 prepares character 1. Also stage the selected bank/model when the
+  * browser's state-1 owner will need a different resident player. */
+ async prepareAutomaticPlacement(current:()=>boolean){
+  await this.factory.prepareCharacter(1,current);
+  const model=this.game.flags[500>>>5]>>>(500&31)&1?4:this.game.nativeBoot.playerModelId;
+  if(!this.deps.debug&&model!==1)await this.factory.prepareCharacter(model,current);
+ }
+ /** 070870 uses 024A10, BCB40/BCAA0 and 024120(0), without the regular
+  * LIN command's chaser, save-position or camera-heading side effects. */
+ async startAutomaticPlacement(record:Uint8Array,current:()=>boolean){
+  const world=this.factory.pool.lifecycle;
+  if(this.ctx.globals.world.flags&0x100000)throw Error('Native 070870 player activation during EV preparation');
+  if(!this.deps.debug&&world.players.player)throw Error('Native 070870 previous player state still owned');
+  const actor=this.deps.debug?await this.factory.createCharacter(1,current,true):await this.factory.createPlayer(this.game,current,true);
+  if(!actor)return;
+  const generation=actor.allocationGeneration;
+  const rollback=()=>{
+   if(!world.owns(actor)||actor.allocationGeneration!==generation)return;
+   if(!this.deps.debug)world.discardPlayer(actor);
+   else{this.factory.releaseAttachments(actor);world.release(actor);}
+  };
+  try{
+   if(!current())throw Error('Native 070870 player placement cancelled');
+   this.placement.playerRecord(actor,record);
+   if(!this.deps.debug)actor.update=null;
+   return {actor,rollback};
+  }catch(error){rollback();throw error;}
+ }
  async execute(ids:Coordinates){
   const world=this.ctx.globals.world;
   if(!(world.flags&0x100000)&&world.flags&0x100)return;

@@ -59,7 +59,7 @@ export class NativeInlineEvent {
     this.globals.world.flags=(this.globals.world.flags|0x10)>>>0;
     this.globals.scriptFlags=(this.globals.scriptFlags|0x80000)>>>0;
     const {delta,frame}=this.bindings.clock();
-    this.playback.start(resource,session,delta,frame);
+    await this.playback.start(resource,session,delta,frame,valid);
     this.bindings.clearVoice();
    }catch(error){
     try{if(valid())await this.contexts.releaseEvent(resource.id);}

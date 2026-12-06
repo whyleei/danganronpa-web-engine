@@ -63,7 +63,7 @@ import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeShop} from '../../src/runtime/native-shop.ts';
 import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
-import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES} from '../../src/runtime/native-player-state.ts';
+import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES,NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
@@ -7302,6 +7302,88 @@ test('Steam 086670 starts authored POST_ENM after preparation and leaves actor l
     await resource.dispose();
     assert.equal(task.actors,null);assert.equal(pool.lifecycle.owns(actor),true);
    }finally{await rectangles.dispose();await resource.dispose();pool.lifecycle.releaseAll();resources.dispose();}
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam EVENT635 automatically places the shared player before the EV clock starts',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,params]=await Promise.all(['maps','event','character','pchr','ptcl','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
+  const path='data/_evt/'+tables.event(635).file,source=await read(path);
+  const row=new NativeEventFile(source).placements().find(record=>record.type==='player')!;
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  const paths=new Set(reader.index.assets.map(asset=>asset.path));
+  for(const [prepared,cancel] of [[false,false],[true,false],[true,true]]){
+   const {b,g,contexts,v,at}=fixture(1,0);
+   await contexts.pop(0);v.setUint16(at(0x7ecad0),635,true);
+   b.game.nativeBoot.playerModelId=1;
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async file=>decodeBtx(await read(file)),async file=>paths.has(file),()=>{});
+   const preloader=new NativeCharacterPreloader(characters,resources,state);
+   const unexpected=()=>assert.fail('Unexpected ordinary-mode player side effect');
+   const actors={player:null as NativePoolActor|null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+   const pool=new NativeActorPool(resources,actors,{worldFlags:()=>b.world.flags,scale:()=>1,
+    stateExit:new Map([[1,a=>entry.discardPrefix(a as NativePoolActor)]]),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   let notifyEntry!:()=>void,finishEntry!:()=>void;
+   const entryStarted=new Promise<void>(resolve=>{notifyEntry=resolve;});
+   const entryGate=new Promise<void>(resolve=>{finishEntry=resolve;});
+   const entry=new NativePlayerStateEntry(pool,placement,b.game,characters,params,startup,{alternate500:unexpected,spawnEffect64:unexpected,
+    healthRoot:()=>({scaleX:1,scaleY:1}),continueAfterD0BE0:()=>{notifyEntry();return entryGate;}});
+   const reset:number[]=[];
+   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
+    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,update:unexpected,enterState1:a=>entry.enter(a),discardStateEntry:a=>entry.discardPrefix(a),
+    motionBanks:(a,bank)=>bindNativePlayerMotionBanks(pool,a,characters,bank),camera:angle=>reset.push(angle!)});
+   const load=(file:string)=>file===path?Promise.resolve(prepared?prepareEventArtifact(source):source):read(file);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},load,{create:unexpected,tag:unexpected},null);
+   commands.bindPlayer(new NativePlayerCommand(contexts,b.game,factory,placement,{debug:false,chasers:unexpected,camera:unexpected,
+    restorePlayer:unexpected,restoreChasers:unexpected,floor:unexpected,noFloorMode:unexpected,scheduleAC1D0:unexpected}));
+   const calls:number[]=[];
+   const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{host:()=>commands,dialogueBusy:()=>false,eventPlacements:commands,
+    prepareEventMap:async name=>assert.equal(mapTable.eventMapId(name),101),call:address=>calls.push(address),requestMode:unexpected,previous:()=>({mode:1,submode:0})});
+   try{
+    b.world.flags|=0x100000;
+    await mode.phase(0);
+    assert.ok(preloader.trace.some(step=>step.character===1&&step.stage==='ready'));assert.equal(pool.lifecycle.size,0);
+    assert.equal(mode.session?.phase,'ready');
+    const task=mode.resource!.runtime.tasks.find(task=>task.type===32)!;
+    assert.equal(task.actors,null);assert.equal(task.records.length,1);
+    b.world.flags&=~0x100000;
+    mode.setClock(32,1);
+    const started=mode.phase(2)!;
+    await entryStarted;
+    assert.ok(mode.preparing);assert.equal(mode.session?.phase,'ready');assert.equal(actors.player,null);assert.equal(calls.length,0);
+    assert.throws(()=>mode.phase(2),/already started/);
+    if(cancel){
+     const stopped=mode.dispose(),cancelled=assert.rejects(started,/cancelled/);
+     finishEntry();await cancelled;await stopped;
+     assert.equal(pool.lifecycle.size,0);assert.equal(startup.cameraBody,null);assert.equal(actors.player,null);assert.deepEqual(calls,[]);
+    }else{
+     finishEntry();await started;
+     const actor=actors.player as NativePoolActor|null;
+     assert.ok(actor?.model&&actor.physics);assert.equal(actor.stateId,1);assert.ok(entry.ownsPrefix(actor));
+     assert.equal(actor.update,null);assert.ok(actor.model.motionSet);
+     assert.deepEqual([...actor.model.position].slice(0,2),row.position.slice(0,2));
+     assert.ok(Math.abs(actor.model.position[2]-row.position[2])<.00001);
+     assert.ok(Math.abs(actor.model.heading-row.rotationDegrees*Math.PI/180)<.00001);
+     assert.deepEqual(reset,[0]);assert.ok(calls.includes(0x25d0));assert.equal(mode.session?.phase,'running');
+     const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>mode.phase(phase),true,{
+      call:()=>{},callback:()=>()=>{},backgroundBusy:()=>false,fadeBusy:()=>false,soundOwnerPresent:()=>false,
+      screenEffectActive:()=>false,retainedPlayerPresent:()=>!!actors.player,
+      releaseActors:()=>{
+       assert.equal(task.active,false);assert.ok(pool.lifecycle.owns(actor));
+       pool.lifecycle.clearPlayers();pool.lifecycle.releaseAll();
+      },releaseTemporarySound:unexpected,restorePlayer:unexpected,drainMapJobs:()=>true,
+     });
+     queue.request(1,0,1024);
+     for(let i=0;i<30&&queue.pending;i++){queue.pump(32);await queue.settled();}
+     assert.equal(queue.pending,false);assert.equal(actors.player,null);
+     assert.equal(pool.lifecycle.size,0);assert.equal(startup.cameraBody,null);
+    }
+   }finally{finishEntry();await mode.dispose();pool.lifecycle.clearPlayers();pool.lifecycle.releaseAll();resources.dispose();}
   }
  }finally{await reader.close();}
 });
