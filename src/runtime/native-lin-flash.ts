@@ -62,10 +62,12 @@ type PuzzleTask={
  unlock:(cancelled:boolean)=>void;hidden:boolean;
 };
 type Finisher<T>={record?:NativeUiResource<T>;error?:{cause:unknown};visible:boolean};
+type ResultTalk<T>={phase:'loading'|'prepared'|'opening'|'active'|'closing';record?:NativeUiResource<T>;error?:{cause:unknown}};
 type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUiResource<T>;resource?:NativeUiResource<T>;closing:number};
 type ResultGroup<T>={tier:number;style:number;members:ResultMember<T>[];loading:boolean;error?:unknown};
 type SongGauge<T>={pending?:Promise<void>;resource?:NativeUiResource<T>;variant:number};
 export const NATIVE_SONG_GAUGE_FILE='act_song_gauge.pak';
+export const NATIVE_RESULT_TALK_FILE='result_talk_window.pak';
 const isCutIn=(id:number)=>id===1000||id===1001;
 export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
 export const NATIVE_CONTROLLER_CHOICE_CUES=[5,1204] as const;
@@ -195,6 +197,7 @@ export class NativeLinFlash<T>{
  private puzzleRevision=0;
  private finisher?:Finisher<T>;
  private resultBonus?:{sourceText:string;slot?:FlashSlot<T>};
+ private resultTalk?:ResultTalk<T>;
  private profiles?:NativeProfileOverlay<T>;
  private saveBindings?:SaveBindings;
  private savePrompt?:SavePromptTask;
@@ -219,6 +222,96 @@ export class NativeLinFlash<T>{
   this.saveBindings=bindings;
  }
  profileWork(){return this.profiles?.work()??[];}
+ /** 09DA90/AEC80/AEDE0 use the LIN Flash task stack. Only loading retries the command PC. */
+ openResultTalk(ready:()=>void){
+  const g=this.globals;
+  if(this.blocksDispatch)throw Error('Native result dialogue cannot replace a pending script UI task');
+  const state=this.resultTalk;
+  if(!state){
+   const loading:ResultTalk<T>={phase:'loading'};
+   this.resultTalk=loading;
+   g.byte(0x7670a4,1);
+   this.modalTask.push(phase=>{
+    if(phase===0){
+     void this.ui.load(NATIVE_RESULT_TALK_FILE,27).then(id=>{
+      if(this.resultTalk===loading)loading.record=this.ui.get(id);
+      else this.ui.release(id);
+     }).catch(cause=>{if(this.resultTalk===loading)loading.error={cause};});
+    }else if(phase===1){
+     if(loading.error)throw Error('Native AEC80 result dialogue preparation failed',{cause:loading.error.cause});
+     const record=loading.record;
+     if(record){
+      const texture=record.textureSlot(0);
+      for(const name of ['i_window_000_left','i_window_000_right','i_window_nobi'])record.texture(name,texture);
+      record.uv('i_window_nobi',32,0);
+      record.v.setUint32(288,4104,true);
+      g.dword(0x7670a8,record.id);
+      loading.phase='prepared';
+      this.modalTask.pop();
+     }
+    }
+    return 0;
+   });
+   return false;
+  }
+  const record=state.record;
+  if(state.phase!=='prepared'||!record)throw Error('Native AEDE0 result dialogue record unavailable');
+  state.phase='opening';
+  this.modalTask.push(phase=>{
+   if(phase===0){
+    record.seekLabel(this.table.label(1));
+    record.visible(true);
+   }else if(phase===1){
+    const position=record.clipPosition('tx_l_cl60_000');
+    if(position){g.word(0x7670b0,Math.trunc(position[0]));g.word(0x7670b2,Math.trunc(position[1]));}
+    if(!record.bytes[4]||record.bytes[6]){
+     if(!position)throw Error('Native AEDE0 result dialogue text anchor unavailable');
+     record.seekLabel(this.table.label(6));
+     this.modalTask.pop();
+    }
+   }else{
+    state.phase='active';
+    ready();
+   }
+   return 0;
+  });
+  return true;
+ }
+ /** AEBC0 keeps its texture lease through the outro and five further updates. */
+ closeResultTalk(){
+  const state=this.resultTalk;
+  if(!state)return false;
+  const g=this.globals,record=state.record;
+  if(state.phase!=='active'||!record||this.blocksDispatch)throw Error('Native AEBC0 result dialogue is not open');
+  g.byte(0x7670a4,0);
+  state.phase='closing';
+  this.modalTask.push(phase=>{
+   if(phase===0){
+    record.seekLabel(this.table.label(11));
+    g.byte(0x7670a1,1);g.byte(0x7670a5,0);
+   }else if(phase===1){
+    const delay=g.readByte(0x7670a5);
+    if(delay>5)this.modalTask.pop();
+    else if(delay)g.byte(0x7670a5,delay+1);
+    else if(!record.bytes[4]||record.bytes[6]){record.visible(false);g.byte(0x7670a5,1);}
+   }else this.releaseResultTalk();
+   return 0;
+  });
+  return true;
+ }
+ resultTalkTextOrigin(){
+  if(this.resultTalk?.phase!=='active')return undefined;
+  const g=this.globals;
+  return {x:g.readWord(0x7670b0,true),y:g.readWord(0x7670b2,true),baseRule:60,colorVariant:1,nativeLineScale:68};
+ }
+ private releaseResultTalk(){
+  const state=this.resultTalk;
+  if(!state)return;
+  this.resultTalk=undefined;
+  const record=state.record,g=this.globals;
+  if(record&&this.ui.records[record.id]===record)this.ui.release(record.id);
+  g.word(0x7670a0,0);g.byte(0x7670a4,0);g.dword(0x7670a8,0);
+ }
  get puzzleCapture(){return this.puzzle?.capture;}
  get puzzleCameraRevision(){return this.puzzleRevision;}
  /** A5590 -> F1E50/F1E90. The gauge shares the regular LLFS display pass. */
@@ -717,24 +810,29 @@ export class NativeLinFlash<T>{
   const record=state.record;
   if(record&&this.ui.records[record.id]===record)this.ui.release(record.id);
  }
- private *eventFlashResources(){
-  for(const slot of this.slots){
-   const record=slot?.resource;
-   if(record&&this.ui.records[record.id]===record)yield record;
+ private *eventFlashResources(includeOther:boolean){
+  if(includeOther){
+   for(const slot of this.slots){
+    const record=slot?.resource;
+    if(record&&this.ui.records[record.id]===record)yield record;
+   }
+   const record=this.finisher?.record;
+   if(record&&this.finisher?.visible&&this.ui.records[record.id]===record)yield record;
   }
-  const record=this.finisher?.record;
-  if(record&&this.finisher?.visible&&this.ui.records[record.id]===record)yield record;
+  const talk=this.resultTalk?.record;
+  if(talk&&this.ui.records[talk.id]===talk&&talk.bytes[3])yield talk;
  }
- advanceModalEventUi(){
-  for(const record of this.eventFlashResources())this.ui.advanceOwnedResource(record.id);
+ advanceModalEventUi(includeOther=true){
+  for(const record of this.eventFlashResources(includeOther))this.ui.advanceOwnedResource(record.id);
  }
- modalEventWork():NativeUiGeometry<T>[]{
+ modalEventWork(includeOther=true):NativeUiGeometry<T>[]{
   const work:NativeUiGeometry<T>[]=[];
-  for(const record of this.eventFlashResources())record.appendQuadWork(work,this.ui.textures);
+  for(const record of this.eventFlashResources(includeOther))record.appendQuadWork(work,this.ui.textures);
   return work;
  }
  private clearModal(){
   this.modalTask.reset();
+  this.releaseResultTalk();
   this.profiles?.clear();
   const save=this.savePrompt;
   if(save){
@@ -829,7 +927,7 @@ export class NativeLinFlash<T>{
  }
  /** A86D0 publishes a finished request and advances a closing slot once per tick. */
  advance(){
-  this.modalCompletionPumped=!!(this.puzzle||this.resultBonus||this.savePrompt);
+  this.modalCompletionPumped=!!(this.puzzle||this.resultBonus||this.savePrompt||this.resultTalk&&this.resultTalk.phase!=='active'&&this.resultTalk.phase!=='prepared');
   if(this.profiles)this.profiles.finishedTask=false;
   const hadTask=!!this.modalTask.count;
   try{

@@ -27,6 +27,7 @@ export type DialogueOptions={
  /** A port UI can prepare its window asynchronously. Native 7019 retries its
   * original PC until E3190 says the normal window can open. */
  windowReady?:()=>boolean;
+ resultWindow?:{open:(ready:()=>void)=>boolean;close:()=>boolean};
  /** Optional view over the shared script storage. */
  windowState?:DialogueWindowState;
  /** Native09DA90→E33A0 /09D810→E32F0/E3270/E3340 presentation calls. */
@@ -128,9 +129,25 @@ export class DialogueHost implements LinHost {
  readFlag(_id:number):number|undefined{return undefined;}
  execute(c:LinInstruction,vm:LinMachine){const p=c.operands;
   switch(c.opcode){
-   case 0x7019:{if(p[0]>1)throw new Error('Special dialogue window mode not recovered');
-    if(p[0]===1){this.openingTicks=640;if(!this.visible&&this.options.windowReady&&!this.options.windowReady())return {yield:true,nextOffset:c.offset};if(!this.visible)this.options.onWindow?.(true);this.visible=true;}
-    else{if(this.visible)this.options.onWindow?.(false);if(this.speakerActive)this.options.onSpeaker?.(-1,this.speakerId);this.speakerActive=false;this.visible=false;this.active=false;this.waiting=false;this.revealing=false;this.openingTicks=0;this.waitTicks=0;this.clearLine();}
+   case 0x7019:{
+    if(p[0]>2)throw new Error('Special dialogue window mode not recovered');
+    if(p[0]){
+     this.openingTicks=640;
+     if(!this.visible&&p[0]===2){
+      if((this.options.nativeGlobals?.scriptFlags??0)&0x10000)throw Error('Native 09DA90 script-only window unavailable');
+      const result=this.options.resultWindow;
+      if(!result)throw Error('Native 7019 result dialogue task owner unavailable');
+      if(!result.open(()=>{this.visible=true;this.revision++;}))return {yield:true,nextOffset:c.offset};
+     }else if(!this.visible){
+      if(this.options.windowReady&&!this.options.windowReady())return {yield:true,nextOffset:c.offset};
+      this.options.onWindow?.(true);this.visible=true;
+     }
+    }else{
+     if(this.visible&&!this.options.resultWindow?.close())this.options.onWindow?.(false);
+     if(this.speakerActive)this.options.onSpeaker?.(-1,this.speakerId);
+     this.speakerActive=false;this.visible=false;this.active=false;this.waiting=false;this.revealing=false;
+     this.openingTicks=0;this.waitTicks=0;this.clearLine();
+    }
     this.revision++;return {yield:true};
    }
    case 0x7015:{const next=p[0]===72?-1:p[0];if(this.speakerActive?next!==this.speakerId:next>=0)this.options.onSpeaker?.(next,this.speakerActive?this.speakerId:-1);this.speakerActive=next>=0;this.speakerId=next;this.revision++;return {yield:true};}

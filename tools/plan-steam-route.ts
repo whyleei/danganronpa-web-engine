@@ -12,7 +12,7 @@ import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_RESULT_TALK_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
 import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/native-result-flash.ts';
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
@@ -398,6 +398,7 @@ try{
   for(const command of decodeLinInstructions(file)){
    const {opcode,offset,operands:p}=command;
    if(opcode===0x700c)usesDialogueIndicator=true;
+   if(opcode===0x7019&&p[0]===2)add(nativeFlashResourcePath(NATIVE_RESULT_TALK_FILE,27,3),{format:'bin'});
    if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030,0x703d,0x703f,0x7041,0x704a].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));

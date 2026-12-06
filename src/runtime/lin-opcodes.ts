@@ -25,7 +25,7 @@ const partial:Record<number,readonly[string,string]>={
 0x7015:['dialogue-host.ts','Normal speaker name only; full native UI owner/presentation incomplete'],
 0x7016:['native-fade-host.ts/fade.ts','Modes0..3, native skip conditions, shared flags/pump and compositor adapter restored; actual native boot/renderer owner must be supplied'],
 0x7017:['lin-machine.ts/native-script-globals.ts','Bit writes and three global side effects restored; world/platform owners required; downstream consumers incomplete'],
-0x7019:['dialogue-host.ts/native-ui-resource.ts/event-script-session.ts','Normal open/close and prepared-resource retry. Actual EVENT64 compatibility check reaches PC43 and executes the next command. Alternate modes and original presentation remain unconnected.'],
+0x7019:['dialogue-host.ts/native-ui-resource.ts/native-lin-flash.ts','Normal window and mode 2 result window share the dialogue clock and UI owner. AEC80/AEDE0/AEBC0 load, animate, anchor glyphs and release the result PAK through the existing modal stack. The script-only window remains incomplete.'],
 0x701a:['lin-machine.ts/native-script-globals.ts/world-script-runner.ts','Int32 arithmetic, work0 countdown/yield and work3 shared text speed restored; full A3DB0 input/UI/resource gates incomplete'],
 0x701b:['lin-machine.ts','Native label seek; complete scan flags and nested condition scanning incomplete'],
 0x701c:['native-lin-picture.ts/native-ui-resource.ts/native-task-stack.ts','Two picture slots with input-specific asset selection, async load, waits, immediate display, alpha fades and delayed release; 700F shares their task state'],

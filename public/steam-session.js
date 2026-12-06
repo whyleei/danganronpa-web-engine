@@ -857,7 +857,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const scriptUiPending=()=>shop.running||playDialoguePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch;
   const advanceEventUi=()=>{
    dialoguePlayback.advanceUiPlayback();
-   if(playerStartup.readByte(0x2fcf68)){linCutIn.advanceEventUi();linFlash.advanceModalEventUi();}
+   const eventFlash=!!playerStartup.readByte(0x2fcf68);
+   if(eventFlash)linCutIn.advanceEventUi();
+   linFlash.advanceModalEventUi(eventFlash);
   };
   let oneShotLayout,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;
@@ -887,15 +889,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    let fontOwner;
    try{
     speakerNames??=await bytes(NATIVE_DIALOGUE_FILES.names);
-    fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12]:[]});
+    fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:input?[11,12,60]:[60]});
    }catch(error){gameUi.releaseChoice();throw error;}
    const prepare=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     width:960,height:544,collectGeometry:consume=>{
      const showSkill=!(playerStartup.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
      if(showSkill)skillReward.advanceEventUi();
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
-      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork().concat(linFlash.modalEventWork()):[],linFlash.profileWork(),showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
+      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork():[],linFlash.modalEventWork(!!playerStartup.readByte(0x2fcf68)),linFlash.profileWork(),showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
+    origin:()=>linFlash.resultTalkTextOrigin(),
     additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText(),linFlash.resultBonusText(flashTable)),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
@@ -914,6 +917,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const dialogue=new DialogueHost({
    nativeGlobals:globals,windowState:binding.dialogueWindow,
    windowReady:dialoguePlayback.windowReady,
+   resultWindow:{open:ready=>linFlash.openResultTalk(ready),close:()=>linFlash.closeResultTalk()},
    onWindow:open=>{
     dialoguePlayback.onWindow(open);
     if(autoDialogueAllowed()&&autoDialogueEnabled()&&(!open||!(playerStartup.readDword(0x7ebba4)&0x40000000)))
@@ -998,9 +1002,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
-   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55]});
+   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55,60]});
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
+    origin:()=>linFlash.resultTalkTextOrigin(),
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen?sample.geometry:sample.geometry.concat(pictures.work(),portraits.work(),linFlash.profileWork(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork())),
     additionalText:sample=>sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });

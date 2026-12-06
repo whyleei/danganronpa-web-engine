@@ -106,7 +106,7 @@ export class NativeDialoguePresentation {
    };
    if(host){
     const visibleGlyphs=Array.from(host.text).filter(c=>c!=='\r'&&c!=='\n').length;
-    const layout=stageText(host.sourceText,{visibleGlyphs,x:origin?.x,y:origin?.y},4105);
+    const layout=stageText(host.sourceText,{visibleGlyphs,...(typeof origin==='function'?origin():origin)},4105);
     glyphCursor=[layout.endX*16,layout.endY*16];
    }
    for(const {sourceText,x,y,width,height,alignment,bucket,baseRule,opacity,lineSpacing,lineGap,leadingLines,centerLines,nativeShadow} of additionalText?.(sample)??[]){

@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
 import {decodeLin,decodeLinInstructionAt,decodeLinInstructions,prepareLinArtifact,readLinArgumentBlock,readLinChoice,readLinConfirmation,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResourcePath,nativeUiChildShapeCount,type NativeUiResourceBackend} from '../../src/runtime/native-ui-resource.ts';
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
@@ -10,7 +11,7 @@ import {decodeNativeUiTexture,layoutNativeDialogue,NativeBitmapFont,NativeFontRu
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
-import {NativeLinFlash,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
+import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativeLinCutIn,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../../src/runtime/native-lin-cutin.ts';
 import {NativeLinPictures,nativeLinPicturePaths} from '../../src/runtime/native-lin-picture.ts';
@@ -82,6 +83,93 @@ test('Steam 700C submits both protected indicators and observes native auto timi
   assert.deepEqual(freed,[]);
  }finally{owner.dispose();await reader.close();}
  assert.equal(freed.length,uploaded);
+});
+test('Steam 7019(2) runs actual result dialogue LIN, LLFS and glyph layout on the common owners',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ const path=nativeFlashResourcePath(NATIVE_RESULT_TALK_FILE,27,3);
+ let read:Promise<Uint8Array>|undefined;
+ const {owner,freed}=backend({load:name=>read=reader.bytes(name),
+  texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:1};}});
+ try{
+  const [source,params,rules,metrics,atlas]=await Promise.all([
+   'data/_scr/ha/e00_000_102.lin','data/_dat/params64.bnd','data/_dat/Font_Rule64.bnd','data/_font/ha/FontNormal.table','data/_font/ha/FontNormal.btx'
+  ].map(name=>reader.bytes(name)));
+  const flash=new NativeLinFlash(owner,g,params,async name=>name===path);
+  const host=new DialogueHost({windowState:b.dialogueWindow,
+   resultWindow:{open:ready=>flash.openResultTalk(ready),close:()=>flash.closeResultTalk()}});
+  const file=decodeLin(source),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host});
+  const open=decodeLinInstructionAt(file,5744);
+  assert.deepEqual([...open.operands],[2]);
+  vm.enterBorrowed(open.offset);
+  vm.step();
+  assert.equal(vm.pc,open.offset);
+  assert.equal(g.readByte(0x7670a4),1);
+  assert.equal(host.visible,false);
+  // The I/O task owns publication. The VM cannot dispatch while the common task is pending.
+  flash.advance();await settleIo();
+  assert.ok(read);await read;await settleIo();
+  flash.advance();flash.advance();
+  assert.equal(flash.blocksDispatch,false);
+  const id=g.readDword(0x7670a8),record=owner.get(id),texture=record.textures[0];
+  assert.equal(owner.trace.at(-1)?.file,NATIVE_RESULT_TALK_FILE);
+  vm.step();
+  assert.equal(vm.pc,open.nextOffset);
+  assert.equal(host.visible,false);
+  assert.equal(flash.blocksDispatch,true);
+  let quads=0;
+  const tick=()=>{
+   flash.advance();host.update(32);
+   flash.advanceModalEventUi(false);
+   quads+=flash.modalEventWork(false).filter(quad=>quad.bucket===4104&&quad.texture===texture).length;
+  };
+  for(let i=0;i<30&&flash.blocksDispatch;i++)tick();
+  assert.equal(flash.blocksDispatch,false);
+  assert.equal(host.visible,true);
+  assert.ok(quads>0);
+  const origin=flash.resultTalkTextOrigin()!;
+  const anchor=record.clipPosition('tx_l_cl60_000')!;
+  assert.deepEqual([origin.x,origin.y],anchor.map(Math.trunc));
+  while(host.openingTicks)tick();
+  const line=decodeLinInstructionAt(file,vm.pc);
+  assert.equal(line.opcode,0x7001);
+  vm.step();host.updateScript(32,{forceReveal:true});
+  const {width,height}=decodeBtx(atlas,'data/_font/ha/FontNormal.btx');
+  const fontRules=new NativeFontRules(rules),fonts=new Map([[0,new NativeBitmapFont(metrics,width,height)]]);
+  const {glyphs}=layoutNativeDialogue(host.sourceText,fontRules,fonts,origin);
+  assert.ok(glyphs.length>0);
+  assert.ok(glyphs.every(glyph=>glyph.rule.id===60&&glyph.rule.color===fontRules.rule(60,1).color));
+  vm.step();
+  assert.equal(host.waiting,true);
+  host.updateScript(32,{advance:true});host.updateScript(32);
+  assert.equal(host.waiting,false);
+  host.execute(decodeLinInstructionAt(file,5760),vm);
+  host.updateScript(32,{forceReveal:true});
+  const multiLine=layoutNativeDialogue(host.sourceText,fontRules,fonts,origin);
+  const lineY=[...new Set(multiLine.glyphs.map(glyph=>glyph.y))];
+  assert.ok(lineY.length>1);
+  assert.ok(lineY.slice(1).every((y,i)=>y-lineY[i]===37.3125));
+  const close=decodeLinInstructionAt(file,5779);
+  assert.deepEqual(host.execute(close,vm),{yield:true});
+  assert.equal(host.visible,false);assert.equal(g.readByte(0x7670a4),0);
+  assert.equal(owner.get(id).textures[0],texture);
+  for(let i=0;i<40&&flash.blocksDispatch;i++)tick();
+  assert.equal(flash.blocksDispatch,false);
+  assert.equal(g.readDword(0x7670a8),0);
+  assert.equal(g.readByte(0x7670a5),6);
+  assert.equal(owner.records[id],null);
+  assert.deepEqual(freed,[1]);
+
+  // A cancellation during the same I/O path releases a late result without publishing a handle.
+  read=undefined;
+  flash.openResultTalk(()=>assert.fail('cancelled result dialogue opened'));
+  flash.advance();await settleIo();
+  assert.ok(read);flash.clear();await read;await settleIo();
+  assert.deepEqual(freed,[1,1]);
+  assert.equal(g.readDword(0x7670a8),0);
+  assert.equal(owner.textures.size,0);
+ }finally{owner.dispose();await reader.close();}
 });
 test('Steam 702F uses actual system UI and holds the LIN until decline, cancellation or save handoff',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
