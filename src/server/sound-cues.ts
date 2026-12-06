@@ -1,6 +1,7 @@
 import {parseUtf,type UtfRow} from '../assets/utf.ts';
+import {nativeSoundVoiceCue,type NativeVoice} from '../runtime/native-event-sound.ts';
 
-export type NativeVoice={speaker:number;bank:number;line:number};
+export type {NativeVoice};
 export type NativeSoundCue={cueId:number;sheetId:number;acbPath:string;awbPath:string};
 export type AcbAutomation={kind:'gain'|'detune';startMs:number;points:[timeMs:number,value:number][]};
 export type AcbWave={waveId:number;waveformIndex:number;streaming:number;loop?:boolean;loopFlag:number;loopStartSample?:number;loopEndSample?:number;numSamples:number;duration:number;channels:number;sampleRate:number;encodeType:number;cueDurationMs?:number;categoryId?:number;startMs:number;automation?:readonly AcbAutomation[];parameterCommands:{table:string;index:number;hex:string}[];parameterSemantics:'preserved-not-applied'};
@@ -13,12 +14,12 @@ class SoundData {
  name(at:number,extension:string){const p=this.ptr(at);this.need(p,1);const end=this.b.indexOf(0,p);if(end<0||end-p>255)throw new Error('Unterminated sound filename');const name=this.b.subarray(p,end).toString('ascii');if(!new RegExp('^[A-Za-z0-9_]+\\.'+extension+'$','i').test(name))throw new Error('Invalid sound filename');return name;}
  sheet(id:number,cueId:number,locale:string):NativeSoundCue{if(!['jp','en'].includes(locale))throw new Error('Unsupported voice locale');integer(id,'sound sheet');integer(cueId,'native cue',65535);const t=this.table(40,24);if(id>=t.count)throw new Error('Native sound sheet missing');const at=t.base+24*id;return {cueId,sheetId:id,acbPath:'data/_snd_pc/'+locale+'/'+this.name(at,'acb'),awbPath:'data/_snd_pc/'+locale+'/'+this.name(at+8,'awb')};}
 }
-/** Steam BDCC0: actor row112, eight bank pointers/counts, cue row16.
- * Cue IDs are signed native shorts; zero means no playable voice. */
+/** Steam BDCC0: zero means no playable voice. */
 export function resolveNativeVoice(sound:Buffer,voice:NativeVoice,locale='jp'):NativeSoundCue{
  integer(voice.speaker,'voice speaker');integer(voice.bank,'voice bank',7);integer(voice.line,'voice line',65535);
- const d=new SoundData(sound),t=d.table(104,112);let at=-1;for(let i=0;i<t.count;i++)if(sound.readInt32LE(t.base+112*i)===voice.speaker){if(at>=0)throw new Error('Duplicate native voice actor');at=t.base+112*i;}
- if(at<0)throw new Error('Native voice actor missing');const base=d.ptr(at+8+8*voice.bank),count=sound.readUInt32LE(at+72+4*voice.bank);if(!base||count>65535||voice.line>=count)throw new Error('Native voice line missing');d.need(base,count*16);const entry=base+16*voice.line,sheetId=sound.readInt16LE(entry),cueId=sound.readInt16LE(entry+2);if(cueId<=0)throw new Error('Native voice has no playable cue');return d.sheet(sheetId,cueId,locale);
+ const d=new SoundData(sound),cue=nativeSoundVoiceCue(new DataView(sound.buffer,sound.byteOffset,sound.byteLength),voice);
+ if(!cue)throw Error('Native voice has no playable cue');
+ return d.sheet(cue.sheetId,cue.cueId,locale);
 }
 /** BCFD0 selects the BGM cue short from SOUND's array at header56.
  * This resolver is explicitly the prologue/static-sheet projection. Stage

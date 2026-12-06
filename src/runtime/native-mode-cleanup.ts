@@ -3,6 +3,8 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePortraits} from './native-portrait.ts';
 import type {NativeLinPictures} from './native-lin-picture.ts';
+import {NATIVE_TRANSITION_SOUND} from './native-event-sound.ts';
+const BASE=0x760750,PERMANENT_SHEET=0x7862ac-BASE,STAGE_SHEET=0x7862b0-BASE;
 
 export function isNativeScriptCheckpointRestart(command:LinInstruction){
  return command.opcode===0x7030&&command.operands[0]===0&&command.operands[1]===0x41;
@@ -26,11 +28,28 @@ export class NativeModeCleanup<T,C=T>{
  clearScriptUi?:()=>void;
  releaseSongGauge?:()=>void;
  releaseMapSounds?:()=>void;
+ releaseSoundSheet?:(sheet:number)=>void;
+ playTransitionCue?:(id:number)=>void;
  bgmPlaying(){return this.audioEnabled()&&new DataView(this.soundWork.buffer).getUint16(472,true)!==0;}
  stopBgm(_rate:number){if(this.bgmPlaying())throw Error('Native12C190 live audio fade/stop backend unavailable');}
  /** BD820 metadata prefix, including BDA10 bank ID publication even when
   *12BD30 follows its confirmed audio-disabled branch. Not full audio boot. */
- initializeSoundMetadata(){if(this.audioEnabled())throw Error('Native BD820 live audio backend unavailable');const a=(p:number)=>p-0x760750;this.v.setBigInt64(a(0x7862ac),-1n,true);for(let p=0x7862dc;p<0x7863dc;p+=8)this.v.setInt32(a(p),-1,true);const base=this.ptr(40),count=this.sound.getUint32(48,true);for(let i=0;i<count;i++){if(base+24*i+18>this.sound.byteLength)throw Error('Native sound bank table outside source');if(this.sound.getInt16(base+24*i+16,true)===1){this.v.setInt32(a(0x7862ac),i,true);break;}}}
+ initializeSoundMetadata(){if(this.audioEnabled())throw Error('Native BD820 live audio backend unavailable');this.v.setInt32(PERMANENT_SHEET,-1,true);this.v.setInt32(STAGE_SHEET,-1,true);for(let p=0x7862dc;p<0x7863dc;p+=8)this.v.setInt32(p-BASE,-1,true);const base=this.ptr(40),count=this.sound.getUint32(48,true);for(let i=0;i<count;i++){if(base+24*i+18>this.sound.byteLength)throw Error('Native sound bank table outside source');if(this.sound.getInt16(base+24*i+16,true)===1){this.v.setInt32(PERMANENT_SHEET,i,true);break;}}}
+ hasSoundSheet(sheet:number|undefined){return sheet!==undefined&&sheet>=0&&(this.v.getInt32(PERMANENT_SHEET,true)===sheet||this.v.getInt32(STAGE_SHEET,true)===sheet);}
+ /** 085C70: only normal chapter entries replace the optional stage bank. */
+ activateChapterSound(chapter:number,modeFlags:number,entryFlags:number,auxiliary:boolean){
+  if(modeFlags&0x400||entryFlags&0x1000||auxiliary||chapter<1||chapter>5||this.v.getInt32(STAGE_SHEET,true)===chapter)return;
+  if(chapter>=this.sound.getUint32(48,true))throw Error('Native BDA10 chapter sound sheet outside source');
+  this.unloadStageSound();
+  this.v.setInt32(STAGE_SHEET,chapter,true);
+ }
+ /** BD7C0/12BC50 unload the transient bank and protect the BD820 permanent bank. */
+ private unloadStageSound(){
+  const previous=this.v.getInt32(STAGE_SHEET,true);
+  if(previous<0)return;
+  this.releaseSoundSheet?.(previous);
+  this.v.setInt32(STAGE_SHEET,-1,true);
+ }
  call(address:number,..._args:number[]):void|Promise<void>{this.trace.push(address);const v=this.v,at=(p:number)=>p-0x760750;
   if(address===0x125f30){this.ui.synchronizeTextureDestruction();return;}
   if(address===0x2800){if(!this.platform)throw Error('Native002800 platform time owner unavailable');this.platform.dword(0x313be8,Math.max(this.platform.readDword(0x313be8,true),0));return;}
@@ -38,7 +57,15 @@ export class NativeModeCleanup<T,C=T>{
   if(address===0x12a150){this.haptics.fill(0);const h=new DataView(this.haptics.buffer);h.setFloat32(48,Math.fround(.03),true);h.setFloat32(52,Math.fround(.03),true);this.rumble[0]=this.rumble[4]=0;return;}
   if(address===0xbd1b0){const work=new DataView(this.soundWork.buffer);for(let i=0;i<32;i++)if(work.getUint16(930+2*i,true)===255)throw Error('Native BD1B0 live sound-handle release unavailable');return;}
   if(address===0xbdc80){if(this.audioEnabled())throw Error('Native12CC30 live audio stop unavailable');return;}
-  if(address===0xbd650){if(this.seCount<=1026)throw Error('Native BD650 SOUND effect1026 missing');const sheet=this.sound.getInt16(this.seBase+24*1026,true),bank=[v.getInt32(at(0x7862ac),true),v.getInt32(at(0x7862b0),true)].indexOf(sheet);if(bank<0)return;let free=false;for(let p=0x7862dc;p<0x7863dc;p+=8)if(v.getInt32(at(p),true)===-1){free=true;break;}if(!free)return;if(this.audioEnabled())throw Error('Native12C610 live sound start unavailable');return;/*12C610 returns[-1,0]; no handle published.*/}
+  if(address===0xbd7c0){this.unloadStageSound();return;}
+  if(address===0xbd650){
+   if(this.seCount<=NATIVE_TRANSITION_SOUND)throw Error('Native BD650 transition cue missing');
+   const sheet=this.sound.getInt16(this.seBase+24*NATIVE_TRANSITION_SOUND,true);
+   if(!this.hasSoundSheet(sheet))return;
+   if(this.playTransitionCue){this.playTransitionCue(NATIVE_TRANSITION_SOUND);return;}
+   if(this.audioEnabled())throw Error('Native12C610 live sound start unavailable');
+   return; // With audio disabled, 12C610 returns no handle.
+  }
   if(address===0xe3210){this.ui.setGlobalVisible(3,false);return;}if(address===0xe3260){this.ui.setGlobalVisible(4,false);return;}if(address===0xe3390){this.ui.setGlobalVisible(1,false);return;}if(address===0xe34f0){this.ui.setGlobalVisible(this.contexts.globals.gameFlags!.flags&2?2:0,false);return;}
   if(address===0x7e890){this.ui.releaseTemporaryName();return;}
   if(address===0xf2020){

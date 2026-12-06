@@ -958,7 +958,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   cleanup.clearScriptUi=()=>{shop.clear();linFlash.clear();linCutIn.clear();skillReward.clear();archiveReader.clear();portraits.clear();pictures.clear();countdown.clear();enemyGenerators.clear();gameUi.releaseHelp();gameUi.resetChoice();playDialoguePumped=false;dialogue.reset();pickupNotice?.clear();};
   cleanup.platform=playerStartup;cleanup.initializeSoundMetadata();
   if(input){
-   sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume),id=>eventSound.table.priority(id));
+   sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume),id=>eventSound.table.priority(id),{
+    effectSheet:id=>eventSound.table.effectSheet(id),voiceSheet:voice=>eventSound.table.voiceSheet(voice),active:sheet=>cleanup.hasSoundSheet(sheet),
+   });
+   cleanup.releaseSoundSheet=sound.releaseSheet;
+   cleanup.playTransitionCue=playEffect;
    await shots.prepare();
    if(!characterResources.effects.has(NATIVE_PLAYER_HIT_EFFECT))await characterResources.effect(NATIVE_PLAYER_HIT_EFFECT);
    particleRuntime.prepare(playerHitEffect());
@@ -1010,10 +1014,6 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(address===0xb64d0){
     mapCache.clearForGroup();mapResources.clearForGroup();characterResources.clearForGroup();
     return;
-   }
-   if(address===0xbd7c0){
-    sound?.stopEffects();playerStartup.byte(0x760752,255);playerStartup.dword(0x7ebcd0,-1);
-    return sound?.stopBgm();
    }
    // 003170 replaces native heap-29 render scratch. Long-lived browser UI
    // leases stay resident while the transient command buffers are cleared.
@@ -1078,6 +1078,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     await uiResources.prepareLoading();
     playerStartup.dword(0x313d20,0);
    }
+   cleanup.activateChapterSound(binding.game.scriptCoordinates[2],modeQueue.flags,entryFlags,!!playerStartup.readByte(0x7eaac5));
    await gameUi.prepare();
    controller.signal.throwIfAborted();
    session=makePlaySession();

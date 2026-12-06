@@ -50,7 +50,7 @@ import {decodeBtx,unwrapTexture} from '../../src/formats/btx.ts';
 import {mscriptEvent} from '../fixtures/event.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
-import {NativeEventSoundTable,endNativeEventSound,nativeEventSoundMix,sampleNativeEventSound,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
+import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable,endNativeEventSound,nativeEventSoundMix,sampleNativeEventSound,type EventSoundRequest} from '../../src/runtime/native-event-sound.ts';
 import {NativeEventFile,NativeItemTable,NativeLocalizedTextTable,NativeSceneTables} from '../../src/runtime/scene-data.ts';
 import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES,layoutNativeDialogue} from '../../src/runtime/dialogue-window.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
@@ -73,7 +73,7 @@ import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {GameplayHost,NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
-import {resolveNativeBgm} from '../../src/server/sound-cues.ts';
+import {resolveNativeBgm,resolveNativeVoice} from '../../src/server/sound-cues.ts';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeModeQueue,type NativeModeBindings} from '../../src/runtime/native-mode-queue.ts';
 import {NativeEventModeCommand} from '../../src/runtime/native-event-mode.ts';
@@ -5224,6 +5224,69 @@ test('Steam 7041 plate opens its linked POST_OBJ gate and holds it for hallway o
    await contexts.pop();resources.dispose();
   }
  }finally{await reader.close();}
+});
+
+test('Steam chapter sheet gates real LIN voices and cancels only the retired sheet',{skip:!existsSync('dataset.local.json')},async t=>{
+ const cpk=await localCpkReader();
+ t.after(()=>cpk.close());
+ const [sound,first,second]=await Promise.all(['data/_dat/sound64.bnd','data/_scr/ha/e54_000_001.lin','data/_scr/ha/e62_000_002.lin'].map(path=>cpk.bytes(path)));
+ const table=new NativeEventSoundTable(sound);
+ const line=(bytes:Buffer,pc:number)=>{
+  const {opcode,operands:p}=decodeLinInstructionAt(readPreparedLin(prepareLinArtifact(bytes)),pc);
+  assert.equal(opcode,0x7007);
+  return {speaker:p[0],bank:p[1],line:256*p[2]+p[3],volume:p[4]};
+ };
+ const firstVoice=line(first,1397),secondVoice=line(second,1320);
+ assert.equal(resolveNativeVoice(sound,firstVoice).sheetId,1);
+ assert.equal(resolveNativeVoice(sound,secondVoice).sheetId,2);
+ const {b,contexts,v,at}=fixture();
+ const unexpected=()=>assert.fail('No UI or short wave bytes should be loaded');
+ const ui=new NativeUiResources<never>({worldFlags:()=>b.world.flags,resolve:unexpected,load:unexpected,texture:unexpected,releaseTexture:unexpected,occupied:()=>false});
+ const cleanup=new NativeModeCleanup(b.memory,sound,contexts,ui,createNativePlayerFixture().pool,new NativeBpeRuntime<never>(NativeRandom.seeded(0)).pools,()=>false);
+ cleanup.initializeSoundMetadata();
+ const resident=()=>[0x7862ac,0x7862b0].map(address=>v.getInt32(at(address),true));
+ assert.deepEqual(resident(),[0,-1]);
+ const saved=Object.getOwnPropertyDescriptor(globalThis,'AudioContext');
+ Object.defineProperty(globalThis,'AudioContext',{value:class {state='running';close(){return Promise.resolve();}},configurable:true});
+ t.after(()=>{if(saved)Object.defineProperty(globalThis,'AudioContext',saved);else Reflect.deleteProperty(globalThis,'AudioContext');});
+ const pending=new Map<string,AbortSignal>();
+ t.mock.method(globalThis,'fetch',(url:string,init:RequestInit)=>new Promise<Response>((_resolve,reject)=>{
+  const query=new URL(url,'http://localhost').searchParams,signal=init.signal!;
+  pending.set(query.get('id')??'voice'+query.get('speaker'),signal);
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ }));
+ const {createGameSound}=await import(new URL('../../public/game-sound.js',import.meta.url).href);
+ const audio=createGameSound({assetUrl:unexpected},new AbortController(),unexpected,(gain:number)=>new NativeBgmVolume(gain),
+  (id:number)=>table.priority(id),{effectSheet:(id:number)=>table.effectSheet(id),voiceSheet:(voice:typeof firstVoice)=>table.voiceSheet(voice),active:(sheet:number)=>cleanup.hasSoundSheet(sheet)});
+ const releases:number[]=[],playback:Promise<void>[]=[];
+ cleanup.releaseSoundSheet=sheet=>{releases.push(sheet);audio.releaseSheet(sheet);};
+ cleanup.playTransitionCue=id=>{assert.equal(id,NATIVE_TRANSITION_SOUND);playback.push(audio.effect(id));};
+ try{
+  assert.equal(audio.startEffect(288).accepted,false);
+  await audio.voice(firstVoice);
+  assert.equal(pending.size,0);
+  cleanup.activateChapterSound(1,0,0,false);
+  assert.deepEqual(resident(),[0,1]);
+  playback.push(audio.effect(2),audio.effect(288),audio.voice(firstVoice));
+  await flushIo();
+  assert.deepEqual([...pending.keys()].sort(),['2','288','voice3']);
+  cleanup.activateChapterSound(1,0,0,false);
+  cleanup.activateChapterSound(2,0x400,0,false);
+  cleanup.activateChapterSound(2,0,0x1000,false);
+  cleanup.activateChapterSound(2,0,0,true);
+  assert.deepEqual(resident(),[0,1]);assert.deepEqual(releases,[]);
+  cleanup.activateChapterSound(2,0,0,false);
+  assert.deepEqual(resident(),[0,2]);assert.deepEqual(releases,[1]);
+  assert.equal(pending.get('288')!.aborted,true);assert.equal(pending.get('voice3')!.aborted,true);
+  assert.equal(pending.get('2')!.aborted,false);
+  assert.equal(audio.startEffect(288).accepted,false);
+  playback.push(audio.effect(335),audio.voice(secondVoice));
+  cleanup.call(0xbd650);await flushIo();
+  cleanup.call(0xbd7c0);cleanup.call(0xbd7c0);
+  assert.deepEqual(resident(),[0,-1]);assert.deepEqual(releases,[1,2]);
+  assert.equal(pending.get('335')!.aborted,true);assert.equal(pending.get('voice4')!.aborted,true);
+  assert.equal(pending.get('2')!.aborted,false);assert.equal(pending.get('1026')!.aborted,false);
+ }finally{audio.dispose();await Promise.allSettled(playback);ui.dispose();}
 });
 
 test('EVTSE resolves both name columns, starts once and stops the marked cue at the row boundary',()=>{

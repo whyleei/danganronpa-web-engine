@@ -7,6 +7,25 @@ export type EventSoundMix={volume:number;pan:number};
 export type EventSoundRequest=EventSoundMix&{id:number;position?:Point};
 export type EventSoundHandle={accepted?:boolean;stop():void;pause?(paused:boolean):void};
 export type EventSoundBindings={table:NativeEventSoundTable;position:()=>Point;mix:(point:Point)=>EventSoundMix;play:(request:EventSoundRequest)=>EventSoundHandle};
+export type NativeVoice={speaker:number;bank:number;line:number};
+export const NATIVE_TRANSITION_SOUND=1026; // BD650
+
+/** BDCC0 resolves an actor, one of eight banks, and a line within that bank. */
+export function nativeSoundVoiceCue(view:DataView,{speaker,bank,line}:NativeVoice){
+ if(!Number.isInteger(bank)||bank<0||bank>=8||!Number.isInteger(line)||line<0)return;
+ const base=Number(view.getBigUint64(104,true)),count=view.getUint32(112,true);
+ if(count>65535||base+112*count>view.byteLength)throw Error('Native SOUND voice table outside source');
+ for(let i=0;i<count;i++){
+  const record=base+112*i;
+  if(view.getInt32(record,true)!==speaker)continue;
+  const rows=Number(view.getBigUint64(record+8+8*bank,true)),lines=view.getUint32(record+72+4*bank,true);
+  if(!rows||line>=lines)return;
+  if(lines>65535||rows+16*lines>view.byteLength)throw Error('Native SOUND voice bank outside source');
+  const entry=rows+16*line,cueId=view.getUint16(entry+2,true);
+  if(cueId)return {sheetId:view.getInt16(entry,true),cueId};
+  return;
+ }
+}
 
 function name(bytes:Uint8Array){
  const end=bytes.indexOf(0);
@@ -19,11 +38,13 @@ function name(bytes:Uint8Array){
 export class NativeEventSoundTable{
  private names:Map<string,number>[]=[new Map(),new Map()];
  private priorities:Int16Array;
+ private effectBase:number;
  private view:DataView;
  constructor(bytes:Uint8Array){
   if(bytes.length<84)throw Error('Truncated SOUND64 SE table');
   const v=this.view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),base=Number(v.getBigUint64(72,true)),count=v.getUint32(80,true);
   if(count>65535||base+24*count>bytes.length)throw Error('SOUND64 SE table outside source');
+  this.effectBase=base;
   this.priorities=Int16Array.from({length:count},(_,i)=>v.getInt16(base+24*i+4,true));
   for(let i=0;i<count;i++)for(let j=0;j<2;j++){
    const at=Number(v.getBigUint64(base+24*i+8+8*j,true));
@@ -34,6 +55,8 @@ export class NativeEventSoundTable{
   }
  }
  priority(id:number){return this.priorities[id];}
+ effectSheet(id:number){return Number.isInteger(id)&&id>=0&&id<this.priorities.length?this.view.getInt16(this.effectBase+24*id,true):undefined;}
+ voiceSheet(voice:NativeVoice){return nativeSoundVoiceCue(this.view,voice)?.sheetId;}
  /** BB1B0 scans SOUND64's 16-byte ambient marker rows in source order. */
  mapCue(marker:number){
   const v=this.view;

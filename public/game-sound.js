@@ -38,9 +38,9 @@ const rejectedEffect={accepted:false,stop(){},done:Promise.resolve()};
 
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
-export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority){
+export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority,sheets){
  let context,bgm,bgmGain,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
- const voiceRequests=new Set();
+ const voiceRequests=new Map();
  const categories=new Map();
  async function unlock(){if(!context)context=new AudioContext();if(context.state==='suspended')await context.resume();}
  function categoryBus(id){
@@ -109,6 +109,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
  async function short(kind,fields,volume,{signal=controller.signal,onPlaying,pan=0,mix,oneShot=false,effectRequest}={}){
   signal.throwIfAborted();await unlock();signal.throwIfAborted();
   const cue=await (kind==='se'?resolveEffect(fields,signal):resolve(kind,fields,signal));
+  signal.throwIfAborted();
   if(cue.silent)return;
   const decoding=new Map();
   const getBuffer=wave=>{
@@ -123,15 +124,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   }
   const plan=await prepare(cue.waves??[cue],cue.actions??[]);
   signal.throwIfAborted();if(disposed)throw new Error('Audio disposed');
-  return playShort(cue.acbPath,cue.cueId,kind,plan,volume,{signal,onPlaying,pan,mix,oneShot,effectRequest});
+  return playShort(cue.acbPath,cue.cueId,kind,plan,volume,{signal,onPlaying,pan,mix,oneShot,effectRequest,sheet:cue.sheetId});
  }
- function playShort(acbPath,cueId,kind,{waves,buffers,actions},volume,{signal,onPlaying,pan,mix,oneShot,effectRequest}){
+ function playShort(acbPath,cueId,kind,{waves,buffers,actions},volume,{signal,onPlaying,pan,mix,oneShot,effectRequest,sheet}){
   const categoryId=waves[0]?.categoryId;
   if(waves.some(wave=>wave.categoryId!==categoryId))throw Error('ACB cue output categories differ');
   return new Promise((resolve,reject)=>{
    const gain=context.createGain(),panner=pan||mix?context.createStereoPanner():null;
    const sources=new Map(),ended=new Set(),timers=new Map(),acted=new Set();
-   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,pausePlayback,resumePlayback};
+   const record={cancel,stop:()=>finish(),started:false,acbPath,cueId,oneShot,kind,effectRequest,sheet,pausePlayback,resumePlayback};
    let elapsed=0,playbackStart=null;
    function cancelSource(source){source.onended=null;try{source.stop();}catch{}source.disconnect();}
    function clearSources(){
@@ -162,7 +163,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
       // 7101 scope 0 selects the target ACB and cue among already started instances.
       for(const other of voices)if(other.started&&other.acbPath===acbPath&&other.cueId===action.cueId)other.stop();
      }else if(action.kind==='start-cue'){
-      const options={signal,pan,mix,oneShot,effectRequest};
+      const options={signal,pan,mix,oneShot,effectRequest,sheet};
       void playShort(acbPath,action.cueId,kind,action.plan,volume,options).catch(error=>{if(!signal.aborted)onStatus(error.message);});
      }else if(action.kind==='category-ramp')rampCategory(action);
      else throw Error('Unsupported ACB playback action');
@@ -232,19 +233,25 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
  }
  async function voice(v,options={}){
   // 12CE00 reserves one of eight voice slots before starting a cue.
-  if(voiceRequests.size===8)return;
+  if(disposed||controller.signal.aborted||options.signal?.aborted||voiceRequests.size===8)return;
+  const sheet=sheets?.voiceSheet(v);
+  if(sheets&&!sheets.active(sheet))return;
   const request=new AbortController(),signal=AbortSignal.any([controller.signal,options.signal??controller.signal,request.signal]);
-  voiceRequests.add(request);
+  const release=()=>{voiceRequests.delete(request);};
+  voiceRequests.set(request,sheet);
+  signal.addEventListener('abort',release,{once:true});
   try{await short('voice',{speaker:v.speaker,bank:v.bank,line:v.line},v.volume,{...options,signal});}
   catch(error){if(!request.signal.aborted)throw error;}
-  finally{voiceRequests.delete(request);}
+  finally{signal.removeEventListener('abort',release);release();}
  }
  function startEffect(id,volume=100,options={}){
   // BD290 and BD420 share 32 SE slots. A request owns a slot while its
   // cue and waves are asynchronously prepared, so rendering cannot overbook it.
   if(disposed||controller.signal.aborted||options.signal?.aborted||effects.size>=MAX_SOUND_EFFECTS)return rejectedEffect;
+  const sheet=sheets?.effectSheet(id);
+  if(sheets&&!sheets.active(sheet))return rejectedEffect;
   const handle=new AbortController();
-  const effectRequest={priority:effectPriority?.(id),paused:false};
+  const effectRequest={priority:effectPriority?.(id),paused:false,sheet};
   const signal=AbortSignal.any([controller.signal,options.signal??controller.signal,handle.signal]);
   const release=()=>{effects.delete(handle);};
   effects.set(handle,effectRequest);
@@ -268,7 +275,15 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
    (paused?record.pausePlayback:record.resumePlayback)();
  }
  function stopPriorityEffects(){for(const [handle,request] of effects)if(request.priority===255)handle.abort();}
- function stopVoices(){for(const request of voiceRequests)request.abort();voiceRequests.clear();for(const record of voices)if(record.kind==='voice')record.stop();}
+ function stopVoices(){for(const request of voiceRequests.keys())request.abort();voiceRequests.clear();for(const record of voices)if(record.kind==='voice')record.stop();}
+ function releaseSheet(sheet){
+  for(const [handle,request] of effects)if(request.sheet===sheet)handle.abort();
+  for(const [request,bank] of voiceRequests)if(bank===sheet)request.abort();
+  // An ACB action can leave a child cue playing after the parent handle ended.
+  for(const record of voices)if(record.sheet===sheet)record.stop();
+  for(const id of selections.keys())if(sheets?.effectSheet(id)===sheet)selections.delete(id);
+  for(const id of pendingCues.keys())if(sheets?.effectSheet(id)===sheet)pendingCues.delete(id);
+ }
  async function releaseBgm(rate){if(!bgm)return;const old=bgm,oldGain=bgmGain;bgm=undefined;bgmGain=undefined;bgmVolume=undefined;bgmId=-1;if(rate&&context&&oldGain){const end=context.currentTime+rate/60;oldGain.gain.cancelScheduledValues(context.currentTime);oldGain.gain.setValueAtTime(oldGain.gain.value,context.currentTime);oldGain.gain.linearRampToValueAtTime(0,end);await new Promise(r=>setTimeout(r,rate*1000/60));}old.pause();old.removeAttribute('src');old.load();oldGain?.disconnect();}
  function stopBgm(rate=0){bgmGeneration++;return releaseBgm(rate);}
  function applyBgmVolume(volume){if(volume!==undefined)bgmGain.gain.value=Math.min(1,volume/100);}
@@ -300,7 +315,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
  }
  return {unlock,voice,voiceBusy:()=>voiceRequests.size!==0,effect,startEffect,updateEffectMix(){for(const update of effectMixers)update();},stopEffects,stopVoices,stopBgm,playBgm,changeBgmVolume,
   advanceBgmVolume(delta){if(bgmId!==-1&&!bgm.ended)applyBgmVolume(bgmVolume.advance(delta));},
-  pauseExistingEffects,stopPriorityEffects,
+  pauseExistingEffects,stopPriorityEffects,releaseSheet,
   pauseOneShots(paused){oneShotsPaused=paused;for(const record of voices)if(record.oneShot)(paused?record.pausePlayback:record.resumePlayback)();},
   playing:()=>bgmId!==-1&&bgm&&!bgm.ended,currentBgm:()=>bgm&&!bgm.ended?bgmId:-1,pause(){bgm?.pause();if(context?.state==='running')void context.suspend();},resume(){if(context?.state==='suspended')void context.resume();if(bgm)void bgm.play().catch(e=>onStatus(e.message));},dispose(){disposed=true;stopEffects();stopVoices();selections.clear();pendingCues.clear();for(const v of voices)v.cancel();void stopBgm();for(const bus of categories.values()){bus.gain.disconnect();bus.filter?.disconnect();}categories.clear();void context?.close();}};
 }
