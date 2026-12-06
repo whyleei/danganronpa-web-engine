@@ -7914,10 +7914,15 @@ test('Steam 7028/4 runs original inline EVTMDL, DSOCHR and child MSCRIPT before 
    const loadLin=async(name:string)=>{const raw=await read('data/_scr/ha/'+name);return prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);};
    const file=prepared?readPreparedLin(prepareLinArtifact(bytes)):decodeLin(bytes);
    const path='data/_evt/'+tables.event(id).file,raw=await read(path),artifact=prepared?prepareEventArtifact(raw):raw;
+   const authoredMap=new NativeEventFile(raw).animationTracks().flat().find(row=>row.type==='OBJTYP_DSOMAP')!;
+   assert.equal(mapTable.eventMapId(nativeEventMapName(authoredMap.data)),mapId);
    const {b,g,h,contexts,v,at,queue}=fixture(1,0,{},loadLin);
    await contexts.pop(0);h.commit([77,section,4],file);contexts.attachCurrent(file);
    v.setFloat32(at(0x802ca0),32,true);
-   const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   // Supply a different ordinary map for one real EV. The inline task
+   // controls visibility without replacing the caller's collision map.
+   const collisionMapId=id===379?115:mapId;
+   const map=new NativeMapCollision(await read('data/_map/'+tables.map(collisionMapId).file),1000);
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,read,async file=>decodeBtx(await read(file),file),async file=>paths.has(file),()=>{});
    const preloader=new NativeCharacterPreloader(characters,resources,state);
@@ -7933,6 +7938,7 @@ test('Steam 7028/4 runs original inline EVTMDL, DSOCHR and child MSCRIPT before 
    const common={placement,motion,owns:(a:NativePoolActor)=>pool.lifecycle.owns(a),release:(a:NativePoolActor)=>pool.lifecycle.release(a)};
    const cues:EventSoundRequest[]=[],clock={delta:32,frame:1},samples={integerDelta:32,floatingDelta:32,normalizedDelta:1};
    const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{
+    prepareEventMap:async()=>assert.fail('Inline DSOMAP called the installed mode map loader'),
     eventModels:{...common,preload:model=>resources.ensureEventModel(model),allocate:model=>pool.allocate(model)},
     eventCharacters:{...common,pose:()=>pose,preloadCharacter:character=>preloader.prepare(character),preloadMotionSet:bank=>preloader.prepareMotionSet(bank),
      createCharacter:character=>factory.createResidentCharacter(character),bindMotionSet:(a,bank)=>bindNativePlayerMotionBanks(pool,a,characters,bank),
@@ -7946,7 +7952,6 @@ test('Steam 7028/4 runs original inline EVTMDL, DSOCHR and child MSCRIPT before 
    const inline=new NativeInlineEvent(contexts,playback,{
     clock:()=>clock,createHost:()=>host,loadScript:loadLin,dialogueBusy:()=>false,holdScript:()=>false,
     enter:()=>gates.push(true),leave:()=>gates.push(false),clearVoice:()=>{},
-    requireMap:mapName=>assert.equal(mapTable.eventMapId(mapName),mapId),
    });
    commands.bindInlineEvent(inline);commands.bindInlineEventResume(()=>gates.push(false));
    const parent=new ScriptSession(contexts.file,{...b.game,nativeGlobals:g,host},h,loadLin);

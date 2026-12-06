@@ -76,10 +76,13 @@ export class NativeEventPlayback {
   launch(placements);
  }
  publishCamera(resource:NativeEventDataResource){resource.runtime.publishCamera(this.runtime);}
- async prepare(resource:NativeEventDataResource,current:()=>boolean,prepareMap=this.bindings.prepareEventMap){
+ async prepare(resource:NativeEventDataResource,current:()=>boolean,prepareMap:NativeEventPlaybackBindings['prepareEventMap']|false=this.bindings.prepareEventMap){
   for(const task of resource.runtime.tasks){
    if(!current())throw Error('Native 086B50 event task preparation cancelled');
    if(task.type===21){
+    // 09E860 starts the inline DSOMAP task through 086670 (+64).
+    // The map-load virtual (+56) belongs to the installed event's 086B50.
+    if(prepareMap===false)continue;
     const name=nativeEventMapName(task.records[0]);
     if(prepareMap)await prepareMap(name,current);
     else if(!name||!this.bindings.eventMapReady?.(name))throw Error('Native 073690 EV map preparation unavailable: '+name);

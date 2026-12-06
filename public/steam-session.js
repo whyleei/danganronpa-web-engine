@@ -1522,11 +1522,6 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    enter(){setInlinePresentation(true);playerStartup.dword(0x7b9750,0);},
    leave(){setInlinePresentation(false);},
    clearVoice:()=>releaseNativeSavedDialogue(memory,()=>modeCall(0xbdc80)),
-   requireMap(name){
-    const id=mapCache.table.eventMapId(name);
-    if(!publisher.active||id!==publisher.active.id)
-     throw Error('Native 073690 inline EV map differs from the ordinary world: '+name);
-   },
   });
   commands.bindInlineEvent(inlineEvent);
   commands.bindInlineEventResume(()=>setInlinePresentation(false));

@@ -10,7 +10,6 @@ type Bindings=Pick<EventScriptAdapters,'loadScript'|'createHost'|'dialogueBusy'|
  enter:()=>void;
  leave:()=>void;
  clearVoice:()=>void;
- requireMap:(name:string)=>void;
  holdScript:()=>boolean;
 };
 
@@ -50,7 +49,7 @@ export class NativeInlineEvent {
   const valid=()=>this.current===current&&resource.ready&&this.contexts.host.depth===parentDepth&&this.contexts.events===events;
   return (async()=>{
    try{
-    await this.playback.prepare(resource,valid,async name=>this.bindings.requireMap(name));
+    await this.playback.prepare(resource,valid,false);
     if(!valid())throw Error('Native 09E860 inline event preparation cancelled');
     const session=this.playback.createSession(resource,{...this.bindings,parentDepth},()=>this.bindings.clock().delta);
     current.session=session;
