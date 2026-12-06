@@ -67,6 +67,8 @@ import {NativeShop} from '../../src/runtime/native-shop.ts';
 import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES,NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
+import {NativePlayerStateExit} from '../../src/runtime/native-player-state-exit.ts';
+import {prepareNativePlayerPrepass} from '../../src/runtime/native-player-prepass.ts';
 import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
@@ -7564,6 +7566,112 @@ test('Steam POST_OBJ save point opens the existing slot writer on the real playe
   }finally{
    slots.dispose();if(player)factory.releaseAttachments(player);pool.lifecycle.players.player=null;
    pool.lifecycle.releaseAll();await contexts.pop(0);hud.dispose();ui.dispose();resources.dispose();
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam chapter 5 scripted pursuit advances the shared player and chaser through the authored work 34 phases',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,params,flash,lin]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','params','FlashTexUV'].map(name=>'data/_dat/'+name+'64.bnd'),
+   'data/_scr/ha/e84_005_005.lin',
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(187).file),1000);
+  const eventPath='data/_evt/'+tables.event(1126).file,source=await read(eventPath);
+  const marker=new NativeEventFile(source).placements().find(p=>p.type==='object'&&p.group===4&&tables.objectModel(p)?.id===620)!;
+  assert.ok(marker);
+  for(const prepared of [false,true]){
+   const {b,g,contexts}=fixture(1,0x100000),game=b.game;
+   const file=prepared?readPreparedLin(prepareLinArtifact(lin)):decodeLin(lin);
+   const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:(id:number)=>game.flags[id>>>5]>>>(id&31)&1,work22:()=>game.work[22]};
+   const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const fail=()=>assert.fail('Unexpected ordinary-player or sound callback');
+   const exit=new Map<number,(actor:NativeWorldActor)=>void>();
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:exit,releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+   const actors=pool.lifecycle,gmem=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   initializeNativeCameraStaticState(gmem);initializeNativeUiStaticState(gmem);
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),pose=new NativeModelPose(pool),random=NativeRandom.seeded(0);
+   const input=new NativeCameraInput(gmem,()=>2,{frame:0,sampledFrame:0,x:0,y:0,width:1,height:1,sensitivity:5,captured:false},null);
+   const camera=new NativePlayerCamera(gmem,actors.players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
+   placement.bindChaserStart(()=>!!config.flag(500),(point,heading)=>camera.placeChaserStart(placement,point,heading));
+   const ui=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),
+    worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path,{maxBytes:64*1024*1024}),
+    texture:async bytes=>{const tex=decodeNativeUiTexture(bytes);return {...tex,resource:tex};},releaseTexture:()=>{},occupied:()=>false});
+   const hud=new NativeGameUi(ui,game,gmem,new NativeFlashTable(flash),()=>2),footsteps:number[]=[];
+   const update=new NativePlayerUpdate(gmem,game,params,random,undefined,{actors,motion,collision:()=>map,
+    updateWeaponCounter:(count,selection)=>hud.updateCounter(count,selection),playFootstep:id=>footsteps.push(id)});
+   const entry=new NativePlayerStateEntry(pool,placement,game,characters,params,gmem,{
+    alternate500:actor=>{hud.initializeScriptedPursuit(params);actor.update=(a,clock)=>update.updateScriptedPursuit(a as NativePoolActor,clock);},
+    spawnEffect64:fail,healthRoot:fail,continueAfterD0BE0:fail,discardContinuation:fail});
+   const preloader=new NativeCharacterPreloader(characters,resources,config);
+   const factory=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+    preload:id=>preloader.prepare(id),update:fail,enterState1:actor=>entry.enter(actor),discardStateEntry:actor=>entry.discardPrefix(actor),
+    motionBanks:(actor,bank)=>bindNativePlayerMotionBanks(pool,actor,characters,bank),camera:heading=>camera.initialize(heading??0)});
+   const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{globals:gmem,motion,random,collision:()=>map,cue:fail,
+    resetCamera:heading=>camera.initialize(heading)});
+   const stateExit=new NativePlayerStateExit(pool,game,gmem,entry,new NativePlayerAiming(pool,gmem));
+   exit.set(1,actor=>stateExit.exit(actor as NativePoolActor));exit.set(2,actor=>chasers.exit(actor as NativePoolActor));
+   const commands=new NativeContextCommands(contexts,tables,{work:game.work,flags:game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    path=>path===eventPath?Promise.resolve(prepared?prepareEventArtifact(source):source):read(path),{create:fail,tag:fail},null);
+   commands.bindObjectResources(resources);
+   commands.bindObjectPlacement({create:(p,id,bank)=>placement.createObject(pool,p,id,bank),release:a=>actors.release(a),motion:fail});
+   commands.bindPlayer(new NativePlayerCommand(contexts,game,factory,placement,{debug:false,chasers:current=>chasers.create(current),
+    camera:heading=>camera.initialize(heading),floor:fail,restorePlayer:fail,restoreChasers:fail,noFloorMode:fail,scheduleAC1D0:fail}));
+   const vm=new LinMachine(file,{work:game.work,flags:game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+   const run=(pc:number)=>{vm.enterBorrowed(pc);return vm.step();};
+   try{
+    assert.equal(run(39).kind,'continue');assert.equal(config.flag(500),1);
+    await commands.event(1126);
+    await commands.prepassHandlers.get(0x701d)!(decodeLinInstructionAt(file,181));
+    await prepareNativePlayerPrepass(contexts,game,[1126,9,1],id=>preloader.prepare(id),false);
+    b.world.flags=0;game.work[22]=4;
+    await hud.prepare();
+    assert.equal(run(120).kind,'yield');await commands.settled();const spawned=vm.step();assert.equal(spawned.kind,'continue',JSON.stringify(spawned));
+    const player=actors.players.player as NativePoolActor,chaser=actors.players.chasers[0] as NativePoolActor,child=chaser.attachments[3]!;
+    assert.equal(player.characterId,4);assert.equal(chaser.characterId,1);assert.ok(entry.ownsAlternate(player));
+    assert.equal(chaser.followHistory,null);assert.equal(child.id,250);assert.equal(child.model?.parent,chaser.model);
+    assert.equal(child.model?.i16(224),56);assert.equal(chaser.attachments[2]?.model?.i16(224),130);
+    assert.ok(resources.motions.has(237));assert.equal(gmem.actionTasks,null);assert.equal(gmem.inventory,null);
+    assert.equal(gmem.readByte(0x786614),0);
+    assert.equal(hud.health.v.getInt32(60,true),1);
+    assert.equal(run(181).kind,'yield');await commands.settled();assert.equal(vm.step().kind,'continue');
+    assert.deepEqual([...chaser.model!.position].slice(0,2),marker.position.slice(0,2));assert.equal(gmem.cameraActor,chaser);
+    const bodySolver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration()),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    const tick=()=>{for(const slot of pool.pool)if(slot.actor.serial)slot.update?.(slot.actor,clock);const bodies=[...actors.ordered()].flatMap(a=>a.physics?[a.physics as NativeActorBody]:[]);
+     for(const a of actors.ordered()){
+      if(a.physics&&a.model){bodySolver.advance(a.physics as NativeActorBody,bodies,clock);for(let i=0;i<3;i++)a.model.position[i]=a.physics.position[i];}
+      if(a.model){motion.update(a.model as NativeActorModel,clock);pose.evaluate(a.model as NativeActorModel,clock);a.model.flags&=~0x1000;}
+     }hud.advancePlayerHud(params,false);};
+    tick();assert.equal(game.work[34],0);assert.equal(player.model!.channels[0]!.clip,0);
+    assert.equal(run(254).kind,'continue');assert.equal(game.work[34],1);
+    tick();assert.equal(game.work[34],2);assert.equal(gmem.cameraActor,player);
+    assert.equal(player.workView.getInt32(92,true),960);
+    for(let i=0;i<30;i++)tick();
+    assert.equal(game.work[34],3);
+    const start=[...player.physics!.position];
+    gmem.float(0x803520,96);gmem.float(0x80351c,1.2);gmem.word(0x7b92cc,1);
+    tick();assert.equal(player.model!.channels[0]!.clip,2);
+    gmem.word(0x80352c,1);tick();assert.equal(player.model!.channels[0]!.clip,5);
+    gmem.word(0x80352c,0);for(let i=0;i<12;i++)tick();
+    assert.notDeepEqual([...player.physics!.position],start);assert.equal(player.workView.getInt16(274,true),96);
+    assert.ok(footsteps.length>0);
+    if(prepared){
+     chaser.workView.setInt32(116,0,true);
+     for(let i=0;i<600&&game.work[34]===3;i++)tick();
+     assert.equal(game.work[34],5);assert.equal(chaser.model!.channels[0]!.clip,1);
+    }else{
+     const [x,y,z]=player.model!.position;placement.place(chaser,[x+1,y,z],2);
+     tick();assert.equal(game.work[34],4);
+    }
+    actors.clearPlayers();assert.equal(actors.owns(child),false);assert.equal(entry.ownsPrefix(player),false);assert.equal(gmem.cameraActor,null);
+   }finally{
+    actors.clearPlayers();actors.releaseAll();if(gmem.cameraBody){pool.releaseBody(gmem.cameraBody);gmem.cameraBody=null;}
+    await contexts.pop(0);hud.dispose();ui.dispose();resources.dispose();
+   }
   }
  }finally{await reader.close();}
 });

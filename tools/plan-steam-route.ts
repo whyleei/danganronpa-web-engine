@@ -500,6 +500,13 @@ try{
    if([0x7005,0x7009,0x700e,0x7010,0x701d,0x701e,0x7021,0x7022,0x7026,0x7027,0x7028,0x702b,0x7030,0x703d,0x703f,0x7041,0x704a].includes(opcode)||opcode===0x701a&&p[0]===22)
     sites.push({file:name,pc:offset,opcode,args:[...p]});
    if(opcode===0x703f)await typedResources.prepareDependency(word(p),word(p,2));
+   if(opcode===0x7017&&word(p)===500&&p[2]===1){
+    await typedResources.prepare(4);
+    await typedResources.prepare(1);
+    model(250);
+    motionFiles(tables.motionSet(55));
+    for(const id of [75,76,77,78,79,80])await cue(resolveNativeSe(sound,id),true);
+   }
    if(opcode===0x7021)await map(word(p));
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
    if(opcode===0x7043){

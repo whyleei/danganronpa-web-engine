@@ -37,6 +37,7 @@ type ChaserRuntime={
  hitLoop?:(id:number,position:Point3)=>ChaserSound;
  prepareHitEffect?:()=>Promise<void>;
  hitEffect?:(position:Point3)=>NativeEmitterHandle|undefined;
+ resetCamera?:(heading:number)=>void;
 };
 type ChaserHitResources={shock?:ChaserSound;gas?:ChaserSound;gasPosition?:Point3;emitter?:NativeEmitterHandle};
 type ChaserDefense={
@@ -70,7 +71,57 @@ export class NativePlayerChasers<T>{
  }
  private row(id:number){const base=Number(this.chars.getBigUint64(24,true)),count=this.chars.getUint32(32,true);if(id<0||id>=count||base+72*(id+1)>this.chars.byteLength)throw Error('Native063EB0 CHARACTER row unavailable');return base+72*id;}
  private flag500(){return !!(this.game.flags[500>>>5]>>>(500&31)&1);}
- enter(actor:NativePoolActor,target:NativePoolActor|null){const w=actor.workView,bones=actor.work.slice(32,40);actor.work.fill(0,0,176);actor.work.set(bones,32);actor.followTarget=null;actor.followHistory=null;if(this.flag500())throw Error('Native064570 alternate chaser state unavailable');if(actor.characterId>=1&&actor.characterId<=3){for(const [bit,slot]of [[2,2],[8,3]])if(this.game.work[22]&bit){const m=actor.attachments[slot]?.model;if(!m)throw Error('Native063EB0 attachment model unavailable');m.float(120,0);m.float(124,0);}}const row=this.row(actor.characterId);for(const [from,to]of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])w.setUint32(to,this.chars.getUint32(row+from,true),true);if(!actor.model)throw Error('Native063EB0 model unavailable');w.setUint32(72,actor.model.u32(4),true);w.setUint32(68,actor.model.u32(4),true);actor.followTarget=target;actor.followHistory=new Float32Array(768);w.setUint16(108,0,true);w.setUint16(110,0,true);if(target){if(!target.model)throw Error('Native063EB0 follow target model unavailable');actor.followHistory.set(target.model.position,0);this.targetGenerations.set(actor,target.allocationGeneration);}for(const o of [160,156,164])w.setInt32(o,-1,true);actor.flags&=~0x10;requestNativePlayerMotion(actor,0,0,false,true);initializeNativePlayerChannels(actor);this.trace.push('063EB0-follow-history');}
+ enter(actor:NativePoolActor,target:NativePoolActor|null){const w=actor.workView,bones=actor.work.slice(32,40);actor.work.fill(0,0,176);actor.work.set(bones,32);actor.followTarget=null;actor.followHistory=null;if(this.flag500()){this.enterScriptedPursuit(actor);return;}if(actor.characterId>=1&&actor.characterId<=3){for(const [bit,slot]of [[2,2],[8,3]])if(this.game.work[22]&bit){const m=actor.attachments[slot]?.model;if(!m)throw Error('Native063EB0 attachment model unavailable');m.float(120,0);m.float(124,0);}}const row=this.row(actor.characterId);for(const [from,to]of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])w.setUint32(to,this.chars.getUint32(row+from,true),true);if(!actor.model)throw Error('Native063EB0 model unavailable');w.setUint32(72,actor.model.u32(4),true);w.setUint32(68,actor.model.u32(4),true);actor.followTarget=target;actor.followHistory=new Float32Array(768);w.setUint16(108,0,true);w.setUint16(110,0,true);if(target){if(!target.model)throw Error('Native063EB0 follow target model unavailable');actor.followHistory.set(target.model.position,0);this.targetGenerations.set(actor,target.allocationGeneration);}for(const o of [160,156,164])w.setInt32(o,-1,true);actor.flags&=~0x10;requestNativePlayerMotion(actor,0,0,false,true);initializeNativePlayerChannels(actor);this.trace.push('063EB0-follow-history');}
+ /** 064570 replaces attachments on the same chaser and installs 0636A0. */
+ private enterScriptedPursuit(actor:NativePoolActor){
+  const pool=this.factory.pool,g=this.runtime.globals,model=actor.model;
+  if(!model||!this.runtime.resetCamera||this.paramBase+948>this.params.byteLength)
+   throw Error('Native064570 scripted chaser setup unavailable');
+  const equip=(child:NativePoolActor,bone:number)=>{
+   if(!child.model)throw Error('NativeBCAC0 chaser attachment model unavailable');
+   child.model.parent=model;child.model.word(224,bone);child.model.position.fill(0);
+  };
+  const weapon=actor.attachments[2],previous=actor.attachments[3];
+  if(weapon)equip(weapon,130);
+  if(previous){
+   if(previous.model){previous.model.parent=null;previous.model.word(224,-1);}
+   pool.lifecycle.release(previous);actor.attachments[3]=null;
+   const child=pool.allocate(250,1);actor.attachments[3]=child;
+   if(child)equip(child,56);
+  }
+  this.placement.place(actor,[g.readFloat(0x317e20),g.readFloat(0x317e24),g.readFloat(0x317e28)],2);
+  const heading=g.readFloat(0x317e2c);
+  model.heading=heading;model.placementRevision++;
+  this.runtime.resetCamera(heading);
+  actor.update=(a,clock)=>this.updateScriptedPursuit(a as NativePoolActor,clock);
+  actor.workView.setInt32(116,Math.imul(1920,this.params.getInt32(this.paramBase+940,true)),true);
+  this.game.work[34]=0;
+  this.trace.push('064570-scripted-pursuit');
+ }
+ private updateScriptedPursuit(actor:NativePoolActor,clock:NativeWorldClock){
+  const actors=this.factory.pool.lifecycle,g=this.runtime.globals,model=actor.model,channel=model?.channels[0];
+  if(!model||!channel||!actors.owns(actor)||actors.players.chasers[0]!==actor)
+   throw Error('Native0636A0 scripted chaser unavailable');
+  const phase=this.game.work[34],player=actors.players.player,work=actor.workView;
+  if(phase===0){if(channel.clip!==0)this.request(actor,0);return;}
+  if(phase===1&&this.flag500()){
+   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native0612F0 scripted player unavailable');
+   g.cameraActor=player;g.float(0x2e44ec,player.model.heading);
+   player.workView.setInt32(92,this.params.getInt32(this.paramBase+936,true)<<6,true);
+   this.game.work[34]=2;
+  }else if(phase===3){
+   const remaining=work.getInt32(116,true);
+   if(remaining>0){
+    if(channel.clip!==0)this.request(actor,0);
+    work.setInt32(116,remaining-clock.integerDelta,true);
+    if(player instanceof NativePoolActor&&player.model&&distanceXY(player.model.position,model.position)<=this.distanceTuning(944))
+     this.game.work[34]=4;
+   }else if(channel.clip!==1)this.request(actor,1,true);
+   else if(channel.flags&4&&channel.commands&0x1000000)this.game.work[34]=5;
+  }
+  applyNativeActorMotion(actor,clock.floatingDelta);
+  applyNativePlayerSurface(actor,g,this.runtime.collision(),this.floor,clock.integerDelta);
+ }
  async create(current:()=>boolean=()=>true){
   const pool=this.factory.pool,actors=pool.lifecycle,owners=actors.players;
   if(this.flag500())this.game.chaserSlots.set([1,0]);
@@ -104,7 +155,7 @@ export class NativePlayerChasers<T>{
    }catch(error){
     if(actors.owns(actor)&&actor.allocationGeneration===generation){
      if(owners.chasers[slot]===actor)owners.chasers[slot]=null;
-     if(actor.followHistory)this.exit(actor);
+     this.exit(actor);
      this.factory.releaseAttachments(actor);actors.release(actor);
     }
     throw error;
@@ -662,5 +713,7 @@ export class NativePlayerChasers<T>{
   if(this.door?.actor===actor)this.door=undefined;
   this.targetGenerations.delete(actor);
   actor.followHistory=null;
+  const globals=this.runtime.globals,actors=this.factory.pool.lifecycle,player=actors.players.player;
+  if(globals.cameraActor===actor)globals.cameraActor=player&&actors.owns(player)?player:null;
  }
 }

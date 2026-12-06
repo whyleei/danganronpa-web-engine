@@ -68,15 +68,33 @@ export class NativeHealthHud<T> {
    this.trace.push('BF590-D00B0-capacity');
   }
   this.trace.push('BF590-D0460-query');
+  this.updateBatteryFrames(params,skillValues,battery);
+  this.trace.push('BF590-CFF50-native-return');
+ }
+ /** CFF50 also runs while the health timeline is seeking its outro. */
+ updateBatteryFrames(params:Uint8Array,skillValues?:Uint8Array,battery?:{charge:number;progress:number}){
+  this.requireRoot();
+  const partner=new DataView(this.game.bytes.buffer,this.game.bytes.byteOffset,this.game.bytes.byteLength).getUint16(6,true),
+   isHero=hero(this.game.nativeBoot.playerModelId),duel=!!this.flag(499);
   if(duel)throw Error('Native CFF50 duel gauge owner unavailable');
   if(!isHero||partner){
    if(!battery)throw Error('Native 0802C0 gauge sample unavailable');
+   const max=nativeMaximumBattery(params,this.game,skillValues)<<16>>16;
    const progress=battery.charge>=max?0:Math.trunc(battery.progress);
    const frame=Math.max(1,100*(6-battery.charge)-progress);
    this.record(2).seekFrame(frame);this.record(3).seekFrame(frame);
    if(this.v.getInt32(60,true)===5)this.v.setInt32(68,progress,true);
   }
-  this.trace.push('BF590-CFF50-native-return');
+ }
+ /** CFE10 starts the form-specific health outro once, without releasing UI. */
+ advanceHidden(){
+  this.requireRoot();
+  if(this.bytes[73]){
+   const label=this.flag(499)?'fl_vs_out':'fl_komaru_out';
+   for(const index of [0,1,4])this.record(index).seekLabel(label);
+   this.v.setUint16(73,0,true);
+  }
+  this.bytes[74]=1;
  }
  setVisible(visible:boolean){this.requireRoot();nativeHealthHudVisibility({initialized:!!this.bytes[72],flag499:!!this.flag(499),visible},show=>{for(let i=5;i<=29;i++)this.record(0).visibleName(NATIVE_HEALTH_BINDINGS[i][0],show);for(const i of [2,3,4])this.record(i).visible(show);});}
  /** D0700 uses the existing health timelines during the camera takeover. */

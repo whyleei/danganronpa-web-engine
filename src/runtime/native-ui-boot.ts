@@ -680,6 +680,21 @@ export class NativeGameUi<T>{
   for(let i=0;i<8;i++)if(!this.hasKotodama(ORDER[i])){for(const prefix of patterns)r.visibleName(prefix+i+'_000',false);r.visibleName(`p_ktdm_kanji_${i}_001`,false);}this.trace.push('C1020');}
  /** D0EB0's mode transitions retain its suppression and pending bits. */
  setHealthMode(mode:number){const h=this.health,old=h.v.getInt32(60,true);if(!h.bytes[79])return;if(old===3||old===5){if(mode===4)return;if(mode===6){const r=this.r(h.v.getInt32(24,true)),label=new TextDecoder().decode(r.bytes.subarray(144,208)).split('\0')[0];if(label!=='fl_jeno_out'){h.v.setInt32(60,6,true);h.v.setUint16(73,1,true);}return;}}if((old!==7&&old!==2)||mode!==0){h.v.setInt32(60,mode,true);if(old!==mode)h.v.setUint16(73,1,true);}}
+ /** The 060BD0 HUD initialization ends at BE260 on the resident main bank. */
+ initializeScriptedPursuit(params:Uint8Array){
+  this.requireReady();
+  const g=this.globals,selection=g.readWord(0x7b9372),small=!!g.readByte(0x786609);
+  this.health.initializePlayerHealth(params,small);
+  this.health.refreshBattery(params,undefined,{charge:g.readWord(0x7b93d0,true),progress:g.readFloat(0x7b93d4)});
+  this.initializeKotodama(selection);
+  this.updateCounter(this.game.work[22]&4?-2:this.game.stock[selection],selection);
+  this.updateInventory();
+  this.setSmallHud(false);
+  if(!g.readByte(0x2fcf68))return;
+  for(const handle of this.handles)this.r(handle).visible(false);
+  g.byte(0x78660b,1);g.byte(0x786614,0);
+  this.setHealthMode(1);
+ }
  /** D2A60 state 0 advances the selected HUD label before BE520 updates
   * the regular player health presentation. Active alternate modes have
   * their own timing and task owners. */
@@ -709,7 +724,12 @@ export class NativeGameUi<T>{
   }
   const mode=h.v.getInt32(60,true);
   if(!h.bytes[72])throw Error('Native CF460 deferred HUD initialization owner unavailable');
-  if(mode<0||mode>7||mode===1)throw Error('Native D0C40 HUD animation mode unavailable: '+mode);
+  if(mode<0||mode>7)throw Error('Native D0C40 HUD animation mode unavailable: '+mode);
+  if(mode===1){
+   h.advanceHidden();
+   h.updateBatteryFrames(params,skillValues,{charge:g.readWord(0x7b93d0,true),progress:g.readFloat(0x7b93d4)});
+   return;
+  }
   if(mode===0&&h.bytes[73])h.initializePlayerHealth(params,!!g.readByte(0x786609),skillValues);
   if(mode===3||mode===4||mode===6||mode===7){
    if(h.bytes[73]){

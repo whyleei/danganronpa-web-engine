@@ -407,10 +407,7 @@ export class NativePlayerUpdate{
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
   if(!hero&&[0,2,15,16,18].includes(state)&&this.g.readDword(0x2e4504)===1&&owners.scissors?.lockTarget(actor))this.g.dword(0x2e4504,14);
-  this.trace.push('024DA0/BC7A0-motion');
-  applyNativeActorMotion(actor,clock.floatingDelta);
-  applyNativePlayerSurface(actor,this.g,owners.collision(),this.surfaceSample,clock.integerDelta);
-  this.trace.push('024DA0/023060-surface');
+  this.postMotion(actor,clock,owners);
   const movementState=actor.u16(36);
   const layer=((movementState-3)&65535)<=11;
   for(const part of [actor,...actor.attachments]){
@@ -420,6 +417,65 @@ export class NativePlayerUpdate{
   }
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners,clock);
+ }
+ /** 05A120 is installed by 060BD0 on the existing state-1 player. */
+ updateScriptedPursuit(actor:NativePoolActor,clock:NativeWorldClock){
+  const owners=this.owners,{model,physics:body,workView:work}=actor,channel=model?.channels[0],g=this.g;
+  if(!owners||!model||!body||!channel||owners.actors.players.player!==actor||!owners.actors.owns(actor))
+   throw Error('Native05A120 common scripted player unavailable');
+  g.dword(0x2e4504,1);
+  if(this.game.work[34]===2){
+   const remaining=(work.getInt32(92,true)-clock.integerDelta)|0;
+   work.setInt32(92,remaining,true);
+   if(remaining<=0){g.dword(0x2e4490,1053609165);this.game.work[34]=3;}
+  }
+  const controls=this.game.work[34]>=3,magnitude=g.readFloat(0x803520);
+  let clip=0;
+  if(controls){
+   let timer=Math.max(0,(work.getInt16(274,true)-clock.integerDelta)<<16>>16);
+   if(!(g.readDword(0x7ebba0)&0x18800000)&&magnitude!==0){
+    if(g.readWord(0x80352c)&g.readWord(0x7b92cc))timer=480;
+    clip=timer?5:2;
+   }
+   work.setInt16(274,timer,true);
+  }
+  if(channel.clip!==clip)requestNativePlayerMotion(actor,clip,0,false,false,owners.motion);
+  if(clip){
+   const movement=readNativeActorMovement(work);
+   let vectors=this.movementViews.get(body);
+   if(!vectors){vectors=nativeBodyMovementView(body);this.movementViews.set(body,vectors);}
+   const target=nativeWrapAngle(f(nativeWrapAngle(f(g.readFloat(0x2e4408)-f(Math.PI/2)))+g.readFloat(0x80351c)));
+   const {heading}=nativeTurn(movement,{targetHeading:target,normalizedDelta:clock.normalizedDelta,multiplier:1,epsilon:f(.06981316953897476)});
+   body.heading=model.heading=heading;
+   nativeAccelerate(movement,vectors,{running:clip===5,movementAngle:heading,facingAngle:heading,analogScale:f(magnitude/128),
+    speedMultiplier:1,normalizedDelta:clock.normalizedDelta});
+   writeNativeActorMovement(work,movement);
+  }
+  this.postMotion(actor,clock,owners);
+  this.updateHudCounter(g.readWord(0x7b9372),owners);
+  this.playMotionFootsteps(actor,owners);
+ }
+ private postMotion(actor:NativePoolActor,clock:NativeWorldClock,owners:NativePlayerUpdateOwners){
+  this.trace.push('024DA0/BC7A0-motion');
+  applyNativeActorMotion(actor,clock.floatingDelta);
+  applyNativePlayerSurface(actor,this.g,owners.collision(),this.surfaceSample,clock.integerDelta);
+  this.trace.push('024DA0/023060-surface');
+ }
+ private updateHudCounter(selection:number,owners:NativePlayerUpdateOwners){
+  if(!owners.updateWeaponCounter)throw Error('NativeBF5C0 weapon counter owner unavailable');
+  if(selection>=this.game.stock.length)throw Error('NativeBF5C0 weapon selection outside stock');
+  owners.updateWeaponCounter(this.game.work[22]&4?-2:this.game.stock[selection],selection);
+ }
+ private playMotionFootsteps(actor:NativePoolActor,owners:NativePlayerUpdateOwners){
+  const channel=actor.model?.channels[0];
+  if(!channel)throw Error('Native05EEB0 primary channel unavailable');
+  if(!(channel.flags&4)||!(channel.commands&0x500))return;
+  const collision=owners.collision();
+  if(!collision||!owners.playFootstep)throw Error('Native05EEB0 surface or footstep audio owner unavailable');
+  const sample=this.surfaceSample,surface=sample.height<collision.noFloor?sample.mask>>>28:-1;
+  const variant=surface===6||surface===10?2:[3,5,8].includes(surface)?1:0;
+  if(channel.commands&0x100)owners.playFootstep(75+variant);
+  if(channel.commands&0x400)owners.playFootstep(78+variant);
  }
  /** 058B90 hands camera and UI to the player and publishes state 22. */
  beginEnemyControl(style:number){
@@ -1549,19 +1605,8 @@ export class NativePlayerUpdate{
    if(!owners.updateAlternateAura)throw Error('Native0590C0/06AF10 particle release owner unavailable');
    owners.updateAlternateAura(actor,0,false);
   }
-  if(!owners.updateWeaponCounter)throw Error('Native0590C0/BF5C0 weapon counter owner unavailable');
-  if(selection>=this.game.stock.length)throw Error('NativeBF5C0 weapon selection outside stock');
-  owners.updateWeaponCounter(this.game.work[22]&4?-2:this.game.stock[selection],selection);
-  const channel=actor.model?.channels[0];
-  if(!channel)throw Error('Native05EEB0 primary channel unavailable');
-  if((channel.flags&4)&&(channel.commands&0x500)){
-   if(!owners.playFootstep)throw Error('Native05EEB0 footstep audio owner unavailable');
-   const collision=owners.collision()!,sample=this.surfaceSample;
-   const surface=sample.height<collision.noFloor?sample.mask>>>28:-1;
-   const variant=surface===6||surface===10?2:[3,5,8].includes(surface)?1:0;
-   if(channel.commands&0x100)owners.playFootstep(75+variant);
-   if(channel.commands&0x400)owners.playFootstep(78+variant);
-  }
+  this.updateHudCounter(selection,owners);
+  this.playMotionFootsteps(actor,owners);
   w.setUint32(100,w.getUint32(100,true)&0xff0e07ff,true);
   w.setUint16(160,g.readDword(0x7ebba0)&0x18800000?0:g.readWord(0x80352c)&0xf000,true);
   // 059D7D–059E24 keep the player outside the directed controller's

@@ -2,7 +2,7 @@ import {NativeActorPool,NativePoolActor,type NativeActorBody} from './native-act
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import type {NativeGameState} from './native-game-state.ts';
 import {NATIVE_RUNTIME_STORAGE_BASE,NATIVE_RUNTIME_STORAGE_BYTES} from './native-runtime-storage.ts';
-import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './native-camera.ts';
+import {applyNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToRadians} from './native-camera.ts';
 import {NativeTaskStack} from './native-task-stack.ts';
 import type {NativeWorldActor,NativeCameraCandidates,WorldPoint} from './native-world-state.ts';
 const f=Math.fround;
@@ -52,21 +52,46 @@ export type NativePlayerStateDependencies={alternate500:(actor:NativePoolActor)=
  * Successful prefix execution is never a successful state1 entry. */
 export class NativePlayerStateEntry<T>{
  readonly globals:NativePlayerStartupGlobals;readonly trace:string[]=[];private pool:NativeActorPool<T>;private placement:NativeActorPlacement;private game:NativeGameState;private characters:DataView;private params:Uint8Array;private pv:DataView;private paramBase:number;private deps:NativePlayerStateDependencies;
- private owner:NativePoolActor|null=null;private generation=0;
+ private owner:NativePoolActor|null=null;private generation=0;private alternate=false;
  constructor(pool:NativeActorPool<T>,placement:NativeActorPlacement,game:NativeGameState,characters:Uint8Array,params:Uint8Array,globals:NativePlayerStartupGlobals,deps:NativePlayerStateDependencies){this.pool=pool;this.placement=placement;this.game=game;this.characters=new DataView(characters.buffer,characters.byteOffset,characters.length);this.params=params;this.pv=new DataView(params.buffer,params.byteOffset,params.length);const ptr=this.pv.getBigUint64(24,true);if(ptr>BigInt(params.length)||Number(ptr)+568>params.length)throw Error('Native player PARAMS truncated');this.paramBase=Number(ptr);this.globals=globals;this.deps=deps;}
  private flag(id:number){return this.game.flags[id>>>5]>>>(id&31)&1;}private param(offset:number){return this.pv.getInt32(this.paramBase+offset,true);}
  ownsPrefix(actor:NativePoolActor){return this.owner===actor&&actor.allocationGeneration===this.generation;}
+ ownsAlternate(actor:NativePoolActor){return this.alternate&&this.ownsPrefix(actor);}
  enter(actor:NativePoolActor){if(this.owner)throw Error('Native060180 previous player state prefix still owned');if(!this.pool.lifecycle.owns(actor)||!actor.model||!actor.physics)throw Error('Native060180 requires common actor/model/body');this.owner=actor;this.generation=actor.allocationGeneration;const g=this.globals,w=actor.workView,bones=actor.work.slice(32,40);actor.work.fill(0,0,280);actor.playerTool=null;actor.work.set(bones,32);w.setInt16(120,130,true);w.setInt16(122,130,true);this.trace.push('060180-preserve-attachments-reset-work');
-  if(this.flag(500)){this.deps.alternate500(actor);return;}
+  this.alternate=!!this.flag(500);
+  if(this.alternate){
+   this.placeAndTune(actor,120);
+   this.createCameraBody();
+   g.qwordZero(0x317db8);g.qwordZero(0x317dc0);g.word(0x317d90,0);
+   this.deps.alternate500(actor);
+   this.trace.push('060BD0-scripted-pursuit');
+   return;
+  }
   const hero=this.game.nativeBoot.playerModelId>=1&&this.game.nativeBoot.playerModelId<=3,work22=this.game.work[22];
   if(hero){for(const [mask,slot]of [[2,2],[8,3]])if(work22&mask){const m=actor.attachments[slot]?.model;if(!m)throw Error('Native060180 hidden attachment missing');m.float(120,0);m.float(124,0);}
    if(this.flag(498)){actor.playerTool=this.pool.allocate(9,9);if(actor.playerTool?.model){actor.playerTool.model.parent=actor.model;actor.playerTool.model.word(224,w.getInt16(120,true));actor.playerTool.model.position.fill(0);}}
    g.word(0x7b9370,this.flag(499)?2*this.pv.getInt16(this.paramBase+24,true):0);w.setUint32(220,0,true);w.setUint32(224,0,true);w.setUint32(228,0,true);const channel=this.pool.allocateChannel();actor.model.channels[1]=channel;if(channel){channel.word(4,1);channel.word(6,-1);channel.word(2,channel.u16(2)&0xffdc);channel.word(12,0);channel.word(8,0);}this.trace.push('0603BE-second-channel');
   }else{w.setUint32(220,this.deps.spawnEffect64(actor),true);w.setUint32(224,0,true);w.setUint32(228,0,true);w.setUint32(232,3,true);}
-  const count=this.characters.getUint32(32,true),base=this.characters.getBigUint64(24,true),id=actor.characterId;if(id>=count||base>BigInt(this.characters.byteLength)||Number(base)+72*(id+1)>this.characters.byteLength)throw Error('Native player CHARACTER outside source');const row=Number(base)+72*id;
-  for(const [from,to]of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])w.setUint32(to,this.characters.getUint32(row+from,true),true);w.setUint32(72,actor.model.u32(4),true);w.setUint32(68,actor.model.u32(4),true);w.setFloat32(80,f(this.param(0)),true);w.setFloat32(84,f(this.param(4)),true);w.setFloat32(88,f(f(this.param(8))*f(.1)),true);
+  this.placeAndTune(actor,nativeCameraParameterIndex(this.game.nativeBoot.playerModelId));
+  this.createCameraBody();g.setAimingWeapon(null);if(g.interactionActor?.model)g.interactionActor.model.flags|=1;this.trace.push('060796-camera-direction-interaction');
+  if(!g.actionTasks){const wrapper={} as {task:NativeTaskStack<unknown>};wrapper.task=new NativeTaskStack<unknown>(5,wrapper);g.actionTasks=wrapper;}
+  if(!g.inventory){const inventory={memory:new Uint8Array(1496),task:null as unknown as NativeTaskStack<unknown>};inventory.task=new NativeTaskStack<unknown>(6,inventory);g.inventory=inventory;}g.qwordZero(0x317db8);g.qwordZero(0x317dc0);g.word(0x317d90,0);const save=new DataView(this.game.bytes.buffer,this.game.bytes.byteOffset,this.game.bytes.length);if(!save.getUint16(14,true))save.setUint16(14,1,true);this.trace.push('060873-task-owners');
+  const root=this.deps.healthRoot();if(!root)throw Error('NativeD0BE0 health root786810 owner unavailable');const factor=this.flag(499)||!hero?1:new DataView(Uint32Array.of(1054162813).buffer).getFloat32(0,true);root.scaleX=factor;root.scaleY=factor;this.trace.push('D0BE0-health-root-scale');return this.deps.continueAfterD0BE0(actor);
+ }
+ private placeAndTune(actor:NativePoolActor,cameraParameters:number){
+  const g=this.globals,w=actor.workView,model=actor.model!,id=actor.characterId;
+  const count=this.characters.getUint32(32,true),base=this.characters.getBigUint64(24,true);
+  if(id>=count||base>BigInt(this.characters.byteLength)||Number(base)+72*(id+1)>this.characters.byteLength)throw Error('Native player CHARACTER outside source');
+  const row=Number(base)+72*id;
+  for(const [from,to]of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])w.setUint32(to,this.characters.getUint32(row+from,true),true);
+  w.setUint32(72,model.u32(4),true);w.setUint32(68,model.u32(4),true);
+  w.setFloat32(80,f(this.param(0)),true);w.setFloat32(84,f(this.param(4)),true);w.setFloat32(88,f(f(this.param(8))*f(.1)),true);
   this.placement.place(actor,[g.readFloat(0x786a78),g.readFloat(0x786a7c),g.readFloat(0x786a80)],2);this.placement.heading(actor,0);
-  const camera=decodeNativeCameraParameters(this.params,nativeCameraParameterIndex(this.game.nativeBoot.playerModelId));[camera.pitchDegrees,camera.distance,camera.lateralOffset,camera.heightOffset,camera.inputSpeed,camera.minPitchDegrees,camera.maxPitchDegrees,camera.zoom].forEach((n,i)=>g.float(0x7ebbd0+4*i,n));g.float(0x2e44f0,nativeDegreesToRadians(camera.pitchDegrees));for(let i=0;i<6;i++)g.float(0x7ebbf0+4*i,f(f(this.param(512+4*i))*(i?f(.01):1)));
+  applyNativeCameraParameters(g,this.params,cameraParameters);
+  for(let i=0;i<6;i++)g.float(0x7ebbf0+4*i,f(f(this.param(512+4*i))*(i?f(.01):1)));
+ }
+ private createCameraBody(){
+  const g=this.globals;
   // 06072F overwrites the camera pointer even if allocation returns null.
   // BB310 preserves this independent body through same-group map activation.
   const previous=g.cameraBody;
@@ -74,13 +99,11 @@ export class NativePlayerStateEntry<T>{
    throw Error('Native06072F retained camera body lease invalid');
   const body=this.pool.allocateBody();g.cameraBody=body;
   if(previous)this.pool.releaseBody(previous);
-  if(body){body.dword(44,1008981770);body.dword(48,1008981770);body.dword(52,1008981770);body.flags|=0x21;body.ignoreMask|=0x08400000;}g.external.setUint8(0x2e5528-NATIVE_PLAYER_STARTUP_BASE,1);initializeNativePlayerDirections(g,0);g.setAimingWeapon(null);if(g.interactionActor?.model)g.interactionActor.model.flags|=1;this.trace.push('060796-camera-direction-interaction');
-  if(!g.actionTasks){const wrapper={} as {task:NativeTaskStack<unknown>};wrapper.task=new NativeTaskStack<unknown>(5,wrapper);g.actionTasks=wrapper;}
-  if(!g.inventory){const inventory={memory:new Uint8Array(1496),task:null as unknown as NativeTaskStack<unknown>};inventory.task=new NativeTaskStack<unknown>(6,inventory);g.inventory=inventory;}g.qwordZero(0x317db8);g.qwordZero(0x317dc0);g.word(0x317d90,0);const save=new DataView(this.game.bytes.buffer,this.game.bytes.byteOffset,this.game.bytes.length);if(!save.getUint16(14,true))save.setUint16(14,1,true);this.trace.push('060873-task-owners');
-  const root=this.deps.healthRoot();if(!root)throw Error('NativeD0BE0 health root786810 owner unavailable');const factor=this.flag(499)||!hero?1:new DataView(Uint32Array.of(1054162813).buffer).getFloat32(0,true);root.scaleX=factor;root.scaleY=factor;this.trace.push('D0BE0-health-root-scale');return this.deps.continueAfterD0BE0(actor);
+  if(body){body.dword(44,1008981770);body.dword(48,1008981770);body.dword(52,1008981770);body.flags|=0x21;body.ignoreMask|=0x08400000;}
+  g.byte(0x2e5528,1);initializeNativePlayerDirections(g,0);
  }
  /** Browser cancellation/shutdown of this incomplete prefix. This is not a
   * replacement for the full05DB70 native state exit/HUD/audio destructors. */
  finishNativeExit(actor:NativePoolActor){if(!this.ownsPrefix(actor))throw Error('Native player state exit identity changed');this.owner=null;}
- discardPrefix(actor:NativePoolActor){if(this.owner!==actor||actor.allocationGeneration!==this.generation)throw Error('Native player state prefix identity changed');this.deps.discardContinuation?.(actor);if(actor.playerTool){if(actor.playerTool.model){actor.playerTool.model.parent=null;actor.playerTool.model.word(224,-1);}this.pool.lifecycle.release(actor.playerTool);actor.playerTool=null;}if(this.globals.cameraBody){this.pool.releaseBody(this.globals.cameraBody);this.globals.cameraBody=null;}this.globals.actionTasks?.task.dispose();this.globals.inventory?.task.dispose();this.globals.actionTasks=null;this.globals.inventory=null;this.owner=null;}
+ discardPrefix(actor:NativePoolActor){if(this.owner!==actor||actor.allocationGeneration!==this.generation)throw Error('Native player state prefix identity changed');if(this.alternate){if(this.globals.cameraActor===actor)this.globals.cameraActor=null;}else this.deps.discardContinuation?.(actor);if(actor.playerTool){if(actor.playerTool.model){actor.playerTool.model.parent=null;actor.playerTool.model.word(224,-1);}this.pool.lifecycle.release(actor.playerTool);actor.playerTool=null;}if(this.globals.cameraBody){this.pool.releaseBody(this.globals.cameraBody);this.globals.cameraBody=null;}this.globals.actionTasks?.task.dispose();this.globals.inventory?.task.dispose();this.globals.actionTasks=null;this.globals.inventory=null;this.owner=null;}
 }
