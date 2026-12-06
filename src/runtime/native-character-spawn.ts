@@ -59,7 +59,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void;
  retainCue?:(id:number,position:()=>WorldPoint)=>{stop():void}|undefined};
@@ -93,7 +93,8 @@ export const NATIVE_RAMPAGE_ENEMY_TYPE=20;
 export function nativeBallEnemy(type:number){return type===19||type===38||type===71;}
 export const NATIVE_BALL_CUES=[81,101,228,50004,50017,50018,50022,50024,50027,50028] as const;
 export function nativeFlyingEnemy(type:number){return type===21||type===39;}
-export const NATIVE_FLYING_CUES=[81,50003,50004,50017,50018,50019,50022,50024,50027,50028] as const;
+export const NATIVE_FLYING_CUES=[81,101,249,50003,50004,50017,50018,50019,50022,50024,50027,50028] as const;
+export const NATIVE_FLYING_APPROACH_MODEL=311;
 export const NATIVE_RAMPAGE_WAKE_MODEL=276;
 export const NATIVE_RAMPAGE_SWING_MODEL=299;
 export const NATIVE_RAMPAGE_CAPTURE_MODEL=300;
@@ -172,6 +173,7 @@ const flyingAttacks=[Int32Array.of(25,4,50003,28,23,0,0,11,0,75),
  Int32Array.of(25,4,50004,28,28,0,0,11,0,75),Int32Array.of(28,148,0,0,11,0,75)];
 const flyingAccessoryClips=new Map([[14,3],[55,3],[26,2],[27,2],[47,2],[49,2],[25,1],[28,1],[39,1]]); // 068DC0.
 const flyingWindup=Int32Array.of(28,118,0,0,34,1,0,18,11,0,28,33,0,1,9,0,75); // 02A300 bank 101
+const flyingApproach=Int32Array.of(61,NATIVE_FLYING_APPROACH_MODEL,0,0,0,62,0,0,1,34,0,0,29,149,0,1,21,1,75); // bank 103
 // 066A40 selects sequence banks 88, 89, 41 and 86 from 2E19C0.
 const ballAttacks=[Int32Array.of(28,18,0,0,11,0,75),Int32Array.of(28,24,0,0,11,0,75),
  Int32Array.of(25,4,50004,28,28,0,0,11,0,75)];
@@ -536,6 +538,19 @@ class PlacedEnemyController {
   // 0371A0@37277 reduces a nonzero attack kind's priority 2 before dispatch.
   const weak=!this.rescue&&hit.selection===0&&hit.priority===2;
   const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
+  if(this.kind===7&&work.getInt16(190,true)===55&&hit.selection===0&&!hit.powered){
+   // 068F20 → 02BA00 applies HP damage without replacing the active approach or its model.
+   this.weakDefeat=weak;
+   if(weak){
+    if(!this.attack||!frame.weakShot)throw Error('Native068F20 flying weak-shot owners unavailable');
+    frame.weakShot.show();this.attack.playCue(50028);this.attack.playCue(101);frame.weakShot.charge();
+   }else if(!this.hitEffectCooldown){
+    if(!frame.impact)throw Error('Native0379A0 flying impact owner unavailable');
+    frame.impact(hit.origin,0);this.hitEffectCooldown=4;
+   }
+   this.pendingHit=null;this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
+   return;
+  }
   if(this.rescue){
    if(hit.selection>3&&hit.selection!==7)throw Error('Native0371A0 rescue hit kind unavailable: '+hit.selection);
    this.hitFromBehind=Math.abs(nativeAngleDifference(actor.model!.heading,hit.bearing))>=f(Math.PI/2);
@@ -941,7 +956,8 @@ class PlacedEnemyController {
   const impulse=this.actionImpulse;
   if(this.passThrough)body!.flags|=0x80;
   if(this.trackingPoint){
-   const point=this.predictiveAim?.point??this.liveTarget?.model?.position??this.trackingPoint;
+   const flyingGoal=this.kind===7&&work.getInt16(190,true)===55?this.approach?.goal:undefined;
+   const point=this.predictiveAim?.point??flyingGoal??this.liveTarget?.model?.position??this.trackingPoint;
    const heading=point[0]===model!.position[0]&&point[1]===model!.position[1]?work.getFloat32(72,true):nativeBearing([...model!.position],[...point]);
    if(this.moveFacing===1)this.stepSequenceRun(frame,heading,this.sequenceSpeed,this.facingLocked);
    else if(this.moveFacing===0)this.stepApproach({goal:[...point]},frame,false,heading);
@@ -1764,7 +1780,8 @@ class PlacedEnemyController {
   if(this.throwingGrenade&&this.grenadeReserveTicks>=0&&this.grenadeReserveTicks--===0)this.grenades!.reserveNext();
   if(complete){
    if(this.rampage)this.clearSequenceAction();
-   this.swinging=false;this.throwingGrenade=false;this.sequence.words=null;
+   if(!(this.kind===7&&this.actor.workView.getInt16(190,true)===55&&this.approach))this.swinging=false;
+   this.throwingGrenade=false;this.sequence.words=null;
   }
   return true;
  }
@@ -1828,6 +1845,14 @@ class PlacedEnemyController {
   if(this.patrolDestination){
    this.advanceApproach(frame,this.patrolDestination);
    if(!this.approach)this.patrolDestination=null;
+   return;
+  }
+  if(this.kind===7&&work.getInt16(190,true)===55&&this.approach){
+   const target=this.liveTarget?.model??frame.player?.model;
+   if(target)this.advanceApproach(frame,target.position,false);
+   else this.approach=null;
+   if(this.approach)this.advanceTargetSequence(frame);
+   else{this.clearSequenceAction();this.sequence.words=null;this.swinging=false;work.setInt16(190,0,true);}
    return;
   }
   if(this.rescue&&this.approach&&!this.liveTarget)this.approach=null;
@@ -1963,7 +1988,18 @@ class PlacedEnemyController {
     this.sequence.variables[0]=duration;
     return;
    }
-   if(command.command===55)throw Error('Native0691D0 flying approach or attached attack unavailable: '+command.command);
+   if(command.command===55){
+    const target=this.liveTarget?.model??frame.player?.model,multiplier=frame.flyingApproachSpeed;
+    if(!target||!this.attack||multiplier===undefined)throw Error('Native0691D0 flying approach owners unavailable');
+    this.clearSequenceAction();
+    this.actor.stageFlags&=~1;this.actor.physics!.flags&=0xdfef;
+    this.actor.workView.setInt16(190,55,true);
+    this.beginApproach([...target.position],f((command.extra||1000)/1000),-1,300,true);
+    this.attackKind=19;this.attackDamage=this.actor.workView.getInt16(208,true);this.swinging=true;
+    this.cueSlots.fill(-1);this.startSequence(flyingApproach);this.sequenceSpeed=multiplier;
+    this.attack.playCue(249);
+    return;
+   }
    if(command.command===15){this.startFlyingDetonation(frame);return;}
    const attack=flyingAttacks[command.command-12];
    if(attack){
@@ -2211,7 +2247,7 @@ class PlacedEnemyController {
   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=true;this.grenadeReserveTicks=100;
   return true;
  }
- private get attackMask(){return this.state===8?2053:2049;}
+ private get attackMask(){return this.state===8?2053:this.kind===7?this.flyingProjectileMask:2049;}
  private releaseGrenade(hand:0|1,frame:ClassZeroFrame){
   const {model,workView:work}=this.actor,target=this.liveTarget??frame.player,ai=this.aiOwner;
   if(!model||!target?.model||!ai||!this.grenades)throw Error('Native064A50 grenade release target unavailable');
@@ -2243,7 +2279,7 @@ class PlacedEnemyController {
   this.targetPursuit=undefined;
   this.approach={left,repath:24,nearLeft,nearSquared:f(near*near),outerSquared:f(outer*outer),goal,gain:1,fast,lastX,lastY};
  }
- private advanceApproach(frame:ClassZeroFrame,target:Position){
+ private advanceApproach(frame:ClassZeroFrame,target:Position,move=true){
   const a=this.approach!,[x,y]=this.actor.model!.position,dx=f(target[0]-x),dy=f(target[1]-y);
   const squared=f(f(dx*dx)+f(dy*dy));
   const rampageChase=this.rampage&&this.actor.workView.getInt16(190,true)===13;
@@ -2287,6 +2323,7 @@ class PlacedEnemyController {
    a.repath=Math.abs(planned.period)*(a.fast?1:2)*(this.actor.characterId===48?1:2);
    a.goal=planned.goal;
   }else a.repath--;
+  if(!move)return;
   if(rampageChase)this.stepSequenceRun(frame,nativeBearing([...this.actor.model!.position],[...a.goal]),4,false);
   else this.stepApproach(a,frame,pursuit?pursuit.gait!==2:true);
  }
@@ -2735,7 +2772,7 @@ class PlacedEnemyController {
   const rampageAction=this.rampage&&[11,12,13,15,22,41,54,55,56,57,58,102,104,105].includes(command);
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
-  const flyingAttack=this.kind===7&&(command>=12&&command<=14||command===53);
+  const flyingAttack=this.kind===7&&(command>=12&&command<=14||command===53||command===55);
   const ballAttack=this.kind===5&&[11,15,20,53,55,56].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
@@ -2951,6 +2988,7 @@ type PlacedEnemyBindings={
  contactProjectileSpread?:number;
  flyingWindupTicks?:number;
  flyingProjectileSpeeds?:readonly[number,number];
+ flyingApproachSpeed?:number;
  prepareBallResidue?:()=>Promise<void>;
  enemyEffect?:ClassZeroFrame['enemyEffect'];
  projectileRandom?:NativeRandom;
@@ -3208,7 +3246,7 @@ export class NativePlacedEnemies<T> {
   }
   const controlStyle=this.bindings.beginControl?nativeControlEnemyStyle(type):-1;
   const controller=new PlacedEnemyController(actor,tuning,()=>this.release(actor),ai,attack,shockAssets,grenades,rescue,
-   rampage||kind===3||kind===4||kind<2&&controlStyle>=0?pool:undefined,kind,this.bindings.startScoutAlarm,rampage,controlStyle);
+   rampage||kind===3||kind===4||kind===7||kind<2&&controlStyle>=0?pool:undefined,kind,this.bindings.startScoutAlarm,rampage,controlStyle);
   body.flags&=~4;
   if(kind!==2&&!rescue)model.channels[1]=pool.allocateChannel();
   owners.controllers[slot]=controller;
@@ -3267,7 +3305,7 @@ export class NativePlacedEnemies<T> {
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
    const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,chasers,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
-    controllers,shotOrigin,propagateShock,notifyHit,claimControl:this.claimControl,releaseControl:this.releaseControl,controlInput:globals,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,contactProjectiles:projectiles,flyingWindupTicks:this.bindings.flyingWindupTicks,flyingProjectileSpeeds:this.bindings.flyingProjectileSpeeds,blast,defeat:this.bindings.defeat};
+    controllers,shotOrigin,propagateShock,notifyHit,claimControl:this.claimControl,releaseControl:this.releaseControl,controlInput:globals,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,contactProjectiles:projectiles,flyingWindupTicks:this.bindings.flyingWindupTicks,flyingProjectileSpeeds:this.bindings.flyingProjectileSpeeds,flyingApproachSpeed:this.bindings.flyingApproachSpeed,blast,defeat:this.bindings.defeat};
    if(phase===0){controller.update(frame);controller.refreshFlyingAttachments();}
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);
@@ -3420,6 +3458,7 @@ export class NativePlacedEnemies<T> {
    grenade&&this.prepareGrenadeAssets(),!rescue&&!passiveNpc&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
    flying&&this.bindings.enemyEffect&&!this.factory.pool.resources.effects.has(NATIVE_ENEMY_GRENADE_EXPLOSION)&&this.factory.pool.resources.effect(NATIVE_ENEMY_GRENADE_EXPLOSION),
    ...(flying?NATIVE_FLYING_PROJECTILE_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
+   flying&&this.factory.pool.resources.ensureEventModel(NATIVE_FLYING_APPROACH_MODEL),
    ...(flying&&this.bindings.enemyEffect?NATIVE_FLYING_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),
    ...(ball?NATIVE_BALL_PROJECTILE_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
    ...(ball&&this.bindings.enemyEffect?NATIVE_BALL_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),

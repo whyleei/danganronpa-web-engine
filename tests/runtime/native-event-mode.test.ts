@@ -2771,6 +2771,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
     contactProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
     flyingWindupTicks:params.readInt16LE(Number(params.readBigUInt64LE(24))+1308),
     flyingProjectileSpeeds:[1300,1304].map(offset=>Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+offset)/100)) as [number,number],
+    flyingApproachSpeed:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1320)/100),
     prepareBallResidue:()=>aiming.prepareBallResidue(),
     grenadeEffects:{sound:id=>projectileCues.push(id),explode:unexpected,enemyDamage:0},
     startScoutAlarm:()=>{scoutAlarms++;return {stop(){scoutAlarms--;}};},
@@ -3202,11 +3203,12 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       const actorOwners=pool.lifecycle.players,model=flyer.model!,parts=flyer.attachments.slice(2,4);
       actorOwners.player=defender;defender.flags|=1;
       const primary=model.channels[0],action=()=>flyer.workView.getInt16(190,true);
-      const frame=()=>{
+      const frame=(afterMotion?:()=>void)=>{
        enemies.updateControllers(0,clock,pose,motion);
        for(const actor of pool.lifecycle.ordered())if(actor instanceof NativePoolActor&&actor.model&&actor!==defender){
         actor.model.flags&=~0x1000;motion.update(actor.model,clock);
        }
+       afterMotion?.();
        enemies.updateControllers(1,clock,pose,motion);enemies.updateControllers(2,clock,pose,motion);
       };
       const projectile=(id:number)=>[...pool.lifecycle.ordered()].find(a=>a instanceof NativePoolActor&&a.id===id) as NativePoolActor|undefined;
@@ -3294,16 +3296,55 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.deepEqual(projectileEffectStops.slice(-2),[88,87]);
        for(let n=0;n<180&&nextAction()===13;n++)frame();
        assert.notEqual(nextAction(),13);
+       const approachOrigin=[...next.model!.position] as [number,number,number];
+       placement.place(defender,[approachOrigin[0]+6,approachOrigin[1]+2,approachOrigin[2]],0);
+       defender.word(36,0);defender.stageFlags&=~9;defender.bytes[68]=0;
        aiChoice=17;for(let n=0;n<4&&nextAction()!==14;n++)frame();aiChoice=undefined;
        assert.equal(nextAction(),14);
        assert.deepEqual(next.attachments.slice(2,4).map(part=>part!.model!.channels[0]!.clip),[3,3]);
        frame();assert.equal(next.model!.channels[0]!.clip,11);
-       // The callee remains an explicit boundary after the original clip.
-       assert.throws(()=>{for(let n=0;n<180;n++)frame();},/Native0691D0 flying approach or attached attack unavailable: 55/);
+       for(let n=0;n<180&&nextAction()!==55;n++)frame();
+       assert.equal(nextAction(),55);assert.deepEqual(attackCues.at(-1),[249,7]);
+       frame();assert.equal(windup.clip,12);
+       const approachEffect=projectile(311)!;assert.ok(approachEffect);assert.equal(approachEffect.model!.parent,next.model);
+       const before=next.workView.getInt16(80,true),heading=next.model!.heading;
+       const [sx,sy,sz]=next.model!.position;
+       assert.ok(enemies.offerStandardHit(next,[...defender.model!.position],[sx+Math.cos(heading),sy+Math.sin(heading),sz],0,100,false));
+       enemies.updateControllers(2,clock,pose,motion);
+       assert.equal(nextAction(),55);assert.equal(next.workView.getInt16(80,true),before);
+       frame();assert.equal(nextAction(),55);assert.equal(next.workView.getInt16(80,true),before-100);
+       assert.equal(projectile(311),approachEffect);
+       const classRow=Number(chars.readBigUInt64LE(24))+72*next.characterId;
+       const hitBone=chars.readInt16LE(classRow+28),hitPoint=new Float32Array(3);
+       let travelled=false;
+       for(let n=0;n<120&&nextAction()===55;n++){
+        solver.advance(next.physics!,[],clock);
+        for(let axis=0;axis<3;axis++)next.model!.position[axis]=next.physics!.position[axis];
+        travelled||=next.model!.position[0]!==approachOrigin[0]||next.model!.position[1]!==approachOrigin[1];
+        frame(()=>{
+         if(!travelled||!(windup.commands&0xe00000))return;
+         pose.evaluate(next.model!,clock);pose.bonePosition(next.model!,hitBone,hitPoint,0);
+         placement.place(defender,[hitPoint[0],hitPoint[1],hitPoint[2]-(defender.physics!.height+defender.physics!.below)*.5],0);
+         defender.bytes[68]=refreshNativeActorBounds(defender,{shapes:()=>[],
+          volumes:()=>({count:0,ends:new Float32Array(defender.bytes.buffer,256,6),radii:new Float32Array(defender.bytes.buffer,72,1)}),
+          evaluatePose:unexpected,bonePosition:unexpected})!.count;
+        });
+       }
+       assert.ok(travelled);assert.equal(nextAction(),15);assert.ok(!pool.lifecycle.owns(approachEffect));
+       assert.equal(defender.u16(36),1);assert.equal(defender.u16(1370),8);assert.equal(explosions.at(-1),150);
       }finally{enemies.discard(next);}
       const retiring=create()!;
       assert.ok(retiring instanceof NativePoolActor);
-      for(let n=0;n<4&&retiring.workView.getInt16(190,true)!==60;n++)frame();
+      const retiringAction=()=>retiring.workView.getInt16(190,true);
+      for(let n=0;n<4&&retiringAction()!==60;n++)frame();
+      const [rx,ry,rz]=retiring.model!.position;
+      placement.place(defender,[rx+.5,ry,rz],0);
+      aiChoice=17;for(let n=0;n<4&&retiringAction()!==14;n++)frame();aiChoice=undefined;
+      assert.equal(retiringAction(),14);
+      for(let n=0;n<180&&retiringAction()!==55;n++)frame();
+      assert.equal(retiringAction(),55);
+      frame();assert.equal(retiringAction(),0);assert.equal(projectile(311),undefined);
+      placement.place(defender,[rx+3,ry+2,rz],0);
       aiChoice=16;frame();aiChoice=undefined;
       for(let n=0;n<60&&!projectile(684);n++)frame();
       const attached=projectile(684)!;assert.equal(attached?.model?.parent,retiring.model);
