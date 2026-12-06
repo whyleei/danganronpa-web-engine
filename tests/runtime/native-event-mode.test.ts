@@ -2066,6 +2066,36 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(enemies.inScriptCombat(lookout,ordinary.record),true);
        assert.deepEqual(rampageCues.slice(ordinaryCueStart),[[50023,6],[156,6]]);
        assert.equal(activeNotice()?.model?.parent,lookout.model);
+       const tuningOffset=Number(tuning.readBigUInt64LE(24))+232*(lookout.characterId-5);
+       const retainedTicks=60*tuning.readInt16LE(tuningOffset+28);
+       assert.ok(retainedTicks>0&&retainedTicks<1800);
+       const visiblePoint:WorldPoint=[ox,Math.fround(oy-.85),oz];
+       const hiddenPoint:WorldPoint=[9999,9999,oz];
+       placement.place(newHero,hiddenPoint,0);
+       for(let n=0;n<retainedTicks;n++)frame();
+       placement.place(newHero,visiblePoint,0);
+       frame();
+       assert.equal(enemies.inScriptCombat(lookout,ordinary.record),true);
+       assert.equal(rampageCues.length-ordinaryCueStart,2);
+
+       placement.place(newHero,hiddenPoint,0);
+       // A visible sample reloads +1658 while keeping phase 3.
+       for(let n=0;n<retainedTicks;n++)frame();
+       assert.equal(enemies.inScriptCombat(lookout,ordinary.record),true);
+       frame();
+       assert.equal(enemies.inScriptCombat(lookout,ordinary.record),false);
+       assert.equal(reaction(lookout),3);
+       assert.equal(lookout.model!.channels[0]!.clip,nativeEnemyMotionClip(6,1));
+       assert.equal(activeNotice(),undefined);
+       for(let n=0;n<900&&reaction(lookout)===3;n++)frame();
+       assert.equal(reaction(lookout),45);
+       frame();
+       assert.equal(lookout.model!.channels[0]!.clip,nativeEnemyMotionClip(6,73));
+       placement.place(newHero,visiblePoint,0);
+       frame();
+       assert.equal(enemies.inScriptCombat(lookout,ordinary.record),true);
+       assert.deepEqual(rampageCues.slice(ordinaryCueStart),[[50023,6],[156,6],[50023,6],[156,6]]);
+       assert.equal(activeNotice()?.model?.parent,lookout.model);
       }finally{
        selection.select=originalSelect;
        enemies.discard(lookout);

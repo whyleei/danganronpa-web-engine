@@ -260,7 +260,10 @@ class PlacedEnemyController {
  private readonly sightRange:number;
  private readonly sightNear:number;
  private readonly alertSightRange:number;
+ private readonly sightRetentionTicks:number;
+ private sightLossEnabled=true;
  private sightDelay:number|undefined;
+ private sight?:{phase:2|3|5;ticks:number;turn?:Position};
  private notice?:{actor:NativePoolActor;generation:number;ticks:number;closing:boolean};
  private allyNotice?:{actor:NativePoolActor;generation:number;position:Position;waiting:boolean};
  private readonly noticeBasis=Float32Array.of(6,0,0,0,0,6,0,0,0,0,6,0,0,0,0,1);
@@ -316,6 +319,7 @@ class PlacedEnemyController {
   this.sightRange=tuning.getInt16(22,true);
   this.sightNear=tuning.getInt16(24,true);
   this.alertSightRange=tuning.getInt16(26,true);
+  this.sightRetentionTicks=(60*tuning.getInt16(28,true)<<16)>>16;
   this.approachRadius=f(tuning.getInt16(30,true)/105);
   this.rescueApproachRadius=f(tuning.getInt16(30,true)/125);
   this.targetRadius=f(tuning.getInt16(30,true)/100);
@@ -1116,6 +1120,7 @@ class PlacedEnemyController {
  }
  private ai(frame:ClassZeroFrame){
   const state=this.sequence;
+  if(this.state===2&&this.sight?.phase===5){this.advanceSightSearch(frame);return;}
   if(this.state===9){
    const action=this.resumeAction;
    if(!action)throw Error('Native03CF60 recovery action unavailable');
@@ -1452,6 +1457,7 @@ class PlacedEnemyController {
   }else{
    // 039AC0(60) -> 037F80(0) / 03DE50(0,1): publish the target and
    // defer attached effects until the later controller phase.
+   this.sightLossEnabled=false; // Action 60 clears the +1660 sight-loss enable byte.
    this.state=3;
    this.enteredPlayerCombat=!this.rescue;
    this.useTarget(frame.player);
@@ -2078,12 +2084,30 @@ class PlacedEnemyController {
  private advanceSightCombat(frame:ClassZeroFrame){
   const {actor,aiOwner,attack,sequencePool,sightDelay}=this;
   const player=frame.player,model=actor.model!;
-  if(!this.rampage||this.state!==1||this.sightWarmup||this.passThrough||!player?.model||
+  const sight=this.state===3&&this.sight?.phase!==5||this.state===2&&this.sight?.phase===5?this.sight:undefined;
+  if(!this.rampage||this.state!==1&&!sight||this.sightWarmup||this.passThrough||
    sightDeferredActions.has(actor.workView.getInt16(190,true)))return;
-  if(!aiOwner)throw Error('Native039480 delayed combat sight owner unavailable');
-  if(aiOwner.scanDisabled()||!nativeAiTargetVisible(actor,model.heading,player,frame.collision,frame.actors,this.floor,
-   this.sightCone,this.sightRange,this.cautiousSight,this.sightNear))return;
+  if(!aiOwner)throw Error('Native039480 combat sight owner unavailable');
+  // 039480 reads ENEMY64 +26 and twice +24 in awareness phases 2, 3 and 5.
+  const visible=player?.model&&!aiOwner.scanDisabled()&&nativeAiTargetVisible(actor,model.heading,player,frame.collision,
+   frame.actors,this.floor,this.sightCone,sight?this.alertSightRange:this.sightRange,!sight&&this.cautiousSight,
+   this.sightNear*(sight?2:1));
+  if(!visible){
+   if(this.state!==3||!sight||!this.sightLossEnabled)return;
+   // 0398F0 enters phase 3 on the first miss. It tests for zero before decrementing.
+   if(sight.phase===2){sight.phase=3;sight.ticks=this.sightRetentionTicks;return;}
+   if(sight.ticks){sight.ticks=(sight.ticks-1<<16)>>16;return;}
+   this.clearPrimaryActions();
+   this.damageNotice=null;
+   this.state=2;
+   this.sight={phase:5,ticks:1800};
+   this.startSequence(classZeroWaitVariants.get(3)!);
+   actor.workView.setInt16(190,3,true);
+   return;
+  }
   if(sightDelay!==undefined&&sightDelay>0){this.sightDelay=sightDelay-frame.clock.integerDelta;return;}
+  // 037E60 reloads +1658 when already in phase 2 or 3, without replaying the warning.
+  if(this.state===3&&sight){sight.ticks=this.sightRetentionTicks;return;}
   if(!attack||!sequencePool||!frame.controlInput)throw Error('Native037E60 combat notice owners unavailable');
   attack.playCue(50023);
   const existing=this.notice,actors=sequencePool.lifecycle;
@@ -2098,7 +2122,8 @@ class PlacedEnemyController {
   attack.playCue(156);
   this.sightDelay=undefined;
   this.clearPrimaryActions();
-  this.commands=null;this.waitTicks=null;this.sequence.words=null;this.scriptPoint=null;
+  this.commands=null;this.waitTicks=null;this.sequence.words=null;this.scriptPoint=null;this.damageNotice=null;
+  this.sight={phase:2,ticks:this.sightRetentionTicks};
   this.state=3;this.enteredPlayerCombat=true;this.useTarget(player);
   const [x,y]=model.position,radiusSquared=f(this.noticeRadius*this.noticeRadius);
   for(const target of frame.actors()){
@@ -2109,6 +2134,33 @@ class PlacedEnemyController {
    if(!(receiver instanceof PlacedEnemyController))throw Error('Native035E30 ally notice controller unavailable');
    receiver.receiveCombatNotice(actor,frame);
   }
+ }
+ /** 03D740 runs a search turn and idle while no target passes 039480. */
+ private advanceSightSearch(frame:ClassZeroFrame){
+  const sight=this.sight!,{actor}=this,model=actor.model!,work=actor.workView;
+  if(sight.turn){
+   const goal=nativeBearing([...model.position],[...sight.turn]);
+   if(Math.abs(nativeAngleDifference(model.heading,goal))<=f(Math.PI/180)){
+    sight.turn=undefined;
+    work.setInt16(190,32,true);
+    this.startSequence(rescueIdle);
+   }else{
+    this.targetMotion(frame,73);
+    this.turnToward(goal,frame.clock.normalizedDelta);
+   }
+  }
+  this.advanceTargetSequence(frame);
+  if(sight.turn||this.sequence.words){
+   if(sight.ticks>0)sight.ticks--;
+   else throw Error('Native03D740 class6 search expiry action 48 unavailable');
+   return;
+  }
+  if(!frame.player?.model)return;
+  // 0045E0 adds the RNG integer directly to the heading, then stores a world point.
+  const heading=nativeWrapAngle(f(model.heading+this.aiOwner!.random.inclusive(-30,30)));
+  const [x,y,z]=model.position;
+  sight.turn=[f(x+f(Math.cos(heading))),f(y+f(Math.sin(heading))),z];
+  work.setInt16(190,45,true);
  }
  /** 039250 switches the native sign to clip 2 and retires its actor. */
  private updateNotice(frame:ClassZeroFrame){
