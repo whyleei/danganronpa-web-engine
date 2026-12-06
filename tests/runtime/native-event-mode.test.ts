@@ -3121,7 +3121,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
    const projectileCues:number[]=[],projectileEffectStops:number[]=[];
-   const ballRollCues:number[]=[],ballRollStops:number[]=[],ballHitEffects:number[]=[],rescueVoices:number[]=[];
+   const ballRollCues:number[]=[],ballRollStops:number[]=[],ballHitEffects:number[]=[],rescueVoices:number[]=[],controlStyles:number[]=[];
    const residueReleased:string[]=[];
    const residueUi=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
     load:read,texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:'residue'};},
@@ -3129,7 +3129,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const aiming=new NativePlayerAiming(pool,startup,residueUi);
    let aiChoice:number|undefined,aiArgument=0,scoutAlarms=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
-    surfaceGlobals:startup,beginControl:unexpected,
+    surfaceGlobals:startup,beginControl:style=>controlStyles.push(style),
     projectileRandom:g.random,
     contactProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
     flyingWindupTicks:params.readInt16LE(Number(params.readBigUInt64LE(24))+1308),
@@ -3426,10 +3426,10 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.equal(b.game.playerHealth,Math.max(0,maxHP-target.u16(1368)));
        assert.deepEqual(voices,[785,786]);
        const hp=()=>ball.workView.getInt16(80,true),action=()=>ball.workView.getInt16(190,true);
-       const shoot=(region:number)=>{
+       const shoot=(region:number,selection=0)=>{
         const [bx,by,bz]=ball.model!.position,h=ball.model!.heading+Math.PI/6;
         const point=[bx+Math.cos(h),by+Math.sin(h),bz] as [number,number,number];
-        assert.ok(enemies.offerStandardHit(ball,[...target.model!.position],point,region,100,false));
+        assert.ok(enemies.offerStandardHit(ball,[...target.model!.position],point,region,100,false,selection));
         enemies.updateControllers(2,clock,sweepPose,motion);
        };
        const beforeRoll=hp();
@@ -3438,6 +3438,9 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        for(let n=0;n<180&&action()!==55;n++)tick();
        assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);assert.equal(primary.speed,48);
        shoot(0);assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);
+       shoot(0,5);
+       assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);
+       assert.equal(pool.lifecycle.players.selectedController,-1);assert.deepEqual(controlStyles,[]);
        let moved=false;
        const from=[...ball.model!.position];
        for(let n=0;n<360&&action()===55;n++){
@@ -3467,6 +3470,37 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.ok(!slots.some(controller=>controller?.actor===ball));
        const fallRow=owned.placements.find(p=>p.type==='character'&&p.id===1&&[23,24].includes(p.group)&&decodeNativePlacedCharacter(p.data,name=>tables.characterByName(name).id).characterId===38)!;
        const spawnFall=await enemies.prepareGenerated(fallRow.data,fallRow.chunk,id=>preload.prepare(id));
+       const controlled=spawnFall()!;
+       assert.ok(controlled instanceof NativePoolActor);
+       try{
+        const [x,y,z]=controlled.model!.position;
+        const attack=controlled.model!.channels[0]!;
+        const hp=controlled.workView.getInt16(80,true);
+        placement.heading(controlled,0);
+        assert.ok(enemies.offerStandardHit(controlled,[x+2,y,z],[x+.25,y,z],0,1,false,5));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.deepEqual(controlStyles,[27]);
+        assert.equal(slots[pool.lifecycle.players.selectedController]?.actor,controlled);
+        assert.equal(controlled.workView.getInt16(80,true),hp);
+        startup.word(0x7b92f0,128);startup.word(0x80352e,128);
+        enemies.updateControllers(0,clock,sweepPose,motion);
+        startup.word(0x80352e,0);
+        assert.equal(controlled.workView.getInt16(190,true),15);
+        let marked=false;
+        for(let n=0;n<180&&!marked;n++){
+         enemies.updateControllers(0,clock,sweepPose,motion);
+         controlled.model!.flags&=~0x1000;
+         motion.update(controlled.model!,clock);
+         marked=attack.clip===24&&!!(attack.commands&0xe00000);
+        }
+        assert.ok(marked);
+        assert.equal(controlled.model!.channels[0],attack);
+        const portrait=await read('data/_cg/ha/act_mnkm_en05_metal_uv.btx');
+        assert.equal(decodeNativeUiTexture(portrait).width,1024);
+        enemies.releaseControl();
+        assert.equal(pool.lifecycle.players.selectedController,-1);
+        assert.ok(pool.lifecycle.owns(controlled));
+       }finally{enemies.discard(controlled);}
        const falling=spawnFall()!;assert.ok(falling instanceof NativePoolActor);assert.equal(falling.characterId,38);
        const fallAction=()=>falling.workView.getInt16(190,true),fallHp=()=>falling.workView.getInt16(80,true);
        const fallFrame=()=>{
@@ -3980,6 +4014,46 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        }
        assert.ok(rose);assert.equal(action(),26);assert.equal(hp(),Math.max(0,initialHp-weakDamage));
       }finally{enemies.discard(struck);}
+      enemies.clearProjectiles();
+      const controlled=create(),opponent=create();
+      assert.ok(controlled instanceof NativePoolActor&&opponent instanceof NativePoolActor);
+      try{
+       const [x,y,z]=controlled.model!.position;
+       placement.heading(controlled,0);placement.place(defender,[x+8,y,z],0);
+       defender.bytes[68]=0;
+       assert.ok(enemies.offerStandardHit(controlled,[x+2,y,z],[x+.25,y,z],0,1,false,5));
+       enemies.updateControllers(2,clock,pose,motion);
+       assert.deepEqual(controlStyles,[28]);
+       assert.equal(actorOwners.controllers[actorOwners.selectedController]?.actor,controlled);
+       startup.word(0x7b92f0,128);startup.word(0x80352e,128);
+       frame();
+       startup.word(0x80352e,0);
+       assert.equal(controlled.workView.getInt16(190,true),12);
+       for(let n=0;n<180&&!projectile(64);n++)frame();
+       const shot=projectile(64)!;
+       assert.ok(shot&&shot.model!.parent===null);
+       assert.equal(controlled.model!.channels[0]!.clip,19);
+       assert.equal(projectileCues.at(-1),247);
+       const portrait=await read('data/_cg/ha/act_mnkm_en07_metal_uv.btx');
+       assert.equal(decodeNativeUiTexture(portrait).width,1024);
+       // The launched shot retains 2053 even after the controlling slot is released.
+       enemies.releaseControl();
+       assert.equal(actorOwners.selectedController,-1);
+       const [sx,sy,sz]=shot.model!.position;
+       for(let n=0;n<10&&pool.lifecycle.owns(shot);n++){
+        const position=shot.physics!.position;
+        position[0]=sx+.05*n;position[1]=sy;position[2]=sz+2;
+        shot.physics!.contactFlags=0;
+        for(let axis=0;axis<3;axis++)shot.model!.position[axis]=position[axis];
+        placement.place(opponent,[position[0],position[1],position[2]-(opponent.physics!.height+opponent.physics!.below)*.5],0);
+        opponent.bytes[68]=refreshNativeActorBounds(opponent,{shapes:()=>[],
+         volumes:()=>({count:0,ends:new Float32Array(opponent.bytes.buffer,256,6),radii:new Float32Array(opponent.bytes.buffer,72,1)}),
+         evaluatePose:unexpected,bonePosition:unexpected})!.count;
+        frame();
+       }
+       assert.equal(pool.lifecycle.owns(shot),false);
+       assert.equal(projectileCues.at(-1),180);
+      }finally{enemies.discard(controlled);enemies.discard(opponent);}
      }finally{
       if(pool.lifecycle.owns(flyer))enemies.discard(flyer);
       pool.lifecycle.players.player=null;factory.releaseAttachments(defender);pool.lifecycle.release(defender);

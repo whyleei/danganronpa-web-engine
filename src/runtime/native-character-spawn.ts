@@ -82,11 +82,16 @@ export function nativeControlEnemyStyle(type:number){
   case NATIVE_GRENADE_ENEMY_TYPE:return 2;
   case NATIVE_JUMP_ENEMY_TYPE:return 3;
   case 17:return 4;
+  case 19:return 5;
+  case 21:return 7;
   case 34:return 23;
   case 35:return 24;
   case 36:return 25;
   case 37:return 26;
+  case 38:return 27;
+  case 39:return 28;
   case 70:return 34;
+  case 71:return 35;
   default:return -1;
  }
 }
@@ -505,7 +510,7 @@ class PlacedEnemyController {
   if(hit.selection===10){this.applyBallFallImpact(frame,hit);return;}
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
   if(this.kind===5&&(hit.selection===4||hit.selection===8)){this.applyBallHeavyHit(frame,hit);return;}
-  if(this.kind===5&&hit.priority&&hit.selection!==6)
+  if(this.kind===5&&hit.priority&&hit.selection!==5&&hit.selection!==6)
    throw Error('Native0371A0 class5 hit reaction unavailable: '+hit.selection);
   if(this.rampage){
    // 067A60 turns an ordinary contact into the wake action outside these
@@ -524,19 +529,24 @@ class PlacedEnemyController {
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
   if(!hit.priority&&hit.selection!==5){this.pendingHit=null;return;}
   if(hit.selection===5||hit.selection===6){
+   let controlContact=false;
    if(hit.selection===5){
     if(this.kind===1)this.setScoutAlarm(false); // 03F9C0 calls 06ACA0 before dispatching 035D40.
-    if(hit.priority){
+    // EnemyZakoBall's virtual +320 (03F910) rejects control during roll 55.
+    if(hit.priority&&!(this.kind===5&&work.getInt16(190,true)===55)){
      if(this.kind===4&&hit.priority===3){
       if(work.getInt16(190,true)!==27)this.beginShieldGuard(); // 03F960
-     }else frame.claimControl(this);
+     }else{
+      frame.claimControl(this);
+      controlContact=true;
+     }
     }
    }
    // 035D40 rejects priority zero and 041D00 rejects Detect as damage.
    // 0379A0 still emits a non-damaging contact.
    if(!this.hitEffectCooldown&&!(this.rampage&&work.getInt16(190,true)===55)){
     if(!frame.impact)throw Error('Native0379A0 non-damaging impact owner unavailable');
-    frame.impact(hit.origin,hit.selection,hit.selection===5&&hit.priority!==0&&!(this.kind===4&&hit.priority===3));
+    frame.impact(hit.origin,hit.selection,controlContact);
     this.hitEffectCooldown=4;
    }
    this.pendingHit=null;
@@ -1946,6 +1956,7 @@ class PlacedEnemyController {
   this.clearPrimaryActions();this.sequence.words=null;
   this.scriptPoint=null;this.waitTicks=null;this.damageNotice=null;
   this.state=8;this.controlRunTicks=0;
+  if(this.kind===7)this.flyingProjectileMask=2053;
   this.placeHeading(heading);
   actor.workView.setFloat32(68,heading,true);actor.workView.setFloat32(72,heading,true);
   actor.workView.setInt16(190,0,true);
@@ -1957,6 +1968,7 @@ class PlacedEnemyController {
   this.sightWarmup=true;this.resumeAction=this.enteredPlayerCombat?60:2;
   this.ambientAlerts=true;
   this.state=9;
+  if(this.kind===7)this.flyingProjectileMask=2049;
   this.actor.workView.setInt16(190,0,true);
  }
  private updateControlled(frame:ClassZeroFrame){
@@ -1971,6 +1983,10 @@ class PlacedEnemyController {
   const edge=g.readWord(0x80352e);
   if(edge&g.readWord(0x7b92d0))return;
   if(edge&g.readWord(0x7b92f0)){
+   if(this.kind===5||(this.kind===7&&this.controlAttack>=12)){
+    this.startTargetAction({command:this.controlAttack,argument:0,extra:0},frame);
+    return;
+   }
    if(this.controlAttack<11||this.controlAttack>(this.kind===4&&this.shieldAttached?14:13)||
     this.kind===3&&this.controlAttack>12||!this.attack)throw Error('Native03DB10 control attack unavailable: '+this.controlAttack);
    this.clearSequenceAction();this.cueSlots.fill(-1);
