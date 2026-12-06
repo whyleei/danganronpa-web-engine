@@ -553,7 +553,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    const actionMask=inputEdge&&binding.modeState.submode===0?g.readWord(0x7b92d0):0;
    const form=binding.game.nativeBoot.playerModelId,armed=!(binding.game.work[22]&2);
    const combatEnabled=input.enabled&&binding.modeState.submode===0&&(armed||form===5);
-   if(combatEnabled&&form===5&&session.gameInput.device==='gamepad'&&input.stickLook){
+   if(combatEnabled&&session.gameInput.device==='gamepad'&&input.stickLook){
     const stick=nativeCameraStick(...input.stickLook);
     g.float(0x803524,stick.angle);g.float(0x803528,stick.magnitude);pointer.sampledFrame=pointer.frame;
    }

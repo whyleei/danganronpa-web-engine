@@ -86,6 +86,7 @@ try{
   add(nativeFlashResourcePath(file,NATIVE_CONTINUE_FILES.kind,3),{format:'bin'});
  add('data/_scr/ha/'+NATIVE_CONTINUE_FILES.script,{format:'lin'});
  add(NATIVE_PICKUP_NOTICE_FILES.strings,{format:'bin'});
+ add('data/_dat/skill64.bnd',{format:'bin'});
  const readTable=(name:string)=>{
   const path='data/_dat/'+name+'64.bnd';add(path,{format:'bin'});return reader.bytes(path);
  };

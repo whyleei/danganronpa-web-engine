@@ -1,4 +1,4 @@
-import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState,NativeKotodamaReset} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery,nativeMaximumHealth} from './native-health-hud.ts';
+import {NativePoolActor} from './native-actor-pool.ts';import type {NativeGameState,NativeKotodamaReset,NativeSkillValues} from './native-game-state.ts';import type {NativePlayerStartupGlobals} from './native-player-state.ts';import type {NativeWorldClock} from './native-world-loop.ts';import type {NativeRandom} from './native-random.ts';import {nativeMaximumBattery,nativeMaximumHealth} from './native-health-hud.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
@@ -40,6 +40,7 @@ export type NativePlayerUpdateOwners={
  motion:NativeModelMotion;
  collision:()=>NativeMapCollision|null;
  batterySkillRows?:()=>Uint8Array|undefined;
+ skillValues?:()=>NativeSkillValues|undefined;
  playerForm?:{request:(actor:NativePoolActor)=>boolean;begin:(actor:NativePoolActor)=>void};
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
  alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void;drain?:(progress:number)=>void};
@@ -61,6 +62,7 @@ export type NativePlayerUpdateOwners={
  showShot?:(selection:number)=>void;
  endRapidShot?:()=>void;
  aimInput?:Pick<NativeCameraInput,'poll'|'rawType'>;
+ aimSprintHeld?:()=>boolean;
  updateWeaponCounter?:(count:number,selection:number)=>void;
  readWeaponSelection?:()=>{shortcut:number;takeWheel:()=>number};
  previewWeaponSelection?:(selection:number)=>void;
@@ -1052,8 +1054,13 @@ export class NativePlayerUpdate{
   if(!blocked)owners.aimInput.poll();
   const magnitude=blocked?0:g.readFloat(0x803528);
   if(magnitude){
-   if(g.readDword(0x7b93f4)&0x3c0000)throw Error('Native05E3D0/09A750 equipped aim-speed Skill64 table unavailable');
-   const angle=g.readFloat(0x803524),amount=f(f(magnitude/128)*g.readFloat(0x7ebc00));
+   let percent=100;
+   if(g.readDword(0x7b93f4)&0x3c0000){
+    const skills=owners.skillValues?.();
+    if(!skills)throw Error('Native05E3D0/09A750 equipped aim-speed Skill64 table unavailable');
+    percent=(100+skills.get(this.game,18)+skills.get(this.game,19)-skills.get(this.game,20)-skills.get(this.game,21))|0;
+   }
+   const angle=g.readFloat(0x803524),amount=f(f(f(percent)*f(.01))*f(f(magnitude/128)*g.readFloat(0x7ebc00)));
    const modifier=work.getFloat32(88,true),dt=clock.normalizedDelta;
    const turn=(axis:number,multiplier:number)=>f(f(f(f(axis*amount)*modifier)*multiplier)*dt);
    const pitch=Math.min(work.getFloat32(84,true),Math.max(work.getFloat32(80,true),f(g.readFloat(0x2e4500)-turn(f(Math.sin(angle)),g.readFloat(0x7b9308)))));
@@ -1080,9 +1087,7 @@ export class NativePlayerUpdate{
     const direction=nativeWrapAngle(f(g.readFloat(0x80351c)+nativeWrapAngle(f(g.readFloat(0x2e4430)-f(Math.PI/2)))));
     const quarter=f(Math.PI/4),threeQuarters=f(3*Math.PI/4);
     const clip=direction>quarter&&direction<=threeQuarters?22:direction> -threeQuarters&&direction<= -quarter?23:direction> -quarter&&direction<=quarter?20:21;
-    const aimSprint=!!(g.readDword(0x7b93f4)&0x400000);
-    if(aimSprint&&owners.aimInput.rawType()===2)throw Error('Native05E3D0/116000 controller aim-sprint input unavailable');
-    const running=aimSprint&&!!(g.readWord(0x80352c)&0x40);
+    const running=this.game.hasSkill(22)&&(owners.aimSprintHeld?.()??!!(g.readWord(0x80352c)&0x40));
     if(primary.clip!==clip)requestNativePlayerMotion(actor,clip,0,false,false,owners.motion);
     if(running)speed=48;
     nativeAccelerate(movement,vectors,{running,movementAngle:direction,facingAngle:model.heading,analogScale:running?1:f(stick/128),speedMultiplier:1,normalizedDelta:clock.normalizedDelta});

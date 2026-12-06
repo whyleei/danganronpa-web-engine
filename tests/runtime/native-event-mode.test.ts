@@ -6365,6 +6365,68 @@ test('Steam selector25 draws weighted gacha rewards and launches pickups from li
  }finally{await reader.close();}
 });
 
+test('05E3D0 applies the Steam SKILL64 aim modifiers and uses the sampled sprint input', {skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(a=>a.path));
+  const [maps,events,characters,models,effects,params,skillFile]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','params','skill'].map(name=>read('data/_dat/'+name+'64.bnd')));
+  const {b}=fixture(1,0),game=b.game,skills=new NativeSkillValues(skillFile);
+  const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  const collision=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const prepare=new NativeCharacterPreloader(characters,resources,state);
+  const placement=new NativeActorPlacement(()=>collision,()=>0,()=>0);
+  const owners={player:null as NativePoolActor|null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),
+   releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+  const stop=()=>assert.fail('Unexpected player creation callback');
+  const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],
+   modelVisibility:()=>0,preload:id=>prepare.prepare(id),special81:stop,enterState1:stop,motionBanks:stop,camera:stop,update:stop});
+  try{
+   await prepare.prepare(1);
+   const actor=factory.createResidentCharacter(1)!,model=actor.model!,body=actor.physics!;
+   bindNativePlayerMotionBanks(pool,actor,characters,1);
+   const tick={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   let sprint=false;
+   const update=new NativePlayerUpdate(g,game,params,NativeRandom.seeded(7),undefined,{
+    actors:pool.lifecycle,motion:new NativeModelMotion(),collision:()=>collision,
+    updateWeaponCounter:()=>{},aimInput:{poll:()=>{},rawType:()=>0},skillValues:()=>skills,
+    aimSprintHeld:()=>sprint,
+   });
+   update.bindPose(new NativeModelPose(pool));
+   owners.player=actor;game.nativeBoot.playerModelId=1;game.work[22]=6;
+   actor.word(36,12);model.channels[1]=pool.allocateChannel()!;model.channels[1].clip=25;
+   actor.workView.setInt32(248,-1,true);
+   actor.workView.setFloat32(80,-80,true);actor.workView.setFloat32(84,80,true);
+   actor.workView.setFloat32(88,10,true);
+   g.word(0x7b92c4,1);g.word(0x80352c,0x41);
+   g.float(0x7ebc00,1);g.float(0x7b9304,1);g.float(0x7b9308,1);
+   g.float(0x803524,Math.PI/4);g.float(0x803528,128);
+   for(const [mask,factor] of [[0,1],[3<<18,1.75],[3<<20,.25],[15<<18,1]]){
+    model.heading=body.heading=0;g.float(0x2e4500,0);g.dword(0x7b93f4,mask);
+    update.update(actor,tick);
+    assert.ok(Math.abs(g.readFloat(0x2e4500)+Math.sqrt(50)*factor)<.00001);
+    assert.ok(Math.abs(model.heading+Math.sqrt(50)*factor*Math.PI/180)<.00001);
+    assert.equal(body.heading,model.heading);
+   }
+   g.dword(0x7b93f4,1<<22);
+   g.float(0x803528,0);g.float(0x803520,64);
+   update.update(actor,tick);
+   assert.equal(model.channels[0]?.speed,32);
+   sprint=true;g.word(0x80352c,1);
+   update.update(actor,tick);
+   assert.equal(model.channels[0]?.speed,48);
+   g.dword(0x7b93f4,0);
+   update.update(actor,tick);
+   assert.equal(model.channels[0]?.speed,32);
+  }finally{pool.lifecycle.clearPlayers();pool.lifecycle.releaseAll();resources.dispose();}
+ }finally{await reader.close();}
+});
+
 test('Steam 704D puzzle clears run real object motion and Flash through the common modal owner',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

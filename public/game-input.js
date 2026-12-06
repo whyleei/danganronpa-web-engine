@@ -7,7 +7,7 @@ export function createGameInput(canvas){
  const actionCodes=['KeyE','Space','Enter','NumpadEnter'];
  let axis=[0,0],action=false,padDown=false,lastDevice='keyboard',weaponWheel=0,menuUpHeld=false,menuDownHeld=false,menuLeftHeld=false,menuRightHeld=false;
  let aimHeld=false,aimEdge=false,fireHeld=false,fireEdge=false,lookX=0,lookY=0,previousMouse=null,worldCameraFallback=false;
- let dpadHeld=0,keyboardRunHeld=false,weaponMenuHeld=false,menuCancelHeld=false,padFireHeld=false,padFormHeld=false,padAimHeld=false,padAutoHeld=false;
+ let dpadHeld=0,keyboardRunHeld=false,aimSprintHeld=false,weaponMenuHeld=false,menuCancelHeld=false,padFireHeld=false,padFormHeld=false,padAimHeld=false,padAutoHeld=false;
  let passwordCapture=false,passwordKeys=[];
  function listen(target,event,handler,options){if(!target)return;target.addEventListener(event,handler,options);listeners.push(()=>target.removeEventListener(event,handler,options));}
  const editable=target=>target instanceof HTMLElement&&!!target.closest('input,textarea,select,[contenteditable]');
@@ -19,7 +19,7 @@ export function createGameInput(canvas){
  const up=e=>keys.delete(e.code);listen(document,'keydown',down);listen(document,'keyup',up);
  listen(canvas,'wheel',e=>{if(e.deltaY){e.preventDefault();weaponWheel=Math.sign(-e.deltaY);lastDevice='keyboard';}},{passive:false});
  function clearStick(){axis=[0,0];if(knob)knob.style.transform='translate(0,0)';}
- function reset(){keys.clear();taps.clear();passwordKeys=[];pointers.clear();clearStick();action=false;padDown=keyboardRunHeld=weaponMenuHeld=menuCancelHeld=padFireHeld=padFormHeld=padAimHeld=padAutoHeld=false;menuUpHeld=menuDownHeld=menuLeftHeld=menuRightHeld=false;weaponWheel=dpadHeld=0;aimHeld=aimEdge=fireHeld=fireEdge=worldCameraFallback=false;lookX=lookY=0;previousMouse=null;}
+ function reset(){keys.clear();taps.clear();passwordKeys=[];pointers.clear();clearStick();action=false;padDown=keyboardRunHeld=aimSprintHeld=weaponMenuHeld=menuCancelHeld=padFireHeld=padFormHeld=padAimHeld=padAutoHeld=false;menuUpHeld=menuDownHeld=menuLeftHeld=menuRightHeld=false;weaponWheel=dpadHeld=0;aimHeld=aimEdge=fireHeld=fireEdge=worldCameraFallback=false;lookX=lookY=0;previousMouse=null;}
  function move(e){const r=stick.getBoundingClientRect(),radius=r.width*.35,x=(e.clientX-r.left-r.width/2)/radius,y=(r.top+r.height/2-e.clientY)/radius,length=Math.max(1,Math.hypot(x,y));axis=[x/length,y/length];if(knob)knob.style.transform=`translate(${axis[0]*radius}px,${-axis[1]*radius}px)`;}
  listen(stick,'pointerdown',e=>{if(pointers.has('stick'))return;pointers.set('stick',e.pointerId);lastDevice='touch';stick.setPointerCapture(e.pointerId);move(e);});listen(stick,'pointermove',e=>{if(pointers.get('stick')===e.pointerId)move(e);});
  for(const name of['pointerup','pointercancel','lostpointercapture'])listen(stick,name,e=>{if(pointers.get('stick')===e.pointerId){pointers.delete('stick');clearStick();}});
@@ -49,7 +49,7 @@ export function createGameInput(canvas){
  });
  listen(window,'pointercancel',()=>{aimHeld=aimEdge=fireHeld=fireEdge=false;lookX=lookY=0;previousMouse=null;});
  listen(window,'blur',reset);listen(document,'visibilitychange',()=>{if(document.hidden)reset();});
- return {get device(){return lastDevice;},get actionPending(){return action;},get worldCameraFallback(){return worldCameraFallback;},requestAction(){action=true;},takeAction(){const value=action;action=false;return value;},reset,
+ return {get device(){return lastDevice;},get actionPending(){return action;},get worldCameraFallback(){return worldCameraFallback;},get aimSprintHeld(){return aimSprintHeld;},requestAction(){action=true;},takeAction(){const value=action;action=false;return value;},reset,
   capturePassword(active){passwordCapture=active;passwordKeys=[];},
   takePasswordKeys(){const sample=passwordKeys;passwordKeys=[];return sample;},
   readWeaponSelection(){let shortcut=0;for(const [i,codes] of weaponKeys.entries())if(codes.some(code=>keys.has(code)))shortcut=i+1;return {shortcut,takeWheel(){const value=weaponWheel;weaponWheel=0;return value;}};},
@@ -61,7 +61,8 @@ export function createGameInput(canvas){
    const menuArrows=weaponMenu?Number(held('ArrowUp'))*0x1000|Number(held('ArrowRight'))*0x2000|
     Number(held('ArrowDown'))*0x4000|Number(held('ArrowLeft'))*0x8000:0;
    worldCameraFallback=taps.has('F1');
-   const keyboardRun=held('ShiftLeft')||held('ShiftRight')||held('KeyZ');
+   const keyboardShift=held('ShiftLeft')||held('ShiftRight');
+   const keyboardRun=keyboardShift||held('KeyZ');
    const dpadDown=held('End')||held('Numpad2');
    const pad=Array.from(navigator.getGamepads?.()??[]).find(p=>p?.connected);let running=keyboardRun;taps.clear();
    const padAction=!!pad?.buttons[0]?.pressed,padActionEdge=padAction&&!padDown,weaponMenuCancel=movieSkip||padActionEdge;
@@ -89,6 +90,8 @@ export function createGameInput(canvas){
    const runPressed=keyboardRun&&!keyboardRunHeld||(nativeDown?padActionEdge:padCancelEdge);
    keyboardRunHeld=keyboardRun;
    if(padFire&&!padFireHeld||padAim&&!padAimHeld||stickLook&&Math.hypot(...stickLook)*128>=60)lastDevice='gamepad';
+   // 05E3D0 queries the raw Shift bit on keyboard and the mapped run bit on a pad.
+   aimSprintHeld=enabled&&(lastDevice==='keyboard'?keyboardShift:sampledRun);
    padFireHeld=padFire;
    padAimHeld=padAim;
    const dpad=(pad?.buttons[12]?.pressed?0x1000:0)|(pad?.buttons[15]?.pressed?0x2000:0)|
