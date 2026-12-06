@@ -48,6 +48,7 @@ test('Steam 7030/26 opens the authored kill list, scrolls, and commits its selec
    const pc=3928,command=decodeLinInstructionAt(file,pc);
    const tick=(input={confirm:false,cancel:false,direction:0,up:false,down:false,downHeld:false})=>{
     archive.advance(()=>input,32);advanceFade(b.fade,32);
+    if(i===1){archive.advanceEventUi();return archive.eventWork();}
     return owner.advanceDisplayPass(0).concat(owner.advanceDisplayPass(1));
    };
    const flag=(id:number)=>{b.game.flags[id>>>5]|=1<<(id&31);};

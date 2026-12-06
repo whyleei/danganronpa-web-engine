@@ -871,6 +871,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const scriptUiPending=()=>shop.running||playDialoguePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch||password?.blocksDispatch;
   const advanceEventUi=()=>{
    dialoguePlayback.advanceUiPlayback();
+   archiveReader.advanceEventUi();
    const eventFlash=!!playerStartup.readByte(0x2fcf68);
    if(eventFlash)linCutIn.advanceEventUi();
    linFlash.advanceModalEventUi(eventFlash);
@@ -912,10 +913,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      const showSkill=!(playerStartup.readDword(0x7ebba4)&0x8000)&&!(binding.world.flags&0x40000);
      if(showSkill)skillReward.advanceEventUi();
      dialoguePlayback.stageUiGeometry(work=>consume(work.concat(pictures.work(),portraits.work(),portraits.eventFlashWork(),
-      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork():[],linFlash.modalEventWork(!!playerStartup.readByte(0x2fcf68)),linFlash.profileWork(),showSkill?skillReward.eventWork():[],oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
+      playerStartup.readByte(0x2fcf68)?linCutIn.eventWork():[],linFlash.modalEventWork(!!playerStartup.readByte(0x2fcf68)),linFlash.profileWork(),showSkill?skillReward.eventWork():[],archiveReader.eventWork(),oneShotWork(),portraits.colorFlash(),countdown.work(binding.game.work[13]))));
     },
     origin:dialogueOrigin,
-    additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText(),linFlash.resultBonusText(flashTable)),resolveTexture:id=>id,...fontOwner,stageDraw,
+    additionalText:()=>gameUi.choiceText(fontOwner.fontRules).concat(oneShotText(),archiveReader.text(),linFlash.resultBonusText(flashTable)),resolveTexture:id=>id,...fontOwner,stageDraw,
     inspectPreparedWork:diagnostic?(clock,{geometry,glyphBatches,prepared})=>{
      const glyphs=glyphBatches.flat();
      const realWork=[...geometry,...glyphs].filter(({texture})=>texture!==null);

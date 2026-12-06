@@ -4,7 +4,7 @@ import {nativeUiPak} from './dialogue-window.ts';
 import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
 import type {NativeArchivePlacementOpcode,NativeGameState} from './native-game-state.ts';
 import {NativeLocalizedTextTable} from './scene-data.ts';
-import {nativeUiResourcePath,type NativeUiResource,type NativeUiResources,type NativeUiTexture,type PreparedUiTexture} from './native-ui-resource.ts';
+import {nativeUiResourcePath,type NativeUiGeometry,type NativeUiResource,type NativeUiResources,type NativeUiTexture,type PreparedUiTexture} from './native-ui-resource.ts';
 
 type NativeTextArchive=0x7046|0x7048;
 type NativeImageArchive=0x7047|0x7049;
@@ -129,7 +129,16 @@ export class NativeArchiveReader<T>{
  get pending(){return !!(this.active||this.selection);}
  get blocksDispatch(){return this.pending||this.held;}
  get page(){return this.active?.page;}
+ private get records(){return this.selection?.assets.records??this.active?.assets.records??[];}
  settled(){return Promise.all([...this.jobs]);}
+ /** The EV presentation only advances explicit owners. Ordinary phase 5
+  * already visits these same records in its shared display passes. */
+ advanceEventUi(){for(const record of this.records)this.ui.advanceOwnedResource(record.id);}
+ eventWork(){
+  const work:NativeUiGeometry<T>[]=[];
+  for(const record of this.records)record.appendQuadWork(work,this.ui.textures);
+  return work;
+ }
  start(opcode:NativeArchivePlacementOpcode,id:number){
   if(this.pending)throw Error('Native C5F70 archive reader already active');
   if(this.game.hasArchiveEntry(opcode,id))return;
