@@ -1864,7 +1864,9 @@ test('Steam checkpoint records and restores shared actors and probes the actual 
   const [source,ev]=await Promise.all([read('data/_map/'+record.geometry),read('data/_evt/'+tables.event(635).file)]);
   const original=new NativeEventFile(ev).placements().find(p=>p.type==='player'&&p.group===50&&p.id===1);
   assert.ok(original);
-  const {b,contexts}=fixture(1,0),game=b.game;
+  const {b,g:scriptGlobals,h,contexts}=fixture(1,0),game=b.game;
+  const file=decodeLin(await read('data/_scr/ha/e40_000_000.lin'));
+  await contexts.pop();h.commit([40,0,0],file);contexts.attachCurrent(file);
   const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false}),collision=new NativeMapCollision(source,1000);
   publisher.publish(record,{id:101,source,geometry:decodeBnmMap(source,true),collision,textures:[]});
@@ -1881,6 +1883,7 @@ test('Steam checkpoint records and restores shared actors and probes the actual 
    restorePlayer:actor=>saves.restorePlayer(actor),restoreChasers:()=>saves.restoreChasers(),
    floor:actor=>{operations.push('floor');return publisher.sampleActiveFloor(...actor.model!.position).height;},
    noFloorMode:()=>operations.push('no-floor'),scheduleAC1D0:()=>{operations.push('music');},
+   revealSavedWorld:()=>{operations.push('reveal');},
   });
   try{
    placement.place(player,original.position,2);
@@ -1917,6 +1920,28 @@ test('Steam checkpoint records and restores shared actors and probes the actual 
    const floor=publisher.sampleActiveFloor(...model.position);
    assert.ok(floor.height<1000);assert.equal(g.readWord(0x803dc0),floor.polygon);
    assert.equal(g.readDword(0x803dc4),floor.mask);
+
+   // Start at the authored command. The factory publication is supplied by
+   // the fixture while commands, restore, collision and state use the normal owners.
+   const boundary=decodeLinInstructions(file).findLast(c=>c.opcode===0x7025)!;
+   const vm=new LinMachine(file,{work:game.work,flags:game.flags,nativeGlobals:scriptGlobals,stateOwnership:'shared'});
+   const commands=new NativeContextCommands(contexts,tables,{work:game.work,flags:game.flags,nativeGlobals:scriptGlobals,metadata:b.scanMetadata},read,
+    {create:()=>null,tag:()=>{}},null);
+   commands.bindPlayer(command);game.restore();operations.length=0;
+   b.world.flags=0x800100;scriptGlobals.scriptFlags=0;players.player=null;
+   let publish!:()=>void;
+   factory.createPlayer=async()=>{await new Promise<void>(resume=>{publish=resume;});players.player=player;return player;};
+   await command.execute([635,50,1]);assert.equal(players.player,null);
+   vm.enterBorrowed(boundary.offset);assert.equal(vm.step().kind,'boundary');
+   assert.ok(commands.resumeSavedBoundary(vm));assert.ok(commands.preparationPending);
+   assert.ok(commands.resumeSavedBoundary(vm));assert.deepEqual(operations,[]);assert.equal(vm.pc,boundary.offset);
+   publish();await commands.settled();assert.ok(!commands.preparationPending);
+   assert.equal(commands.resumeSavedBoundary(vm),false);assert.ok(!commands.hasPendingCommand);
+   assert.equal(players.player,player);assert.equal(player.model,model);assert.equal(player.physics,body);
+   assert.deepEqual(operations,['camera','floor','chasers','reveal','music']);
+   assert.equal(b.world.flags&0x500,0);assert.equal(scriptGlobals.scriptFlags&0x10000000,0x10000000);
+   assert.deepEqual(game.bytes,game.checkpoint);assert.equal(vm.pc,boundary.offset);
+
    players.chasers[1]=null;saves.capture();assert.equal(g.readDword(0x7eaaec),0);
    assert.equal(g.readFloat(0x7eaad4),0);
    g.float(0x7b9920,9999);g.float(0x7b9924,9999);operations.length=0;

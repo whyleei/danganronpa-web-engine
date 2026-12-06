@@ -10,7 +10,7 @@ import {NativeEventPlayback} from './runtime/native-event-playback.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
 import {NativeChapterJudgment,isNativeChapterJudgment} from './runtime/native-chapter-judgment.js';
 import {NativeChapterResultMode} from './runtime/native-chapter-result-mode.js';
-import {NativeSaveSlots,indexedNativeSaveStore} from './runtime/native-save-slots.js';
+import {NativeSaveSlots,indexedNativeSaveStore,restoreNativeSave} from './runtime/native-save-slots.js';
 import {advanceNativeMovieStop,executeNativeMovieStop} from './runtime/native-movie.js';
 import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming,NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
@@ -566,7 +566,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    restorePlayer:actor=>savePositions.restorePlayer(actor),restoreChasers:()=>savePositions.restoreChasers(),
    floor:actor=>publisher.sampleActiveFloor(...actor.model.position).height,
    noFloorMode(){modeQueue.request(1,0,160);startFadeToColor(binding.fade,1,0,savePalette,true);},
-   scheduleAC1D0:current=>gameplay.restorePlayBgm(()=>current()&&!controller.signal.aborted)
+   scheduleAC1D0:current=>gameplay.restorePlayBgm(()=>current()&&!controller.signal.aborted),
+   revealSavedWorld:()=>startFadeFromColor(binding.fade,30,0,savePalette),
+   async restoreSavedTimers(current){
+    const save=binding.game.gameFlags,work=binding.game.work;
+    if(save.flags&8){
+     if(Math.trunc(work[13]/32)>0)await countdown.restore(()=>current()&&!controller.signal.aborted);
+     else save.flags&=~8;
+    }else if(work[24]>0)playerStartup.byte(0x76a173,1);
+    else save.flags&=~0x10;
+   },
   }));
   playerUpdate.bindTraversal({placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),
    crossingChasers:{pause:()=>chasers.pauseForCrossing(),follow:(position,heading)=>chasers.followCrossing(position,heading),finish:over=>chasers.finishCrossing(over)},
@@ -841,7 +850,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   if(input)saveSlots=new NativeSaveSlots(uiResources,binding.game,3,{
    store:indexedNativeSaveStore(globalThis.indexedDB,`${datasetId}/${fingerprint}`),readStrings:()=>bytes(noticeFiles.strings),texture:loadUiAtlas,
    fields:()=>({chapter:binding.aux.modeByte,difficulty:playerStartup.readByte(0x7eaac4),storyVariant:binding.aux.auxiliaryByte,
-    playedHours:playerStartup.readDword(0x7b92b8),playedTicks:playerStartup.readDword(0x7b92bc),isSpecial:!!(playerStartup.readDword(0x7b98f4)&0x10000000)}),
+    playedHours:playerStartup.readDword(0x7b92b8),playedTicks:playerStartup.readDword(0x7b92bc),loadCount:playerStartup.readDword(0x7b92c0),
+    isSpecial:!!(playerStartup.readDword(0x7b98f4)&0x10000000)}),
    pause(){
     const before=playerStartup.readWord(0x802be8)&0x20;
     playerStartup.word(0x802be8,playerStartup.readWord(0x802be8)|0x20);
@@ -1194,12 +1204,20 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      prepared.submit();
     }});
   }
-  let chapterBootMap;
+  let entryBootMap,selectedSave;
   async function prepareReturnedPlay(){
    const preserving=!!(modeQueue.flags&0x400),retryCheckpoint=!!(binding.world.flags&0x40);
    const previous=modeQueue.previous,chapterEntry=previous.mode===1&&previous.submode===3;
-   chapterBootMap=undefined;
-   if(retryCheckpoint){
+   const loaded=selectedSave;
+   entryBootMap=undefined;
+   if(loaded){
+    const {difficulty,playedHours,playedTicks}=restoreNativeSave(binding.game,loaded);
+    playerStartup.byte(0x7eaac4,difficulty);
+    playerStartup.dword(0x7b92b8,playedHours);playerStartup.dword(0x7b92bc,playedTicks);
+    playerStartup.dword(0x7b92c0,((loaded.loadCount??0)+1)>>>0);
+    binding.game.gameFlags.flags&=~0x40;
+    binding.world.flags|=0x100;
+   }else if(retryCheckpoint){
     if(preserving||!hasCheckpoint())throw Error('Native 085C10 checkpoint queue invalid');
     binding.game.restore();
     playerStartup.byte(0x3173d0,1);playerStartup.byte(0x2e27f0,1);
@@ -1208,18 +1226,18 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const entryFlags=playerStartup.readDword(0x7ebba4);
    const savedIds=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,entryFlags);
    const savedCoordinates=binding.game.scriptCoordinates.some(Boolean);
-   if(chapterEntry?savedCoordinates:!savedCoordinates)throw Error('Native 085C70 unexpected chapter entry coordinates');
+   if(!loaded&&(chapterEntry?savedCoordinates:!savedCoordinates))throw Error('Native 085C70 unexpected chapter entry coordinates');
    playerStartup.dword(0x802d44,0);
    controller.signal.throwIfAborted();
    await contexts.pushOwned(savedIds);
-   if(chapterEntry){
+   if(chapterEntry||loaded&&!savedCoordinates){
     const prelude=new ScriptSession(contexts.file,{...scan,chaserSlots:binding.game.chaserSlots,nativeBoot:binding.game.nativeBoot,
      host:{execute:c=>binding.game.executeChapterReset(c,playerStartup.readByte(0x7eaac4))}},host,loadLin);
     const event=prelude.update(playerStartup.readDword(0x802c9c));
-    if(event?.kind!=='yield'||event.reason!=='host-command')throw Error(prelude.error??'Native 085C70 chapter prelude stopped before B0880');
+    if(event?.kind!=='yield'||!['host-command','boot-reset'].includes(event.reason))throw Error(prelude.error??'Native 085C70 chapter prelude stopped before B0880');
    }
    const mapId=nativeInitialMapId(contexts.file,scan);
-   if(chapterEntry)chapterBootMap=mapId;
+   if(chapterEntry||loaded)entryBootMap=mapId;
    else if(!preserving&&!retryCheckpoint&&mapId!==queuedGroupMap)throw Error('Native A4300 queued map differs from startup LIN map');
    await prepass.run();
    if(!preserving){
@@ -1231,7 +1249,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    await gameUi.prepare();
    controller.signal.throwIfAborted();
    session=makePlaySession();
-   modeStages.push({stage:chapterEntry?'085C70-BB080-chapter-prepared':preserving?'085C10-085C70-return-prepared':'085C70-BB080-group-prepared',depth:host.depth,map:mapId});
+   selectedSave=undefined;
+   modeStages.push({stage:loaded?'085C70-BB080-save-prepared':chapterEntry?'085C70-BB080-chapter-prepared':preserving?'085C10-085C70-return-prepared':'085C70-BB080-group-prepared',depth:host.depth,map:mapId});
   }
   function playPhase(phase){
    if(phase===0)return prepareReturnedPlay();
@@ -1241,7 +1260,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     const group=!(modeQueue.flags&0x400),retryCheckpoint=!!(binding.world.flags&0x40);
     if(group){
      const slot=mapCache.state.activeSlot,entry=mapCache.buffers[slot];
-     if(!entry||!retryCheckpoint&&(entry.id!==(chapterBootMap??queuedGroupMap)||chapterBootMap===undefined&&!mapTransition.isWaiting))
+     if(!entry||!retryCheckpoint&&(entry.id!==(entryBootMap??queuedGroupMap)||entryBootMap===undefined&&!mapTransition.isWaiting))
       throw Error('Native 0863E0 queued map is not prepared');
      activation.activate(entry.id,entry.value,slot);
      binding.world.flags=(binding.world.flags&~0x40)>>>0;
@@ -1250,8 +1269,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(players.controllerCount||players.controllers.some(Boolean))throw Error('Native 040CB0 live controller reset unavailable');
     players.selectedController=-1;
     playerStartup.float(0x803524,0);playerStartup.float(0x803528,0);
-    if(group&&!retryCheckpoint&&chapterBootMap===undefined){mapTransition.modeCommitted();queuedGroupMap=undefined;}
-    chapterBootMap=undefined;
+    if(group&&!retryCheckpoint&&entryBootMap===undefined){mapTransition.modeCommitted();queuedGroupMap=undefined;}
+    entryBootMap=undefined;
     modeStages.push({stage:group?'0863E0-BB310-group-active':'0863E0-return-initialized',depth:host.depth,map:publisher.active?.id});
     return;
    }
@@ -1330,6 +1349,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    get hiddenKidCameraRevision(){return hiddenKids.cameraRevision;},
    advancePlayTimer:delta=>advanceScriptTimers(delta,session.machine),
    get saveSlotStatus(){return saveSlots?.status??null;},
+   openSavedGame(cancelled){
+    if(!saveSlots)throw Error('Native 0981F0 load slot owner unavailable');
+    saveSlots.openLoad({selected:record=>{
+     if(modeQueue.pending||selectedSave)throw Error('Native 0986F0 load transition already pending');
+     selectedSave=record;modeQueue.request(1,0,164);
+    },cancelled});
+   },
    advanceSaveSlots(delta){
     if(saveSlots?.active){
      saveSlots.tick(takeArchiveInput?.()??{});

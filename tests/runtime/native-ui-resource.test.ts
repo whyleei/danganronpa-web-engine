@@ -450,7 +450,7 @@ test('Steam save slots use authored backgrounds and hold the write and cleanup b
     await new Promise<void>(resolve=>{finish=resolve;});records.set(record.slot,structuredClone(record));
    }},readStrings:async()=>strings,texture:async path=>{
     assert.equal(path,NATIVE_SAVE_BACKGROUNDS[1]);const {width,height}=layers[1];return {width,height,resource:++uploaded};
-   },fields:()=>({chapter:2,difficulty:1,storyVariant:0,playedHours:2,playedTicks:120960,isSpecial:false}),
+   },fields:()=>({chapter:2,difficulty:1,storyVariant:0,playedHours:2,playedTicks:120960,loadCount:2,isSpecial:false}),
    pause(){assert.equal(paused,false);paused=true;return ()=>{paused=false;};},visible:active=>{visible=active;},cue:id=>calls.push(id),now:()=>1234567,
   });
   slots.open(false);assert.ok(paused&&!visible);await slots.settled();assert.ok(visible);
@@ -474,6 +474,18 @@ test('Steam save slots use authored backgrounds and hold the write and cleanup b
   const restored=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES)).game;
   assert.deepEqual(restoreNativeSave(restored,saved),{difficulty:1,playedHours:2,playedTicks:120960});
   assert.equal(restored.nativeBoot.modeByte,2);assert.equal(restored.medalBalance,18);assert.deepEqual(restored.bytes,restored.checkpoint);
+  assert.equal(saved.loadCount,2);
+  const loads:number[]=[];
+  const loader={selected(record:NativeSaveRecord){assert.ok(!paused&&!visible);loads.push(record.slot);},cancelled(){assert.ok(!paused&&!visible);loads.push(-1);}};
+  slots.openLoad(loader);await slots.settled();
+  assert.deepEqual(slots.status,{phase:'selecting',selected:29,first:23,loading:true});
+  assert.equal(slots.text()[0].sourceText,'LOAD');assert.equal(slots.work().length,7);
+  slots.tick({up:true});slots.tick({confirm:true});assert.equal(calls.at(-1),0);assert.deepEqual(loads,[]);
+  slots.tick({down:true});slots.tick({confirm:true});
+  for(let i=0;i<4;i++)slots.tick({});assert.ok(paused);assert.deepEqual(loads,[]);
+  slots.tick({});assert.deepEqual(loads,[29]);assert.equal(records.size,1);
+  slots.openLoad(loader);await slots.settled();slots.tick({cancel:true});
+  for(let i=0;i<5;i++)slots.tick({});assert.deepEqual(loads,[29,-1]);
   slots.open(true);await slots.settled();assert.equal(slots.status?.selected,29);assert.match(slots.text().map(t=>t.sourceText).join('\n'),/CHAPTER 2/);
   slots.tick({cancel:true});for(let i=0;i<5;i++)slots.tick({});assert.ok(!paused);assert.equal(records.size,1);
   rejectWrite=true;slots.open(false);await slots.settled();slots.tick({confirm:true});await slots.settled();
@@ -804,6 +816,11 @@ test('Steam 7030/18 uses real timer rectangles, the script clock and the shared 
     assert.equal(timer.blocksDispatch,true);assert.deepEqual(timer.work(0),[]);
     for(let i=0;i<4;i++){timer.advanceTasks();assert.equal(freed.length,0);}
     timer.advanceTasks();assert.equal(timer.blocksDispatch,false);assert.deepEqual(freed,[1]);assert.equal(owner.textures.size,0);
+    const oldCues=cues.slice();b.game.work[13]=12000;
+    await timer.restore(()=>true);
+    assert.equal(b.game.work[13],12000);assert.deepEqual(cues,oldCues);assert.equal(timer.work(12000).length,8);
+    timer.advance(32,vm);assert.equal(b.game.work[13],11968);
+    timer.clear();assert.deepEqual(freed,[1,2]);
    }finally{timer.clear();owner.dispose();}
   }
  }finally{await reader.close();}

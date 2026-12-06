@@ -47,7 +47,7 @@ export class NativeContextCommands {
  private pointResources=new WeakMap<LinFile,Map<number,NativeItemRecipe[]>>();
  private enemyGenerators?:NativeEnemyGeneratorBinding;
  private generatorGroups=new WeakMap<NativeEventDataResource,Map<number,Awaited<ReturnType<NativeEnemyGenerators['prepare']>>>>();
- private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>};
+ private playerOwner?:{execute:(ids:readonly[number,number,number])=>Promise<void>;restoreFromBoundary?:()=>Promise<void>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
  private tower?:{owner:Pick<NativeTowerChallenge,'active'|'begin'|'beginSweep'|'signal'|'startGuardian'>;clock:()=>NativeWorldClock};
@@ -74,7 +74,7 @@ export class NativeContextCommands {
   if(this.preloader)throw Error('Native B5790 resource owner already bound');
   this.preloader=owner;
  }
- bindPlayer(owner:{execute:(ids:readonly[number,number,number])=>Promise<void>}){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
+ bindPlayer(owner:NonNullable<NativeContextCommands['playerOwner']>){if(this.playerOwner)throw Error('Native player command owner already bound');this.playerOwner=owner;}
  bindInlineEventResume(resume:()=>void){
   if(this.resumeInlineEvent)throw Error('Native 7028 inline event resume already bound');
   this.resumeInlineEvent=resume;
@@ -698,6 +698,23 @@ export class NativeContextCommands {
  get preparationPending(){return !!this.pending&&!this.pending.ready&&!this.pending.failed;}
  get preparationError(){return this.pending?.failed?(this.pending.error??Error('Native context preparation failed')):null;}
  async settled(){await this.task;}
+ /** A7DD0 runs once the 7025 wait has been installed by the ordinary LIN. */
+ resumeSavedBoundary(machine:LinMachine){
+  if(machine.pending?.kind!=='boundary')return false;
+  const {offset}=machine.pending,pending=this.pending;
+  if(pending?.opcode===0x7025){
+   if(pending.offset!==offset)throw Error('Native A7DD0 resume boundary changed');
+   if(pending.failed)throw pending.error??Error('Native A7DD0 restore failed');
+   if(!pending.ready)return true;
+   this.pending=undefined;
+   return false;
+  }
+  const g=this.contexts.globals;
+  if(!(g.world.flags&0x500)||g.scriptFlags&0x10000000||!(g.scriptFlags&0x2000))return false;
+  if(pending||!this.playerOwner?.restoreFromBoundary)throw Error('Native A7DD0 saved placement owner unavailable');
+  this.waitForCommand(decodeLinInstructionAt(machine.file,offset),this.playerOwner.restoreFromBoundary());
+  return true;
+ }
  private waitForCommand(c:LinInstruction,execution:Promise<unknown>){
   const p:NonNullable<NativeContextCommands['pending']>={offset:c.offset,opcode:c.opcode,ready:false,failed:false};this.pending=p;
   const selector=c.opcode===0x7030?word(c.operands):-1;

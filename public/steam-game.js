@@ -24,7 +24,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 
 /** The game entry point owns the scheduler and canvas. The asset provider
  * and the canonical game objects are constructed by the shared factory. */
-export async function prepareSteamGame(canvas,controller,notify){
+export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}={}){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
  let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueRevealHeld=false,dialogueSkipHeld=false;
@@ -368,9 +368,11 @@ export async function prepareSteamGame(canvas,controller,notify){
   if(session.session.phase==='loading')return;
   if(session.session.phase==='returned'&&session.host.depth===8)return;
   if(session.session.phase!=='running')unavailable('0860B0 LIN '+session.session.phase);
+  if(session.commands.resumeSavedBoundary(session.session.machine))return;
   lastLin=session.inlineEvent.childActive?session.inlineEvent.advanceChild(acknowledging):
    session.session.update(clock.integerDelta,eligibleWorldCallbacks,acknowledging?undefined:()=>session.advancePlayTimer(clock.integerDelta));
   if(lastLin?.kind==='blocked'||lastLin?.kind==='call')throw Error(session.session.error);
+  if(lastLin?.kind==='boundary'&&session.commands.resumeSavedBoundary(session.session.machine))return;
   if(lastLin?.kind!=='teardown'&&lastLin?.reason!=='mode-transition')session.advanceScriptWorld(clock.integerDelta);
  }
 
@@ -810,7 +812,7 @@ export async function prepareSteamGame(canvas,controller,notify){
  };
  document.addEventListener('visibilitychange',visibility);
  return {
-  start(){visibility();scheduler.setAnimating(true);},
+  start(){if(loadCancelled)session.openSavedGame(loadCancelled);visibility();scheduler.setAnimating(true);},
   report,
   dispose(){
    return teardown??=(async()=>{

@@ -38,6 +38,17 @@ export class NativeScriptCountdown<T>{
  }
  get blocksDispatch(){return this.closing>=0;}
  settled(){return this.preparation?.job;}
+ /** A7DD0 -> AF140/AE360 restores an active countdown without resetting
+  * work 13 or playing the start chime. */
+ async restore(current:()=>boolean){
+  this.prepare();
+  const prep=this.preparation;
+  await prep?.job;
+  if(!current()||this.preparation!==prep)throw Error('Native AE360 timer context changed');
+  if(prep?.failure)throw Error('Native AE360 timer resources failed',prep.failure);
+  if(!prep?.texture)throw Error('Native AE360 timer texture lease unavailable');
+  this.g.byte(visibleAddress,1);this.g.byte(tickingAddress,1);
+ }
  private prepare(){
   if(this.preparation)return;
   const request:Preparation<T>={};
