@@ -313,17 +313,12 @@ export async function prepareSteamGame(canvas,controller,notify){
   },
   particleUpdate(sample){
    particleRuntime.advanceParticles(sample.integerDelta,sample.floatingDelta/32,
-    [g.readFloat(0x7ecbc8),g.readFloat(0x7ecbcc),g.readFloat(0x7ecbd0)]);
+    [g.readFloat(0x7ecbc8),g.readFloat(0x7ecbcc),g.readFloat(0x7ecbd0)],particleWorld);
    g.word(0x7ecbb0,particles.particleCount);
-   const remaining=g.readDword(0x7ecbb8,true)-sample.integerDelta;
-   g.dword(0x7ecbb8,remaining>0?remaining:320);
+   g.dword(0x7ecbb8,particleRuntime.remainingTrailTicks);
   },
   postEffects(){
-   screenEffects.advance([0x802cc4,0x802cc8,0x802ccc].map(a=>g.readFloat(a)),g.readFloat(0x802cdc),(x,y,z)=>{
-    const map=session.publisher.active?.collision;
-    if(!map)unavailable('12A660/FB610 active particle floor');
-    return map.sampleFloor(x,y,z,0,false,effectFloor).height;
-   });
+   screenEffects.advance([0x802cc4,0x802cc8,0x802ccc].map(a=>g.readFloat(a)),g.readFloat(0x802cdc),particleWorld.floor);
    const [a,b,c]=screenEffects.levels;
    g.word(0x802bd8,a|(b<<8));g.byte(0x802bda,c);
   }
@@ -335,6 +330,11 @@ export async function prepareSteamGame(canvas,controller,notify){
   fire:(weapon,sample)=>session.shots.fire(weapon,false,poses,sample,true)
  });
  const effectFloor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+ const particleWorld={get yaw(){return g.readFloat(0x802cdc);},floor(x,y,z){
+  const map=session.publisher.active?.collision;
+  if(!map)unavailable('FB610 active particle floor');
+  return map.sampleFloor(x,y,z,0,false,effectFloor).height;
+ }};
 
  let worldCallbackCount=0,lastWorldCallback=null;
  function* eligibleWorldCallbacks(){

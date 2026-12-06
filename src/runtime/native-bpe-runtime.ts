@@ -6,22 +6,24 @@ import {normalizeNativeCameraAngle,projectNativeScreenPoint,type NativeScreenPro
 
 type Point=[number,number,number];
 type Range=[number,number];
-type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range];swing?:[Range,Range,Range,Range];returnAcceleration?:Range};
+type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range];swing?:[Range,Range,Range,Range];returnAcceleration?:Range;
+ directed?:{target:Range;rise:Range}};
 type Key={time:number;angle:number;scale:Range;color:number[]};
 type AtlasFrame={rect:[number,number,number,number];textureSlot:number;blend:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
-type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;
- duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
+type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;clampFloor:boolean;sampleFloor:boolean;
+ duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;trail:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
 type EmitterTrack={track:Track;cooldown:number;duration:number;delay:number;position:Point;heading:number};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:EmitterTrack[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
 type Particle<T>={emitter:Emitter<T>;emission:EmitterTrack;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
  swing?:[number,number,number,number][];remaining:number;lifetime:number;motionRemaining:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
- followOffset?:Point;travel?:{previous:Point;roll:number}};
+ followOffset?:Point;travel?:{previous:Point;roll:number};frozenFrame?:boolean;rise?:Range};
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number;groundPlane?:boolean};
 export type NativeParticleCamera=NativeScreenProjection;
+type ParticleWorld={readonly yaw:number;floor:(x:number,y:number,z:number)=>number};
 
 const f=Math.fround;
 const defaultHeading=f(-Math.PI/2);
@@ -55,15 +57,17 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   };
   const axes=Array.from({length:3},(_,axis)=>{
    const at=4+axis*48,mode=v.getUint32(at,true);
-   if(![0,2,3,4,6,7].includes(mode)&&!(axis===2&&mode===5))throw Error('Native BPE unsupported axial mode '+mode);
+   if(![0,1,2,3,4,6,7,8].includes(mode)&&!(axis===2&&mode===5))throw Error('Native BPE unsupported axial mode '+mode);
    return {mode,initial:spread(at+8,.001),acceleration:spread(at+16,.001),
     bounce:f(float(at+24)*.01),fallGravity:f(float(at+32)*.001),
     orbit:mode===6?[spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range]:undefined,
     swing:mode===3||mode===4?[spread(at+16,.001),spread(at+24,.001),spread(at+32,.001),spread(at+40,.001)] as [Range,Range,Range,Range]:undefined,
-    returnAcceleration:mode===7?spread(at+24,.001):undefined};
+    returnAcceleration:mode===7?spread(at+24,.001):undefined,
+    directed:mode===1?{target:checked([float(at+24),float(at+28)]),rise:checked([float(at+32),float(at+36)])}:undefined};
   });
+  if((axes[0].mode===8)!==(axes[1].mode===8))throw Error('Native BPE unpaired camera-plane axes');
   const flags=v.getUint32(176,true);
-  if(flags&~0x1d63)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
+  if(flags&~0x1def)throw Error(`Native BPE unsupported world sprite packet 0x${flags.toString(16)}`);
   const animation=resource.effect.animations[v.getUint16(2,true)];
   const channels=Array.from({length:bytes[175]+1},(_,i)=>{
    const channel=bytes[161]+i;
@@ -91,11 +95,11 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   const interval=range(u16(150),u16(164)),life=range(u16(154),u16(168)),motionLife=range(u16(156),u16(170)),count=range(bytes[158],bytes[172]);
   if(!life[0]||life[1]>1023||motionLife[1]>1023||count[1]>64||(!count[0]&&axes.some(axis=>axis.mode===6)))
    throw Error('Native BPE sprite lifetime/count outside supported range');
-  return {axes,interval,life,motionLife,count,
+  return {axes,interval,life,motionLife,count,clampFloor:!!(flags&4),sampleFloor:!!(flags&8),
    offset:[180,188,196].map(at=>checked([f(float(at)*.01),f(float(at+4)*.01)])),
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
    burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),wind:!!(flags&2),
-   followPosition:!!(flags&0x20),followHeading:!!(flags&0x40),randomRoll:!!(flags&0x800),
+   followPosition:!!(flags&0x20),followHeading:!!(flags&0x40),trail:!!(flags&0x80),randomRoll:!!(flags&0x800),
    alignTravel:!!(flags&0x1000),groundPlane:!!(flags&0x400),tintRgb:!!(flags&0x100),keys};
  });
 }
@@ -108,8 +112,10 @@ export class NativeBpeRuntime<T>{
  private readonly emitters=new Array<Emitter<T>|undefined>(256);
  private readonly particles=new Array<Particle<T>|undefined>(1024);
  private readonly recipes=new WeakMap<PreparedNativeEffect<T>,Track[]>();
+ private trailTicks=0;
  private rng:NativeRandom;
  constructor(rng:NativeRandom){this.rng=rng;}
+ get remainingTrailTicks(){return this.trailTicks;}
  uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
  private removeEmitter(slot:number){
   this.emitters[slot]=undefined;
@@ -174,11 +180,13 @@ export class NativeBpeRuntime<T>{
    const channel=track.channels[this.rng.inclusive(0,track.channels.length-1)];
    const angle=track.randomRoll?this.value([-f(Math.PI),f(Math.PI)]):0;
    const velocity=[0,0,0] as Point,acceleration=[0,0,0] as Point,direction=[1,1,1] as Point,distance=[0,0,0] as Point;
-   let orbit:Point[]|undefined,swing:[number,number,number,number][]|undefined;
+   let orbit:Point[]|undefined,swing:[number,number,number,number][]|undefined,rise:Range|undefined;
    for(let i=0;i<3;i++){
     const axis=track.axes[i];
     if(axis.mode===2)direction[i]=f(Math.cos(this.value([-f(Math.PI),f(Math.PI)])));
+    if(axis.mode===8&&i===0)direction[i]=this.value([-f(Math.PI),f(Math.PI)]);
     velocity[i]=axis.initial[0]===axis.initial[1]?f(axis.initial[0]*scale):this.value(axis.initial);
+    if(axis.mode===8&&i===0)continue;
     if(axis.returnAcceleration){
      // FF9B0@100839: sample the signed displacement even for a fixed extent.
      const start=direction[i]=this.value([-velocity[i],velocity[i]]);
@@ -195,6 +203,11 @@ export class NativeBpeRuntime<T>{
      swing[i]=axis.swing.map(r=>r[0]===r[1]?f(r[0]*scale):this.value(r)) as [number,number,number,number];
      direction[i]=0;
     }else acceleration[i]=axis.acceleration[0]===axis.acceleration[1]?f(axis.acceleration[0]*scale):this.value(axis.acceleration);
+    if(axis.directed){
+     // FF9B0@100006 samples endpoint values before adding the track origin.
+     direction[i]=f(f(this.value(axis.directed.target)+source[i])*scale);
+     if(i===2)rise=axis.directed.rise.map(value=>f(value*scale)) as Range;
+    }
     if(axis.orbit){
      orbit??=[];
      orbit[i]=axis.orbit.map(r=>r[0]===r[1]?f(r[0]*scale):this.value(r)) as Point;
@@ -203,7 +216,7 @@ export class NativeBpeRuntime<T>{
     }
    }
    this.particles[slot]={emitter,emission,position,origin:point,heading,distance,direction,velocity,acceleration,orbit,swing,
-    lifetime,remaining:lifetime,motionRemaining,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,
+    lifetime,remaining:lifetime,motionRemaining,channel,frame:0,frameTicks:channel[0].duration,angle,scale,windScale,rise,
     followOffset:track.followPosition?offset:undefined,travel:track.alignTravel?{previous:presentationPoint(position,point,heading),roll:angle}:undefined};
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
@@ -236,17 +249,36 @@ export class NativeBpeRuntime<T>{
    }
   }
  }
- advanceParticles(delta:number,scale:number,wind:Point=[0,0,0]){
+ /** FD920 reserves the next available trail slot in the same particle pool. */
+ private copyTrail(p:Particle<T>,firstSlot:number){
+  const bits=this.pools.particleBits;
+  for(let slot=firstSlot;slot<this.particles.length;slot++){
+   const word=slot>>>5,bit=slot&31;
+   if(!bit&&bits[word]){slot+=32;continue;}
+   if(bits[word]&(1<<bit))continue;
+   this.particles[slot]={...p,position:[...p.position],origin:[...p.origin],
+    travel:p.travel&&{...p.travel},motionRemaining:0,frozenFrame:true};
+   bits[word]|=1<<bit;
+   p.emitter.particles++;
+   return true;
+  }
+  return false;
+ }
+ advanceParticles(delta:number,scale:number,wind:Point=[0,0,0],world?:ParticleWorld){
+  const trailDue=this.trailTicks<=delta;
+  this.trailTicks=trailDue?320:this.trailTicks-delta;
   this.pools.particleWords.fill(0);
-  let count=0;
+  let count=0,firstHole=0,seenHole=false;
   if(this.pools.emitterCount)for(let i=0;i<this.particles.length;i++){
    const p=this.particles[i];
-   if(!p)continue;
+   if(!p){if(!seenHole){firstHole=i;seenHole=true;}continue;}
    const {position:source,heading,track}=p.emission;
-   p.frameTicks-=delta;
-   if(p.frameTicks<=0){
-    p.frame=(p.frame+1)%p.channel.length;
-    p.frameTicks=p.channel[p.frame].duration;
+   if(!p.frozenFrame){
+    p.frameTicks-=delta;
+    if(p.frameTicks<=0){
+     p.frame=(p.frame+1)%p.channel.length;
+     p.frameTicks=p.channel[p.frame].duration;
+    }
    }
    p.remaining-=delta;
    // FD920 subtracts the movement timer after SPA/lifetime updates. At zero,
@@ -262,6 +294,7 @@ export class NativeBpeRuntime<T>{
      p.origin[axis]=origin;
     }
     if(track.followHeading)p.heading=heading;
+    if(trailDue&&track.trail&&this.copyTrail(p,Math.max(i>>>5,firstHole)))firstHole=-1;
     if(p.travel)p.travel.previous=presentationPoint(p.position,p.origin,p.heading);
    }
    for(let axis=0;p.remaining>0&&moving&&axis<3;axis++){
@@ -272,6 +305,15 @@ export class NativeBpeRuntime<T>{
     if(drift&&(motion.mode===2||motion.mode===3||motion.mode===4||motion.mode===6))
      p.origin[axis]=f(p.origin[axis]+drift);
     if(motion.mode===0){p.position[axis]=f(p.position[axis]+f(v*scale));p.velocity[axis]=f(v+f(a*scale));}
+    if(motion.mode===1){
+     p.velocity[axis]=f(v+f(a*scale));
+     p.position[axis]=f(p.position[axis]+f(f(p.velocity[axis]*p.direction[axis])*scale));
+     if(axis===2){
+      const [base,spread]=p.rise!;
+      const step=spread===0?f(base*.001):this.value([f(base*.001),f(f(base+spread)*.001)]);
+      p.position[axis]=f(p.position[axis]+step);
+     }
+    }
     if(motion.mode===2){
      p.velocity[axis]=f(v+f(a*scale));
      p.distance[axis]=f(p.distance[axis]+f(p.velocity[axis]*scale));
@@ -315,7 +357,37 @@ export class NativeBpeRuntime<T>{
       p.position[axis]=f(p.origin[axis]+p.direction[axis]);
      }
     }
-    if(drift&&(motion.mode===0||motion.mode===5))p.position[axis]=f(p.position[axis]+drift);
+    if(motion.mode===8){
+     if(axis===2){
+      // FE43D integrates vertical motion then applies the track or sampled floor.
+      p.velocity[axis]=f(v-f(a*scale));
+      p.position[axis]=f(p.position[axis]+f(f(v*scale)*scale));
+      let floor=source[2];
+      if(track.sampleFloor){
+       if(!world)throw Error('Native FE49A particle floor owner unavailable');
+       floor=world.floor(f(p.position[0]-p.origin[0]),f(p.position[1]-p.origin[1]),f(p.position[2]-p.origin[2]));
+      }
+      if(floor>p.position[axis]){
+       if(track.clampFloor)p.position[axis]=floor;
+       else p.remaining=0;
+      }
+     }else{
+      if(!world)throw Error('Native FE39D particle camera owner unavailable');
+      const heading=f(world.yaw+f(Math.PI/2));
+      if(axis===0){
+       p.direction[0]=nativeEventAngleDelta(0,f(p.direction[0]+f(v*scale)));
+       // X writes the radius consumed by Y before Y advances its own radius.
+       p.distance[0]=f(f(f(Math.cos(p.direction[0]))*p.velocity[1])*scale);
+      }else p.velocity[1]=f(v+f(a*scale));
+      const bearing=axis===0?Math.cos(heading):Math.sin(heading);
+      p.position[axis]=f(p.origin[axis]+f(f(bearing)*p.distance[0]));
+     }
+     if(drift){
+      p.origin[axis]=f(p.origin[axis]+drift);
+      p.position[axis]=f(p.position[axis]+drift);
+     }
+    }
+    if(drift&&(motion.mode===0||motion.mode===1||motion.mode===5))p.position[axis]=f(p.position[axis]+drift);
    }
    if(p.remaining<=0){p.emitter.particles--;this.particles[i]=undefined;this.pools.particleBits[i>>>5]&=~(1<<(i&31));}
    else this.pools.particleWords[count++]=i;

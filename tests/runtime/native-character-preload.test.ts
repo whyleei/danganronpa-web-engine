@@ -311,3 +311,117 @@ test('Steam BPE wind flag affects linear, base-relative and finite-travel axes',
  }finally{await reader.close();}
 });
 
+test('Steam BPE trail copies use the common cadence and freeze movement and SPA',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(table,table,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(120);
+   const original=resources.effects.get(120)!;
+   const track=Buffer.from(original.effect.emitters[0]);
+   assert.equal(nativeBpeSpriteTracks(original)[0].trail,false);
+   track.writeUInt32LE(track.readUInt32LE(176)|0x80,176);
+   const trail={...original,effect:{...original.effect,emitters:[track]}};
+   const sourceRandom=NativeRandom.seeded(4),trailRandom=NativeRandom.seeded(4);
+   const source=new NativeBpeRuntime(sourceRandom),runtime=new NativeBpeRuntime(trailRandom);
+   const origin:[number,number,number]=[1,0,4];
+   source.start(original,origin);runtime.start(trail,origin);
+   const tick=()=>{for(const r of [source,runtime]){r.advanceEmitters(32);r.advanceParticles(32,1);}};
+   tick();
+   assert.equal(runtime.remainingTrailTicks,320);
+   const firstCopies=source.pools.particleCount;
+   assert.ok(firstCopies>0);assert.equal(runtime.pools.particleCount,2*firstCopies);
+   const copy=runtime.sprites()[firstCopies];
+   assert.equal(copy.position[2],origin[2]);
+   assert.notDeepEqual(runtime.sprites()[0].position,copy.position);
+   for(let i=0;i<9;i++){
+    tick();
+    const ghost=runtime.sprites().find(sprite=>sprite.position.every((value,axis)=>value===copy.position[axis]));
+    assert.ok(ghost);
+    assert.deepEqual(ghost.atlas,copy.atlas);
+    assert.equal(runtime.pools.particleCount,source.pools.particleCount+firstCopies);
+   }
+   assert.equal(runtime.remainingTrailTicks,32);
+   tick();
+   assert.equal(runtime.remainingTrailTicks,320);
+   assert.ok(runtime.pools.particleCount>source.pools.particleCount+firstCopies);
+   assert.equal(trailRandom.nextUint32(),sourceRandom.nextUint32());
+   runtime.retire(trail);
+   assert.equal(runtime.pools.particleCount,0);assert.equal(runtime.pools.emitterCount,0);
+   assert.ok(runtime.pools.particleBits.every(word=>word===0));
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam BPE directed axes integrate acceleration and the independent vertical increment',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(table,table,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(120);
+   const original=resources.effects.get(120)!,track=Buffer.from(original.effect.emitters[0]);
+   track.fill(0,4,148);track.fill(0,180,204);
+   track[159]=100;track[173]=0;
+   for(const at of [4,52,100])track.writeUInt32LE(1,at);
+   track.writeFloatLE(1000,12);track.writeFloatLE(500,20);
+   track.writeFloatLE(1,28);track.writeFloatLE(1,32);
+   track.writeFloatLE(20,132);
+   const resource={...original,effect:{...original.effect,emitters:[track]}};
+   const runtime=new NativeBpeRuntime(NativeRandom.seeded(4));
+   runtime.start(resource,[2,3,4]);
+   runtime.advanceEmitters(32);
+   const f=Math.fround,increment=f(.02);
+   runtime.advanceParticles(32,1);
+   assert.deepEqual(runtime.sprites().map(s=>s.position),[[6.5,3,f(4+increment)],[6.5,3,f(4+increment)]]);
+   runtime.advanceParticles(32,.5);
+   assert.deepEqual(runtime.sprites().map(s=>s.position),[[9.125,3,f(f(4+increment)+increment)],[9.125,3,f(f(4+increment)+increment)]]);
+   runtime.retire(resource);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam BPE camera-plane axes share their radius and use the native floor branches',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(table,table,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(120);
+   const original=resources.effects.get(120)!,track=Buffer.from(original.effect.emitters[0]);
+   track.fill(0,4,148);track.fill(0,180,204);
+   track[159]=100;track[173]=0;
+   for(const at of [4,52,100])track.writeUInt32LE(8,at);
+   track.writeFloatLE(2000,60);track.writeFloatLE(1000,68);track.writeFloatLE(-1000,108);
+   const origin:[number,number,number]=[2,3,4];
+   const start=(flags:number)=>{
+    const emitter=Buffer.from(track);emitter.writeUInt32LE(flags,176);
+    const resource={...original,effect:{...original.effect,emitters:[emitter]}};
+    const runtime=new NativeBpeRuntime(NativeRandom.seeded(4));
+    runtime.start(resource,origin);runtime.advanceEmitters(32);
+    return runtime;
+   };
+   const x=start(4),y=start(4),kill=start(0),sampled=start(0xc);
+   const wind:[number,number,number]=[0,0,0],floor=()=>assert.fail('Unexpected collision query');
+   const side={yaw:-Math.PI/2,floor},ahead={yaw:0,floor};
+   x.advanceParticles(32,1,wind,side);y.advanceParticles(32,1,wind,ahead);
+   kill.advanceParticles(32,1,wind,ahead);assert.equal(kill.pools.particleCount,0);
+   const sampleCalls:number[][]=[];
+   sampled.advanceParticles(32,1,wind,{yaw:0,floor:(a,b,c)=>{sampleCalls.push([a,b,c]);return 3.5;}});
+   const xFirst=x.sprites(),yFirst=y.sprites(),sampledFirst=sampled.sprites();
+   assert.ok(xFirst.length);
+   const near=(a:number,b:number)=>assert.ok(Math.abs(a-b)<.00001,`${a} differs from ${b}`);
+   for(let i=0;i<xFirst.length;i++){
+    near(xFirst[i].position[1],3);near(yFirst[i].position[0],2);
+    near(xFirst[i].position[0]-2,yFirst[i].position[1]-3);
+    assert.equal(yFirst[i].position[2],4);
+    sampleCalls[i].forEach((value,axis)=>near(value,[0,yFirst[i].position[1]-3,-1][axis]));
+    assert.equal(sampledFirst[i].position[2],3.5);
+   }
+   x.advanceParticles(32,1,wind,side);
+   for(const [i,sprite] of x.sprites().entries())near(sprite.position[0]-2,1.5*(xFirst[i].position[0]-2));
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
