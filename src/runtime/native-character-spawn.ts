@@ -83,6 +83,7 @@ export function nativeControlEnemyStyle(type:number){
   case NATIVE_JUMP_ENEMY_TYPE:return 3;
   case 17:return 4;
   case 19:return 5;
+  case 20:return 6;
   case 21:return 7;
   case 34:return 23;
   case 35:return 24;
@@ -523,7 +524,7 @@ class PlacedEnemyController {
     return;
    }
    // Virtual +288 and +336 both tail-call +272 (038870) for this class.
-   if(![0,1,2,6,7,9,15,16].includes(hit.selection))throw Error('Native067A60 class6 hit kind unavailable: '+hit.selection);
+   if(![0,1,2,5,6,7,9,15,16].includes(hit.selection))throw Error('Native067A60 class6 hit kind unavailable: '+hit.selection);
   }
   if(this.state===8)frame.releaseControl(); // 0371A0 calls virtual 576 before dispatching the hit.
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
@@ -532,8 +533,9 @@ class PlacedEnemyController {
    let controlContact=false;
    if(hit.selection===5){
     if(this.kind===1)this.setScoutAlarm(false); // 03F9C0 calls 06ACA0 before dispatching 035D40.
-    // EnemyZakoBall's virtual +320 (03F910) rejects control during roll 55.
-    if(hit.priority&&!(this.kind===5&&work.getInt16(190,true)===55)){
+    const action=work.getInt16(190,true);
+    // 03F910 blocks a rolling ball; 03F930 blocks the rampage shock actions.
+    if(hit.priority&&!(this.kind===5&&action===55)&&!(this.rampage&&(action===49||action===92))){
      if(this.kind===4&&hit.priority===3){
       if(work.getInt16(190,true)!==27)this.beginShieldGuard(); // 03F960
      }else{
@@ -1983,7 +1985,7 @@ class PlacedEnemyController {
   const edge=g.readWord(0x80352e);
   if(edge&g.readWord(0x7b92d0))return;
   if(edge&g.readWord(0x7b92f0)){
-   if(this.kind===5||(this.kind===7&&this.controlAttack>=12)){
+   if(this.kind===5||(this.kind===7&&this.controlAttack>=12)||(this.rampage&&this.controlAttack===11)){
     this.startTargetAction({command:this.controlAttack,argument:0,extra:0},frame);
     return;
    }
@@ -2202,14 +2204,17 @@ class PlacedEnemyController {
   const shieldAction=this.kind===4&&[11,13,14].includes(command.command);
   const rescueApproach=this.rescue&&command.command===11;
   if(!wait&&!classThreeIdle&&!classThreeAction&&!rampageAttack&&!shieldAction&&!trackingStep&&!rescueApproach&&command.command!==0&&command.command!==8&&command.command!==9&&command.command!==12&&command.command!==18)throw Error('Native039AC0 target action unavailable: '+command.command);
-  const target=this.liveTarget!.model!,work=this.actor.workView;
+  const work=this.actor.workView;
   this.clearSequenceAction();
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   work.setInt16(190,command.command,true);
+  if(rampageAttack){this.startRampageAttack(command,frame);return;}
+  const target=this.liveTarget?.model;
   if(rescueApproach){
    this.actor.flags&=~0x10000;
    if(frame.player){
+    if(!target)throw Error('Native042B40 rescue approach target unavailable');
     this.beginApproach([...target.position],this.rescueApproachRadius,180,300,false);
     this.targetMotion(frame,17);
    }
@@ -2222,7 +2227,6 @@ class PlacedEnemyController {
    this.startSequence(classZeroFallback);
    return;
   }
-  if(rampageAttack){this.startRampageAttack(command,frame);return;}
   if(classThreeIdle){
    if(!this.attack)throw Error('Native069990 class3 cue owner unavailable');
    this.startSequence(classThreeWait);
@@ -2263,6 +2267,7 @@ class PlacedEnemyController {
    return;
   }
   // 039AC0(8/9) → 02A1F0 begins with bank 23, 25 or 27 and copies the option to +208.
+  if(!target)throw Error('Native039AC0 approach target unavailable');
   const fast=command.command===9,gait=this.cautiousSight?13:fast?16:2,nearBudget=300;
   this.beginApproach([...target.position],this.approachRadius,command.argument>0?command.argument*2:command.argument,nearBudget,fast);
   this.targetPursuit={waiting:this.approachStartsWaiting,gait,nearBudget};
@@ -2320,7 +2325,8 @@ class PlacedEnemyController {
   this.predictAim([...point]);
  }
  private startRampageAttack({command,argument}:NativeAiCommand,frame:ClassZeroFrame){
-  const {actor,attack,liveTarget}=this;
+  const {actor,attack}=this;
+  const liveTarget=this.liveTarget??(command===11?frame.player:null);
   if(!attack||!actor.model||!liveTarget?.model)throw Error('Native067B60 class6 attack owner unavailable');
   this.cueSlots.fill(-1);
   if(command===11){

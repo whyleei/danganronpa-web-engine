@@ -2310,6 +2310,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
   const rampageCues:[number,number][]=[],allyNoticeCues:number[]=[],scissorEffects:number[]=[];
+  const rampageControlStyles:number[]=[];
   let scissorCharge=0;
   const rampageDrops:(readonly[number,number]|null)[]=[],rampageExp:number[]=[],rampageDefeatFx:number[]=[];
   const aiData=await Promise.all(['Choice','Char','Action'].map(kind=>read('data/_dat/AIData'+kind+'Tbl64.bnd')));
@@ -2323,7 +2324,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    hitLoop:id=>{companionCues.push(id);return {stop:()=>companionStops.push(id)};},
   });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
-   callbacksEnabled:()=>callbacksEnabled,surfaceGlobals:globals,
+   callbacksEnabled:()=>callbacksEnabled,surfaceGlobals:globals,beginControl:style=>rampageControlStyles.push(style),
    loadAi:async()=>({selection,random:controllerRandom,difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled}),
    playAttackCue:(id,kind)=>{
     if(kind===6)rampageCues.push([id,kind]);
@@ -2789,6 +2790,10 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(reaction(chained),49);
        const chainEffect=resources.effects.get(49)!;
        assert.ok(particles.uses(chainEffect));
+       assert.ok(enemies.offerStandardHit(chained,meleeSource,meleePoint,0,1,false,5));
+       enemies.updateControllers(2,clock,poses,motion);
+       assert.equal(reaction(chained),49);
+       assert.equal(pool.lifecycle.players.selectedController,-1);
        enemies.discard(chained);
        for(let n=0;n<180&&particles.uses(chainEffect);n++){
         particles.advanceEmitters(32);particles.advanceParticles(32,1);
@@ -2885,6 +2890,44 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
       }finally{
        selection.select=select;enemies.discard(striker);
        pool.lifecycle.players.player=null;factory.releaseAttachments(hero);pool.lifecycle.release(hero);
+      }
+
+      const controlled=await enemies.create(placementRows.find(p=>p.type==='character'&&p.group===2&&p.id===2)!.data,row.chunk) as NativePoolActor;
+      const controlTarget=factory.createResidentCharacter(1)!;
+      pool.lifecycle.players.player=controlTarget;
+      try{
+       const [x,y,z]=controlled.model!.position,channel=controlled.model!.channels[0]!;
+       placement.heading(controlled,0);
+       placement.place(controlTarget,[x+.75,y+1,z],0);
+       const hp=controlled.workView.getInt16(80,true),controls=rampageControlStyles.length;
+       const controlContact=()=>{
+        assert.ok(enemies.offerStandardHit(controlled,[x+2,y,z],[x+.25,y,z],0,1,false,5));
+        enemies.updateControllers(2,clock,poses,motion);
+       };
+       controlContact();
+       assert.equal(reaction(controlled),55);
+       assert.equal(rampageControlStyles.length,controls);
+       frame();
+       controlContact();
+       assert.equal(controlled.workView.getInt16(80,true),hp);
+       assert.deepEqual(rampageControlStyles.slice(controls),[6]);
+       assert.equal(pool.lifecycle.players.controllers[pool.lifecycle.players.selectedController]?.actor,controlled);
+       globals.word(0x7b92f0,128);globals.word(0x80352e,128);
+       frame();
+       globals.word(0x80352e,0);
+       assert.equal(reaction(controlled),11);
+       const strikes=[17,18].map(id=>nativeEnemyMotionClip(6,id));
+       for(let n=0;n<180&&!strikes.includes(channel.clip);n++)frame();
+       assert.ok(strikes.includes(channel.clip));
+       assert.equal(controlled.model!.channels[0],channel);
+       enemies.releaseControl();
+       assert.equal(pool.lifecycle.players.selectedController,-1);
+       assert.ok(pool.lifecycle.owns(controlled));
+       const portrait=await read('data/_cg/ha/act_mnkm_en06_uv.btx');
+       assert.equal(decodeNativeUiTexture(portrait).width,1024);
+      }finally{
+       enemies.discard(controlled);
+       pool.lifecycle.players.player=null;factory.releaseAttachments(controlTarget);pool.lifecycle.release(controlTarget);
       }
 
       const charger=await enemies.create(record,row.chunk) as NativePoolActor;
