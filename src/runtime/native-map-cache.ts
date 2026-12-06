@@ -3,8 +3,9 @@ import {NativeMapTable,type NativeMapRecord} from './native-map-table.ts';
 export type NativeMapSlot={id:number;status:number};
 export type NativeMapJob={id:number;option:number;busy:number};
 export type NativeMapCacheState={activeSlot:number;slots:[NativeMapSlot,NativeMapSlot];jobs:[NativeMapJob,NativeMapJob];deferred:{id:number;slot:number;option:number};pause:number;acknowledged:number;world:NativeFlagWord};
-export type NativeMapRequest={record:NativeMapRecord;slot:number;initial:boolean;current?:()=>boolean};
-export type NativeMapBackend<T>={prepare(request:NativeMapRequest):Promise<T>;installCached?:(record:NativeMapRecord,prepared:T,slot:number)=>void};
+export type NativeMapRequest<T=unknown>={record:NativeMapRecord;slot:number;initial:boolean;event?:boolean;otherBuffer?:T;preparedPrimary?:T;current?:()=>boolean};
+export type NativeMapBackend<T>={prepare(request:NativeMapRequest<T>):Promise<T>;installCached?:(record:NativeMapRecord,prepared:T,slot:number)=>void};
+type PreparedMapSlot<T>={id:number;value:T;ownOverlay:boolean};
 export function initializeNativeMapCache(state:NativeMapCacheState){state.activeSlot=0;for(const slot of state.slots){slot.id=-1;slot.status=-1;}}
 /** B6B40 storage part only; allocation and texture/render owners are separate. */
 export function initializeNativeMapWorker(state:NativeMapCacheState){for(const job of state.jobs){job.id=0;job.option=0;job.busy=0;}Object.assign(state.deferred,{id:0,slot:0,option:0});state.pause=0;state.acknowledged=0;}
@@ -13,7 +14,7 @@ export function initializeNativeMapWorker(state:NativeMapCacheState){for(const j
  * wins, not an invented unbounded FIFO. I/O/computation may be moved to a real
  * Worker by the backend; no frame limit or500-unit polling sleep is needed. */
 export class NativeMapCache<T> {
- readonly state:NativeMapCacheState;readonly table:NativeMapTable;readonly buffers:[{id:number;value:T}|undefined,{id:number;value:T}|undefined]=[undefined,undefined];
+ readonly state:NativeMapCacheState;readonly table:NativeMapTable;readonly buffers:[PreparedMapSlot<T>|undefined,PreparedMapSlot<T>|undefined]=[undefined,undefined];
  readonly errors:[unknown,unknown]=[undefined,undefined];private backend:NativeMapBackend<T>;private task?:Promise<void>;private cursor=0;private booting=false;
  constructor(state:NativeMapCacheState,table:NativeMapTable,backend:NativeMapBackend<T>){if(typeof backend.prepare!=='function')throw Error('Native map preparation backend required');this.state=state;this.table=table;this.backend=backend;}
  private assertSlot(slot:number){if(!Number.isInteger(slot)||slot<0||slot>=2)throw Error('Native map slot outside two-buffer owner');}
@@ -34,7 +35,7 @@ export class NativeMapCache<T> {
   while(this.state.jobs.some(j=>j.busy===1)){
    if(this.state.pause===1){this.state.acknowledged=1;throw Error('Native paused map worker lifecycle requires explicit owner');}
    let slot=this.cursor;if(this.state.jobs[slot].busy!==1)slot=1-slot;this.cursor=1-slot;const job=this.state.jobs[slot],id=job.id,option=job.option;
-   try{const value=await this.backend.prepare({record:this.table.record(id),slot,initial:option!==0});if(value===undefined||value===null)throw Error('Native map backend returned no prepared resource');this.buffers[slot]={id,value};}
+   try{const value=await this.backend.prepare({record:this.table.record(id),slot,initial:option!==0,otherBuffer:this.buffers[1-slot]?.value});if(value===undefined||value===null)throw Error('Native map backend returned no prepared resource');this.buffers[slot]={id,value,ownOverlay:option!==0};}
    catch(e){this.errors[slot]=e??Error('Native map preparation failed');return;}
    job.busy=0;const d=this.state.deferred;if(this.state.pause===1){job.busy=1;throw Error('Native paused completion lifecycle requires explicit owner');}if(d.id!==0&&d.slot===slot){Object.assign(job,{id:d.id,option:d.option,busy:1});Object.assign(d,{id:0,slot:0,option:0});}
   }
@@ -46,16 +47,19 @@ export class NativeMapCache<T> {
   const record=this.table.record(id);
   if(!current())throw Error('Native event map preparation cancelled');
   if(this.booting||this.task||this.state.jobs.some(j=>j.busy===1))throw Error('Native B4CA0 event map requires a drained worker');
-  for(const [slot,entry] of this.buffers.entries())
-   if(entry?.id===id&&this.state.slots[slot].status===1)return {slot,record,value:entry.value};
-  const slot=this.buffers[this.state.activeSlot]?1-this.state.activeSlot:this.state.activeSlot;
+  const matching=this.buffers.findIndex((entry,slot)=>entry?.id===id&&this.state.slots[slot].status===1);
+  const cached=this.buffers[matching];
+  if(cached?.ownOverlay)return {slot:matching,record,value:cached.value};
+  // An ordinary worker load may carry the other buffer's overlay. DSOMAP
+  // requests this map's own descriptor even when its primary map is cached.
+  const slot=matching>=0?matching:this.buffers[this.state.activeSlot]?1-this.state.activeSlot:this.state.activeSlot;
   this.assertSlot(slot);
   this.booting=true;
   try{
-   const value=await this.backend.prepare({record,slot,initial:false,current});
+   const value=await this.backend.prepare({record,slot,initial:false,event:true,preparedPrimary:cached?.value,current});
    if(!current())throw Error('Native event map preparation cancelled');
    if(value===null||value===undefined)throw Error('Native B4CA0 returned no event map');
-   this.buffers[slot]={id,value};
+   this.buffers[slot]={id,value,ownOverlay:true};
    Object.assign(this.state.slots[slot],{id,status:1});
    return {slot,record,value};
   }finally{this.booting=false;}
@@ -76,6 +80,6 @@ export class NativeMapCache<T> {
   * Fresh path does not call B4B90; a cached path requires its install owner. */
  async bootstrap(id:number){this.table.record(id);if(this.booting||this.task||this.state.jobs.some(j=>j.busy===1))throw Error('Native bootstrap cannot overlap map worker');let chosen=-1;
   for(let i=0;i<2;i++){const s=this.state.slots[i];if(s.id===id){if(s.status===1){const prepared=this.buffers[i];if(!prepared||prepared.id!==id||!this.backend.installCached)throw Error('Native B4B90 cached map install owner required');this.state.activeSlot=i;this.backend.installCached(this.table.record(id),prepared.value,i);return;}chosen=i;}else if(chosen<0&&s.status===-1)chosen=i;}
-  if(chosen<0){this.assertSlot(this.state.activeSlot);chosen=(this.state.activeSlot+1)%2;}this.booting=true;try{const value=await this.backend.prepare({record:this.table.record(id),slot:chosen,initial:true});if(value===undefined||value===null)throw Error('Native bootstrap backend returned no resource');this.buffers[chosen]={id,value};this.state.activeSlot=chosen;Object.assign(this.state.slots[chosen],{id,status:1});}finally{this.booting=false;}
+  if(chosen<0){this.assertSlot(this.state.activeSlot);chosen=(this.state.activeSlot+1)%2;}this.booting=true;try{const value=await this.backend.prepare({record:this.table.record(id),slot:chosen,initial:true});if(value===undefined||value===null)throw Error('Native bootstrap backend returned no resource');this.buffers[chosen]={id,value,ownOverlay:true};this.state.activeSlot=chosen;Object.assign(this.state.slots[chosen],{id,status:1});}finally{this.booting=false;}
  }
 }

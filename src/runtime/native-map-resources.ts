@@ -23,18 +23,25 @@ export class NativeMapResources<T> {
   this.used.fill(0);this.textureBank.fill(undefined);
   this.backgroundTextures.clear();
  }
- async prepare({record,initial,current=()=>true}:NativeMapRequest):Promise<PreparedNativeMap<T>>{
+ async prepare({record,initial,event,otherBuffer,preparedPrimary,current=()=>true}:NativeMapRequest<PreparedNativeMap<T>>):Promise<PreparedNativeMap<T>>{
   if(this.busy)throw Error('Native shared map texture preparation must be serialized');if(!record.geometry)throw Error('Native empty-map B4CA0 inheritance owner unavailable');this.busy=true;
   const added:number[]=[],addedBackground:string[]=[];
-  try{const source=await this.loadBytes('data/_map/'+record.geometry);if(!current())throw Error('Native map preparation cancelled');if(source.length>0x1fffff0)throw Error('Native map melt size over');const geometry=decodeBnmMap(source,true),collision=new NativeMapCollision(source,this.noFloor),textures:NativeMapTexture<T>[]=[];
+  try{
+   if(preparedPrimary&&(preparedPrimary.id!==record.id||initial))throw Error('Native map primary snapshot does not match the prepared slot');
+   const source=preparedPrimary?.source??await this.loadBytes('data/_map/'+record.geometry);
+   if(!current())throw Error('Native map preparation cancelled');if(source.length>0x1fffff0)throw Error('Native map melt size over');
+   const geometry=preparedPrimary?.geometry??decodeBnmMap(source,true),collision=preparedPrimary?.collision??new NativeMapCollision(source,this.noFloor);
+   const textures:NativeMapTexture<T>[]=preparedPrimary?.textures??[];
    if(initial)this.clearBank();
-   for(const name of geometry.textureNames){let slot=initial?name.sourceSlot:this.textureBank.findIndex((v,i)=>this.used[i]&&v?.key===name.key);if(slot<0)slot=this.used.findIndex(v=>!v);if(slot<0)throw Error('Native128 map texture bank capacity exhausted');let resource=this.textureBank[slot]?.resource;
+   if(!preparedPrimary)for(const name of geometry.textureNames){let slot=initial?name.sourceSlot:this.textureBank.findIndex((v,i)=>this.used[i]&&v?.key===name.key);if(slot<0)slot=this.used.findIndex(v=>!v);if(slot<0)throw Error('Native128 map texture bank capacity exhausted');let resource=this.textureBank[slot]?.resource;
     if(!this.used[slot]||this.textureBank[slot]?.key!==name.key){resource=await this.loadTexture(name,slot);if(resource===undefined||resource===null)throw Error('Native map texture owner returned no resource');this.textureBank[slot]={key:name.key,resource};this.used[slot]=1;added.push(slot);if(!current())throw Error('Native map preparation cancelled');}
     textures.push({...name,bankSlot:slot,resource:resource!});
    }
    for(const [slot]of geometry.primitives)if(!textures.some(t=>t.sourceSlot===slot))throw Error('Native map draw has no prepared texture');
-   let overlay:PreparedNativeMap<T>['overlay'];
-   if(record.overlay){
+   // B4CA0 copies the opposite buffer's descriptor for an ordinary worker
+   // load. The initial load and DSOMAP instead select MAPS64's own BNB.
+   let overlay=initial||event?undefined:otherBuffer?.overlay;
+   if((initial||event)&&record.overlay){
     if(!this.loadBackgroundTexture)throw Error('Native B69A0 background texture owner unavailable');
     const background=decodeBnbBackground(await this.loadBytes('data/_bg/'+record.overlay));
     if(!current())throw Error('Native map preparation cancelled');

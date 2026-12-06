@@ -1,7 +1,10 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
-import {NativeMapTable,nativeInitialMapId,nativeMapTextureNames} from '../../src/runtime/native-map-table.ts';
+import {NativeMapTable,nativeEventMapName,nativeInitialMapId,nativeMapTextureNames} from '../../src/runtime/native-map-table.ts';
+import {NativeMapPublisher} from '../../src/runtime/native-map-publish.ts';
+import {NativeEventFile} from '../../src/runtime/scene-data.ts';
+import {prepareEventArtifact,readPreparedEvent} from '../../src/runtime/prepared-event.ts';
 import {NativeMapResources} from '../../src/runtime/native-map-resources.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
 import {NativeMapCache,initializeNativeMapCache,initializeNativeMapWorker} from '../../src/runtime/native-map-cache.ts';
@@ -56,6 +59,67 @@ test('073690 prepares a different map while the worker is paused and preserves t
  assert.equal(ready.slot,1);assert.equal(cache.currentId(),1);assert.equal(loads,3);
  assert.strictEqual((await cache.prepareForEvent(2,()=>true)).value,ready.value);
  assert.equal(loads,3);
+});
+test('Steam worker inherits the other map sky while DSOMAP publishes its own background on completion',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [maps,params,ev]=await Promise.all(['data/_dat/maps64.bnd','data/_dat/params64.bnd','data/_evt/e00_020_001.ev8'].map(path=>reader.bytes(path)));
+  const table=new NativeMapTable(maps),b=state();
+  const skyReads:string[]=[],released=new Set<object>();
+  let hold=false,resume!:()=>void,entered!:()=>void;
+  const requested=new Promise<void>(resolve=>{entered=resolve;});
+  const bytes=async(path:string)=>{
+   if(path.startsWith('data/_bg/')){
+    skyReads.push(path);
+    if(hold){entered();await new Promise<void>(resolve=>{resume=resolve;});}
+   }
+   return reader.bytes(path);
+  };
+  const resources=new NativeMapResources<object>(bytes,async name=>({file:name.file}),1000,texture=>{
+   assert.ok(!released.has(texture));released.add(texture);
+  },async name=>decodeBtx(await reader.bytes('data/_tex_pc/'+name)));
+  const cache=new NativeMapCache(b.mapCache,table,{prepare:resources.prepare.bind(resources)});
+  const publisher=new NativeMapPublisher<object>(b.memory,params,{enabled:false});
+  await cache.bootstrap(187);
+  const first=cache.buffers[0]!.value;
+  publisher.publish(table.record(187),first);
+  assert.equal(table.record(187).group,table.record(103).group);
+  assert.ok(first.overlay?.background.packets.length);
+  cache.preload(103);await cache.settled();cache.update();
+  const preloaded=cache.buffers[1]!.value;
+  assert.strictEqual(preloaded.overlay,first.overlay);
+  assert.notStrictEqual(preloaded.collision,first.collision);
+  assert.deepEqual(skyReads,['data/_bg/bg05_go01_sky.bnb']);
+
+  const name=(source:ConstructorParameters<typeof NativeEventFile>[0])=>{
+   const record=new NativeEventFile(source).animationTracks().flat().find(r=>r.type==='OBJTYP_DSOMAP');
+   assert.ok(record);
+   return nativeEventMapName(record.data);
+  };
+  cache.pauseForMode(1);
+  let live=true;
+  hold=true;
+  const cancel=publisher.prepareEventMap(cache,name(ev),()=>live);
+  await requested;
+  live=false;resume();
+  await assert.rejects(cancel,/cancelled/);
+  assert.strictEqual(publisher.active,first);
+  assert.strictEqual(cache.buffers[1]!.value,preloaded);
+  assert.equal(released.size,0);
+  hold=false;live=true;
+  await publisher.prepareEventMap(cache,name(readPreparedEvent(prepareEventArtifact(ev))),()=>live);
+  const final=publisher.active!;
+  assert.equal(final.id,103);assert.equal(cache.currentId(),103);
+  assert.strictEqual(final.geometry,preloaded.geometry);assert.strictEqual(final.collision,preloaded.collision);
+  assert.ok(final.overlay?.background.packets.length);
+  assert.notStrictEqual(final.overlay,first.overlay);
+  assert.deepEqual(skyReads,['data/_bg/bg05_go01_sky.bnb','data/_bg/bg05_go00_sky.bnb','data/_bg/bg05_go00_sky.bnb']);
+  await publisher.prepareEventMap(cache,name(ev),()=>live);
+  assert.strictEqual(publisher.active,final);
+  assert.equal(skyReads.length,3);
+  publisher.clearForGroup();cache.clearForGroup();resources.clearForGroup();
+  assert.ok([...first.overlay.textures.values(),...final.overlay.textures.values()].every(texture=>released.has(texture)));
+ }finally{await reader.close();}
 });
 test('109A50 consumes128 packed entries including holes; B73C0 preserves prefix/suffix parameter choices',()=>{
  const b=Buffer.alloc(1024);b.writeUInt32LE(0x394d5350);b.writeBigUInt64LE(160n,128);let at=160;for(const s of ['Pname_u.tga','','Xname_uv.tga','Pname_v.tga','Xplain.tga']){b.write(s,at);at+=Buffer.byteLength(s)+1;}
