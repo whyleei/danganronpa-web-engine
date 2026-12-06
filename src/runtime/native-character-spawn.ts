@@ -20,7 +20,7 @@ import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
+import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -59,7 +59,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;ballProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'>;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 type EnemyAttack={boneA:number;boneB:number;radii:readonly [number,number,number];playCue:(id:number)=>void;
  retainCue?:(id:number,position:()=>WorldPoint)=>{stop():void}|undefined};
@@ -313,6 +313,7 @@ class PlacedEnemyController {
  private facingTarget:{left:number}|null=null;
  private ballAim?:{actor:NativePoolActor;generation:number;left:number;minimum:number;lead:number;
   last:WorldPoint;point:WorldPoint;history:Float32Array;fixedDuration:boolean};
+ private ballAimSpeed=1; // 03EA90, updated by the projectile launch at 0662F2.
  private swinging=false;
  private attackDamage=0;
  private attackKind=7;
@@ -1984,7 +1985,7 @@ class PlacedEnemyController {
   const vy=f(f(f(f(history[1]+history[4])+history[7])+history[10])*.25);
   const closing=f(f(f(f(f(history[2]-history[5])+f(history[5]-history[8]))+f(history[8]-history[11]))+
    f(history[11]-distance))*.25);
-  const lead=Math.min(60,Math.max(f(.001),f(f(distance/Math.max(f(.0002),f(2+closing)))+aim.lead)));
+  const lead=Math.min(60,Math.max(f(.001),f(f(distance/Math.max(f(.0002),f(f(2*this.ballAimSpeed)+closing)))+aim.lead)));
   const direct=nativeBearing(from,point);
   const predicted=nativeBearing(from,[f(point[0]+f(lead*vx)),f(point[1]+f(lead*vy)),point[2]]);
   const correction=Math.min(f(Math.PI/4),Math.max(f(-Math.PI/4),nativeAngleDifference(direct,predicted)));
@@ -2553,10 +2554,19 @@ class PlacedEnemyController {
    shield.word(136,2047);
    this.shieldAttached=this.shieldInitialized=true;
   }
-  const primary=model.channels[0];
-  // 02AA70 dispatches these ball attack keys to virtual slot 520 (066560).
-  if(this.kind===5&&primary&&(primary.flags&4)&&(primary.commands&0x6000000))
-   throw Error('Native066560 class5 attached attack task unavailable');
+  if(this.kind===5){
+   const projectiles=frame.ballProjectiles,primary=model.channels[0];
+   projectiles?.detachBall(actor);
+   // 02AA70 → virtual +520 dispatches the attack key by bit index.
+   const markers=primary&&(primary.flags&4)?primary.commands&0x6000000:0;
+   if(markers&&work.getInt16(190,true)!==55){
+    if(!projectiles)throw Error('Native066560 class5 attached attack owner unavailable');
+    frame.pose.evaluate(model,frame.clock);
+    const origin=frame.pose.bonePoint(model,32,[0,0,0]),base=frame.pose.bonePoint(model,33,[0,0,0]);
+    if(markers&0x2000000)this.ballAimSpeed=projectiles.attachBall(actor,false,work.getInt16(200,true),origin,base);
+    if(markers&0x4000000)this.ballAimSpeed=projectiles.attachBall(actor,true,work.getInt16(202,true),origin,base);
+   }
+  }
   if(this.rescue&&!this.rescueStarted){body.flags|=0x40;this.rescueStarted=true;} // 040DB0
   if(this.grenades){
    const channel=model.channels[0];
@@ -2814,6 +2824,7 @@ type PlacedEnemyBindings={
  callbacksEnabled?:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
  grenadeEffects?:NativeGrenadeEffects;
+ ballProjectileSpread?:number;
  enemyEffect?:ClassZeroFrame['enemyEffect'];
  projectileRandom?:NativeRandom;
  loadAi?:()=>Promise<ClassZeroAi>;
@@ -2851,7 +2862,8 @@ export class NativePlacedEnemies<T> {
     if(!bindings.grenadeEffects)throw Error('Native02FA5D grenade enemy damage table unavailable');
     target.offerBlast(origin,bindings.grenadeEffects.enemyDamage);
    }else target.offerStandardHit(null,origin,region,9999,false,8);
-  },bindings.grenadeEffects,bindings.projectileRandom);
+  },bindings.grenadeEffects,bindings.projectileRandom,
+   bindings.enemyEffect&&bindings.ballProjectileSpread!==undefined?{start:bindings.enemyEffect,spread:bindings.ballProjectileSpread}:undefined);
   const {characters}=bindings;
   this.chars=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  }
@@ -3127,7 +3139,7 @@ export class NativePlacedEnemies<T> {
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
    const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,chasers,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
-    controllers,shotOrigin,propagateShock,notifyHit,claimControl:this.claimControl,releaseControl:this.releaseControl,controlInput:globals,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,blast,defeat:this.bindings.defeat};
+    controllers,shotOrigin,propagateShock,notifyHit,claimControl:this.claimControl,releaseControl:this.releaseControl,controlInput:globals,scissorCharge:this.bindings.scissorCharge,impact:this.bindings.impact,weakShot:this.bindings.weakShot,enemyEffect:this.bindings.enemyEffect,ballProjectiles:projectiles,blast,defeat:this.bindings.defeat};
    if(phase===0){controller.update(frame);controller.refreshFlyingAttachments();}
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);
@@ -3279,6 +3291,8 @@ export class NativePlacedEnemies<T> {
    !rescue&&!passiveNpc&&this.bindings.prepareDrops?.(record,rampage?6:flying?7:ball?5:scout?1:grenade?2:jump?3:shield?4:0),
    grenade&&this.prepareGrenadeAssets(),!rescue&&!passiveNpc&&this.bindings.shock&&this.prepareShockAssets(jump||rampage),
    flying&&this.bindings.enemyEffect&&!this.factory.pool.resources.effects.has(NATIVE_ENEMY_GRENADE_EXPLOSION)&&this.factory.pool.resources.effect(NATIVE_ENEMY_GRENADE_EXPLOSION),
+   ...(ball?NATIVE_BALL_PROJECTILE_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
+   ...(ball&&this.bindings.enemyEffect?NATIVE_BALL_PROJECTILE_EFFECTS.map(effect=>this.factory.pool.resources.effects.has(effect)?undefined:this.factory.pool.resources.effect(effect)):[]),
    jump&&this.factory.pool.resources.ensureEventModel(NATIVE_JUMP_ATTACK_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_WAKE_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_SWING_MODEL),

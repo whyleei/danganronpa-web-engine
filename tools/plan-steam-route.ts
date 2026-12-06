@@ -28,7 +28,7 @@ import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_CROSSING_CUES,NATIVE_CHASER_DOOR_CUE
 import {NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from '../src/runtime/dialogue-host.ts';
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
-import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
+import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_BALL_PROJECTILE_CUES} from '../src/runtime/native-enemy-grenades.ts';
 import {nativeBallEnemy,nativeControlEnemyStyle,nativeFlyingEnemy,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_BALL_CUES,NATIVE_FLYING_CUES,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
@@ -361,7 +361,9 @@ try{
      }
     }
     if(placement.type==='character'&&ball){
-     for(const id of NATIVE_BALL_CUES){
+     for(const id of NATIVE_BALL_PROJECTILE_MODELS)model(id);
+     for(const id of NATIVE_BALL_PROJECTILE_EFFECTS)effect(id);
+     for(const id of [...NATIVE_BALL_CUES,...NATIVE_BALL_PROJECTILE_CUES]){
       const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,5);
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Ball enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}

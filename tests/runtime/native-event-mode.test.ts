@@ -2728,7 +2728,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
  const reader=await localCpkReader();
  const read=(path:string)=>reader.bytes(path);
  try{
-  const [maps,events,chars,models,effects,tuning]=await Promise.all(['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const [maps,events,chars,models,effects,tuning,params]=await Promise.all(['maps','event','character','pchr','ptcl','enemy','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
   for(const [section,id,mapId,beamCount,prepared] of [[0,992,114,42,false],[1,995,115,42,true],[2,998,116,66,true]] as const){
    const bytes=await read(`data/_scr/ha/e77_00${section}_004.lin`);
@@ -2755,9 +2755,13 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
+   const projectileCues:number[]=[];
    let aiChoice:number|undefined,aiArgument=0,scoutAlarms=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:unexpected,
+    projectileRandom:g.random,
+    ballProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
+    grenadeEffects:{sound:id=>projectileCues.push(id),explode:unexpected,enemyDamage:0},
     startScoutAlarm:()=>{scoutAlarms++;return {stop(){scoutAlarms--;}};},
     loadAi:async()=>{
      const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
@@ -2966,13 +2970,59 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.equal(ball.model!.channels[0],primary);
        assert.equal(primary.clip,19); // The queued follow-up resolves semantic 18.
        assert.ok(motion.findClip(ball.model!,primary.clip)!.keys.some(key=>key.commands&0x2000000));
-       assert.throws(()=>{for(let n=0;n<180;n++)tick();},/Native066560 class5 attached attack task unavailable/);
+       const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+       const projectile=()=>[...pool.lifecycle.ordered()].find(a=>a instanceof NativePoolActor&&[55,56,58].includes(a.id)) as NativePoolActor|undefined;
+       const testProjectile=(alternate:boolean)=>{
+        for(let n=0;n<300&&!projectile();n++)tick();
+        const thrown=projectile()!;
+        assert.ok(thrown);assert.ok((alternate?[55,56]:[58]).includes(thrown.id));
+        assert.equal(thrown.model!.parent,ball.model);assert.equal(thrown.model!.i16(224),32);
+        target.word(36,0);target.stageFlags&=~9;target.bytes[68]=0;
+        tick();
+        assert.equal(thrown.model!.parent,null);assert.equal(projectileCues.at(-1),179);
+        // Advance the installed projectile through the shared solver, then
+        // expose the target's capsule at the travelled position.
+        const first=[...thrown.model!.position];
+        let travelled=false;
+        for(let n=0;n<10&&pool.lifecycle.owns(thrown);n++){
+         solver.advance(thrown.physics!,[],clock);
+         const position=thrown.physics!.position;
+         travelled||=position.some((value,axis)=>value!==first[axis]);
+         for(let k=0;k<3;k++)thrown.model!.position[k]=position[k];
+         placement.place(target,[position[0],position[1],position[2]-(target.physics!.height+target.physics!.below)*.5],0);
+         target.bytes[68]=refreshNativeActorBounds(target,{shapes:()=>[],
+          volumes:()=>({count:0,ends:new Float32Array(target.bytes.buffer,256,6),radii:new Float32Array(target.bytes.buffer,72,1)}),
+          evaluatePose:unexpected,bonePosition:unexpected})!.count;
+         tick();
+         if(n===0)assert.equal(target.u16(36),0,'the detach tick and its next tick do not submit damage');
+        }
+        assert.ok(travelled);assert.equal(pool.lifecycle.owns(thrown),false);
+        assert.equal(target.u16(36),1);assert.equal(target.u16(1370),alternate?8:13);
+        assert.equal(target.u16(1368),ball.workView.getUint16(alternate?202:200,true));assert.equal(target.hitSource,null);
+        assert.deepEqual(projectileCues.slice(-2),[179,alternate?236:235]);assert.deepEqual(explosions.slice(-2),[180,46]);
+       };
+       testProjectile(false);
+       aiChoice=15;
+       for(let n=0;n<200&&ball.workView.getInt16(190,true)!==53;n++)tick();
+       aiChoice=undefined;
+       testProjectile(true);
+       b.game.nativeBoot.playerModelId=1;
+       bindNativePlayerMotionBanks(pool,target,chars,1);
+       target.workView.setInt32(248,-1,true);
+       const maxHP=nativeMaximumHealth(params,b.game),voices:number[]=[];
+       b.game.changePlayerHealth(maxHP,maxHP);
+       const update=new NativePlayerUpdate(startup,b.game,params,g.random,undefined,{actors:pool.lifecycle,motion,collision:()=>map,
+        playHitVoice:id=>voices.push(id),updateWeaponCounter:()=>{}});
+       update.bindPose(sweepPose);update.update(target,clock);
+       assert.equal(b.game.playerHealth,Math.max(0,maxHP-target.u16(1368)));
+       assert.deepEqual(voices,[786]);
        enemies.retireReinforcement(ball);
        for(let n=0;n<300&&pool.lifecycle.owns(ball);n++)tick();
        assert.equal(pool.lifecycle.owns(ball),false);
        assert.ok(!slots.some(controller=>controller?.actor===ball));
       }finally{
        aiChoice=undefined;aiArgument=0;
+       enemies.clearProjectiles();
        pool.lifecycle.players.player=null;factory.releaseAttachments(target);pool.lifecycle.release(target);
       }
      }

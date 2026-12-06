@@ -672,7 +672,7 @@ export class NativePlayerUpdate{
   const owners=this.owners,model=actor.model,pose=this.pose,work=actor.workView,body=actor.physics,g=this.g;
   const channel=model?.channels[0],type=actor.u16(1370);
   const capture=type===11;
-  if((!hero&&!capture)||![7,8,9,11,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
+  if((!hero&&!capture)||![7,8,9,11,13,18].includes(type)||!owners?.playHitVoice||!model||!pose||!channel||!body)
    throw Error('Native050220 player damage reaction owner unavailable');
   g.dword(0x2e4504,1);
   actor.stageFlags=(actor.stageFlags&0xfff6)|1;
@@ -781,6 +781,7 @@ export class NativePlayerUpdate{
   }
   if(phase!==0||g.readWord(0x7b9370,true)>0)throw Error('Native050220 alternate damage phase unavailable');
   const amount=actor.u16(1368),fatal=amount>=this.game.playerHealth,knockdown=!capture&&(fatal||type!==7);
+  if(type===13&&!fatal)throw Error('Native0341D0 ball projectile player attachment unavailable');
   const ref=actor.hitSource;
   const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&owners.actors.owns(ref.actor)?ref.actor.model:null;
   const origin:[number,number,number]=attacker?[...attacker.position]:[actor.f32(40),actor.f32(44),actor.f32(48)];
