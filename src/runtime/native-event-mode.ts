@@ -4,6 +4,7 @@ import type {NativeScriptContexts} from './native-script-context.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 import type {NativeModeQueue} from './native-mode-queue.ts';
 import {startFadeToColor,type FadeState} from './fade.ts';
+import {releaseNativeSavedDialogue} from './native-script-globals.ts';
 
 /** 09E860 mode1/11 and A2F80. This owner holds no LIN or EV allocation.
  * The saved IDs/actor snapshot occupy the original common script storage.
@@ -27,7 +28,7 @@ export class NativeEventModeCommand implements LinHost {
   if(!(g.world.flags&0x800000)){startFadeToColor(this.fade,15,0,this.palette);g.scriptFlags=(g.gameFlags.flags&4?g.scriptFlags|1:g.scriptFlags&~1)>>>0;g.gameFlags.flags=(g.gameFlags.flags|4)>>>0;this.contexts.pc=c.offset;return {yield:true,nextOffset:c.offset};}
   if(this.queue.pending)throw Error('Native7028 entered while mode queue active');
   v.setUint16(at(0x7ecad0),c.operands[0]*256+c.operands[1],true);this.contexts.coordinates.forEach((id,i)=>v.setUint16(at(0x7ecad2+2*i),id,true));v.setBigUint64(at(0x7ecad8),0n,true);this.snapshot();v.setUint8(at(0x76727e),0);
-  let flags=g.scriptFlags;if(!(flags&0x40000)&&(flags&0x20000)){const index=v.getInt32(at(0x767290),true),saved=at(0x767e30+1032*index);if(saved<0||saved>=v.byteLength)throw Error('Native7028 saved dialogue storage unavailable');if(v.getInt8(saved)>0){this.clearSavedDialogue();flags=g.scriptFlags;}v.setInt32(at(0x7b975c),0,true);v.setInt32(at(0x767298),0,true);flags&=~0x20000;}
+  releaseNativeSavedDialogue(v,this.clearSavedDialogue);const flags=g.scriptFlags;
   if(!g.gameFlags)throw Error('Native7028 game flags owner missing');if(!(flags&1))g.gameFlags.flags=(g.gameFlags.flags&~4)>>>0;g.scriptFlags=(flags|0x100000)>>>0;v.setUint8(at(0x76a41c),0);this.contexts.pc=c.nextOffset;this.queue.request(1,1,mode===11?2560:512);return {yield:true};
  }
 }

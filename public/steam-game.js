@@ -18,6 +18,7 @@ import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/p
 import {createRenderScheduler,renderSize,resizeDrawingBuffer} from './performance.js';
 import {createSteamSession} from './steam-session.js';
 import {createGameMovie,steamMoviePath} from './game-movie.js';
+import {beginNativeMovie,endNativeMovie,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume} from './runtime/native-movie.js';
 
 const unavailable=address=>{throw Error('Native '+address+' owner unavailable');};
 
@@ -65,32 +66,35 @@ export async function prepareSteamGame(canvas,controller,notify){
  });
  const {binding,actors,actorPool,playerStartup:g,players,camera,particles,particleRuntime,screenEffects,globals,modeQueue,mapCache,renderer,gl}=session;
  const movie=createGameMovie({surface:document.querySelector('#movie'),canvas,client:session.assetClient,signal:controller.signal});
- let movieRequest=null,movieSkip=false,lastMovieResume=null;
+ let movieRequest=null,movieSkip=false,lastMovieResume=null,movieFrameTexture;
+ function releaseMovieFrame(){
+  if(movieFrameTexture===undefined)return;
+  renderer.releaseTexture(movieFrameTexture);movieFrameTexture=undefined;
+ }
  function advanceMovie(event){
   const machine=session.contexts.execution?.machine;
   if(!machine)unavailable('09C160 LIN movie context');
   if(!movieRequest){
-   const flags=globals.scriptFlags;
-   if((flags&0x60000)===0x20000)unavailable('09C160 saved dialogue audio release');
    const eventMode=binding.modeState.mode===1&&binding.modeState.submode===1;
-   movie.start({path:steamMoviePath(event.movieId,'ha'),audioTrack:0,skippable:event.mode<10&&!eventMode});
-   movieRequest={machine,offset:event.offset};
-   globals.scriptFlags=((flags&~0x380)|0x100|(event.mode>=10?0x80:0)|(event.mode%10?0x200:0))>>>0;
-   binding.world.flags=(binding.world.flags|0x10)>>>0;
-   g.dword(0x76a414,3840);
+   const {skippable,backdrop}=nativeMoviePresentation(event.mode,eventMode);
+   const gain=nativeMovieVolume(session.params,event.movieId);
+   beginNativeMovie(g,globals,event.mode,session.stopMovieVoice);
+   releaseMovieFrame();
+   movieRequest={machine,offset:event.offset,backdrop};
+   movie.start({path:steamMoviePath(event.movieId,'ha'),audioTrack:0,skippable,volume:gain<0?undefined:gain/100});
   }else if(movieRequest.machine!==machine||movieRequest.offset!==event.offset)unavailable('09C160 mismatched LIN movie request');
   if(movieSkip)movie.requestSkip();
   if(movie.state==='failed')throw Error('동영상 재생 중단 · '+movie.error?.message,{cause:movie.error});
   if(movie.state!=='finished'&&movie.state!=='skipped')return;
   const reason=movie.state;
+  if(movieRequest.backdrop)movieFrameTexture=movie.captureFrame(source=>renderer.uploadTexture(source,{clampU:true,clampV:true}));
   movie.release();
   const ev=session.installedMode?.session;
   if(ev?.machine===machine)ev.completeMovie(event.offset);
   else machine.completeMovie(event.offset);
   session.contexts.pc=machine.pc;
   lastMovieResume={reason,from:event.offset,to:machine.pc,tick:root.tickCount};
-  globals.scriptFlags=(globals.scriptFlags&~0x100)>>>0;
-  binding.world.flags=(binding.world.flags&~0x10)>>>0;
+  endNativeMovie(g,globals);
   movieRequest=null;
  }
  const state={
@@ -663,6 +667,14 @@ export async function prepareSteamGame(canvas,controller,notify){
    const tint=g.readWord(0x7ecbc6)?[g.readWord(0x7ecbc4,true),g.readWord(0x7ecbc2,true),g.readWord(0x7ecbc0,true)]:undefined;
    const sprites=drawWorld?particleRuntime.sprites(displayCamera,tint):[];
    bindParticleTextures(sprites);
+   if(movieFrameTexture!==undefined){
+    if(nativeMovieBackdrop(g)){
+     const quad={texture:movieFrameTexture,bucket:4103,color:[1,1,1,1],
+      positions:[0,0,960,0,0,544,960,544],uvs:[0,0,1,0,0,1,1,1]};
+     const index=pendingUi.findIndex(work=>(work.bucket??0)>=4103);
+     pendingUi.splice(index<0?pendingUi.length:index,0,quad);
+    }else releaseMovieFrame();
+   }
    const captureBucket=choiceCapture?4104:puzzleCapture?33:Infinity;
    const captureLayers=capture?[[],[]]:undefined;
    if(captureLayers)for(const quad of pendingUi)captureLayers[Number((quad.bucket??0)>captureBucket)].push(quad);
@@ -794,13 +806,10 @@ export async function prepareSteamGame(canvas,controller,notify){
     scheduler.dispose();
     document.removeEventListener('visibilitychange',visibility);
     movie.dispose();
-    if(movieRequest){
-     globals.scriptFlags=(globals.scriptFlags&~0x100)>>>0;
-     binding.world.flags=(binding.world.flags&~0x10)>>>0;
-     movieRequest=null;
-    }
+    if(movieRequest){endNativeMovie(g,globals);movieRequest=null;}
     for(const id of displayTextures)renderer.unpinTexture(id);
     displayTextures.clear();displayUi=[];pendingUi=[];
+    releaseMovieFrame();
     if(captureTexture!==undefined){renderer.releaseTexture(captureTexture);captureTexture=undefined;captureOwner=undefined;}
     for(const [model,view] of characterViews)releaseCharacter(model,view);
     releaseMapPresentation();

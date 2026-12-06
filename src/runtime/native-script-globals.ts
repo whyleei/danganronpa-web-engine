@@ -13,6 +13,16 @@ export function initializeNativeLinLoad(globals:NativeScriptGlobals){globals.tex
 /** A3DB0: normal fades hold dispatch; modes2/3 allow execution during fade.
  * The allow bit is cleared only after the active fade bit is absent. */
 export function nativeScriptFadeBlocked(globals:NativeScriptGlobals){if(globals.world.flags&0x400000)return !(globals.scriptFlags&0x100000);globals.scriptFlags=(globals.scriptFlags&~0x100000)>>>0;return false;}
+/** 09C32D/09E860 retire an ungated saved voice before transferring control. */
+export function releaseNativeSavedDialogue(memory:DataView,stopVoice:()=>void){
+ const at=(address:number)=>address-0x760750,flags=at(0x76075c);
+ if((memory.getUint32(flags,true)&0x60000)!==0x20000)return;
+ const saved=at(0x767e30+1032*memory.getInt32(at(0x767290),true));
+ if(saved<0||saved>=memory.byteLength)throw Error('Native saved dialogue storage unavailable');
+ if(memory.getInt8(saved)>0)stopVoice();
+ memory.setUint32(flags,memory.getUint32(flags,true)&~0x20000,true);
+ memory.setInt32(at(0x7b975c),0,true);memory.setInt32(at(0x767298),0,true);
+}
 function flagWord(w:NativeFlagWord|undefined){if(!w||!Number.isInteger(w.flags)||w.flags<0||w.flags>0xffffffff)throw Error('Required shared native flag owner missing');return w;}
 /** 09D970. Validate required side-effect owner before any bit is written. */
 export function writeNativeScriptFlag(flags:Uint32Array,id:number,value:number,globals?:NativeScriptGlobals){

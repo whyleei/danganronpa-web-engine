@@ -644,7 +644,7 @@ try{
     try{await cue(resolveNativeSe(sound,id),true);}
     catch(error){deferred.add(name+'@'+offset+' pressure gate SE '+id+': '+(error instanceof Error?error.message:String(error)));}
    }
-   if(opcode===0x7005)deferred.add(name+'@'+offset+' movie variant from compact trace');
+   if(opcode===0x7005&&p[2]!==2)deferred.add(name+'@'+offset+' movie variant from compact trace');
   }
  }
  // The flag lives across calls and borrowed contexts. Retain indexed source

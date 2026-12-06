@@ -6,6 +6,7 @@ import {NativeArchiveReader} from './runtime/native-archive-reader.js';
 import {NativePortraits} from './runtime/native-portrait.js';
 import {NativeLinPictures} from './runtime/native-lin-picture.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
+import {advanceNativeMovieStop,executeNativeMovieStop} from './runtime/native-movie.js';
 import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming,NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from './runtime/dialogue-host.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
@@ -870,6 +871,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   };
   const scriptUiPending=()=>shop.running||playDialoguePumped||portraits.pending||linFlash.blocksDispatch||linCutIn.blocksDispatch||countdown.blocksDispatch||skillReward.blocksDispatch||archiveReader.blocksDispatch||password?.blocksDispatch;
   const advanceEventUi=()=>{
+   advanceNativeMovieStop(playerStartup);
    dialoguePlayback.advanceUiPlayback();
    archiveReader.advanceEventUi();
    const eventFlash=!!playerStartup.readByte(0x2fcf68);
@@ -1094,7 +1096,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     throw Error('Native 09F570/41 ordinary checkpoint owner unavailable');
    return modeQueue.restartScriptCheckpoint(()=>modeCall(0xa3130));
   };
-  const executeGameplay=(c,m)=>executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??publisher.executeBackground(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
+  const executeGameplay=(c,m)=>executeNativeMovieStop(c,playerStartup)??executeNativeLinTeardown(c,portraits,pictures)??gameOver.executeScript(c)??linFlash.execute(c,m)??linCutIn.execute(c)??skillReward.execute(c)??portraits.execute(c)??pictures.execute(c)??mapHost.execute(c,m)??publisher.executeFog(c)??publisher.executeLighting(c)??publisher.executeBackground(c)??commands.execute(c,m)??eventMode.execute(c,m)??camera.executeSetting(c)??
    archiveReader.execute(c)??binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   function makePlaySession(){
    const execute=(c,m)=>{
@@ -1180,6 +1182,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   return {
    gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
+   stopMovieVoice:()=>modeCall(0xbdc80),
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
    advanceScriptUi,advanceScriptWorld,advancePassword(delta){const active=password?.active;password?.advance(delta);return !!active;},startMapSounds:()=>publisher.startMapSounds(eventSound),get finisherVisible(){return linFlash.finisherVisible;},
    get puzzleCapture(){return linFlash.puzzleCapture;},get puzzleCameraRevision(){return linFlash.puzzleCameraRevision;},
@@ -1193,6 +1196,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     stageDraw(renderer.prepareUiWork([],uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1)),id=>id));
    },
    stagePlayUi(delta,geometry,continueScreen=false,glyphs=false){
+    if(!continueScreen)advanceNativeMovieStop(playerStartup);
     const prepared=submitOneShot({delta,geometry,continueScreen,glyphs});
     if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
     const receipt=prepared.submit();

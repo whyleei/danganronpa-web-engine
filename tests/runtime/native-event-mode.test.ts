@@ -78,6 +78,7 @@ import {resolveNativeBgm,resolveNativeVoice} from '../../src/server/sound-cues.t
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeModeQueue,type NativeModeBindings} from '../../src/runtime/native-mode-queue.ts';
 import {NativeEventModeCommand} from '../../src/runtime/native-event-mode.ts';
+import {advanceNativeMovieStop,beginNativeMovie,endNativeMovie,executeNativeMovieStop,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume} from '../../src/runtime/native-movie.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';import {ScriptTransitionHost,ScriptSession} from '../../src/runtime/script-host.ts';
 import {NativePoolActor,NativeActorModel,type NativeActorBody} from '../../src/runtime/native-actor-pool.ts';import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
@@ -90,6 +91,57 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
+
+test('Steam movie LIN 7005 modes share saved voice, task and phase 5 state',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [early,late,params]=await Promise.all(['data/_scr/ha/e00_001_000.lin','data/_scr/ha/e84_103_005.lin','data/_dat/params64.bnd'].map(path=>reader.bytes(path)));
+  for(const [source,expected] of [[early,[[33,0,0],[60,1,1]]],[late,[[21,514,11],[36,515,10],[51,0,2]]]] as const){
+   for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+    const {b,g,v,at}=fixture(1,0x800000);
+    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+    const machine=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:{execute:c=>executeNativeMovieStop(c,startup)}});
+    for(const [pc,id,mode] of expected){
+     machine.enterBorrowed(pc);
+     if(mode===2)g.scriptFlags|=0x200;
+     const event=machine.step();
+     if(mode===2){
+      assert.equal(event.kind,'continue');
+      assert.equal(machine.pc,decodeLinInstructionAt(file,pc).nextOffset);
+      assert.equal(nativeMovieBackdrop(startup),false);
+      for(let remaining=5;remaining>=0;remaining--){
+       assert.equal(startup.readByte(0x760754),remaining);
+       assert.equal(!!(g.scriptFlags&0x400),remaining>0);
+       advanceNativeMovieStop(startup);
+      }
+      assert.equal(startup.readByte(0x760754),0);
+      continue;
+     }
+     assert.deepEqual(event,{kind:'movie',offset:pc,movieId:id,mode});
+     assert.deepEqual(machine.step(),event);
+     assert.equal(nativeMovieVolume(params,id),id===515?80:47);
+     assert.deepEqual(nativeMoviePresentation(mode,false),{skippable:mode<10,backdrop:mode%10!==0});
+     assert.equal(nativeMoviePresentation(mode,true).skippable,false);
+     g.scriptFlags=0x20000|0x100000;
+     v.setInt32(at(0x767290),1,true);v.setInt8(at(0x767e30+1032),6);
+     v.setInt32(at(0x7b975c),9,true);v.setInt32(at(0x767298),10,true);
+     startup.byte(0x3173d0,1);startup.byte(0x2e27f0,1);
+     let voiceStops=0;
+     beginNativeMovie(startup,g,mode,()=>voiceStops++);
+     assert.equal(voiceStops,1);assert.equal(v.getInt32(at(0x7b975c),true),0);assert.equal(v.getInt32(at(0x767298),true),0);
+     assert.equal(g.scriptFlags,0x100100|(mode>=10?0x80:0)|(mode%10?0x200:0));
+     assert.equal(startup.readByte(0x3173d0),0);assert.equal(startup.readByte(0x2e27f0),0);
+     assert.equal(startup.readDword(0x76a414),3840);assert.equal(b.world.flags,0x800010);assert.equal(nativeMovieBackdrop(startup),false);
+     assert.throws(()=>machine.completeMovie(pc+1),/No matching movie/);
+     machine.completeMovie(pc);endNativeMovie(startup,g);
+     assert.equal(machine.pc,decodeLinInstructionAt(file,pc).nextOffset);
+     assert.equal(startup.readByte(0x3173d0),1);assert.equal(startup.readByte(0x2e27f0),1);
+     assert.equal(b.world.flags,0x800000);assert.equal(nativeMovieBackdrop(startup),mode%10!==0);
+    }
+   }
+  }
+ }finally{await reader.close();}
+});
 
 test('Steam boss LIN branches use the camera-directed controller and release its canonical actor',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();

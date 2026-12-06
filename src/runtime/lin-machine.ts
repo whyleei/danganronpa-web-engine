@@ -202,7 +202,7 @@ export class LinMachine {
           if(!this.#scriptHost)throw new Error('Context return requires a session host');
           return this.#pending={kind:'return',offset};
         case 0x7005:
-          if (p[2] === 2) throw new Error('Native 09C160 movie mode 2 performs a non-playback mode change');
+          if (p[2] === 2) throw new Error('Native 09C160 mode 2 requires the shared movie presentation owner');
           this.#movieNext = next;
           return this.#pending = { kind: 'movie', offset, movieId: be16(p), mode: p[2] };
         case 0x702a:this.#pc=next;return {kind:'yield',offset,reason:'native-command'};

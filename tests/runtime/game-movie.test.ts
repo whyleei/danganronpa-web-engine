@@ -8,6 +8,7 @@ class Element extends EventTarget {
 }
 class Video extends Element {
  src='';currentTime=0;duration=20;error?:{code:number};plays=0;
+ volume=1;readyState=4;videoWidth=1280;videoHeight=720;
  async play(){if(++this.plays===1)throw new DOMException('Activation required','NotAllowedError');}
  pause(){}
  removeAttribute(name:string){assert.equal(name,'src');this.src='';}
@@ -28,9 +29,11 @@ test('movie adapts autoplay denial, skip policy, ended, decode failure and lease
    return new URL('http://localhost/api/files/video');
   }
  }});
- const request={path:steamMoviePath(101,'ha'),audioTrack:0,skippable:false};
+ const request={path:steamMoviePath(101,'ha'),audioTrack:0,skippable:false,volume:0.47};
  try{
   player.start(request);
+  assert.equal(video.volume,0.47);
+  assert.throws(()=>player.captureFrame(()=>1),/마지막 동영상 프레임/);
   await flush();
   assert.equal(player.state,'gesture');assert.equal(play.hidden,false);
   play.dispatchEvent(new Event('click'));
@@ -38,7 +41,9 @@ test('movie adapts autoplay denial, skip policy, ended, decode failure and lease
   assert.equal(player.state,'playing');assert.equal(skip.hidden,true);
   player.requestSkip();assert.equal(player.state,'playing');
   video.currentTime=20;video.dispatchEvent(new Event('ended'));
-  assert.equal(player.state,'finished');player.release();assert.equal(player.last?.state,'finished');assert.equal(video.src,'');
+  assert.equal(player.state,'finished');
+  assert.equal(player.captureFrame((frame:Video)=>{assert.equal(frame,video);assert.notEqual(frame.src,'');return 17;}),17);
+  player.release();assert.equal(player.last?.state,'finished');assert.equal(video.src,'');
   player.start({...request,skippable:true});await flush();
   assert.equal(skip.hidden,false);skip.dispatchEvent(new Event('click'));assert.equal(player.state,'skipped');player.release();
   player.start(request);await flush();

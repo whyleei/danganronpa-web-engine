@@ -23,11 +23,12 @@ export function createGameMovie({surface,canvas,client,signal}){
    else update(record,'failed',error);
   });
  }
- function start({path,audioTrack,skippable}){
+ function start({path,audioTrack,skippable,volume}){
   if(current)throw Error('A movie is already active');
   signal.throwIfAborted();
   const record={path,audioTrack,skippable,state:'preparing',url:null};
   current=record;
+  if(volume!==undefined)video.volume=Math.max(0,Math.min(1,volume));
   surface.hidden=false;
   update(record,'preparing');
   void client.assetUrl(path,'mp4',{audioTrack}).then(url=>{
@@ -45,6 +46,12 @@ export function createGameMovie({surface,canvas,client,signal}){
   return current?{path:current.path,state:current.state,skippable:current.skippable,
    time:video.currentTime,duration:Number.isFinite(video.duration)?video.duration:null,
    decodedFrames:video.getVideoPlaybackQuality?.().totalVideoFrames??null}:null;
+ }
+ /** Read the decoded image before release detaches the ranged stream. */
+ function captureFrame(upload){
+  if(!current||!['finished','skipped'].includes(current.state)||video.readyState<2||!video.videoWidth||!video.videoHeight)
+   throw Error('마지막 동영상 프레임을 읽을 수 없습니다.');
+  return upload(video);
  }
  function release(){
   if(!current)return;
@@ -65,7 +72,7 @@ export function createGameMovie({surface,canvas,client,signal}){
  video.addEventListener('error',onError);
  play.addEventListener('click',onPlay);
  skip.addEventListener('click',requestSkip);
- return {start,snapshot,requestSkip,release,visibility,
+ return {start,snapshot,captureFrame,requestSkip,release,visibility,
   get last(){return last;},get state(){return current?.state??null;},get error(){return current?.error;},
   dispose(){
    release();
