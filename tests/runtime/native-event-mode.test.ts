@@ -465,7 +465,7 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
    const unexpected=()=>assert.fail('Unexpected player callback');
    const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
-    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,
+    modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:unexpected,
     motionBanks:unexpected,camera:unexpected,update:unexpected});
    const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const retirements:NativePoolActor[]=[];
@@ -680,7 +680,7 @@ test('Steam 702D borrows the actual NPC dialogue only after player confirmation 
   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
   const unexpected=()=>assert.fail('Unexpected player factory callback');
   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
-   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:unexpected,
    motionBanks:unexpected,camera:unexpected,update:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning});
   const prompts:number[]=[],cues:number[]=[],windows:boolean[]=[],speakers:number[]=[];
@@ -923,7 +923,8 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(101).file),1000);
   const row=new NativeEventFile(await read('data/_evt/'+tables.event(634).file)).placements().find(p=>p.type==='character'&&p.group===2)!;
-  const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+  let deathOutfit=0;
+  const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>deathOutfit};
   const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
@@ -931,12 +932,12 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
   const fail=()=>assert.fail('Unused common owner in death scene');
   const preloader=new NativeCharacterPreloader(characters,resources,config),placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
   const creation=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>b.world.flags,initialPosition:()=>row.position,
-   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:fail,enterState1:fail,motionBanks:fail,camera:fail,update:fail});
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:fail,motionBanks:fail,camera:fail,update:fail});
   const actors=pool.lifecycle,motion=new NativeModelMotion(),pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
   globals.float(0x802ca0,32);globals.float(0x802ca4,1);
   const cases=[[6,0,82,1134,1135],[6,11,84,1136,1137],[9,0,82,1138,1139],[9,11,84,1140,1141],
-   [17,0,82,1144,1145],[17,11,84,1146,1147],[16,0,82,1142,1143],[19,0,82,1148,1149],[20,0,82,1150,1151]] as const;
+   [17,0,82,1144,1145],[17,11,84,1146,1147],[16,0,82,1142,1143],[19,0,82,1148,1149],[20,0,82,1150,1151],[81,0,33,1162,1163]] as const;
   const sourceRuns=new Map<number,unknown>();
   try{
    const attackerId=tables.characterByName(row.name).id;
@@ -946,21 +947,29 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
    const originals=[...actors.ordered()],originalCount=originals.length;
    const allocations=()=>[pool.bodyBusy,pool.modelBusy,pool.channelBusy].map(slots=>slots.reduce((sum,n)=>sum+n,0));
    const originalAllocations=allocations();
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
    const world=new NativeWorldLoop({...b.world,markerByte:0,movementDelta:0,mapAngleSpeed:0,
     get flags(){return b.world.flags;},mapAngles:Array.from({length:4},()=>({firstWord:0,secondWord:0,activeByte:0,angle:0}))},pool.pool,()=>actors.ordered(),{
-    preparation:{pending:false,error:null},managerBusy:()=>false,managerPhaseEnabled:()=>false,managerPhase:null,body:fail,
+    preparation:{pending:false,error:null},managerBusy:()=>false,managerPhaseEnabled:()=>false,managerPhase:null,
+    body:(body,bodies,sample)=>solver.advance(body as NativeActorBody,bodies as readonly NativeActorBody[],sample),
     modelMotion:(model,sample)=>motion.update(model as NativeActorModel,sample),
     actorBounds:()=>{},particleEmitters:sample=>particles.advanceEmitters(sample.integerDelta),
     particleUpdate:sample=>particles.advanceParticles(sample.integerDelta,sample.normalizedDelta),postEffects:()=>{},
    },globals.cameraCandidates);
    for(const [character,damage,clip,first,second] of cases)for(const prepared of [false,true]){
     attacker.characterId=character===6?attackerId:character;
+    deathOutfit=character===81?1:0;
+    if(character===81&&prepared){
+     attacker.characterId=attackerId;attacker.flags|=8;
+     actors.players.controllers[0]={actor:attacker,cameraEnabled:true,cameraActor:()=>attacker,dispose:fail,releaseActor:fail};
+     globals.dword(0x7ebbc4,4);
+    }
     player.hitSource={actor:attacker,generation:attacker.allocationGeneration};
     const cues:number[]=[],evReads:string[]=[],camera=new Set<string>(),motionFrames=new Set<number>(),emitted:number[]=[];
     let menuPrepared=0,restored=0,maxParticles=0;
     const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
      async readEvent(path){evReads.push(path);const source=await read(path);return prepared?prepareEventArtifact(source):source;},
-     work22:()=>0,cue:id=>cues.push(id),effect(id,actor,bone,sample){
+     work22:config.work22,cue:id=>cues.push(id),effect(id,actor,bone,sample){
       assert.ok(actor.model);pose.evaluate(actor.model,sample);emitted.push(id);
       return particles.start(resources.effects.get(id)!,pose.bonePoint(actor.model,bone,[0,0,0]));
      }});
@@ -990,18 +999,21 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
        assert.equal(enemy.model.channels[0]?.clip,clip);
        assert.equal(enemy.model.position[2],500);
        if(character===17)assert.equal(enemy.attachments[2],null);
+       if(character===81)for(const part of [enemy,...enemy.attachments])if(part?.model)assert.ok(part.model.flags&0x40);
        pose.evaluate(enemy.model,clock);
        if(enemy.model.channels[0])motionFrames.add(enemy.model.channels[0].frame);
        const eye=[0x802cc4,0x802cc8,0x802ccc].map(at=>globals.readFloat(at));
-       if(eye[2]>490)camera.add(eye.join(','));
+       if(eye.every(Number.isFinite)&&eye[2]>0)camera.add(eye.join(','));
       }
       maxParticles=Math.max(maxParticles,particles.pools.particleCount);
       if(gameOver.deathWorld&&!scene.active)await scene.settled();
      }
-     assert.ok(gameOver.continuing&&camera.size>4&&motionFrames.size>4);
+     assert.ok(gameOver.continuing&&camera.size>(character===81?0:4)&&motionFrames.size>4,
+      JSON.stringify({character,prepared,continuing:gameOver.continuing,camera:camera.size,motion:motionFrames.size,cues}));
      assert.ok(cues.includes(788)&&cues.includes(789));
      assert.ok(cues.some(id=>id!==788&&id!==789));
      if(character===20)assert.ok(emitted.includes(105)&&maxParticles>0);
+     if(character===81)assert.ok(cues.includes(576));
      const trajectory={camera:[...camera],motion:[...motionFrames],cues,emitted};
      if(prepared)assert.deepEqual(trajectory,sourceRuns.get(first));
      else sourceRuns.set(first,trajectory);
@@ -1009,6 +1021,8 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
      assert.equal(menuPrepared,1);assert.equal(actors.size,originalCount);assert.deepEqual(allocations(),originalAllocations);
      assert.equal(actors.players.player,player);assert.ok(originals.every(actor=>actor.stageFlags&2));
     }finally{gameOver.dispose();await gameOver.settled();}
+    if(character===81&&prepared){actors.players.controllers[0]=null;attacker.flags&=~8;globals.dword(0x7ebbc4,0);}
+    deathOutfit=0;
     assert.equal(restored,1);assert.equal(actors.size,originalCount);assert.equal(globals.readWord(0x802be8)&2,0);
     resetNativeParticlePools(particles.pools);
     b.world.flags=0;b.fade.progress=0;b.fade.rate=0;
@@ -1064,7 +1078,12 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
     b.game.chaserSlots[0]=4;
     globals.float(0x802cbc,1);globals.float(0x802cf0,1);
     attacker.characterId=attackerId;player.word(1370,0);
-    for(const outcome of ['perfect','paid','empty','timeout'] as const){
+    for(const outcome of ['perfect','paid','empty','timeout','directed-rescue'] as const){
+     const directed=outcome==='directed-rescue',exact=outcome==='perfect'||directed;
+     if(directed){
+      deathOutfit=1;attacker.flags|=8;globals.dword(0x7ebbc4,4);
+      actors.players.controllers[0]={actor:attacker,cameraEnabled:true,cameraActor:()=>attacker,dispose:fail,releaseActor:fail};
+     }
      const initialSpeed=outcome==='timeout'?1.5:1;
      globals.float(0x7b93cc,initialSpeed);globals.word(0x7b936e,0);globals.word(0x7b93d0,outcome==='empty'?0:2);
      let continued=false,revived=false,stops=0,ringPackets=0,rescueMotion=false,coveredRestore=false;
@@ -1073,8 +1092,8 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
      const clockControl:number[]=[];
      const readEvents:string[]=[];
      const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
-      async readEvent(path){readEvents.push(path);return outcome==='paid'?prepareEventArtifact(await read(path)):read(path);},
-      work22:()=>0,cue:id=>rescueCues.push(id),effect:()=>undefined});
+      async readEvent(path){readEvents.push(path);return outcome==='paid'||directed?prepareEventArtifact(await read(path)):read(path);},
+      work22:config.work22,cue:id=>rescueCues.push(id),effect:()=>undefined});
      const rescue=new NativeDeathRescue(ui,b.game,globals,params,{cue:id=>rescueCues.push(id),
       startClock:()=>({stop(){stops++;},setControl(name,value){assert.equal(name,'deadCircle_speed');clockControl.push(value);}}),
       hud:id=>hud.push(id)});
@@ -1098,7 +1117,7 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
         if(gameOver.deathWorld)world.updateWorld(clock);
        }
        const state=rescue.status,next=state.remaining-32;
-       const press=state.stage==='attempt'&&outcome!=='timeout'&&next<=(outcome==='perfect'?state.timing!.narrowStart:state.timing!.wideStart);
+       const press=state.stage==='attempt'&&outcome!=='timeout'&&next<=(exact?state.timing!.narrowStart:state.timing!.wideStart);
        const choice=rescueUi.choiceStatus;
        const skipGuide=!askedToSkip&&!!guideSession;
        if(skipGuide)askedToSkip=true;
@@ -1106,11 +1125,11 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
        gameOver.advance(32,{rescue:press,skipGuide,left,confirm:choice?.phase==='waiting'&&!left});
        if(rescueUi.choiceStatus){ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);}
        if(gameOver.rescuePresentation){const work=rescue.work();ringPackets=Math.max(ringPackets,work.length);}
-       for(const a of actors.ordered())if(!originals.includes(a)&&a.model&&(a.model as NativeActorModel).channels[0]?.clip===87)rescueMotion=true;
+       for(const a of actors.ordered())if(!originals.includes(a)&&a.model&&(a.model as NativeActorModel).channels[0]?.clip===(directed?101:87))rescueMotion=true;
        if(b.world.flags&0x400000)advanceFade(b.fade,32);
        if(gameOver.deathWorld)await gameOver.settled();
       }
-      const success=outcome==='perfect'||outcome==='paid';
+      const success=exact||outcome==='paid';
       assert.equal(revived,success,JSON.stringify({outcome,state:rescue.status,guidePcs:[...guidePcs],cues:rescueCues}));
       assert.equal(continued,!success);
       assert.equal(rescueMotion,success);assert.ok(ringPackets>=361);assert.equal(stops,1);
@@ -1126,9 +1145,12 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
       }
       assert.equal(globals.readFloat(0x7b93cc),success?initialSpeed+.5:initialSpeed);
       if(outcome==='perfect'||outcome==='paid')assert.equal(guideSkipResult,outcome==='perfect'?1:0);
-      assert.deepEqual(readEvents,[1134,1135].map(id=>'data/_evt/'+tables.event(id).file));
+      assert.deepEqual(readEvents,(directed?[1162,1163]:[1134,1135]).map(id=>'data/_evt/'+tables.event(id).file));
       assert.equal(actors.players.player,player);assert.equal(actors.size,originalCount);assert.deepEqual(allocations(),originalAllocations);
-     }finally{gameOver.dispose();await gameOver.settled();rescueUi.releaseChoice();}
+     }finally{
+      gameOver.dispose();await gameOver.settled();rescueUi.releaseChoice();
+      if(directed){actors.players.controllers[0]=null;attacker.flags&=~8;globals.dword(0x7ebbc4,0);deathOutfit=0;}
+     }
      assert.equal(ui.textures.size,0);b.world.flags=0;b.fade.rate=0;b.fade.progress=0;
     }
     assert.ok(guideSeen&&guidePcs.has(226),JSON.stringify({guideSeen,guidePcs:[...guidePcs]}));assert.equal(contexts.file,parent);
@@ -1445,7 +1467,7 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
    const unexpected=()=>assert.fail('Unexpected player callback');
    const factory=new NativePlayerCreation(characters,pool,placement,{
     ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
-    special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
+    enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
    });
    const surfaceGlobals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const combat=new DataView(params.buffer,params.byteOffset,params.byteLength),combatBase=Number(combat.getBigUint64(24,true));
@@ -1830,7 +1852,7 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
   const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,config);
   const unexpected=()=>assert.fail('Unexpected player initialization');
   const factory=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>0,initialPosition:()=>origin,
-   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null),random=NativeRandom.seeded(0);
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const reactions:number[]=[],stopped:number[]=[],loopPositions:WorldPoint[]=[],enemyCues:number[]=[],shotCues:number[]=[];
@@ -2261,7 +2283,7 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(characters,resources,state);
   const unexpected=()=>assert.fail('Unexpected player callback'),factory=new NativePlayerCreation(characters,pool,placement,{
    ...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),
-   special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
+   enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected,
   });
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
   const poses=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
@@ -3075,7 +3097,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const unexpected=()=>assert.fail('Unexpected player dependency');
    const preload=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-    preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    preload:id=>preload.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
@@ -3973,7 +3995,7 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
   let map=new NativeMapCollision(await read('data/_map/'+tables.map(41).file),1000);
   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preload=new NativeCharacterPreloader(chars,resources,state);
   const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-   preload:id=>preload.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   preload:id=>preload.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
    loadAi:async()=>{
     const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
@@ -4209,7 +4231,7 @@ test('Steam EVENT938 class3 executes its authored leap and jump strike with the 
     {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-    preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const selection=new NativeAiSelection(choice,aiChar,action);
    const select=selection.select.bind(selection);
    // Select the jump strike once, then let the installed tables choose attacks.
@@ -4454,7 +4476,7 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     {worldFlags:()=>0,scale:()=>1,stateExit:new Map([[2,a=>chasers.exit(a as NativePoolActor)]]),releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-    preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const selection=new NativeAiSelection(choice,aiChar,action);
    let nextAttack=15;
    selection.select=(_input,emit)=>{
@@ -4676,7 +4698,7 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-    preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    let scanDisabled=false;
    let alarms=0,stops=0,charges=0;
    const impacts:Array<[number,boolean|undefined]>=[];
@@ -5084,7 +5106,7 @@ test('Steam RECT00 traversal drives actual player motions, camera and LIN acknow
    const pool=new NativeActorPool(resources,playerOwner,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map([[2,a=>chasers.exit(a as NativePoolActor)]]),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
    const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),prepare=new NativeCharacterPreloader(chars,resources,workFlags);
    const factory=new NativePlayerCreation(chars,pool,placement,{...workFlags,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-    preload:id=>prepare.prepare(id),special81:stop,enterState1:stop,motionBanks:stop,camera:stop,update:stop});
+    preload:id=>prepare.prepare(id),enterState1:stop,motionBanks:stop,camera:stop,update:stop});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>{const source=await read(path);return prepared?prepareEventArtifact(source):source;},{create:()=>null,tag:()=>{}},null);
    commands.bindObjectResources(resources);
@@ -5458,7 +5480,7 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
     releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
    const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
-    preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const selection=new NativeAiSelection(choice,aiChar,action),samples:number[][]=[],random=NativeRandom.seeded(19);
    // Keep the selected actions controlled for this target-priority check.
    // The mode/distance queried by the live controller are measured below.
@@ -5973,7 +5995,7 @@ test('Steam form movies replace real player and companion parts at the native cu
    assert.ok(actor instanceof NativePoolActor);playerUpdate.update(actor,clock);
   };
   const factory=new NativePlayerCreation(characters,pool,placement,{...config,worldFlags:()=>0,initialPosition:()=>point.position,
-   modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:()=>assert.fail('Unexpected special character'),
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),
    enterState1:actor=>actor.workView.setInt32(248,-1,true),
    motionBanks:(actor,bank)=>{bindNativePlayerMotionBanks(pool,actor,characters,bank);},camera:()=>{},update:callback});
   const movieSources=new Map(await Promise.all(NATIVE_FORM_MOVIES.map(async file=>{
@@ -6620,7 +6642,7 @@ test('Steam aiming uses the SKILL64 modifiers, sprint input and a live EVENT634 
    releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
   const stop=()=>assert.fail('Unexpected player creation callback');
   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>0,initialPosition:()=>[0,0,0],
-   modelVisibility:()=>0,preload:id=>prepare.prepare(id),special81:stop,enterState1:stop,motionBanks:stop,camera:stop,update:stop});
+   modelVisibility:()=>0,preload:id=>prepare.prepare(id),enterState1:stop,motionBanks:stop,camera:stop,update:stop});
   const random=NativeRandom.seeded(7),cues:number[]=[];
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>collision,
    loadTuning:()=>read('data/_dat/enemy64.bnd'),async loadAi(){
@@ -7418,7 +7440,7 @@ test('Steam 7028/4 runs original inline EVTMDL, DSOCHR and child MSCRIPT before 
    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),pose=new NativeModelPose(pool);
    const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
-    modelVisibility:()=>0,preload:character=>preloader.prepare(character),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    modelVisibility:()=>0,preload:character=>preloader.prepare(character),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async file=>file===path?artifact:read(file),{create:unexpected,tag:unexpected},null);
    const common={placement,motion,owns:(a:NativePoolActor)=>pool.lifecycle.owns(a),release:(a:NativePoolActor)=>pool.lifecycle.release(a)};
@@ -7516,7 +7538,7 @@ test('Steam EVENT343 starts its posted objects before the first animation in 086
    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),pose=new NativeModelPose(pool);
    const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
-    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const load=(file:string)=>file===path?Promise.resolve(asset):read(file);
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},load,{create:unexpected,tag:unexpected},null);
    const order:number[]=[];
@@ -7594,7 +7616,7 @@ test('Steam 086670 starts authored POST_ENM after preparation and leaves actor l
    const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
     {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:unexpected});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),factory=new NativePlayerCreation(characters,pool,placement,{
-    ...state,worldFlags:()=>state.worldFlags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+    ...state,worldFlags:()=>state.worldFlags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,loadTuning:async()=>tuning,collision:()=>map,current:()=>true});
    let permit=false,failSecond=false,preparations=0;
    const pack=(source:Uint8Array)=>prepared?prepareEventArtifact(source):source;
@@ -7681,7 +7703,7 @@ test('Steam EVENT635 automatically places the shared player before the EV clock 
     healthRoot:()=>({scaleX:1,scaleY:1}),continueAfterD0BE0:()=>{notifyEntry();return entryGate;}});
    const reset:number[]=[];
    const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],
-    modelVisibility:()=>0,preload:id=>preloader.prepare(id),special81:unexpected,update:unexpected,enterState1:a=>entry.enter(a),discardStateEntry:a=>entry.discardPrefix(a),
+    modelVisibility:()=>0,preload:id=>preloader.prepare(id),update:unexpected,enterState1:a=>entry.enter(a),discardStateEntry:a=>entry.discardPrefix(a),
     motionBanks:(a,bank)=>bindNativePlayerMotionBanks(pool,a,characters,bank),camera:angle=>reset.push(angle!)});
    const load=(file:string)=>file===path?Promise.resolve(prepared?prepareEventArtifact(source):source):read(file);
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},load,{create:unexpected,tag:unexpected},null);

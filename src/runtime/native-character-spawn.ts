@@ -3292,7 +3292,9 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   if(!actors.owns(actor))return;
   const controller=actors.players.controllers.find(entry=>entry?.actor===actor);
-  if(controller instanceof PlacedEnemyController)controller.offerDeathRescue(ticks);
+  if(!controller)return;
+  if(!(controller instanceof PlacedEnemyController))throw Error('Native 03FF60 rescue hit controller unavailable');
+  controller.offerDeathRescue(ticks);
  }
  offerScissorHit(actor:NativePoolActor,source:Position,origin:Position,damage:number,selection:15|16){
   const actors=this.factory.pool.lifecycle;

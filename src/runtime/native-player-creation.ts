@@ -7,7 +7,7 @@ import {nativePlayerMotionBankIds,requestNativeActorMotion} from './native-playe
 /** Pointer fields in the 512-byte work become the SAME common actors.
  * Unknown state-entry, motion-bank, camera and chaser consumers are mandatory
  * boundaries. The factory does not publish a player before native024BEA. */
-export type NativePlayerCreationBindings={worldFlags:()=>number;initialPosition:()=>readonly[number,number,number];modelVisibility:()=>number;preload:(id:number)=>Promise<void>;work22:()=>number;special81:(actor:NativePoolActor)=>void;
+export type NativePlayerCreationBindings={worldFlags:()=>number;initialPosition:()=>readonly[number,number,number];modelVisibility:()=>number;preload:(id:number)=>Promise<void>;work22:()=>number;
  update:NonNullable<NativeActorPoolSlot['update']>;enterState1:(actor:NativePoolActor)=>void|Promise<void>;discardStateEntry?:(actor:NativePoolActor)=>void;motionBanks:(actor:NativePoolActor,bank:number)=>void;camera:(angle?:number)=>void;};
 export class NativePlayerCreation<T> {
  readonly pool:NativeActorPool<T>;readonly trace:{stage:string;actor:number;character:number}[]=[];
@@ -49,7 +49,9 @@ export class NativePlayerCreation<T> {
   if(!a)return null;const generation=a.allocationGeneration;try{a.characterId=id;a.stateId=0;this.visual(a);this.stage('022920-body',a);
   yield* this.constructParts(a,id,r,()=>this.live(epoch,a,generation,current));
   this.stage('024F60-attachments',a);this.live(epoch,a,generation,current);if(!a.physics)throw Error('Native player body allocation missing');a.physics.maxDrop=2;this.placement.heading(a,0);this.placement.place(a,this.bindings.initialPosition(),2);this.stage('022920-initial-placement',a);
-  if(id===187||id===188||id>=1&&id<=3){if(this.bindings.work22()&8){const m=a.attachments[3]?.model;if(!m)throw Error('Native player hidden accessory missing');m.float(120,0);m.float(124,0);}}else if(id===81)this.bindings.special81(a);return a;
+  if(id===187||id===188||id>=1&&id<=3){if(this.bindings.work22()&8){const m=a.attachments[3]?.model;if(!m)throw Error('Native player hidden accessory missing');m.float(120,0);m.float(124,0);}}
+  else if(id===81)for(const part of [a,...a.attachments])if(part?.model)part.model.flags|=0x40; // 022920 → 023B10
+  return a;
   }catch(error){if(discardOnFailure||this.closed||this.epoch!==epoch||!current())this.releaseCancelled(a,generation);throw error;}
  }
  private *constructParts(a:NativePoolActor,id:number,r:(offset:number)=>number,checkLive:()=>void):Generator<number,void,void>{

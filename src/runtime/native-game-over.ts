@@ -1,4 +1,4 @@
-import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
+import {nativeControllerCameraActor,type NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
@@ -9,12 +9,9 @@ import {NATIVE_DEATH_EVENT_PAIRS,type NativeDeathCinematic} from './native-death
 import type {NativeDeathRescue} from './native-death-rescue.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 
-const cuePairs=[
- ...NATIVE_DEATH_EVENT_PAIRS,[1152,1153],[1154,1155],[1156,1157],
- [1158,1159],[1160,1161],[1162,1163],
-] as const;
 const variantByType=new Map([[16,6],[19,7],[38,7],[20,8],[72,9],[73,10],[74,11],[75,12],[76,13],[81,14]]);
 type Presentation={variant:number;characterType:number;cues:readonly [number,number]};
+const directedDefeat:Presentation={variant:14,characterType:81,cues:NATIVE_DEATH_EVENT_PAIRS[14]};
 type ContinueBindings={
  menu:Pick<NativeContinueMenu<unknown>,'prepare'|'open'|'advance'|'dispose'>;
  enter():void;
@@ -54,7 +51,7 @@ export function nativeGameOverPresentation(characters:Uint8Array,characterId:num
   variant=4+caught;
   if(characterType===17&&v.getInt16(row+18,true)===688)characterType=71;
  }else if(characterType===19&&v.getInt16(row,true)===687)characterType=70;
- return {variant,characterType,cues:cuePairs[variant]??[-1,-1]};
+ return {variant,characterType,cues:NATIVE_DEATH_EVENT_PAIRS[variant]??[-1,-1]};
 }
 
 /** 04B410/04B250/04DC90 keep the death transition on the play phase-5
@@ -110,22 +107,32 @@ export class NativeGameOver {
   const g=this.globals;
   if(this.stack||(g.readDword(0x7ebba0)&0xc00000))return;
   if(!this.actors.owns(player)||this.actors.players.player!==player)throw Error('Native04B410 player lease unavailable');
-  if(g.readDword(0x7ebbc4)&4)throw Error('Native04B410 special controller presentation unavailable');
+  const directed=!!(g.readDword(0x7ebbc4)&4);
   const ref=withoutAttacker||player.view.getUint8(1372)?null:player.hitSource;
-  const attacker=ref&&ref.generation===ref.actor.allocationGeneration&&this.actors.owns(ref.actor)?ref.actor:null;
+  const attacker=directed?this.directedAttacker():ref&&ref.generation===ref.actor.allocationGeneration&&this.actors.owns(ref.actor)?ref.actor:null;
   this.playerLease={actor:player,generation:player.allocationGeneration};
   this.attackerLease=attacker?{actor:attacker,generation:attacker.allocationGeneration}:undefined;
-  this.schedule(nativeGameOverPresentation(this.characters,attacker?.characterId??null,player.u16(1370)));
+  this.schedule(directed?directedDefeat:nativeGameOverPresentation(this.characters,attacker?.characterId??null,player.u16(1370)));
+ }
+ private directedAttacker(){
+  const attacker=nativeControllerCameraActor(this.actors.players) as NativePoolActor|null;
+  if(attacker&&!this.actors.owns(attacker))throw Error('Native04B410 directed attacker lease is stale');
+  return attacker;
  }
  /** 09F8CC: a scripted failure has no damage source or player argument.
   * It clears the current fade and map status before scheduling 04B410 and A3130. */
  executeScript(command:LinInstruction){
   if(command.opcode!==0x7030||command.operands[0]!==0||command.operands[1]!==0x15)return;
   const g=this.globals;
-  if(!this.stack&&(g.readDword(0x7ebbc4)&4))throw Error('Native04B410 special controller presentation unavailable');
   if(this.fade.worldFlags&0xc00000)startFadeFromColor(this.fade,0,0,this.palette);
   g.dword(0x7ebbc0,0);
-  if(!this.stack)this.schedule(nativeGameOverPresentation(this.characters,null,0));
+  if(!this.stack){
+   const directed=!!(g.readDword(0x7ebbc4)&4),attacker=directed?this.directedAttacker():null;
+   const player=directed?this.actors.players.player as NativePoolActor|null:null;
+   if(player&&this.actors.owns(player))this.playerLease={actor:player,generation:player.allocationGeneration};
+   this.attackerLease=attacker?{actor:attacker,generation:attacker.allocationGeneration}:undefined;
+   this.schedule(directed?directedDefeat:nativeGameOverPresentation(this.characters,null,0));
+  }
   return {yield:true,teardown:true as const};
  }
  private schedule(presentation:Presentation){
