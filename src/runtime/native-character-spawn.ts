@@ -232,7 +232,7 @@ class PlacedEnemyController {
  private passThrough=false;
  private readonly rescue?:RescueAssets;
  private rescueStarted=false;
- private rescueRetired=false;
+ private scriptRetired=false;
  private rescueHealthVisible=false;
  private rescueHealthTier=3;
  private rescueHealthActor?:{actor:NativePoolActor;generation:number};
@@ -345,7 +345,7 @@ class PlacedEnemyController {
   if(!this.rampage)throw Error('Native B0B00 sight delay controller variant unavailable');
   this.sightDelay=1920;
  }
- get targetDisabled(){return this.rescueRetired||!!this.rescue&&this.actor.workView.getInt16(190,true)===29;}
+ get targetDisabled(){return this.scriptRetired||!!this.rescue&&this.actor.workView.getInt16(190,true)===29;}
  private get nativeKind(){return this.rampage?6:this.kind;}
  private motionClip(semantic:number){return nativeEnemyMotionClip(this.rescue?.kind??this.nativeKind,semantic,!this.shieldAttached);}
  assignTarget(actor:NativePoolActor|null){
@@ -421,7 +421,7 @@ class PlacedEnemyController {
   const hit=this.pendingHit;
   if(!hit)return;
   const {actor}=this,work=actor.workView;
-  if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.rescueRetired)return;
+  if(work.getInt16(80,true)<=0||actor.stageFlags&1||this.scriptRetired)return;
   if(this.rampage){
    // 067A60 turns an ordinary contact into the wake action outside these
    // protected attacks/reactions. The triggering projectile does not deal HP damage.
@@ -1078,6 +1078,7 @@ class PlacedEnemyController {
    else if(type===2||type===3)commands.push({command:type+31,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===4)commands.push({command:72,argument:arg,extra:0});
    else if(type===17)commands.push({command:64,argument:arg,extra:view.getInt16(at+4,true)});
+   else if(type===20&&(this.rescue||this.kind===15))commands.push({command:29,argument:arg,extra:0});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===22&&(arg===0&&this.kind===0&&!this.rampage||arg===2&&this.kind===3))
     commands.push({command:62,argument:arg,extra:view.getInt16(at+4,true)});
@@ -1119,7 +1120,7 @@ class PlacedEnemyController {
  private leaveRescueDefense(){
   this.rescueHealthVisible=false;
   this.releaseRescueHealth();
-  this.rescueRetired=true;
+  this.scriptRetired=true;
   this.actor.stageFlags|=1;
   this.actor.physics!.flags|=0x2010;
  }
@@ -1353,6 +1354,17 @@ class PlacedEnemyController {
  private startScriptAction(frame:ClassZeroFrame,cmd:{command:number;argument:number;extra:number}|undefined){
   const state=this.sequence,work=this.actor.workView;
   if(cmd?.command===-1)throw Error('Native038050 POST_ENM action unavailable: '+cmd.argument);
+  if(cmd?.command===29&&(this.rescue||this.kind===15)){
+   // 043140/0423E0 mark the resident NPC defeated. Their terminal action completes immediately.
+   this.clearPrimaryActions();
+   state.words=null;
+   this.scriptRetired=true;
+   this.rescueHealthVisible=false;
+   this.releaseRescueHealth();
+   this.actor.physics!.flags|=this.rescue?0x90:0x80;
+   work.setInt16(190,29,true);
+   return true;
+  }
   this.actor.stageFlags&=~1;
   this.actor.physics!.flags&=0xdfef;
   if(this.rescue){

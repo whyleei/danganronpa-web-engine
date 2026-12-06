@@ -3821,20 +3821,24 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path);
-  const [maps,events,chars,models,effects,tuning,lin,escortLin,npcLin,npc77Lin,choice,aiChar,action]=await Promise.all([
+  const [maps,events,chars,models,effects,tuning,lin,escortLin,npcLin,npc77Lin,retireLin,choice,aiChar,action]=await Promise.all([
    ...['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)),
    read('data/_scr/ha/e68_002_003.lin'),
    read('data/_scr/ha/e71_000_004.lin'),
    read('data/_scr/ha/e61_000_002.lin'),
    read('data/_scr/ha/e57_004_002.lin'),
+   read('data/_scr/ha/e52_000_001.lin'),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
   const tables=new NativeSceneTables(maps,events,chars,models);
-  const [rescueMap,escortMap,npcMap,npc77Map]=await Promise.all([84,138,71,9].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
+  const [rescueMap,escortMap,npcMap,npc77Map,retireMap]=await Promise.all([84,138,71,9,17].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
   const paths=new Set(reader.index.assets.map(a=>a.path));
   for(const prepared of [false,true]){
    let map=rescueMap;
-   const {b,g,contexts}=fixture(1,0);
+   const {b,g,contexts}=fixture(1,0,{},async name=>{
+    assert.equal(name,'e52_000_001.lin');
+    return prepared?readPreparedLin(prepareLinArtifact(retireLin)):retireLin;
+   });
    const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
    const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
    const owners={player:null as NativePoolActor|null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),
@@ -4088,6 +4092,32 @@ test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attach
      enemies.discard(npc);
      assert.equal(checkNpc().result.kind,'blocked');
     }
+
+    map=retireMap;
+    await contexts.pushOwned([52,0,1]);
+    try{
+     b.world.flags=0x100000;
+     await commands.event(690);
+     await preloader.prepare(84);
+     b.world.flags=0;
+     await commands.characters(690,4,3);
+     const retired=owners.controllers[0]!.actor as NativePoolActor;
+     const retiredHealth=retired.workView.getInt16(80,true),retiredModel=retired.model;
+     assert.ok(retiredHealth>0);
+     assert.equal(enemies.scriptNpcDefeated(18),false);
+     const retireVm=new LinMachine(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+     retireVm.enterBorrowed(2935);
+     assert.deepEqual(retireVm.step(),{kind:'continue',offset:2935,opcode:0x703a});
+     enemies.updateControllers(0,{...clock},pose,motion);
+     assert.equal(retired.workView.getInt16(190,true),29);
+     assert.equal(retired.workView.getInt16(80,true),retiredHealth);
+     assert.equal(retired.physics!.flags&0x90,0x80);
+     assert.equal(enemies.scriptNpcDefeated(18),true);
+     assert.equal(retired.model,retiredModel);
+     enemies.updateControllers(0,{...clock},pose,motion);
+     assert.equal(pool.lifecycle.owns(retired),true);
+     enemies.discard(retired);
+    }finally{await contexts.pop();}
 
     map=escortMap;
     b.world.flags=0x100000;
