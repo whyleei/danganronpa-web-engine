@@ -18,6 +18,7 @@ import {nativeResultFlashRecipe,nativeResultRoseCutInFile} from '../src/runtime/
 import {nativeLinPicturePaths} from '../src/runtime/native-lin-picture.ts';
 import {NATIVE_LIN_CUTIN_CUES,NATIVE_LIN_CUTIN_PAK,nativeLinCutInTexture} from '../src/runtime/native-lin-cutin.ts';
 import {NATIVE_SKILL_REWARD_CUES,NATIVE_SKILL_REWARD_PAK,nativeSkillRewardAssets} from '../src/runtime/native-skill-reward.ts';
+import {NATIVE_PASSWORD_CUES,NATIVE_PASSWORD_LAYOUT,nativePasswordTexture} from '../src/runtime/native-password-panel.ts';
 import {NATIVE_ARCHIVE_READER_CUES,NATIVE_ARCHIVE_READER_DATA,isNativeImageArchive,nativeArchiveReaderFiles,nativeArchiveNavigationFiles,readNativeArchiveEntry} from '../src/runtime/native-archive-reader.ts';
 import {NativePortraitAnimationTable,nativePortraitPath} from '../src/runtime/native-portrait.ts';
 import {NATIVE_SCREEN_SPARKS_ID} from '../src/runtime/native-screen-effects.ts';
@@ -541,6 +542,11 @@ try{
      try{await cue(resolveNativeSe(sound,id),true);}
      catch(error){deferred.add('Crossing cue '+id+': '+(error instanceof Error?error.message:String(error)));}
     }
+   }
+   if(opcode===0x7030&&word(p)===8){
+    add(NATIVE_PASSWORD_LAYOUT,{format:'bin'});
+    add(nativePasswordTexture(3),{format:'png'});
+    for(const id of NATIVE_PASSWORD_CUES)await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x14&&word(p,2))await event(word(p,4));
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;

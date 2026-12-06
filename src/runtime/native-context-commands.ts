@@ -16,6 +16,7 @@ import {NATIVE_HIDDEN_KID_EFFECTS,type NativeHiddenKids} from './native-hidden-k
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlacementOpcode} from './native-game-state.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from './actor-use.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
+import type {NativePasswordPanel} from './native-password-panel.ts';
 type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
@@ -51,6 +52,7 @@ export class NativeContextCommands {
  private detectPlacement?:(actor:NativeWorldActor,radius:number,flag:number)=>void;
  private flaggedPlacement?:(actor:NativeWorldActor,flag:number)=>void;
  private rectConfirm?:(heading:number,prompt:1|3|6|7|8,blockedByDialogue:boolean)=>boolean;
+ private passwordPanel?:Pick<NativePasswordPanel<unknown>,'open'>;
  private rectTraversal?:(selector:0|1|2,heading:number,variant:number,target:NativeWorldActor|undefined)=>boolean;
  private rectCrossing?:(heading:number,variant:0|1)=>void;
  private shopActorUse?:(actor:NativePoolActor,shopId:number)=>void;
@@ -104,6 +106,7 @@ export class NativeContextCommands {
  bindDetectPlacement(bind:NonNullable<NativeContextCommands['detectPlacement']>){if(this.detectPlacement)throw Error('Native detect placement already bound');this.detectPlacement=bind;}
  bindFlaggedPlacement(bind:NonNullable<NativeContextCommands['flaggedPlacement']>){if(this.flaggedPlacement)throw Error('Native flagged placement already bound');this.flaggedPlacement=bind;}
  bindRectConfirm(confirm:NonNullable<NativeContextCommands['rectConfirm']>){if(this.rectConfirm)throw Error('Native RECT00 confirm owner already bound');this.rectConfirm=confirm;}
+ bindPasswordPanel(panel:NonNullable<NativeContextCommands['passwordPanel']>){if(this.passwordPanel)throw Error('Native B17D0 password owner already bound');this.passwordPanel=panel;}
  bindRectTraversal(traverse:NonNullable<NativeContextCommands['rectTraversal']>){if(this.rectTraversal)throw Error('Native RECT00 traversal owner already bound');this.rectTraversal=traverse;}
  bindRectCrossing(offer:NonNullable<NativeContextCommands['rectCrossing']>){if(this.rectCrossing)throw Error('Native RECT00 crossing owner already bound');this.rectCrossing=offer;}
  bindShopActorUse(bind:NonNullable<NativeContextCommands['shopActorUse']>){if(this.shopActorUse)throw Error('Native045E00 shop actor use already bound');this.shopActorUse=bind;}
@@ -779,7 +782,7 @@ export class NativeContextCommands {
    }
    return {yield:false};
   }
-  if((selector>=0&&selector<=3)||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
+  if((selector>=0&&selector<=3)||selector===8||selector===0xb||selector===0xc||selector===0x1c||selector===0x1d){
    if(!m)throw Error('Native AFE40 RECT00 script owner unavailable');
    const {jump,label}=readLinArgumentBlock(m.file,c),trigger=this.contexts.worldCallback;
    const event=trigger&&this.contexts.events.find(e=>e.id===trigger.eventId);
@@ -800,6 +803,11 @@ export class NativeContextCommands {
     return {yield:false,nextOffset:entered?jump.nextOffset:label.nextOffset};
    }
    if(!this.rectConfirm)throw Error('Native AFE40 RECT00 confirm owner unavailable');
+   if(selector===8){
+    if(!this.rectConfirm(trigger.action,1,false))return {yield:false,nextOffset:label.nextOffset};
+    if(!this.passwordPanel)throw Error('Native B17D0 password UI owner unavailable');
+    return this.passwordPanel.open(m,c,this.scan);
+   }
    const prompt=selector===0xb?3:selector===0xc?7:selector===0x1c?8:word(c.operands,2)===1?6:1;
    return {yield:false,nextOffset:this.rectConfirm(trigger.action,prompt,selector===0xb)?jump.nextOffset:label.nextOffset};
   }

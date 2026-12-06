@@ -65,6 +65,7 @@ import {NativeLinPictures} from '../../src/runtime/native-lin-picture.ts';
 import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
 import {NativeSkillReward,nativeSkillRewardAssets} from '../../src/runtime/native-skill-reward.ts';
+import {NativePasswordPanel,NATIVE_PASSWORD_LAYOUT,nativePasswordTexture} from '../../src/runtime/native-password-panel.ts';
 import {NativeArchiveReader,nativeArchiveReaderFiles,readNativeArchiveEntry,readNativeArchiveIllustration} from '../../src/runtime/native-archive-reader.ts';
 import {NativeLinFlash,NativeLinFlashTable} from '../../src/runtime/native-lin-flash.ts';
 import {NativeFadeHost} from '../../src/runtime/native-fade-host.ts';
@@ -3373,6 +3374,98 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     for(const effect of resources.effects.values())particles.retire(effect);
     await contexts.pop();resources.dispose();
    }
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam 7030/08 enters real password result blocks through the shared RECT00 and LIN owners',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [raw,maps,events,characters,models,layout,atlas]=await Promise.all(
+   ['data/_scr/ha/e50_009_001.lin',...['maps','event','character','pchr'].map(name=>`data/_dat/${name}64.bnd`),NATIVE_PASSWORD_LAYOUT,nativePasswordTexture(3)].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,models);
+  const decoded=decodeBtx(atlas);
+  for(const prepared of [false,true]){
+   const file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw),{b,g,h,contexts}=fixture(1,0x100000);
+   await contexts.pop();h.commit([50,9,1],file);contexts.attachCurrent(file);
+   const all=decodeLinInstructions(file),command=decodeLinInstructionAt(file,1364);
+   const {jump,label}=readLinArgumentBlock(file,command);
+   const marker=(value:number)=>all.find(row=>row.offset>jump.offset&&row.offset<label.offset&&row.opcode===0x7038&&row.operands[0]===value)!;
+   const answerRow=decodeLinInstructionAt(file,marker(1).nextOffset),answer=file.texts[answerRow.operands[0]*256+answerRow.operands[1]]?.trimEnd();
+   assert.ok(answer);
+   const wrong=String((Number(answer[0])+1)%10)+answer.slice(1);
+   const {pool,resources}=createNativePlayerFixture(),player=pool.allocate(1,1)!;
+   const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   startup.word(0x7b92d0,32);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},async path=>{
+    const bytes=await read(path);return prepared?prepareEventArtifact(bytes):bytes;
+   },{create:()=>null,tag:()=>{}},null);
+   const cues:number[]=[],prompts:number[]=[];
+   commands.bindRectConfirm((heading,prompt,blocked)=>nativeRectConfirm(player,heading,startup,prompt,blocked,id=>prompts.push(id)));
+   let capture=false,locked=false,frozen=false,hud=true,pad=false,stopped=0,releases=0;
+   let edges={keys:[] as string[],confirm:false,cancel:false,up:false,down:false,left:false,right:false};
+   const neutral={...edges};
+   const ui=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:read,
+    texture:async()=>assert.fail('Unexpected PAK texture'),releaseTexture:()=>{releases++;},occupied:()=>false});
+   const panel=new NativePasswordPanel(ui,3,{read:async path=>{assert.equal(path,NATIVE_PASSWORD_LAYOUT);return layout;},
+    texture:async path=>{assert.equal(path,nativePasswordTexture(3));return {width:decoded.width,height:decoded.height,resource:path};},
+    current:m=>contexts.execution?.machine===m,lock:()=>{locked=true;return ()=>{locked=false;};},hud:visible=>{hud=visible;},
+    freeze:()=>{frozen=true;return ()=>{frozen=false;};},capture:value=>{capture=value;},
+    input:()=>{const sample=edges;edges={...neutral};return sample;},keypad:()=>pad,cue:id=>cues.push(id),stopOneShot:()=>{stopped++;}});
+   commands.bindPasswordPanel(panel);
+   try{
+    await commands.event(667);
+    const trigger=contexts.callbacks.find(row=>row.group===5&&row.id===2);
+    assert.ok(trigger);
+    b.world.flags=0;
+    const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:commands},h,async()=>raw),vm=session.machine;
+    assert.deepEqual(commands.execute(command,vm),{yield:false,nextOffset:label.nextOffset});
+    vm.enterBorrowed(all.findLast(row=>row.opcode===0x7025)!.offset);
+    assert.equal(vm.step().kind,'boundary');
+    contexts.installCallbacks([trigger]);contexts.callWorldCallback(trigger);
+    vm.enterBorrowed(command.offset); // The earlier puzzle/world prerequisites are supplied by this fixture.
+    player.stateId=1;player.model!.heading=(trigger.action+180)*Math.PI/180;
+    player.workView.setUint32(100,0x100,true);
+    assert.deepEqual(commands.execute(command,vm),{yield:false,nextOffset:label.nextOffset});
+    assert.deepEqual(prompts,[1]);
+    const start=async()=>{
+     if(vm.pc!==command.offset)vm.enterBorrowed(command.offset);
+     startup.word(0x80352e,32);
+     assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,label.nextOffset);
+     assert.ok(frozen&&locked&&!hud);assert.equal(capture,false);
+     await panel.settled();panel.advance(32);
+     assert.ok(frozen&&capture&&!hud&&!locked);
+     assert.equal(panel.work()[0]?.bucket,4107);
+     assert.equal(panel.work()[0]?.texture?.resource,nativePasswordTexture(3));
+    };
+    await start();
+    if(prepared){
+     pad=true;edges={...neutral,up:true,right:true};panel.advance(32);
+     assert.ok(panel.work().some(quad=>quad.texture===null));
+     pad=false;edges={...neutral,keys:[...wrong,'Enter']};panel.advance(32);
+     assert.ok(locked&&frozen);assert.equal(stopped,1);assert.equal(cues.at(-1),0);
+     assert.equal(panel.work().length,6);assert.equal(vm.pc,label.nextOffset);
+     const parentDepth=h.depth;
+     edges={...neutral,keys:['Enter']};panel.advance(32);
+     assert.equal(vm.pc,marker(2).nextOffset);assert.equal(h.depth,parentDepth-1);
+     assert.equal(vm.step().kind,'continue'); // The real branch starts with a LIN flag comparison.
+    }else{
+     edges={...neutral,keys:['Escape']};panel.advance(32);
+     assert.equal(vm.pc,label.nextOffset);assert.equal(ui.textures.size,0);
+     await start();
+     edges={...neutral,keys:[answer[0],'Backspace',...answer,'Enter']};panel.advance(32);
+     assert.equal(vm.pc,answerRow.nextOffset);
+     assert.equal(decodeLinInstructionAt(file,vm.pc).opcode,0x7008);
+    }
+    assert.ok(hud&&!locked&&!capture&&!frozen);assert.equal(ui.textures.size,0);
+    assert.equal(releases,prepared?1:2);
+
+    vm.enterBorrowed(command.offset);player.workView.setUint32(100,0x100,true);
+    startup.word(0x80352e,32);assert.equal(vm.step().kind,'yield');
+    panel.clear();await panel.settled();
+    assert.ok(hud&&!locked&&!capture&&!frozen);assert.equal(ui.textures.size,0);
+   }finally{panel.clear();await panel.settled();ui.dispose();while(h.depth<8)await contexts.pop();pool.lifecycle.release(player);resources.dispose();}
   }
  }finally{await reader.close();}
 });

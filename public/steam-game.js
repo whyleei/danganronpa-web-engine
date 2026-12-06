@@ -27,7 +27,7 @@ export async function prepareSteamGame(canvas,controller,notify){
  let pendingUi=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
  let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueRevealHeld=false,dialogueSkipHeld=false;
- let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false;
+ let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false,passwordTick=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
   takeDialogueInput:()=>{
@@ -54,6 +54,11 @@ export async function prepareSteamGame(canvas,controller,notify){
    const fire=finisherFireEdge;
    finisherFireEdge=false;
    return fire;
+  },
+  takePasswordInput:keys=>{
+   const sample={...menuInput,keys,confirm:inputEdge,cancel:archiveCancel};
+   inputEdge=archiveCancel=false;
+   return sample;
   },
   stageDraw(quads){pendingUi.push(...quads);}
  });
@@ -559,8 +564,9 @@ export async function prepareSteamGame(canvas,controller,notify){
    const profileEdge=input.profilePressed&&binding.modeState.submode===1?0x80:0;
    g.word(0x80352e,actionMask|lockEdge|cameraShortcut|cameraCancel|weaponMenuEdge|weaponMenuCancel|formEdge|dodgeEdge|controlEdge|profileEdge|
     (input.firePressed?fireMask:0)|input.dpadPressed);
+   passwordTick=session.advancePassword(sample.integerDelta);
   },
-  canSimulate:()=>!g.readByte(0x802be7)&&!g.readWord(0x802be8),
+  canSimulate:()=>!passwordTick&&!g.readByte(0x802be7)&&!g.readWord(0x802be8),
   beginSimulation(sample){
    const frame=(g.readDword(0x802c90)+1)>>>0;
    g.dword(0x802c90,frame);
