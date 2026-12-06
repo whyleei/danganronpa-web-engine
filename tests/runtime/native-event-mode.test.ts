@@ -6454,6 +6454,19 @@ test('Steam form movies replace real player and companion parts at the native cu
      const bloodLabel=hudLabel(24);
      hud.drainAlternateGauge(74);
      assert.equal(hudLabel(20),'fl_down_004');assert.equal(hudLabel(24),bloodLabel);
+     const hudState=new DataView(hud.jeno.buffer);
+     const scissorsMovie=ui.get(hudState.getInt32(16,true));
+     const visible=(name:string)=>scissorsMovie.names.get(name)?.v.getUint8(22);
+     assert.equal(hudState.getInt32(48,true),3);
+     hud.spendAlternateGauge(3,2);
+     assert.equal(hudLabel(16),'fl_use_odd');assert.equal(hudLabel(20),'fl_max_down');
+     assert.equal(hudState.getInt32(40,true),1);assert.equal(hud.jeno[52],1);
+     assert.deepEqual([visible('p_hasami_0_000'),visible('p_hasami_1_000'),visible('p_hasami_2_001'),visible('p_hasami_3_000_sdw')],[0,1,1,0]);
+     scissorsMovie.bytes[6]=1; // Completion of the existing Flash movie.
+     hud.advancePlayerHud(params,false);
+     assert.equal(hud.jeno[52],0);
+     assert.deepEqual([visible('p_hasami_0_000'),visible('p_hasami_1_000'),visible('p_hasami_2_001')],[1,0,0]);
+     assert.equal(globals.readWord(0x7b93d8,true),3); // 056300, not CE150, owns gameplay stock.
      globals.byte(0x7b9360,0);
     }
    }

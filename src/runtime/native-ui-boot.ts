@@ -784,6 +784,20 @@ export class NativeGameUi<T>{
   }
   this.jeno[52]=1;
  }
+ /** CE150 stages the spent scissors separately from the remaining stock. */
+ spendAlternateGauge(previous:number,cost:number){
+  if(!this.ready)return;
+  const state=view(this.jeno),capacity=state.getInt32(48,true),remaining=previous-cost;
+  const record=this.alternateRecord(0);
+  record.seekLabel(capacity%2?'fl_use_odd':'fl_use_even');
+  if(state.getInt32(40,true)===capacity)this.alternateRecord(1).seekLabel('fl_max_down');
+  for(let i=0;i<6;i++){
+   const present=i<capacity,spent=present&&i>=remaining&&i<previous,filled=present&&i<remaining;
+   [present,present,spent,spent,filled,filled].forEach((visible,layer)=>record.visibleName(JENO_NAMES[layer*6+i],visible));
+  }
+  this.jeno[52]=1;
+  state.setInt32(40,remaining,true);
+ }
  /** CD700 and CDEF0 use the existing fever and blood movie records. */
  rechargeAlternateGauge(progress:number,threshold:number,random:NativeRandom){
   if(!this.ready)return;
