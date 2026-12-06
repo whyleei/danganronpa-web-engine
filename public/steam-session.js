@@ -189,7 +189,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindParticleResources(characterResources);
   const particleRuntime=new NativeBpeRuntime(globals.random);
   let pickups;
-  const pickupUsesSkills=kind=>kind===1||kind===2||kind>=16&&kind<=18;
+  const pickupUsesSkills=kind=>kind===1||kind===2||kind>=16&&kind<=19;
   const prepareSkills=()=>skillJob??=bytes('data/_dat/skill64.bnd').then(source=>{
    skills=new NativeSkillValues(source);
    skillRows=source.subarray(Number(new DataView(source.buffer,source.byteOffset,source.byteLength).getBigUint64(24,true)));
@@ -356,6 +356,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    roll:globals.random.inclusive,
    ownsAmmo:slot=>gameUi.hasKotodama(slot),
    showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
+   acquireSkill:id=>skillReward.collect(id),
    grant(kind,amount){
     if(kind>=16&&kind<=18){
      if(!skills)throw Error('Native 09A750 pickup skill table unavailable');
@@ -817,7 +818,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindPuzzleClear((actor,mode)=>linFlash.beginPuzzleClear(actor,mode));
   let previousSkillControl=0;
   skillReward=new NativeSkillReward(uiResources,binding.game,3,{
-   skills:()=>skills,prepareSkills,texture:loadUiAtlas,cue:playEffect,trophy:recordTrophy,
+   skills:()=>skills,prepareSkills,texture:loadUiAtlas,cue:playEffect,trophy:recordTrophy,pauseDialogue:pauseScriptDialogue,
    control(paused,cancelled){
     if(paused)previousSkillControl=binding.world.flags&0x8008010;
     setScriptModalControl(paused,cancelled?previousSkillControl:0);

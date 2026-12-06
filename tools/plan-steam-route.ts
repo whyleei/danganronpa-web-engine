@@ -30,7 +30,7 @@ import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEne
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
 import {nativeControlEnemyStyle,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
-import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
+import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NATIVE_HIDDEN_KID_PAK,NATIVE_HIDDEN_KID_EFFECTS,NATIVE_HIDDEN_KID_CUES,nativeHiddenKidIcon} from '../src/runtime/native-hidden-kids.ts';
 import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
@@ -198,6 +198,13 @@ try{
  const characterRows=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  const characterRowsStart=Number(characterRows.getBigUint64(24,true));
  const plannedPickups=new Set<number>();
+ async function planSkillReward(id:number){
+  skillRewardTable??=new NativeSkillValues(await readTable('skill'));
+  const {book,name}=nativeSkillRewardAssets(skillRewardTable,id,3);
+  add(nativeFlashResourcePath(NATIVE_SKILL_REWARD_PAK,28,3),{format:'bin'},[book,name]);
+  add(book,{format:'png'});add(name,{format:'png'});
+  for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
+ }
  async function planPickup(item:NativeItemRecipe){
   if(item.modelId<=0||plannedPickups.has(item.id))return;
   plannedPickups.add(item.id);
@@ -206,6 +213,12 @@ try{
   if(marker){model(marker[0]);effect(marker[1]);}
   if(item.kind===1)effect(60);
   if(item.kind===1||item.kind===2||item.kind>=16&&item.kind<=18)add('data/_dat/skill64.bnd',{format:'bin'});
+  if(item.kind===19){
+   add('data/_dat/skill64.bnd',{format:'bin'});
+   const skillEffect=nativePickupSkillEffect(item);
+   if(skillEffect!==null)effect(skillEffect);
+   for(const id of new Set(item.amounts))await planSkillReward(id);
+  }
   if(nativePickupSupported(item.kind)){
    const {strings,layout,texture}=NATIVE_PICKUP_NOTICE_FILES;
    add(strings,{format:'bin'});add(layout,{format:'bin'});add(texture,{format:'png'});
@@ -406,13 +419,7 @@ try{
    if(opcode===0x700b)itemTable??=new NativeItemTable(await readTable('item'));
    if(opcode===0x7043){
     add('data/_dat/skill64.bnd',{format:'bin'});
-    if(p[2]){
-     skillRewardTable??=new NativeSkillValues(await readTable('skill'));
-     const {book,name}=nativeSkillRewardAssets(skillRewardTable,word(p),3);
-     add(nativeFlashResourcePath(NATIVE_SKILL_REWARD_PAK,28,3),{format:'bin'},[book,name]);
-     add(book,{format:'png'});add(name,{format:'png'});
-     for(const id of NATIVE_SKILL_REWARD_CUES)await cue(resolveNativeSe(sound,id),true);
-    }
+    if(p[2])await planSkillReward(word(p));
    }
    if([0x7022,0x7028,0x702d,0x702e,0x703e,0x7041,0x7045,0x704d].includes(opcode)||isNativeArchivePlacement(opcode))await event(word(p));
    if(opcode===0x702d||opcode===0x703e)model(NATIVE_ACTOR_USE_INDICATOR);

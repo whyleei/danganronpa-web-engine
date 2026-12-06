@@ -24,11 +24,12 @@ type RewardBindings<T>={
  skills:()=>NativeSkillValues|undefined;prepareSkills:()=>Promise<void>;
  texture:(path:string)=>Promise<PreparedUiTexture<T>>;
  control:(paused:boolean,cancelled?:boolean)=>void;cue:(id:number)=>void;trophy:(id:number)=>void;
+ pauseDialogue?:()=>()=>void;
 };
 
 /** A12E0 schedules AC120, AE320, AE960 and AC0D0 in the LIN task order. */
 export class NativeSkillReward<T>{
- private readonly task=new NativeTaskStack(4,null);
+ private readonly task=new NativeTaskStack(6,null);
  private readonly jobs=new Set<Promise<void>>();
  private ui:NativeUiResources<T>;
  private game:NativeGameState;
@@ -36,6 +37,7 @@ export class NativeSkillReward<T>{
  private bindings:RewardBindings<T>;
  private held=false;
  private paused=false;
+ private resumeDialogue?:()=>void;
  private tableJob?:Promise<void>;
  private tableFailure?:{cause:unknown};
  private generation=0;
@@ -63,17 +65,36 @@ export class NativeSkillReward<T>{
    }
    return {yield:true,nextOffset:c.offset};
   }
-  if(acquired&&this.task.count)throw Error('Native F1A70 skill acquisition already active');
-  const atlas=acquired?nativeSkillRewardAssets(skills,id,this.language):undefined;
-  for(const trophy of this.game.updateAcquiredSkill(id,acquired,skills.count))this.bindings.trophy(trophy);
-  if(atlas){
-   this.task.push(this.changeControl(false));
-   this.task.push(this.play);
-   this.task.push(this.prepare(atlas));
-   this.task.push(this.changeControl(true));
-  }
+  if(acquired)this.queueAcquisition(id,skills);
+  else for(const trophy of this.game.updateAcquiredSkill(id,false,skills.count))this.bindings.trophy(trophy);
   return {yield:false};
  }
+
+ /** A6520 uses the same reward task with AE580/AE600 around it. */
+ collect(id:number){
+  const skills=this.bindings.skills(),pauseDialogue=this.bindings.pauseDialogue;
+  if(!skills||!pauseDialogue)throw Error('Native A6520 pickup skill reward owner unavailable');
+  this.queueAcquisition(id,skills,pauseDialogue);
+ }
+ private queueAcquisition(id:number,skills:NativeSkillValues,pauseDialogue?:()=>()=>void){
+  if(this.task.count)throw Error('Native F1A70 skill acquisition already active');
+  const atlas=nativeSkillRewardAssets(skills,id,this.language);
+  for(const trophy of this.game.updateAcquiredSkill(id,true,skills.count))this.bindings.trophy(trophy);
+  if(pauseDialogue)this.task.push(this.changeDialoguePause());
+  this.task.push(this.changeControl(false));
+  this.task.push(this.play);
+  this.task.push(this.prepare(atlas));
+  this.task.push(this.changeControl(true));
+  if(pauseDialogue)this.task.push(this.changeDialoguePause(pauseDialogue));
+ }
+ private changeDialoguePause(pause?:()=>()=>void):NativeTaskCallback<null>{return phase=>{
+  if(phase===1){
+   if(pause)this.resumeDialogue=pause();
+   else{this.resumeDialogue?.();this.resumeDialogue=undefined;}
+   this.task.pop();
+  }
+  return 0;
+ };}
 
  private track(job:Promise<void>){
   this.jobs.add(job);void job.then(()=>this.jobs.delete(job));return job;
@@ -152,6 +173,7 @@ export class NativeSkillReward<T>{
   this.generation++;this.task.reset();
   if(this.assets){this.release(this.assets);this.assets=undefined;}
   if(this.paused){this.paused=false;this.bindings.control(false,true);}
+  this.resumeDialogue?.();this.resumeDialogue=undefined;
   this.tableJob=undefined;this.tableFailure=undefined;this.held=false;
  }
 }

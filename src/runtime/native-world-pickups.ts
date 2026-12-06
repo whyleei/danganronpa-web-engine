@@ -20,10 +20,11 @@ export function nativePickupMarker(item:NativeItemRecipe){
 }
 
 export function nativePickupSupported(kind:number){return (kind>=1&&kind<=10)||(kind>=12&&kind<=14)||(kind>=16&&kind<=18);}
+export function nativePickupSkillEffect(item:NativeItemRecipe){return item.kind===19&&item.modelId===543?62:null;}
 export function nativePickupAssetsReady<T>(resources:NativeCharacterResources<T>,item:NativeItemRecipe){
- const marker=nativePickupMarker(item);
+ const marker=nativePickupMarker(item),skillEffect=nativePickupSkillEffect(item);
  return resources.models.has(item.modelId)&&(!marker||resources.models.has(marker[0])&&resources.effects.has(marker[1]))
-  &&(item.kind!==1||resources.effects.has(60));
+  &&(item.kind!==1||resources.effects.has(60))&&(skillEffect===null||resources.effects.has(skillEffect));
 }
 
 const randomAmmoSlots=[0,4,3,2,1] as const;
@@ -34,6 +35,8 @@ export async function prepareNativePickup<T>(resources:NativeCharacterResources<
  for(const id of marker?[item.modelId,marker[0]]:[item.modelId])if(!resources.models.has(id))await resources.model(id);
  const ids=marker?[marker[1]]:[];
  if(item.kind===1)ids.push(60);
+ const skillEffect=nativePickupSkillEffect(item);
+ if(skillEffect!==null)ids.push(skillEffect);
  for(const id of ids){
   if(!resources.effects.has(id))await resources.effect(id);
   const resource=resources.effects.get(id);
@@ -80,6 +83,7 @@ type PickupBindings={
  ownsAmmo:(slot:number)=>boolean;
  showPrompt:()=>void;
  grant:(kind:number,amount:number)=>number;
+ acquireSkill?:(id:number)=>void;
  showReward:(kind:number,amount:number)=>void;
  rejection:{active:()=>boolean;show:(kind:number)=>void;clear:()=>void};
  play:(cue:number)=>void;
@@ -112,7 +116,7 @@ export class NativeWorldPickups<T>{
   const discard=()=>{cleanupMarker?.();if(this.live(lease))this.pool.lifecycle.release(actor);};
   try{
    const model=actor.model;
-   if(!model||!(actor.flags&0x100)||actor.flags8&0x101||item.kind===19&&item.modelId===543)
+   if(!model||!(actor.flags&0x100)||actor.flags8&0x101)
     throw Error('Native 045420 special pickup initialization unavailable');
    model.dword(248,model.u32(248)|3);
    this.placement.place(actor,row.position,row.data[2628]&1?0:2);
@@ -120,8 +124,15 @@ export class NativeWorldPickups<T>{
    actor.word(64,item.id);
    if(flag){actor.dword(60,flag);actor.flags8|=0x1000;}
    if(actor.physics)this.detachBody(actor,actor.physics);
-   if(this.motion.findClip(model,1))requestNativeActorMotion(actor,1);
-   cleanupMarker=this.createMarker(lease);
+   const skillEffect=nativePickupSkillEffect(item);
+   if(skillEffect!==null){
+    const emitter=this.effects.start(this.effect(skillEffect),[...model.position]);
+    actor.disposePlacement=emitter?()=>emitter.stop():null;
+    actor.stageFlags|=2;
+   }else{
+    if(this.motion.findClip(model,1))requestNativeActorMotion(actor,1);
+    cleanupMarker=this.createMarker(lease);
+   }
    actor.update=()=>this.offer(lease);
    return {actor,discard};
   }catch(error){discard();throw error;}
@@ -305,6 +316,13 @@ export class NativeWorldPickups<T>{
   if(this.live(this.collected))throw Error('Native 058100 previous pickup still pending');
   const difficulty=this.bindings.difficulty();
   let kind=item.kind,amount=item.amounts[difficulty];
+  if(kind===19){
+   if(amount===undefined||!this.bindings.acquireSkill)throw Error('Native 05DCD0 skill reward owner unavailable');
+   this.bindings.acquireSkill(amount);
+   this.collected=candidate;
+   this.candidate=undefined;
+   return;
+  }
   if(amount===undefined||kind!==11&&!nativePickupSupported(kind))throw Error(`Native 05DCD0 pickup type ${kind} unavailable`);
   // 05DCD0 assigns the collected actor and plays 894 without a stock or HUD award.
   if(kind===11)kind=0;
@@ -360,6 +378,7 @@ export class NativeWorldPickups<T>{
   const actor=collected.actor,flag=actor.u32(60);
   if(flag)this.bindings.collectFlag(flag);
   actor.stageFlags&=~0x10;
+  if(collected.item.kind===19){this.pool.lifecycle.release(actor);return;}
   actor.flags8|=0x1000;
   requestNativeActorMotion(actor,2);
   actor.update=()=>{if((actor.model?.channels[0]?.flags??0)&1)this.pool.lifecycle.release(actor);};

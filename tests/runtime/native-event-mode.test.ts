@@ -5983,6 +5983,92 @@ test('Steam 7008 changes the resident cue gain without restarting the stream',{s
  }finally{await reader.close();}
 });
 
+test('Steam 702C skill pickups use the shared reward task and return their actor on commit',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ const read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,evTable,models,ptcl,itemTable,skillTable]=await Promise.all(
+   ['maps','event','pchr','ptcl','item','skill'].map(table=>read(`data/_dat/${table}64.bnd`)));
+  const tables=new NativeSceneTables(maps,evTable,evTable,models),skills=new NativeSkillValues(skillTable);
+  for(const [id,mapId,name,pc,modelId,skill,flag] of [
+   [696,19,'e52_002_001',416,543,0,340],
+   [826,72,'e61_001_002',624,388,26,1266],
+  ] as const){
+   const path='data/_evt/'+tables.event(id).file;
+   const [raw,lin,section]=await Promise.all([read(path),read(`data/_scr/ha/${name}.lin`),read('data/_map/'+tables.map(mapId).file)]);
+   const command=decodeLinInstructionAt(decodeLin(lin),pc);
+   assert.equal(command.opcode,0x702c);
+   const {b,g,contexts}=fixture(1,0x100000),map=new NativeMapCollision(section,1000);
+   const assets=new Set(reader.index.assets.map(a=>a.path));
+   const resources=new NativeCharacterResources(models,ptcl,{settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0},
+    read,async file=>decodeBtx(await read(file)),async file=>assets.has(file),()=>{});
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),effects=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
+   const ui=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:read,
+    texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:'pak'};},releaseTexture:()=>{},occupied:()=>false});
+   const sequence:(string|number)[]=[];
+   const reward=new NativeSkillReward(ui,b.game,3,{skills:()=>skills,prepareSkills:async()=>{},
+    texture:async file=>({...decodeBtx(await read(file)),resource:file}),
+    control:active=>sequence.push(active?'lock':'unlock'),cue:cue=>sequence.push(cue),trophy:id=>sequence.push(`trophy:${id}`),
+    pauseDialogue:()=>{sequence.push('pause');return ()=>sequence.push('resume');}});
+   const pickups=new NativeWorldPickups(pool,placement,new NativeModelMotion(),effects,{
+    difficulty:()=>0,validateRecovery:()=>assert.fail('Unexpected recovery'),roll:()=>assert.fail('Unexpected RNG'),ownsAmmo:()=>false,
+    showPrompt:()=>sequence.push('prompt'),showReward:()=>assert.fail('Unexpected stock reward'),grant:()=>assert.fail('Unexpected stock grant'),
+    acquireSkill:index=>reward.collect(index),play:()=>assert.fail('Unexpected pickup cue'),
+    rejection:{active:()=>false,show:()=>assert.fail('Unexpected rejection'),clear:()=>{}},
+    collectFlag:id=>{b.game.flags[id>>>5]|=1<<(id&31);},
+   });
+   const host=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    file=>file===path?Promise.resolve(modelId===543?prepareEventArtifact(raw):raw):read(file),
+    {create:()=>assert.fail('Unexpected NPC'),tag:()=>{}},null);
+   host.bindPickups({prepare:item=>prepareNativePickup(resources,effects,item),ready:item=>nativePickupAssetsReady(resources,item),
+    create:(row,item,flag)=>pickups.create(row,item,flag)});
+   try{
+    await host.event(id);
+    await host.prepassHandlers.get(0x702c)!(command);
+    b.world.flags=0;
+    assert.deepEqual(host.execute(command),{yield:false});
+    const actor=pool.actors.find(a=>pool.lifecycle.owns(a)&&a.id===modelId)!;
+    assert.equal(actor.physics,null);
+    assert.equal(actor.stageFlags&2,modelId===543?2:0);
+    assert.equal(effects.pools.emitterCount,modelId===543?1:0);
+    const player=pool.allocate(modelId,1)!;
+    pool.lifecycle.players.player=player;
+    placement.place(player,[...actor.model!.position],0);
+    player.workView.setUint32(100,0x100,true);
+    actor.update!(actor,{integerDelta:32,floatingDelta:32,normalizedDelta:1});
+    pickups.activate(player);
+    assert.equal(b.game.hasAcquiredSkill(skill),true);assert.equal(b.game.hasSkill(skill),false);
+    assert.equal(b.game.flags[flag>>>5]&(1<<(flag&31)),0);
+    pickups.finish();
+    assert.equal(pool.lifecycle.owns(actor),false);
+    assert.ok(b.game.flags[flag>>>5]&(1<<(flag&31)));
+    assert.deepEqual(host.execute(command),{yield:false});
+    assert.equal(pool.lifecycle.size,1);
+    reward.advance();reward.advance();reward.advance();await reward.settled();
+    let count=0;
+    for(let tick=0;tick<240&&reward.blocksDispatch;tick++){
+     reward.advance();reward.advanceEventUi();count+=reward.eventWork().length;
+    }
+    assert.ok(count>0);assert.equal(reward.blocksDispatch,false);
+    assert.deepEqual(sequence,['prompt','trophy:24','pause','lock',22,1026,'unlock','resume']);
+    assert.equal(ui.textures.size,0);
+    reward.collect(skill);
+    reward.advance();reward.advance();reward.advance();
+    reward.clear();await reward.settled();
+    assert.deepEqual(sequence.slice(-5),['trophy:24','pause','lock','unlock','resume']);
+    assert.equal(ui.textures.size,0);assert.equal(reward.blocksDispatch,false);
+    for(let tick=0;tick<240&&effects.pools.emitterCount;tick++){effects.advanceEmitters(32);effects.advanceParticles(32,1);}
+    assert.equal(effects.pools.emitterCount,0);
+    assert.equal(effects.pools.particleCount,0);
+    pool.lifecycle.players.player=null;pool.lifecycle.release(player);
+   }finally{reward.clear();await reward.settled();ui.dispose();resources.dispose();}
+  }
+ }finally{await reader.close();}
+});
+
 test('actual 702C resolves the POST_TBX item name, collects ammo and honors the saved flag',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
