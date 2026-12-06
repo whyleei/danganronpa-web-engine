@@ -2755,15 +2755,16 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
-   let aiChoice:number|undefined;
+   let aiChoice:number|undefined,aiArgument=0,scoutAlarms=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:unexpected,
+    startScoutAlarm:()=>{scoutAlarms++;return {stop(){scoutAlarms--;}};},
     loadAi:async()=>{
      const [choices,characters,actions]=await Promise.all(['Choice','Char','Action'].map(kind=>read(`data/_dat/AIData${kind}Tbl64.bnd`)));
      const selection=new NativeAiSelection(choices,characters,actions);
      // Focus the integrated test on the recovered action branches; normal
      // gameplay continues to use the unmodified table selection.
-     selection.select=(_input,emit)=>{if(aiChoice!==undefined)emit?.({id:aiChoice,argument:0,stage:'choice'});return null;};
+     selection.select=(_input,emit)=>{if(aiChoice!==undefined)emit?.({id:aiChoice,argument:aiArgument,stage:'choice'});return null;};
      return {selection,random:NativeRandom.seeded(1),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false};
     },
     playAttackCue:(cue,kind)=>attackCues.push([cue,kind]),
@@ -2897,21 +2898,34 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
       assert.equal(slots.filter(controller=>controller?.actor===ball).length,1);
       const primary=ball.model!.channels[0];
       assert.ok(primary&&ball.model!.channels[1]&&ball.physics);
-      // The other deck members run independent authored programs. Keep the
-      // real ball placement and section, and focus the clock samples on it.
-      for(const controller of slots)if(controller?.actor instanceof NativePoolActor&&controller.actor!==ball)
-       enemies.discard(controller.actor);
       await preload.prepare(1);
       const target=factory.createResidentCharacter(1)!;
       pool.lifecycle.players.player=target;target.flags|=1;
       const [x,y,z]=ball.model!.position;
-      placement.place(target,[x+2,y,z],0);
-      const tick=()=>{
+      const guardian=owned.runtime.placedEnemy(id,10,1)?.actor;
+      assert.ok(guardian instanceof NativePoolActor);
+      const [gx,gy,gz]=guardian.model!.position,angle=guardian.model!.heading;
+      placement.place(target,[gx+8*Math.cos(angle),gy+8*Math.sin(angle),gz],0);
+      const tick=(afterMotion?:()=>void)=>{
        enemies.updateControllers(0,clock,sweepPose,motion);
        ball.model!.flags&=~0x1000;motion.update(ball.model!,clock);
+       afterMotion?.();
        enemies.updateControllers(1,clock,sweepPose,motion);enemies.updateControllers(2,clock,sweepPose,motion);
       };
       try{
+       for(let n=0;n<4&&guardian.workView.getInt16(190,true)!==60;n++)tick();
+       assert.equal(guardian.workView.getInt16(190,true),60); // Authored POST_ENM 16/2 then 21.
+       assert.equal(scoutAlarms,1);
+       aiChoice=8;aiArgument=20;tick();aiChoice=undefined;aiArgument=0;
+       assert.equal(guardian.workView.getInt16(190,true),8);
+       const savedMovement=[...guardian.physics!.pendingMovement];
+       tick();
+       assert.notDeepEqual([...guardian.physics!.pendingMovement],savedMovement);
+       // Keep the remaining samples focused on the ball's authored program.
+       for(const controller of slots)if(controller?.actor instanceof NativePoolActor&&controller.actor!==ball)
+        enemies.discard(controller.actor);
+       assert.equal(scoutAlarms,0);
+       placement.place(target,[x+2,y,z],0);
        aiChoice=16;
        for(let n=0;n<240&&ball.workView.getInt16(190,true)!==15;n++)tick();
        aiChoice=undefined;
@@ -2920,6 +2934,21 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.equal(ball.model!.channels[0],primary);
        assert.equal(primary.clip,24); // Class5 resolves semantic 28 to clip 24.
        assert.ok(attackCues.some(([cue,kind])=>cue===50027&&kind===5));
+       const classRow=Number(chars.readBigUInt64LE(24))+72*ball.characterId;
+       const attackBone=chars.readInt16LE(classRow+28),contact=new Float32Array(3);
+       for(let n=0;n<180&&target.u16(36)===0&&ball.workView.getInt16(190,true)===15;n++)tick(()=>{
+        if(!(primary.commands&0xe00000))return;
+        sweepPose.evaluate(ball.model!,clock);
+        sweepPose.bonePosition(ball.model!,attackBone,contact,0);
+        placement.place(target,[contact[0],contact[1],contact[2]-(target.physics!.height+target.physics!.below)*.5],0);
+        target.bytes[68]=refreshNativeActorBounds(target,{shapes:()=>[],
+         volumes:()=>({count:0,ends:new Float32Array(target.bytes.buffer,256,6),radii:new Float32Array(target.bytes.buffer,72,1)}),
+         evaluatePose:unexpected,bonePosition:unexpected})!.count;
+       });
+       assert.equal(target.u16(36),1);
+       assert.equal(target.u16(1370),7);
+       assert.equal(target.u16(1368),ball.workView.getUint16(204,true));
+       assert.equal(target.hitSource?.actor,ball);
        aiChoice=14;
        for(let n=0;n<160&&ball.workView.getInt16(190,true)!==53;n++)tick();
        aiChoice=undefined;
@@ -2936,12 +2965,14 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        tick();
        assert.equal(ball.model!.channels[0],primary);
        assert.equal(primary.clip,19); // The queued follow-up resolves semantic 18.
+       assert.ok(motion.findClip(ball.model!,primary.clip)!.keys.some(key=>key.commands&0x2000000));
+       assert.throws(()=>{for(let n=0;n<180;n++)tick();},/Native066560 class5 attached attack task unavailable/);
        enemies.retireReinforcement(ball);
        for(let n=0;n<300&&pool.lifecycle.owns(ball);n++)tick();
        assert.equal(pool.lifecycle.owns(ball),false);
        assert.ok(!slots.some(controller=>controller?.actor===ball));
       }finally{
-       aiChoice=undefined;
+       aiChoice=undefined;aiArgument=0;
        pool.lifecycle.players.player=null;factory.releaseAttachments(target);pool.lifecycle.release(target);
       }
      }
@@ -3240,7 +3271,7 @@ test('Steam 703A, 7042 and 704B use the original POST_OBJ and POST_ENM actors',{
    enemies.updateControllers(0,{...clock},targetPose,targetMotion);
    enemies.updateControllers(0,{...clock},targetPose,targetMotion);
    assert.equal(work.getInt16(190,true),9);
-   assert.equal(actor.model!.channels[0]!.clip,13);
+   assert.equal(actor.model!.channels[0]!.clip,12); // 02A1F0 chooses fast approach bank 25, semantic 16.
    pool.lifecycle.players.player=null;
    factory.releaseAttachments(target);pool.lifecycle.release(target);
    pool.lifecycle.releaseController(0);assert.deepEqual(commands.execute(section),{yield:false});

@@ -289,6 +289,7 @@ class PlacedEnemyController {
  private readonly sightRetentionTicks:number;
  private sightLossEnabled=true;
  private acceptsCombatNotice=true; // 03E790 initializes +4754, consumed by 035F30.
+ private ambientAlerts=true; // +3234 gates 035F30 and 037E60.
  private sightDelay:number|undefined;
  private sight?:{phase:2|3|5;ticks:number;point?:Position};
  private sightReturn?:{point:Position;section:number;cursor:number};
@@ -307,6 +308,8 @@ class PlacedEnemyController {
  readonly controlStyle:number;
  private decoy:{actor:NativePoolActor;generation:number;position:Position;remaining:number;started:boolean}|null=null;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
+ private approachStartsWaiting=true; // 03E790 initializes +1656 to 1.
+ private targetPursuit?:{waiting:boolean;gait:number;nearBudget:number};
  private facingTarget:{left:number}|null=null;
  private ballAim?:{actor:NativePoolActor;generation:number;left:number;minimum:number;lead:number;
   last:WorldPoint;point:WorldPoint;history:Float32Array;fixedDuration:boolean};
@@ -830,6 +833,7 @@ class PlacedEnemyController {
  private clearSequenceAction(){
   this.stopSequenceCue();
   this.ballAim=undefined;
+  this.targetPursuit=undefined;
   this.actionImpulse=null;this.trackingPoint=null;this.moveFacing=null;this.facingLocked=false;this.sequenceSpeed=1;this.passThrough=false;
   const capture=this.capture;
   if(capture){
@@ -1170,6 +1174,7 @@ class PlacedEnemyController {
    }
    else if(type===2||type===3)commands.push({command:type+31,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===4)commands.push({command:72,argument:arg,extra:0});
+   else if(type===16)commands.push({command:61,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===17)commands.push({command:64,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===20&&(this.rescue||this.kind===15))commands.push({command:29,argument:arg,extra:0});
    else if(type===21)commands.push({command:60,argument:arg,extra:view.getInt16(at+4,true)});
@@ -1480,6 +1485,12 @@ class PlacedEnemyController {
    return false;
   }
   if(cmd?.command===68){this.placeOnScriptPoint(cmd.argument);return false;}
+  if(cmd?.command===61){
+   if(cmd.argument!==2)throw Error('Native039AC0 authored approach option unavailable: '+cmd.argument);
+   this.approachStartsWaiting=false; // 03B92B–03B954 clears +1656 for subsequent actions 8/9.
+   this.ambientAlerts=false;
+   return false;
+  }
   if(cmd?.command===82){
    // 039AC0(82) sets the authored center and radius without changing action +190.
    this.clearSequenceAction();
@@ -1695,6 +1706,7 @@ class PlacedEnemyController {
   if(this.state!==8)return;
   this.clearPrimaryActions();this.sequence.words=null;
   this.sightWarmup=true;this.resumeAction=this.enteredPlayerCombat?60:2;
+  this.ambientAlerts=true;
   this.state=9;
   this.actor.workView.setInt16(190,0,true);
  }
@@ -1957,14 +1969,17 @@ class PlacedEnemyController {
    this.facingTarget={left:duration>0?duration*2:duration};
    return;
   }
-  // 03A642 divides the same ENEMY64 +30 short by 105 for the approach radius.
-  this.beginApproach([...target.position],this.approachRadius,command.argument>0?command.argument*2:command.argument,300,command.command===9);
-  this.targetMotion(frame,13);
+  // 039AC0(8/9) → 02A1F0 begins with bank 23, 25 or 27 and copies the option to +208.
+  const fast=command.command===9,gait=this.cautiousSight?13:fast?16:2,nearBudget=300;
+  this.beginApproach([...target.position],this.approachRadius,command.argument>0?command.argument*2:command.argument,nearBudget,fast);
+  this.targetPursuit={waiting:this.approachStartsWaiting,gait,nearBudget};
+  this.targetMotion(frame,gait);
  }
  /** 029020 / 02A520 use four position deltas, with a bounded correction from the direct heading. */
  private predictBallAim(point:WorldPoint){
   const aim=this.ballAim!,history=aim.history,from:WorldPoint=[...this.actor.model!.position];
-  const distance=f(Math.hypot(f(point[0]-from[0]),f(point[1]-from[1])));
+  const dx=f(point[0]-from[0]),dy=f(point[1]-from[1]);
+  const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
   const vx=f(f(f(f(history[0]+history[3])+history[6])+history[9])*.25);
   const vy=f(f(f(f(history[1]+history[4])+history[7])+history[10])*.25);
   const closing=f(f(f(f(f(history[2]-history[5])+f(history[5]-history[8]))+f(history[8]-history[11]))+
@@ -2128,12 +2143,34 @@ class PlacedEnemyController {
  }
  private beginApproach(goal:Position,near:number,left:number,nearLeft:number,fast:boolean){
   const [lastX,lastY]=this.actor.model!.position,outer=f(near*f(2.2));
+  this.targetPursuit=undefined;
   this.approach={left,repath:24,nearLeft,nearSquared:f(near*near),outerSquared:f(outer*outer),goal,gain:1,fast,lastX,lastY};
  }
  private advanceApproach(frame:ClassZeroFrame,target:Position){
   const a=this.approach!,[x,y]=this.actor.model!.position,dx=f(target[0]-x),dy=f(target[1]-y);
   const squared=f(f(dx*dx)+f(dy*dy));
   const rampageChase=this.rampage&&this.actor.workView.getInt16(190,true)===13;
+  const pursuit=this.targetPursuit;
+  // 027620 holds bank 9 until the target leaves the outer range, then
+  // re-arms the shorter in-range countdown before resuming the same task.
+  if(pursuit&&a.left<=0&&a.left!==-1){
+   this.approach=null;this.targetPursuit=undefined;
+   return;
+  }
+  if(pursuit?.waiting){
+   if(squared>a.outerSquared){
+    pursuit.waiting=false;a.nearLeft=pursuit.nearBudget;
+    this.targetMotion(frame,pursuit.gait);
+   }
+   return;
+  }
+  if(pursuit&&(squared<a.nearSquared||squared<a.outerSquared&&a.nearLeft===0)){
+   pursuit.waiting=true;
+   this.targetMotion(frame,0);
+   this.actor.workView.setFloat32(40,0,true);
+   this.actor.workView.setFloat32(44,0,true);
+   return;
+  }
   if(squared<a.nearSquared||(a.left<=0&&a.left!==-1)||squared<a.outerSquared&&a.nearLeft===0){
    this.approach=null;
    if(rampageChase)this.swinging=false;
@@ -2154,7 +2191,7 @@ class PlacedEnemyController {
    a.goal=planned.goal;
   }else a.repath--;
   if(rampageChase)this.stepSequenceRun(frame,nativeBearing([...this.actor.model!.position],[...a.goal]),4,false);
-  else this.stepApproach(a,frame);
+  else this.stepApproach(a,frame,pursuit?pursuit.gait!==2:true);
  }
  private stepApproach(action:{goal:Position},frame:ClassZeroFrame,running=true,goal=nativeBearing([...this.actor.model!.position],[...action.goal])){
   const {model,physics:body,workView:work}=this.actor;
@@ -2267,7 +2304,7 @@ class PlacedEnemyController {
   if(this.sight)this.sight.ticks=180;
   if(this.damageNotice)this.damageNotice.remaining=180;
   const {actor}=this,{model,physics}=actor;
-  if(!this.acceptsCombatNotice||!model||!physics||!(physics.contactFlags&1)||this.kind===15||this.rescue||this.state===3||this.state===8||
+  if(!this.ambientAlerts||!this.acceptsCombatNotice||!model||!physics||!(physics.contactFlags&1)||this.kind===15||this.rescue||this.state===3||this.state===8||
    this.alertedByAlly||this.passThrough||noticeDeferredActions.has(actor.workView.getInt16(190,true)))return;
   const ground=frame.collision.sampleFloor(...model.position,0,false,this.floor).height;
   if(ground===frame.collision.noFloor||model.position[2]>f(ground+f(.1)))return;
@@ -2313,7 +2350,7 @@ class PlacedEnemyController {
   const player=frame.player,model=actor.model!;
   const searching=this.state===2||this.state===5||this.state===6;
   const sight=(this.sight?.phase===5?searching:this.state===3)?this.sight:undefined;
-  if(!this.rampage||this.state!==1&&!sight||this.sightWarmup||this.passThrough||
+  if(!this.rampage||!this.ambientAlerts||this.state!==1&&!sight||this.sightWarmup||this.passThrough||
    sightDeferredActions.has(actor.workView.getInt16(190,true)))return;
   if(!aiOwner)throw Error('Native039480 combat sight owner unavailable');
   // 039480 reads ENEMY64 +26 and twice +24 in awareness phases 2, 3 and 5.
@@ -2516,6 +2553,10 @@ class PlacedEnemyController {
    shield.word(136,2047);
    this.shieldAttached=this.shieldInitialized=true;
   }
+  const primary=model.channels[0];
+  // 02AA70 dispatches these ball attack keys to virtual slot 520 (066560).
+  if(this.kind===5&&primary&&(primary.flags&4)&&(primary.commands&0x6000000))
+   throw Error('Native066560 class5 attached attack task unavailable');
   if(this.rescue&&!this.rescueStarted){body.flags|=0x40;this.rescueStarted=true;} // 040DB0
   if(this.grenades){
    const channel=model.channels[0];
