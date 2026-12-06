@@ -2758,6 +2758,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(1));
    const attackCues:Array<[number,number]>=[],explosions:number[]=[],experience:number[]=[],recordedDefeats:number[]=[],deathEffects:number[]=[];
    const projectileCues:number[]=[];
+   const ballRollCues:number[]=[],ballRollStops:number[]=[],ballHitEffects:number[]=[];
    const residueReleased:string[]=[];
    const residueUi=new NativeUiResources<string>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
     load:read,texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:'residue'};},
@@ -2768,6 +2769,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
     surfaceGlobals:startup,beginControl:unexpected,
     projectileRandom:g.random,
     ballProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
+    flyingWindupTicks:params.readInt16LE(Number(params.readBigUInt64LE(24))+1308),
     prepareBallResidue:()=>aiming.prepareBallResidue(),
     grenadeEffects:{sound:id=>projectileCues.push(id),explode:unexpected,enemyDamage:0},
     startScoutAlarm:()=>{scoutAlarms++;return {stop(){scoutAlarms--;}};},
@@ -2780,6 +2782,9 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
      return {selection,random:NativeRandom.seeded(1),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false};
     },
     playAttackCue:(cue,kind)=>attackCues.push([cue,kind]),
+    retainAttackCue:(cue,kind)=>{assert.equal(kind,5);ballRollCues.push(cue);return {stop(){ballRollStops.push(cue);}};},
+    impact:(_point,selection)=>ballHitEffects.push(selection),
+    weakShot:{show:()=>ballHitEffects.push(128),charge:()=>ballHitEffects.push(129),spark:unexpected},
     enemyEffect:(id,position,heading)=>{explosions.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
     defeat:{effect:(_position,selection)=>deathEffects.push(selection),drop:(_actor,_weak,kind)=>assert.ok(kind===0||kind===2||kind===5||kind===7),
      experience:amount=>experience.push(amount),record:actor=>recordedDefeats.push(actor.characterId)},
@@ -3049,9 +3054,45 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        update.update(target,clock);
        assert.equal(b.game.playerHealth,Math.max(0,maxHP-target.u16(1368)));
        assert.deepEqual(voices,[785,786]);
+       const hp=()=>ball.workView.getInt16(80,true),action=()=>ball.workView.getInt16(190,true);
+       const shoot=(region:number)=>{
+        const [bx,by,bz]=ball.model!.position,h=ball.model!.heading+Math.PI/6;
+        const point=[bx+Math.cos(h),by+Math.sin(h),bz] as [number,number,number];
+        assert.ok(enemies.offerStandardHit(ball,[...target.model!.position],point,region,100,false));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+       };
+       const beforeRoll=hp();
+       shoot(0);
+       assert.equal(action(),23);assert.equal(hp(),beforeRoll);assert.equal(ballHitEffects.at(-1),0);
+       for(let n=0;n<180&&action()!==55;n++)tick();
+       assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);assert.equal(primary.speed,48);
+       shoot(0);assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);
+       let moved=false;
+       const from=[...ball.model!.position];
+       for(let n=0;n<360&&action()===55;n++){
+        solver.advance(ball.physics!,[],clock);
+        for(let axis=0;axis<3;axis++)ball.model!.position[axis]=ball.physics!.position[axis];
+        moved||=ball.model!.position.some((p,axis)=>p!==from[axis]);
+        tick();
+       }
+       assert.ok(moved);assert.notEqual(action(),55);assert.equal(primary.speed,32);
+       assert.deepEqual(ballRollCues,[228]);assert.deepEqual(ballRollStops,[228]);
+       aiChoice=47;
+       for(let n=0;n<180&&action()!==55;n++)tick();
+       aiChoice=undefined;
+       assert.equal(action(),55);assert.equal(hp(),beforeRoll-100);
+       for(let n=0;n<360&&action()===55;n++)tick();
+       assert.notEqual(action(),55);assert.deepEqual(ballRollStops,[228,228]);
+       shoot(2);
+       for(let n=0;n<180&&action()!==55;n++)tick();
+       assert.equal(action(),55);assert.equal(hp(),beforeRoll-400);
+       assert.ok(attackCues.some(([id,kind])=>id===50028&&kind===5));
+       assert.deepEqual(ballHitEffects.slice(-2),[128,129]);
+       tick();assert.deepEqual(ballRollCues,[228,228,228]);
        enemies.retireReinforcement(ball);
        for(let n=0;n<300&&pool.lifecycle.owns(ball);n++)tick();
        assert.equal(pool.lifecycle.owns(ball),false);
+       assert.deepEqual(ballRollStops,[228,228,228]);
        assert.ok(!slots.some(controller=>controller?.actor===ball));
       }finally{
        aiChoice=undefined;aiArgument=0;
@@ -3192,7 +3233,22 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        const nextAction=()=>next.workView.getInt16(190,true);
        for(let n=0;n<4&&nextAction()!==60;n++)frame();
        assert.equal(nextAction(),60);
-       aiChoice=17;frame();aiChoice=undefined;
+       aiChoice=16;frame();aiChoice=undefined;
+       assert.equal(nextAction(),53);
+       const windup=next.model!.channels[0]!,fromHeading=next.model!.heading,clips=new Set<number>();
+       const [tx,ty,tz]=next.model!.position;
+       placement.place(defender,[tx+2,ty+2,tz+1],0);
+       const windupTicks=params.readInt16LE(Number(params.readBigUInt64LE(24))+1308);
+       for(let n=0;n<windupTicks;n++){
+        frame();assert.equal(nextAction(),53);clips.add(windup.clip);
+       }
+       assert.ok(clips.has(20)&&clips.has(21));assert.notEqual(next.model!.heading,fromHeading);
+       frame();assert.equal(nextAction(),13);
+       frame();assert.equal(windup.clip,22);
+       assert.equal(next.model!.channels[0],windup);
+       for(let n=0;n<180&&nextAction()===13;n++)frame();
+       assert.notEqual(nextAction(),13);
+       aiChoice=17;for(let n=0;n<4&&nextAction()!==14;n++)frame();aiChoice=undefined;
        assert.equal(nextAction(),14);
        assert.deepEqual(next.attachments.slice(2,4).map(part=>part!.model!.channels[0]!.clip),[3,3]);
        frame();assert.equal(next.model!.channels[0]!.clip,11);

@@ -609,6 +609,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    scissorCharge:()=>playerUpdate.rechargeAlternateGauge(),
    projectileRandom:globals.random,
    ballProjectileSpread:Math.fround(combatParams.getInt32(combatParamBase+1296,true)/100), // 040D26 → 066211
+   flyingWindupTicks:combatParams.getInt16(combatParamBase+1308,true), // 06955F
    prepareBallResidue:()=>aiming.prepareBallResidue(),
    grenadeEffects:{
     enemyDamage:combatParams.getInt32(combatParamBase+1288,true),
