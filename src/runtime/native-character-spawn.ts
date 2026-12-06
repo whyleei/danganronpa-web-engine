@@ -175,6 +175,8 @@ const flyingAccessoryClips=new Map([[14,3],[55,3],[26,2],[27,2],[47,2],[49,2],[2
 const ballAttacks=[Int32Array.of(28,18,0,0,11,0,75),Int32Array.of(28,24,0,0,11,0,75),
  Int32Array.of(25,4,50004,28,28,0,0,11,0,75)];
 const ballRetreat=Int32Array.of(28,117,0,0,11,0,75);
+const ballTrack=Int32Array.of(34,1,0,29,73,0,1,18,11,0,75); // 02A300 bank 31
+const ballWindup=Int32Array.of(28,17,0,0,34,1,0,18,11,0,75); // bank 87
 const shieldGuard=Int32Array.of(28,113,0,0,11,0,75); // 06A120(20) -> 02A300(83)
 const shieldlessIdle=Int32Array.of(27,0,0,0,11,0,75); // 06A120(2) -> 02A300(3)
 const shieldlessStrikes=[17,23,28].map((motion,i)=>Int32Array.of(
@@ -306,6 +308,8 @@ class PlacedEnemyController {
  private decoy:{actor:NativePoolActor;generation:number;position:Position;remaining:number;started:boolean}|null=null;
  private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
  private facingTarget:{left:number}|null=null;
+ private ballAim?:{actor:NativePoolActor;generation:number;left:number;minimum:number;lead:number;
+  last:WorldPoint;point:WorldPoint;history:Float32Array;fixedDuration:boolean};
  private swinging=false;
  private attackDamage=0;
  private attackKind=7;
@@ -825,6 +829,7 @@ class PlacedEnemyController {
  }
  private clearSequenceAction(){
   this.stopSequenceCue();
+  this.ballAim=undefined;
   this.actionImpulse=null;this.trackingPoint=null;this.moveFacing=null;this.facingLocked=false;this.sequenceSpeed=1;this.passThrough=false;
   const capture=this.capture;
   if(capture){
@@ -856,7 +861,7 @@ class PlacedEnemyController {
   const impulse=this.actionImpulse;
   if(this.passThrough)body!.flags|=0x80;
   if(this.trackingPoint){
-   const point=this.liveTarget?.model?.position??this.trackingPoint;
+   const point=this.ballAim?.point??this.liveTarget?.model?.position??this.trackingPoint;
    const heading=point[0]===model!.position[0]&&point[1]===model!.position[1]?work.getFloat32(72,true):nativeBearing([...model!.position],[...point]);
    if(this.moveFacing===1)this.stepSequenceRun(frame,heading,this.sequenceSpeed,this.facingLocked);
    else if(this.moveFacing===0)this.stepApproach({goal:[...point]},frame,false,heading);
@@ -891,6 +896,10 @@ class PlacedEnemyController {
    lockFacing:()=>{this.facingLocked=true;},
    locomotionScale:ratio=>{this.sequenceSpeed=f(ratio);},
    trackTarget:(source,mode)=>{
+    if(source===1&&this.ballAim){
+     this.trackingPoint=this.ballAim.point; // 02BFE0(34/1) uses the action's predicted point.
+     return;
+    }
     if(source!==0||mode!==0)throw Error('Native02BAB0 unrecovered sequence target variant');
     const target=this.liveTarget??frame.player;
     if(target?.model)this.trackingPoint=[...target.model.position];
@@ -1733,7 +1742,7 @@ class PlacedEnemyController {
    return;
   }
   if(this.rescue&&this.approach&&!this.liveTarget)this.approach=null;
-  if(this.advanceTargetSequence(frame))return;
+  if(this.advanceTargetSequence(frame)||this.ballAim)return;
   if(this.grenadeAim===null&&!this.facingTarget&&!this.approach&&this.queue.readIndex>=this.queue.count){
    if(this.rescue){
     const target=this.selectRescueTarget(frame);
@@ -1801,8 +1810,17 @@ class PlacedEnemyController {
       this.queue.commands[index]=command;this.queue.arguments[index]=action.argument;this.queue.extras[index]=0;
      }
     }
-    else if(this.kind===5&&(action.id===14||action.id===15||action.id===47))
-     throw Error('Native066400 class5 rolling AI choice unavailable: '+action.id);
+    else if(this.kind===5&&(action.id===14||action.id===15)){
+     // 066400 schedules a fixed-duration aim before either attack.
+     if(this.queue.count<64){
+      const index=this.queue.count++;
+      this.queue.commands[index]=53;this.queue.arguments[index]=23;this.queue.extras[index]=0;
+     }
+     if(this.queue.count<64){
+      const index=this.queue.count++;
+      this.queue.commands[index]=action.id===14?11:12;this.queue.arguments[index]=this.queue.extras[index]=0;
+     }
+    }else if(this.kind===5&&action.id===47)throw Error('Native066400 class5 rolling AI choice unavailable: '+action.id);
     else dispatchNativeAiAction(this.queue,action.id,action.argument,0,ai.random.inclusive);
    });
    this.firstAiSelection=false; // 03CF60 clears controller +4753 after 003C90.
@@ -1813,7 +1831,21 @@ class PlacedEnemyController {
   if(this.rescue&&command.command===30){this.startRescuePatrol(frame);return;}
   if(this.kind===5){
    const action=command.command;
-   if(action===18||action===47||[53,55,56].includes(action))
+   if(action===18||action===53){
+    const target=this.liveTarget??frame.player;
+    if(!target?.model)throw Error('Native029020 class5 aim target unavailable');
+    this.clearSequenceAction();
+    this.actor.stageFlags&=~1;this.actor.physics!.flags&=0xdfef;
+    this.actor.workView.setInt16(190,action,true);
+    this.swinging=false;
+    const point:WorldPoint=[...target.model.position],fixedDuration=action===53;
+    this.ballAim={actor:target,generation:target.allocationGeneration,left:fixedDuration?command.argument:3*command.argument||1,
+     minimum:8,lead:fixedDuration?8:50,last:point,point,history:new Float32Array(12),fixedDuration};
+    this.predictBallAim(point);
+    this.startSequence(fixedDuration?ballWindup:ballTrack);
+    return;
+   }
+   if(action===47||action===55||action===56)
     throw Error('Native066A40 class5 rolling action unavailable: '+action);
    if(action>=11&&action<=15||action===20){
     const {actor,attack}=this;
@@ -1928,6 +1960,45 @@ class PlacedEnemyController {
   // 03A642 divides the same ENEMY64 +30 short by 105 for the approach radius.
   this.beginApproach([...target.position],this.approachRadius,command.argument>0?command.argument*2:command.argument,300,command.command===9);
   this.targetMotion(frame,13);
+ }
+ /** 029020 / 02A520 use four position deltas, with a bounded correction from the direct heading. */
+ private predictBallAim(point:WorldPoint){
+  const aim=this.ballAim!,history=aim.history,from:WorldPoint=[...this.actor.model!.position];
+  const distance=f(Math.hypot(f(point[0]-from[0]),f(point[1]-from[1])));
+  const vx=f(f(f(f(history[0]+history[3])+history[6])+history[9])*.25);
+  const vy=f(f(f(f(history[1]+history[4])+history[7])+history[10])*.25);
+  const closing=f(f(f(f(f(history[2]-history[5])+f(history[5]-history[8]))+f(history[8]-history[11]))+
+   f(history[11]-distance))*.25);
+  const lead=Math.min(60,Math.max(f(.001),f(f(distance/Math.max(f(.0002),f(2+closing)))+aim.lead)));
+  const direct=nativeBearing(from,point);
+  const predicted=nativeBearing(from,[f(point[0]+f(lead*vx)),f(point[1]+f(lead*vy)),point[2]]);
+  const correction=Math.min(f(Math.PI/4),Math.max(f(-Math.PI/4),nativeAngleDifference(direct,predicted)));
+  const heading=nativeWrapAngle(f(direct+correction));
+  aim.point=[f(from[0]+f(distance*f(Math.cos(heading)))),f(from[1]+f(distance*f(Math.sin(heading)))),point[2]];
+  history.copyWithin(0,3);
+  history.set([f(point[0]-aim.last[0]),f(point[1]-aim.last[1]),distance],9);
+  aim.last=point;
+ }
+ /** 065D40 retains action 53 for its full counter; 025990 allows action 18 to finish on facing. */
+ private updateBallAim(){
+  const aim=this.ballAim;
+  if(!aim)return;
+  const {actor,generation}=aim;
+  const remaining=aim.left;
+  const point=actor.serial&&actor.allocationGeneration===generation&&actor.model?.position;
+  if(!point||remaining<=0){
+   this.clearSequenceAction();
+   this.sequence.words=null;
+   return;
+  }
+  aim.left--;
+  const heading=nativeBearing([...this.actor.model!.position],aim.point);
+  if(aim.minimum===0&&Math.abs(nativeAngleDifference(this.actor.model!.heading,heading))<=f(.00087266468)){
+   if(!aim.fixedDuration){this.clearSequenceAction();this.sequence.words=null;}
+   return;
+  }
+  if(aim.minimum>0)aim.minimum--;
+  this.predictBallAim([...point]);
  }
  private startRampageAttack({command,argument}:NativeAiCommand,frame:ClassZeroFrame){
   const {actor,attack,liveTarget}=this;
@@ -2490,7 +2561,7 @@ class PlacedEnemyController {
   const shieldAction=this.kind===4&&[11,13,20].includes(command);
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const flyingAttack=this.kind===7&&command>=12&&command<=14;
-  const ballAttack=this.kind===5&&[11,15,20].includes(command);
+  const ballAttack=this.kind===5&&[11,15,20,53].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
   const sightRecovery=this.sight?.phase===5&&(command===48&&this.state===5||command===30&&this.state===6);
@@ -2521,6 +2592,7 @@ class PlacedEnemyController {
    if(floor.height!==frame.collision.noFloor)body.groundHeight=floor.height;
   }
   body.ignoreMask|=0x1000000;
+  this.updateBallAim();
   this.advanceSequenceAction(frame);
   if(command===47&&this.launch?.active)this.advanceLaunch(frame);
   // 02AA70 consumes the damage queued by phase 4c on the preceding sample.

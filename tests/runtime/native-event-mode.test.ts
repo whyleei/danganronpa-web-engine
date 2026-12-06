@@ -2920,6 +2920,22 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        assert.equal(ball.model!.channels[0],primary);
        assert.equal(primary.clip,24); // Class5 resolves semantic 28 to clip 24.
        assert.ok(attackCues.some(([cue,kind])=>cue===50027&&kind===5));
+       aiChoice=14;
+       for(let n=0;n<160&&ball.workView.getInt16(190,true)!==53;n++)tick();
+       aiChoice=undefined;
+       assert.equal(ball.workView.getInt16(190,true),53);
+       const initialHeading=ball.model!.heading;
+       placement.place(target,[x+2,y+3,z],0);
+       for(let n=0;n<23;n++){
+        tick();
+        assert.equal(ball.workView.getInt16(190,true),53);
+       }
+       assert.notEqual(ball.model!.heading,initialHeading);
+       tick();
+       assert.equal(ball.workView.getInt16(190,true),11);
+       tick();
+       assert.equal(ball.model!.channels[0],primary);
+       assert.equal(primary.clip,19); // The queued follow-up resolves semantic 18.
        enemies.retireReinforcement(ball);
        for(let n=0;n<300&&pool.lifecycle.owns(ball);n++)tick();
        assert.equal(pool.lifecycle.owns(ball),false);
