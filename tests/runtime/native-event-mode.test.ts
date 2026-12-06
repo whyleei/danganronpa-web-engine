@@ -9,7 +9,7 @@ import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm} from '../../src/runtime/native-actor-placement.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
-import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
+import {nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -1746,12 +1746,12 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
   const data=new DataView(params.buffer,params.byteOffset,params.byteLength),timing=nativeEnemyShockTiming(data,Number(data.getBigUint64(24,true)));
   const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
   const cues:number[]=[],impacts:number[]=[],sparks:WorldPoint[]=[];
-  const rampageCues:[number,number][]=[],scissorEffects:number[]=[];
+  const rampageCues:[number,number][]=[],allyNoticeCues:number[]=[],scissorEffects:number[]=[];
   let scissorCharge=0;
   const rampageDrops:(readonly[number,number]|null)[]=[],rampageExp:number[]=[],rampageDefeatFx:number[]=[];
   const aiData=await Promise.all(['Choice','Char','Action'].map(kind=>read('data/_dat/AIData'+kind+'Tbl64.bnd')));
   const selection=new NativeAiSelection(aiData[0],aiData[1],aiData[2]);
-  let callbacksEnabled=true;
+  let callbacksEnabled=true,scanDisabled=false;
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const companionCues:number[]=[],companionStops:number[]=[];
   const chasers=new NativePlayerChasers(factory,game,characters,params,placement,{
@@ -1759,9 +1759,12 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
    hitLoop:id=>{companionCues.push(id);return {stop:()=>companionStops.push(id)};},
   });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
-   callbacksEnabled:()=>callbacksEnabled,
-   loadAi:async()=>({selection,random:NativeRandom.seeded(2),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
-   playAttackCue:(id,kind)=>{if(kind===6)rampageCues.push([id,kind]);},
+   callbacksEnabled:()=>callbacksEnabled,surfaceGlobals:globals,
+   loadAi:async()=>({selection,random:NativeRandom.seeded(2),difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>scanDisabled}),
+   playAttackCue:(id,kind)=>{
+    if(kind===6)rampageCues.push([id,kind]);
+    if(id===50029)allyNoticeCues.push(kind);
+   },
    scissorCharge:()=>{scissorCharge++;},
    enemyEffect:(id,position,heading)=>{
     scissorEffects.push(id);
@@ -1940,8 +1943,9 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
      async path=>prepared?prepareEventArtifact(await read(path)):read(path),
      {create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
     commands.bindEnemyScriptShock((actor,record)=>enemies.forceScriptShock(actor,record));
+    commands.bindEnemySightDelay((actor,record)=>enemies.armScriptSightDelay(actor,record));
     for(const [name,event,count] of [['e65_005_003',881,6],['e71_007_004',956,7],['e82_009_005',1099,4]] as const){
-     if(!prepared&&event!==881)continue;
+     if(!prepared&&event===956)continue;
      const asset=tables.event(event);
      map=new NativeMapCollision(await read('data/_map/'+asset.file.toLowerCase().replace(/_p0\.ev8$/,'.bnm')),1000);
      const linBytes=await read('data/_scr/ha/'+name+'.lin'),lin=prepared?readPreparedLin(prepareLinArtifact(linBytes)):decodeLin(linBytes);
@@ -1954,6 +1958,78 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
      const id=tables.characterByName(row.name).id;
      await preloader.prepare(id);
      b.world.flags=0;
+     if(event===1099){
+      const body=decodeLinInstructions(lin),index=body.findIndex(c=>c.opcode===0x7030&&c.operands[1]===0x51);
+      const start=body[index-1],delay=body[index];
+      assert.equal(start.opcode,0x7027);
+      assert.deepEqual([...delay.operands],[0,0x51,4,75,0,21,0,1]);
+      const vm=new LinMachine(lin,{work:game.work,flags:game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+      vm.enterBorrowed(start.offset);
+      vm.step();await commands.settled();vm.step();
+      assert.equal(vm.pc,delay.offset);
+      const actualEvent=contexts.events.find(e=>e.id===event)?.resource as NativeEventDataResource;
+      const entry=actualEvent.runtime.placedEnemy(event,21,1)!;
+      const rampage=entry.actor as NativePoolActor,hero=factory.createResidentCharacter(1)!;
+      const activeNotice=()=>pool.actors.find(actor=>pool.lifecycle.owns(actor)&&actor.id===NATIVE_ENEMY_NOTICE_MODEL);
+      const [x,y,z]=rampage.model!.position;
+      const originalSelect=selection.select;
+      const cueStart=rampageCues.length;
+      let ally:NativePoolActor|null=null;
+      pool.lifecycle.players.player=hero;
+      rampage.physics!.contactFlags|=1;
+      globals.float(0x802cdc,.4);globals.float(0x802ce0,.2);
+      try{
+       assert.equal(vm.step().kind,'continue');
+       assert.equal(vm.pc,delay.nextOffset);
+       const clearPoint:WorldPoint=[x,Math.fround(y-.85),z];
+       placement.place(hero,clearPoint,0);
+       frame(); // 03E790 first-update sight gate.
+       scanDisabled=true;
+       for(let n=0;n<64;n++)frame();
+       assert.equal(enemies.inScriptCombat(rampage,entry.record),false);
+       scanDisabled=false;
+       for(let n=0;n<30;n++)frame();
+       placement.place(hero,[9999,9999,z],0);
+       for(let n=0;n<64;n++)frame();
+       placement.place(hero,clearPoint,0);
+       for(let n=0;n<30;n++)frame();
+       assert.equal(enemies.inScriptCombat(rampage,entry.record),false);
+       assert.equal(activeNotice(),undefined);
+       const allyStart=allyNoticeCues.length;
+       if(prepared){
+        await commands.characters(event,22,1);
+        ally=actualEvent.runtime.placedEnemy(event,22,1)!.actor as NativePoolActor;
+        ally.physics!.contactFlags|=1;
+       }
+       let calls=0;
+       selection.select=()=>{calls++;return null;};
+       frame();
+       assert.equal(enemies.inScriptCombat(rampage,entry.record),true);
+       assert.equal(calls,1);
+       assert.deepEqual(rampageCues.slice(cueStart, cueStart+2),[[50023,6],[156,6]]);
+       assert.equal(allyNoticeCues.length-allyStart,prepared?1:0);
+       const marker=activeNotice()!;
+       assert.equal(marker.model!.parent,rampage.model);
+       assert.equal(marker.model!.i16(224),1);
+       assert.equal(marker.model!.channels[0]!.resolvedClip?.id,0);
+       if(prepared){
+        let reacted=reaction(ally!)===70;
+        for(let n=0;n<30;n++){frame();reacted||=reaction(ally!)===70;}
+        assert.ok(reacted);
+        assert.equal(marker.model!.channels[0]!.clip,2);
+        for(let n=0;n<31;n++)frame();
+        assert.equal(activeNotice(),undefined);
+       }
+      }finally{
+       selection.select=originalSelect;scanDisabled=false;
+       if(ally)enemies.discard(ally);
+       enemies.discard(rampage);
+       pool.lifecycle.players.player=null;
+       factory.releaseAttachments(hero);pool.lifecycle.release(hero);
+      }
+      assert.equal(activeNotice(),undefined);
+      if(!prepared)continue;
+     }
      if(event===881){
       await resources.effect(NATIVE_SCISSOR_EFFECT);
       const scissorRow=placementRows.find(p=>p.type==='character'&&p.group===2&&p.id===2)!;

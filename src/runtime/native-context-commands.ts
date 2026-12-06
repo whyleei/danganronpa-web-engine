@@ -34,6 +34,7 @@ export class NativeContextCommands {
  private enemyCombatState?:(actor:NativeWorldActor,record:Uint8Array)=>boolean;
  private npcDefeated?:(npcId:number)=>boolean;
  private enemyScriptShock?:(actor:NativeWorldActor,record:Uint8Array)=>void;
+ private enemySightDelay?:(actor:NativeWorldActor,record:Uint8Array)=>void;
  private directedEnemies?:Pick<NativeActorLifecycle,'directedControllerDefeated'|'releaseDirectedController'>;
  private pickupOwner?:TbxPlacementOwner;
  private pointDrops?:{owner:NativePointDrops;delta:()=>number;stock:(kind:number)=>readonly [number,number];throwItem:(item:NativeItemRecipe,point:NativeEventPoint)=>NativePoolActor|null};
@@ -74,6 +75,10 @@ export class NativeContextCommands {
  bindEnemyCombatState(read:NonNullable<NativeContextCommands['enemyCombatState']>){if(this.enemyCombatState)throw Error('Native enemy combat state owner already bound');this.enemyCombatState=read;}
  bindNpcDefeated(read:NonNullable<NativeContextCommands['npcDefeated']>){if(this.npcDefeated)throw Error('Native NPC death owner already bound');this.npcDefeated=read;}
  bindEnemyScriptShock(apply:NonNullable<NativeContextCommands['enemyScriptShock']>){if(this.enemyScriptShock)throw Error('Native enemy script shock owner already bound');this.enemyScriptShock=apply;}
+ bindEnemySightDelay(apply:NonNullable<NativeContextCommands['enemySightDelay']>){
+  if(this.enemySightDelay)throw Error('Native B0B00 sight delay owner already bound');
+  this.enemySightDelay=apply;
+ }
  bindDirectedEnemies(actors:NonNullable<NativeContextCommands['directedEnemies']>){
   if(this.directedEnemies)throw Error('Native 040190 directed controller owner already bound');
   this.directedEnemies=actors;
@@ -793,6 +798,15 @@ export class NativeContextCommands {
    if(!(event?.resource instanceof NativeEventDataResource)||(event.flags&255))throw Error('Native B01E0 POST_ENM resource unavailable');
    const placed=event.resource.runtime.placedEnemy(eventId,word(p,4),word(p,6));
    if(placed?.actor)this.enemyScriptShock(placed.actor,placed.record);
+   return {yield:false};
+  }
+  if(selector===0x51){
+   if(!this.enemySightDelay)throw Error('Native B0B00 sight delay owner unavailable');
+   const p=c.operands,id=word(p,2),event=this.contexts.events.find(e=>e.id===id);
+   if(!(event?.resource instanceof NativeEventDataResource)||(event.flags&255))throw Error('Native B0B00 POST_ENM resource unavailable');
+   const placed=event.resource.runtime.placedEnemy(id,word(p,4),word(p,6));
+   if(!placed?.actor)throw Error('Native B0B00 POST_ENM actor unavailable');
+   this.enemySightDelay(placed.actor,placed.record);
    return {yield:false};
   }
   if(selector===0x3e){

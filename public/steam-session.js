@@ -685,6 +685,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindEnemyCombatState((actor,record)=>placedEnemies.inScriptCombat(actor,record));
   commands.bindNpcDefeated(npcId=>placedEnemies.scriptNpcDefeated(npcId));
   commands.bindEnemyScriptShock((actor,record)=>placedEnemies.forceScriptShock(actor,record));
+  commands.bindEnemySightDelay((actor,record)=>placedEnemies.armScriptSightDelay(actor,record));
   commands.bindDirectedEnemies(actors);
   commands.bindDetectPlacement((actor,radius,flag)=>bindNativeDetectObject(actor,radius,flag,{
    writeFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),play:playEffect,

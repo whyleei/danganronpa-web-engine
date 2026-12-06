@@ -86,7 +86,8 @@ export const NATIVE_RAMPAGE_ENEMY_TYPE=20;
 export const NATIVE_RAMPAGE_WAKE_MODEL=276;
 export const NATIVE_RAMPAGE_SWING_MODEL=299;
 export const NATIVE_RAMPAGE_CAPTURE_MODEL=300;
-export const NATIVE_RAMPAGE_CUES=[81,101,257,258,261,264,829,50002,50006,50022,50024,50025,50027,50028] as const;
+export const NATIVE_ENEMY_NOTICE_MODEL=324;
+export const NATIVE_RAMPAGE_CUES=[81,101,156,257,258,261,264,829,50002,50006,50017,50018,50022,50023,50024,50025,50027,50028,50029] as const;
 export const NATIVE_JUMP_ATTACK_MODEL=265;
 export const NATIVE_JUMP_ATTACK_CUES=[81,101,192,193,50002,50017,50018,50019,50022,50024,50027] as const;
 export const NATIVE_JUMP_CHAIN_EFFECT=49;
@@ -174,6 +175,8 @@ const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,
 const scoutAlert=Int32Array.of(29,92,0,1,11,0,75); // 06AA40(31) → 0294A0(0) → sequence 18.
 const npcCharacters=new Map([[0,1],[1,4],[2,5],[18,84],[19,85],[12,93],[77,94],[6,119],[15,123],[10,122]]); // B2990 table at 2344D0.
 const rescueTargetDeferredActions=new Set([25,26,27,28,29,39,43,44,47,49]); // 042B40's 0x298803E000000 mask.
+const sightDeferredActions=new Set([23,24,25,26,27,37,43,44,47,49,92]); // 0398F0.
+const noticeDeferredActions=new Set([25,26,27,37,38,47]); // 035F30's 0x80600E000000 mask.
 const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[13,80],[14,81],[15,82]]);
 const f=Math.fround;
 const classThreeRecoilActions=[2,4,7,8,9,10,18,19,23,53]; // 0698DB mask 0x200000008C0794.
@@ -257,6 +260,11 @@ class PlacedEnemyController {
  private readonly sightRange:number;
  private readonly sightNear:number;
  private readonly alertSightRange:number;
+ private sightDelay:number|undefined;
+ private notice?:{actor:NativePoolActor;generation:number;ticks:number;closing:boolean};
+ private allyNotice?:{actor:NativePoolActor;generation:number;position:Position};
+ private readonly noticeBasis=Float32Array.of(6,0,0,0,0,6,0,0,0,0,6,0,0,0,0,1);
+ private alertedByAlly=false;
  private readonly startScoutAlarm?:ScoutAlarm;
  private scoutAlarm?:{stop():void};
  private scoutAlarmMode:0|1|3=0;
@@ -326,6 +334,10 @@ class PlacedEnemyController {
  setPatrolOrigin(x:number,y:number){this.patrolOrigin=[x,y,0];}
  get targetingPlayer(){return this.state===3;}
  scriptDefeated(){return this.actor.workView.getInt16(190,true)===29;}
+ armScriptSightDelay(){
+  if(!this.rampage)throw Error('Native B0B00 sight delay controller variant unavailable');
+  this.sightDelay=1920;
+ }
  get targetDisabled(){return this.rescueRetired||!!this.rescue&&this.actor.workView.getInt16(190,true)===29;}
  private get nativeKind(){return this.rampage?6:this.kind;}
  private motionClip(semantic:number){return nativeEnemyMotionClip(this.rescue?.kind??this.nativeKind,semantic,!this.shieldAttached);}
@@ -758,6 +770,7 @@ class PlacedEnemyController {
   this.releaseShock();
   this.clearSequenceAction();
   this.swinging=false;this.approach=null;this.patrolDestination=null;this.facingTarget=null;this.repeats=0;
+  this.allyNotice=undefined;
   this.grenadeAim=null;this.grenadeWindup=false;this.throwingGrenade=false;this.grenadeReserveTicks=-1;
   this.queue.readIndex=this.queue.count=0;
   this.scoutAlertQueued=false;
@@ -1121,6 +1134,14 @@ class PlacedEnemyController {
   }
   if(this.decoy){this.updateDecoy(frame);return;}
   if(this.state===3){this.updateTargetAction(frame);return;}
+  if(this.allyNotice&&this.approach){
+   const notice=this.allyNotice;
+   if(notice.actor.serial&&notice.actor.allocationGeneration===notice.generation&&notice.actor.model)
+    notice.position=[...notice.actor.model.position];
+   this.advanceApproach(frame,notice.position);
+   if(this.approach)return;
+   this.allyNotice=undefined;
+  }
   if(this.damageNotice&&state.words!==scoutAlert){this.updateDamageNotice(frame);return;}
   if(this.scoutAlertQueued&&!state.words&&!this.scriptPoint&&this.waitTicks===null){this.startScoutAlertAction();return;}
   if(this.state!==1&&state.words!==scoutAlert)throw Error('Native03CF60 class0 state unavailable: '+this.state);
@@ -1377,6 +1398,21 @@ class PlacedEnemyController {
    return true;
   }
   this.clearSequenceAction();
+  if(cmd?.command===70){
+   const source=this.liveTarget??frame.player;
+   if(!source?.model)throw Error('Native039AC0 action 70 no-target turn unavailable');
+   work.setInt16(190,70,true);
+   const position:Position=[...source.model.position];
+   this.allyNotice={actor:source,generation:source.allocationGeneration,position};
+   this.beginApproach(position,this.rescueApproachRadius,cmd.argument,150,true);
+   this.targetMotion(frame,17);
+   return true;
+  }
+  if(cmd?.command===32){
+   this.startSequence(rescueIdle);
+   work.setInt16(190,32,true);
+   return true;
+  }
   if(cmd?.command===62){
    if(cmd.argument!==2)throw Error('Native039AC0 leap variant unavailable');
    this.startActionImpulse(f(cmd.extra/1000),0);
@@ -1994,6 +2030,84 @@ class PlacedEnemyController {
    if(f(f(dx*dx)+f(dy*dy))<900)target.observeDecoy(actor,2,frame.collision,frame.actors,false);
   }
  }
+ /** 035E30 calls virtual 472 on grounded controllers in the ENEMY64 radius. */
+ private receiveCombatNotice(source:NativePoolActor,frame:ClassZeroFrame){
+  if(this.decoy)this.decoy.remaining=180;
+  const {actor}=this,{model,physics}=actor;
+  if(!model||!physics||!(physics.contactFlags&1)||this.kind===15||this.rescue||this.state===3||this.state===8||
+   this.alertedByAlly||this.passThrough||noticeDeferredActions.has(actor.workView.getInt16(190,true)))return;
+  const ground=frame.collision.sampleFloor(...model.position,0,false,this.floor).height;
+  if(ground===frame.collision.noFloor||model.position[2]>f(ground+f(.1)))return;
+  if(!this.attack)throw Error('Native035F30 ally alert sound owner unavailable');
+  this.alertedByAlly=true;
+  this.useTarget(source);
+  if(!this.commands)this.loadCommands();
+  const commands=this.commands!;
+  if(commands.length<64)commands.push({command:70,argument:900,extra:0});
+  if(commands.length<64)commands.push({command:32,argument:0,extra:0});
+  this.attack.playCue(50029);
+ }
+ /** B0B00 installs a timer read by 0398F0 only after a successful 039480 probe. */
+ private advanceDelayedCombat(frame:ClassZeroFrame){
+  const {actor,aiOwner,attack,sequencePool,sightDelay}=this;
+  const player=frame.player,model=actor.model!;
+  if(sightDelay===undefined||this.state!==1||this.sightWarmup||this.passThrough||!player?.model||
+   sightDeferredActions.has(actor.workView.getInt16(190,true)))return;
+  if(!aiOwner)throw Error('Native039480 delayed combat sight owner unavailable');
+  if(aiOwner.scanDisabled()||!nativeAiTargetVisible(actor,model.heading,player,frame.collision,frame.actors,this.floor,
+   this.sightCone,this.sightRange,this.cautiousSight,this.sightNear))return;
+  if(sightDelay>0){this.sightDelay=sightDelay-frame.clock.integerDelta;return;}
+  if(!attack||!sequencePool||!frame.controlInput)throw Error('Native037E60 delayed combat owners unavailable');
+  attack.playCue(50023);
+  const existing=this.notice,actors=sequencePool.lifecycle;
+  const marker=existing&&actors.owns(existing.actor)&&existing.actor.allocationGeneration===existing.generation?
+   existing.actor:sequencePool.allocate(NATIVE_ENEMY_NOTICE_MODEL,0);
+  if(marker){
+   const noticeModel=marker.model!;
+   noticeModel.parent=model;noticeModel.word(224,1);noticeModel.position.fill(0);
+   requestNativeActorMotion(marker,0);
+   this.notice={actor:marker,generation:marker.allocationGeneration,ticks:30,closing:false};
+  }
+  attack.playCue(156);
+  this.sightDelay=undefined;
+  this.clearPrimaryActions();
+  this.commands=null;this.waitTicks=null;this.sequence.words=null;this.scriptPoint=null;
+  this.state=3;this.enteredPlayerCombat=true;this.useTarget(player);
+  const [x,y]=model.position,radiusSquared=f(this.noticeRadius*this.noticeRadius);
+  for(const target of frame.actors()){
+   if(target===actor||!target.serial||!(target.flags&4)||!target.model)continue;
+   const dx=f(target.model.position[0]-x),dy=f(target.model.position[1]-y);
+   if(f(f(dx*dx)+f(dy*dy))>=radiusSquared)continue;
+   const receiver=frame.controllers.find(c=>c?.actor===target);
+   if(!(receiver instanceof PlacedEnemyController))throw Error('Native035E30 ally notice controller unavailable');
+   receiver.receiveCombatNotice(actor,frame);
+  }
+ }
+ /** 039250 switches the native sign to clip 2 and retires its actor. */
+ private updateNotice(frame:ClassZeroFrame){
+  const notice=this.notice;
+  if(!notice)return;
+  const {actor,generation}=notice,pool=this.sequencePool!;
+  if(!pool.lifecycle.owns(actor)||actor.allocationGeneration!==generation){this.notice=undefined;return;}
+  if(notice.ticks>0)notice.ticks--;
+  else if(notice.closing){this.releaseNotice();return;}
+  else{
+   notice.ticks=30;notice.closing=true;
+   requestNativeActorMotion(actor,2);
+   actor.model!.channels[0]!.flags|=0x20;
+  }
+  const g=frame.controlInput!,model=actor.model!;
+  model.heading=nativeWrapAngle(f(f(g.readFloat(0x802cdc)+f(Math.PI))-this.actor.model!.heading));
+  model.float(128,g.readFloat(0x802ce0));model.word(136,2047);
+  frame.pose.setJointBasis(model,1,this.noticeBasis);
+ }
+ private releaseNotice(){
+  const notice=this.notice;
+  if(!notice)return;
+  this.notice=undefined;
+  const {actor,generation}=notice,actors=this.sequencePool!.lifecycle;
+  if(actors.owns(actor)&&actor.allocationGeneration===generation)actors.release(actor);
+ }
  update(frame:ClassZeroFrame){
   const {actor}=this,{model,physics:body,workView:work}=actor;
   if(!model||!body)throw Error('Native038F60 controller detached from actor');
@@ -2060,7 +2174,7 @@ class PlacedEnemyController {
   const trackingStep=(this.kind===1||this.kind===4)&&[10,65,66].includes(command);
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==45&&command!==46&&command!==47&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!decoyAction&&command!==59&&command!==60&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -2099,7 +2213,7 @@ class PlacedEnemyController {
   if(command===47){if(!this.sequence.words)this.startRecovery();}
   else if(work.getInt16(80,true)>0&&!this.hitReaction){
    if(this.state===8)this.updateControlled(frame);
-   else this.ai(frame);
+   else{this.advanceDelayedCombat(frame);this.ai(frame);}
   }
   this.sightWarmup=false;
   this.updates++;
@@ -2220,6 +2334,7 @@ class PlacedEnemyController {
     this.layeredReaction=false;
    }
   }
+  this.updateNotice(frame);
   if(this.effectPending&&this.effectBone&&(model.flags&0x2000)){
    frame.pose.evaluate(model,frame.clock);
    frame.pose.bonePosition(model,this.effectBone,this.bone,0);
@@ -2251,7 +2366,7 @@ class PlacedEnemyController {
  }
  private effectBone=0;
  setEffectBone(value:number){this.effectBone=value;}
- dispose(){this.scoutAlarm?.stop();this.scoutAlarm=undefined;this.grenades?.release();this.releaseShock();this.releaseRescueHealth();this.clearSequenceAction();this.deathSmoke?.stop();this.deathSequenceEffect?.stop();this.profile.length=0;this.target=null;this.assignedTarget=undefined;this.commands=null;this.sequence.words=null;this.approach=null;this.facingTarget=null;}
+ dispose(){this.scoutAlarm?.stop();this.scoutAlarm=undefined;this.grenades?.release();this.releaseShock();this.releaseRescueHealth();this.releaseNotice();this.clearSequenceAction();this.deathSmoke?.stop();this.deathSequenceEffect?.stop();this.profile.length=0;this.target=null;this.assignedTarget=undefined;this.commands=null;this.sequence.words=null;this.approach=null;this.facingTarget=null;this.allyNotice=undefined;}
 }
 
 type PlacedEnemyBindings={
@@ -2432,6 +2547,15 @@ export class NativePlacedEnemies<T> {
   if(!controller)return;
   if(!(controller instanceof PlacedEnemyController))throw Error('Native B01E0 enemy controller type unavailable');
   controller.forceScriptShock();
+ }
+ /** B0B00 changes the timer in the controller already bound to the EV record. */
+ armScriptSightDelay(actor:NativeWorldActor,record:Uint8Array){
+  const actors=this.factory.pool.lifecycle;
+  if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||actor.eventPlacement!==record)
+   throw Error('Native B0B00 stale POST_ENM actor');
+  const controller=actors.players.controllers.find(c=>c?.actor===actor);
+  if(!(controller instanceof PlacedEnemyController))throw Error('Native B0B00 enemy controller unavailable');
+  controller.armScriptSightDelay();
  }
  /** 0417B0 searches the canonical controller registry by source actor. */
  assignScriptTarget(source:NativeWorldActor,target:NativeWorldActor|null){
@@ -2710,6 +2834,7 @@ export class NativePlacedEnemies<T> {
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_WAKE_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_SWING_MODEL),
    rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_RAMPAGE_CAPTURE_MODEL),
+   rampage&&this.factory.pool.resources.ensureEventModel(NATIVE_ENEMY_NOTICE_MODEL),
    ...(shield||this.bindings.beginControl&&(type===6||scout)?NATIVE_GUARD_ATTACK_MODELS.map(model=>this.factory.pool.resources.ensureEventModel(model)):[]),
    rescue&&this.factory.pool.resources.ensureEventModel(NATIVE_RESCUE_HEALTH_MODEL),
    rescue&&this.bindings.rescueImpact&&!this.factory.pool.resources.effects.has(NATIVE_RESCUE_HIT_EFFECT)&&this.factory.pool.resources.effect(NATIVE_RESCUE_HIT_EFFECT)]);

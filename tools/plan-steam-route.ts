@@ -27,7 +27,7 @@ import {NATIVE_CHASER_AIM_CUE,NATIVE_CHASER_DOOR_CUES,NATIVE_CHASER_GAS_EFFECT,N
 import {writeNativeChaser} from '../src/runtime/boot-state.ts';
 import {nativeClassZeroCue,nativePlacedEnemyCue,nativeRescueKind,nativeShieldEnemy,NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_CLASS_ZERO_SHOCK_MODEL,NATIVE_GRENADE_ENEMY_TYPE,NATIVE_JUMP_ENEMY_TYPE,NATIVE_JUMP_ATTACK_MODEL,NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_EFFECT,NATIVE_JUMP_CHAIN_CUE,NATIVE_RAMPAGE_ENEMY_TYPE,NATIVE_GUARD_ATTACK_MODELS,NATIVE_GUARD_ATTACK_CUES,NATIVE_RESCUE_HEALTH_MODEL,NATIVE_RESCUE_HIT_EFFECT,NATIVE_RESCUE_HIT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,NATIVE_SHOCK_FLOOR_EFFECT} from '../src/runtime/native-character-spawn.ts';
 import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_GRENADE_DEATH_EFFECTS} from '../src/runtime/native-enemy-grenades.ts';
-import {nativeControlEnemyStyle,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES} from '../src/runtime/native-character-spawn.ts';
+import {nativeControlEnemyStyle,nativeScoutEnemy,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
@@ -123,7 +123,7 @@ try{
   for(const name of recipe.names)texture(name);
  }
  for(const id of [...NATIVE_STANDARD_SHOT_EFFECTS,...NATIVE_RAPID_SHOT_EFFECTS,...NATIVE_SHOCK_SHOT_EFFECTS,...NATIVE_SPREAD_SHOT_EFFECTS,...NATIVE_DETECT_SHOT_EFFECTS,...NATIVE_DANCE_SHOT_EFFECTS,...NATIVE_CONTROL_SHOT_EFFECTS,...NATIVE_CLASS_ZERO_SHOCK_EFFECTS,NATIVE_SHOCK_FLOOR_EFFECT,NATIVE_PLAYER_HIT_EFFECT])effect(id);
- for(const id of [0,2,4,5,33,34,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,...NATIVE_SPREAD_SHOT_CUES,...NATIVE_DETECT_SHOT_CUES,...NATIVE_DANCE_SHOT_CUES,...NATIVE_CONTROL_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,...NATIVE_PLAYER_SHOCK_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028,50030].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
+ for(const id of [0,2,4,5,33,34,35,61,62,63,64,65,66,67,68,69,70,71,74,84,85,94,101,NATIVE_STANDARD_OBJECT_HIT_CUE,...NATIVE_RAPID_SHOT_CUES,...NATIVE_SHOCK_SHOT_CUES,...NATIVE_SPREAD_SHOT_CUES,...NATIVE_DETECT_SHOT_CUES,...NATIVE_DANCE_SHOT_CUES,...NATIVE_CONTROL_SHOT_CUES,NATIVE_SHOCK_CONDUCTION_CUE,...NATIVE_PLAYER_SHOCK_CUES,785,786,790,800,809,1117,1118,1125,1126,...[50003,50017,50018,50019,50022,50025,50027,50028,50029,50030].map(n=>nativeClassZeroCue(combatParams,combatParamBase,n))]){
   if(id<0)continue;
   try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Gameplay shot cue '+id+': '+(error instanceof Error?error.message:String(error)));}
@@ -268,7 +268,7 @@ try{
     }
     if(placement.type==='character'&&scout&&!scoutAssetsPlanned){
      scoutAssetsPlanned=true;
-     const cues=[NATIVE_SCOUT_ALARM_CUE,...[50002,50003,50004,50017,50018,50019,50022,50024,50025,50027,50028,50030].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,1))];
+     const cues=[NATIVE_SCOUT_ALARM_CUE,...[50002,50003,50004,50017,50018,50019,50022,50024,50025,50027,50028,50029,50030].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,1))];
      for(const id of cues){
       try{if(id>=0)await cue(resolveNativeSe(sound,id),true);}
       catch(error){deferred.add('Scout enemy cue '+id+': '+(error instanceof Error?error.message:String(error)));}
@@ -289,7 +289,7 @@ try{
      characterFile(tables.motion(NATIVE_ENEMY_GRENADE_MOTION)!.file);
      effect(NATIVE_ENEMY_GRENADE_EXPLOSION);
      for(const id of NATIVE_GRENADE_DEATH_EFFECTS)effect(id);
-     const cues=[162,...NATIVE_ENEMY_GRENADE_CUES,...[50002,50003,50004,50017,50018,50019,50024,50025,50027,50028,50030].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,2))];
+     const cues=[162,...NATIVE_ENEMY_GRENADE_CUES,...[50002,50003,50004,50017,50018,50019,50024,50025,50027,50028,50029,50030].map(id=>nativePlacedEnemyCue(combatParams,combatParamBase,id,2))];
      for(const cueId of cues){
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Grenade enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
@@ -301,6 +301,7 @@ try{
      model(NATIVE_RAMPAGE_WAKE_MODEL);
      model(NATIVE_RAMPAGE_SWING_MODEL);
      model(NATIVE_RAMPAGE_CAPTURE_MODEL);
+     model(NATIVE_ENEMY_NOTICE_MODEL);
      for(const id of NATIVE_RAMPAGE_CUES){
       const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,6);
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
@@ -311,7 +312,7 @@ try{
      jumpAssetsPlanned=true;
      model(NATIVE_JUMP_ATTACK_MODEL);
      effect(NATIVE_JUMP_CHAIN_EFFECT);
-     for(const id of [...NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_CUE,50030]){
+     for(const id of [...NATIVE_JUMP_ATTACK_CUES,NATIVE_JUMP_CHAIN_CUE,50029,50030]){
       const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,3);
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Jump enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
@@ -320,7 +321,7 @@ try{
     if(placement.type==='character'&&shield&&!shieldAssetsPlanned){
      shieldAssetsPlanned=true;
      for(const id of NATIVE_GUARD_ATTACK_MODELS)model(id);
-     for(const id of [...NATIVE_GUARD_ATTACK_CUES,50030]){
+     for(const id of [...NATIVE_GUARD_ATTACK_CUES,50029,50030]){
       const cueId=nativePlacedEnemyCue(combatParams,combatParamBase,id,4);
       try{if(cueId>=0)await cue(resolveNativeSe(sound,cueId),true);}
       catch(error){deferred.add('Shield enemy cue '+cueId+': '+(error instanceof Error?error.message:String(error)));}
