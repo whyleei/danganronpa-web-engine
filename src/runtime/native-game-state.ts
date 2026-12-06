@@ -25,6 +25,24 @@ export class NativeGameState {
  get gameFlags():NativeFlagWord{const v=this.view;return {get flags(){return v.getUint32(0,true);},set flags(n:number){v.setUint32(0,n,true);}};}
  get playerHealth(){return this.view.getInt16(14,true);}
  get playerBattery(){return this.view.getInt16(0x70,true);}
+ private chapterRankOffset(chapter:number,difficulty:number){
+  if(!Number.isInteger(chapter)||chapter<0||chapter>=5||!Number.isInteger(difficulty)||difficulty<0||difficulty>=3)
+   throw Error('Native 099F80 chapter rank index unavailable');
+  return 0x31754+3*chapter+difficulty;
+ }
+ /** 099F80/09A580 use the live save byte for each chapter and difficulty. */
+ chapterBest(chapter:number,difficulty:number){return this.view.getInt8(this.chapterRankOffset(chapter,difficulty));}
+ publishChapterGrade(chapter:number,difficulty:number,grade:0|1|2|3){
+  const position=this.chapterRankOffset(chapter,difficulty),rank=4-grade;
+  this.work[31]=grade;
+  if(this.view.getInt8(position)<rank)this.view.setInt8(position,rank);
+  const trophies:number[]=[];
+  for(const [minimum,trophy] of [[3,0x1d],[4,0x1e]]){
+   const chapters=[0,1,2,3,4];
+   if(chapters.every(index=>[0,1,2].some(level=>this.chapterBest(index,level)>=minimum)))trophies.push(trophy);
+  }
+  return trophies;
+ }
  /** 057D80 probes only the finite status and ammunition item classes. */
  pickupStock(kind:number,bindings:{kotodama:NativeKotodamaReset;maximumHealth:()=>number;maximumBattery:()=>number}):readonly [number,number]{
   if(kind===1)return [this.playerHealth,bindings.maximumHealth()];

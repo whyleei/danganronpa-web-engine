@@ -39,6 +39,8 @@ staticFiles.set('/native-dialogue-view.js',['native-dialogue-view.js','text/java
 runtimeFiles.set('/runtime/dialogue-panel.js','runtime/dialogue-panel.js');
 runtimeFiles.set('/runtime/native-game-over.js','runtime/native-game-over.js');
 runtimeFiles.set('/runtime/native-continue-menu.js','runtime/native-continue-menu.js');
+runtimeFiles.set('/runtime/native-chapter-judgment.js','runtime/native-chapter-judgment.js');
+runtimeFiles.set('/runtime/native-chapter-result-mode.js','runtime/native-chapter-result-mode.js');
 runtimeFiles.set('/runtime/native-shop.js','runtime/native-shop.js');
 runtimeFiles.set('/runtime/prepared-event.js','runtime/prepared-event.js');
 staticFiles.set('/dialogue-panel.css',['dialogue-panel.css','text/css; charset=utf-8']);

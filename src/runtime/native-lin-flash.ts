@@ -9,6 +9,8 @@ import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import {NativeProfileOverlay,type NativeProfileBindings} from './native-profile-overlay.ts';
 import {startFadeFromColor,startFadeToColor,type FadeState} from './fade.ts';
 import {NativeLocalizedTextTable} from './scene-data.ts';
+import {bindNativeResultTalk,bindNativeResultBonus,NATIVE_RESULT_TALK_FILE} from './native-chapter-judgment.ts';
+export {NATIVE_RESULT_TALK_FILE} from './native-chapter-judgment.ts';
 
 const BASE=0x76a0b8;
 const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>>={
@@ -67,7 +69,6 @@ type ResultMember<T>={role:NativeResultFlashLayer;file:string;prepared?:NativeUi
 type ResultGroup<T>={tier:number;style:number;members:ResultMember<T>[];loading:boolean;error?:unknown};
 type SongGauge<T>={pending?:Promise<void>;resource?:NativeUiResource<T>;variant:number};
 export const NATIVE_SONG_GAUGE_FILE='act_song_gauge.pak';
-export const NATIVE_RESULT_TALK_FILE='result_talk_window.pak';
 const isCutIn=(id:number)=>id===1000||id===1001;
 export const nativeKotodamaCutIn=(id:number)=>id>=1021&&id<=1028;
 export const NATIVE_CONTROLLER_CHOICE_CUES=[5,1204] as const;
@@ -75,8 +76,6 @@ export const NATIVE_LIN_FINISHER_PAK='act_bb_todome.pak';
 export const NATIVE_PUZZLE_CLEAR_CUE=1031,NATIVE_PUZZLE_CLEAR_FLASH_CUE=30;
 const CONTROLLER_CHOICE_SLOT=4;
 const RESULT_BONUS_SLOT=4,RESULT_BONUS_MOVIE=1019;
-const resultBonusEffects=['alpha_add_kirari_ef_s_000','alpha_add_kirari_ef_s_001','alpha_add_kirari_ef_s_002',
- 'alpha_add_kirari_ef_s000_002','alpha_add_kirari_ef_s000_003'];
 const controllerFiles=['controller_break_1_2_7','controller_break_3_4','controller_break_5_6','controller_break_8'] as const;
 const sharedControllerClips=['i_beta_pink_000','i_text_tx_000','i_naname_000','i_beta_black','i_beta_pnk','i_not_break_0_4_nomal',
  'i_break_0_4_nomal','alpha_add_target_pink','alpha_add_break_0_4_ef','alpha_add_not_break_0_4_ef'] as const;
@@ -198,6 +197,7 @@ export class NativeLinFlash<T>{
  private finisher?:Finisher<T>;
  private resultBonus?:{sourceText:string;slot?:FlashSlot<T>};
  private resultTalk?:ResultTalk<T>;
+ private chapterResult?:{talk:NativeUiResource<T>;bonus:NativeUiResource<T>};
  private profiles?:NativeProfileOverlay<T>;
  private saveBindings?:SaveBindings;
  private savePrompt?:SavePromptTask;
@@ -222,6 +222,16 @@ export class NativeLinFlash<T>{
   this.saveBindings=bindings;
  }
  profileWork(){return this.profiles?.work()??[];}
+ /** EC450 keeps these records alive across the individual LIN UI commands. */
+ borrowChapterResult(resources:{talk:NativeUiResource<T>;bonus:NativeUiResource<T>}){
+  if(this.chapterResult||this.resultTalk||this.resultBonus)throw Error('Native EC770 chapter UI already in use');
+  this.chapterResult=resources;
+  return ()=>{
+   if(this.chapterResult!==resources)return;
+   this.clearModal();
+   this.chapterResult=undefined;
+  };
+ }
  /** 09DA90/AEC80/AEDE0 use the LIN Flash task stack. Only loading retries the command PC. */
  openResultTalk(ready:()=>void){
   const g=this.globals;
@@ -233,7 +243,8 @@ export class NativeLinFlash<T>{
    g.byte(0x7670a4,1);
    this.modalTask.push(phase=>{
     if(phase===0){
-     void this.ui.load(NATIVE_RESULT_TALK_FILE,27).then(id=>{
+     if(this.chapterResult)loading.record=this.chapterResult.talk;
+     else void this.ui.load(NATIVE_RESULT_TALK_FILE,27).then(id=>{
       if(this.resultTalk===loading)loading.record=this.ui.get(id);
       else this.ui.release(id);
      }).catch(cause=>{if(this.resultTalk===loading)loading.error={cause};});
@@ -241,9 +252,7 @@ export class NativeLinFlash<T>{
      if(loading.error)throw Error('Native AEC80 result dialogue preparation failed',{cause:loading.error.cause});
      const record=loading.record;
      if(record){
-      const texture=record.textureSlot(0);
-      for(const name of ['i_window_000_left','i_window_000_right','i_window_nobi'])record.texture(name,texture);
-      record.uv('i_window_nobi',32,0);
+      bindNativeResultTalk(record);
       record.v.setUint32(288,4104,true);
       g.dword(0x7670a8,record.id);
       loading.phase='prepared';
@@ -309,7 +318,10 @@ export class NativeLinFlash<T>{
   if(!state)return;
   this.resultTalk=undefined;
   const record=state.record,g=this.globals;
-  if(record&&this.ui.records[record.id]===record)this.ui.release(record.id);
+  if(record&&this.ui.records[record.id]===record){
+   if(record===this.chapterResult?.talk)record.visible(false);
+   else this.ui.release(record.id);
+  }
   g.word(0x7670a0,0);g.byte(0x7670a4,0);g.dword(0x7670a8,0);
  }
  get puzzleCapture(){return this.puzzle?.capture;}
@@ -387,6 +399,10 @@ export class NativeLinFlash<T>{
   }
   this.globals.dword(at,1);
   this.globals.dword(at+8,id);
+  if(id===RESULT_BONUS_MOVIE&&slot===RESULT_BONUS_SLOT&&this.chapterResult){
+   state.prepared=this.chapterResult.bonus;
+   return;
+  }
   void this.exists(nativeFlashResourcePath(file,28,3)).then(async localized=>{
    if(this.slots[slot]!==state)return;
    if(nativeKotodamaCutIn(id))state.kotodamaUv=await this.loadKotodamaUv();
@@ -565,7 +581,7 @@ export class NativeLinFlash<T>{
   this.modalTask.push(phase=>{
    if(phase===0){
     g.dword(0x76075c,g.readDword(0x76075c)|8);
-    record().v.setUint32(288,4105,true);record().seekLabel(this.table.label(1));
+    record().v.setUint32(288,4105,true);record().seekLabel(this.table.label(1));record().visible(true);
    }else if(phase===1&&stopped()){record().seekLabel(this.table.label(6));pop();}
    return 0;
   });
@@ -575,9 +591,7 @@ export class NativeLinFlash<T>{
     if(this.slots[slot]?.resource)pop();
     else this.advanceFlash();
    }else{
-    const r=record(),texture=r.textureSlot(0);
-    for(const name of resultBonusEffects){r.texture(name,texture);r.uv(name,128,0);}
-    r.texture('i_bonus',r.textureSlot(1));
+    bindNativeResultBonus(record());
    }
    return 0;
   });
@@ -991,8 +1005,11 @@ export class NativeLinFlash<T>{
   const state=this.slots[slot];
   if(!state)return;
   this.slots[slot]=undefined;
-  for(const resource of [state.resource,state.prepared])
-   if(resource&&this.ui.records[resource.id]===resource)this.ui.release(resource.id);
+  for(const resource of [state.resource,state.prepared]){
+   if(!resource||this.ui.records[resource.id]!==resource)continue;
+   if(resource===this.chapterResult?.bonus)resource.visible(false);
+   else this.ui.release(resource.id);
+  }
   const at=BASE+16*slot;
   this.globals.dword(at,0);this.globals.dword(at+4,0);this.globals.byte(at+12,0);
   if(isCutIn(state.id)){

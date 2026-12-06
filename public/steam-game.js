@@ -288,7 +288,7 @@ export async function prepareSteamGame(canvas,controller,notify){
    const pending=modeQueue.dispatchPhase(phase);
    if(pending)unavailable('synchronous mode phase '+phase);
    if(phase===3){
-    const event=session.installedMode?session.installedMode.lastEvent:lastLin;
+    const event=session.installedMode?session.installedMode.lastEvent:session.chapterResult?session.chapterResult.lastEvent:lastLin;
     if(event?.kind==='movie')advanceMovie(event);
     else if(movieRequest&&movieRequest.machine!==session.contexts.execution?.machine)unavailable('09C160 lost LIN movie context');
    }
@@ -737,9 +737,9 @@ export async function prepareSteamGame(canvas,controller,notify){
   phases:{phase3:phase3Count,phase4:phase4Count,phase5:phase5Count,lastEntered:lastPhase,phase3Acknowledgements},
   lastLin,coordinates:session.host.depth<8?session.contexts.coordinates:null,
   linFile:session.host.depth<8?scriptName(session.contexts.coordinates):null,
-  pc:session.host.depth<8?session.contexts.pc:null,scriptPhase:session.installedMode?.session?.phase??session.inlineEvent.session?.phase??session.session.phase,
+  pc:session.host.depth<8?session.contexts.pc:null,scriptPhase:session.installedMode?.session?.phase??session.chapterResult?.session?.phase??session.inlineEvent.session?.phase??session.session.phase,
   lastEventLin:session.installedMode?.lastEvent??null,
-  canonicalVm:session.host.depth<8&&session.contexts.execution?.machine===(session.installedMode?.session?.machine??session.inlineEvent.session?.machine??session.session.machine),
+  canonicalVm:session.host.depth<8&&session.contexts.execution?.machine===(session.installedMode?.session?.machine??session.chapterResult?.session?.machine??session.inlineEvent.session?.machine??session.session.machine),
   activeMap:session.publisher.active?.id??null,actors:actors.size,player:players.player?.poolIndex??null,
   placedActors:actors.placedCount,enemyControllers:players.controllers.filter(Boolean).map(({actor,updates})=>({
    slot:actor.poolIndex,serial:actor.serial,character:actor.characterId,state:actor.stateId,
