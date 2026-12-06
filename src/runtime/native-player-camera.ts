@@ -1,6 +1,7 @@
 import type {NativeCameraInput} from './native-camera-input.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativePlayerScissors} from './native-player-scissors.ts';
+import type {NativeActorPlacement} from './native-actor-placement.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import type {LinInstruction} from '../formats/lin.ts';
 import {NativePoolActor} from './native-actor-pool.ts';import {nativeControllerCameraActor,type NativePlayerOwners} from './native-scene-lifecycle.ts';import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BASE} from './native-player-state.ts';import {collectNativeCameraCandidates,type NativeWorldActor} from './native-world-state.ts';import type {NativeMapCollision} from './native-map-collision.ts';import {NativeCameraWorldCollision} from './native-camera-collision.ts';import {advanceNativeCamera,nativeCameraResetInputs,nativeDegreesToRadians,normalizeNativeCameraAngle,nativeFreeCameraTarget,publishNativeCameraFrame,publishNativeCameraLook,setNativeCameraGoal,type NativeCameraState,type NativeCameraParameters} from './native-camera.ts';
@@ -52,6 +53,20 @@ export class NativePlayerCamera{
  private selectedActor(){const i=this.players.selectedController;if(i===-1)return null;if(!Number.isInteger(i)||i<0||i>=17)throw Error('Native040230 invalid controller index');return this.players.controllers[i]?.actor??null;}
  private copyDesiredToCurrent(){const g=this.globals;for(const [from,to]of [[0x2e44c8,0],[0x2e44cc,1],[0x2e44d0,2],[0x2e44e0,3],[0x2e44e4,4],[0x2e44e8,5],[0x2e44ec,6],[0x2e44f0,7],[0x2e44f8,8],[0x2e44f4,9]])this.state.current[to]=g.readFloat(from);}
  private goal(){const g=this.globals;setNativeCameraGoal(this.state,[g.readFloat(0x2e44e0),g.readFloat(0x2e44e4),g.readFloat(0x2e44e8)],g.readFloat(0x2e44ec),g.readFloat(0x2e44f0),g.readFloat(0x2e44f4),g.readFloat(0x2e44f8));}
+ /** 0644E0 borrows the placed marker coordinates before POST_OBJ returns its parts. */
+ placeChaserStart(placement:Pick<NativeActorPlacement,'place'>,position:WorldPoint,heading:number){
+  const chaser=this.players.chasers[0],g=this.globals;
+  if(chaser){
+   if(!(chaser instanceof NativePoolActor)||!chaser.model)throw Error('Native0644E0 chaser model unavailable');
+   placement.place(chaser,position,2);
+   chaser.model.heading=heading;
+   chaser.model.placementRevision++;
+  }else{
+   position.forEach((n,i)=>g.float(0x317e20+4*i,n));
+   g.float(0x317e2c,heading);
+  }
+  this.initialize(heading);
+ }
  initialize(heading:number){if(!Number.isFinite(heading))throw Error('Native060F80 heading required');const g=this.globals,p=this.parameters(),reset=nativeCameraResetInputs(p,heading);g.dword(0x2e4504,reset.mode);g.float(0x2e44f8,p.zoom);g.float(0x802cbc,p.zoom);g.float(0x2e44f0,reset.pitch);g.float(0x802ce0,reset.pitch);g.float(0x2e44f4,p.distance);g.float(0x802ce4,p.distance);const flag500=g.readDword(0x7b97f8+4*(500>>>5))&(1<<(500&31));if(flag500&&this.players.chasers[0]){const actor=this.players.chasers[0];if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native060F80 chaser model unavailable');g.cameraActor=actor;g.float(0x2e44ec,actor.model.heading);g.float(0x802cdc,actor.model.heading);g.dword(0x2e4490,1036831949);}else{g.float(0x2e44ec,heading);g.float(0x802cdc,heading);g.cameraActor=this.players.player;}this.state.resetCount=1;const published=[0x802cc4,0x802cc8,0x802ccc,0x802cd0,0x802cd4,0x802cd8].map(a=>g.readFloat(a));for(const frame of [this.state.current,this.state.goal,this.state.resolved,this.state.output]){frame.set(published);frame[6]=f(heading);frame[7]=reset.pitch;frame[8]=p.zoom;frame[9]=p.distance;}g.float(0x802cb0,reset.near);this.update();this.goal();this.state.resetCount=2;this.copyDesiredToCurrent();this.initializations++;this.trace.push('060F80-history-reset');}
  update(prepareAim?:(actor:NativePoolActor)=>void,pose?:Pick<NativeModelPose,'bonePosition'>){const g=this.globals;if(this.world()&0x10000800)return;collectNativeCameraCandidates(this.actors(),this.world(),g.cameraCandidates);g.dword(0x2e4524,g.cameraCandidates.count);g.qwordZero(0x2e4d28);g.qwordZero(0x2e4d30);const mode=g.readDword(0x2e4504);
   if(mode===2||mode===3){this.aimCamera(mode,prepareAim);return;}

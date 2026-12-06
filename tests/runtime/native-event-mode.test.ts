@@ -7568,6 +7568,80 @@ test('Steam POST_OBJ save point opens the existing slot writer on the real playe
  }finally{await reader.close();}
 });
 
+test('Steam POST_OBJ coordinate marker updates the canonical chaser camera and returns its temporary parts',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,params,lin]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','params'].map(name=>'data/_dat/'+name+'64.bnd'),
+   'data/_scr/ha/e99_001_001.lin',
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(1).file),1000);
+  const eventPath='data/_evt/'+tables.event(5).file,raw=await read(eventPath);
+  const authored=new NativeEventFile(raw).placements().find(p=>p.type==='object'&&p.group===7&&tables.objectModel(p)?.id===620)!;
+  assert.ok(authored);
+  const heading=Math.fround(Math.fround(new DataView(authored.data.buffer,authored.data.byteOffset).getInt16(2632,true)*Math.fround(2*Math.PI))/360);
+  const markerMask=1<<(500&31);
+  for(const kind of ['disabled','pending','live']){
+   const prepared=kind==='live',{b,g,contexts}=fixture(1,0x100000);
+   const post=decodeLinInstructionAt(prepared?readPreparedLin(prepareLinArtifact(lin)):decodeLin(lin),267);
+   assert.equal(post.opcode,0x701d);
+   const config={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,config,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const fail=()=>assert.fail('Unexpected camera marker callback');
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:fail});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0,{effect:fail,cue:fail,setFlag:fail}),
+    memory=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   initializeNativeCameraStaticState(memory);
+   const tuning=decodeNativeCameraParameters(params,nativeCameraParameterIndex(1));
+   [tuning.pitchDegrees,tuning.distance,tuning.lateralOffset,tuning.heightOffset,tuning.inputSpeed,tuning.minPitchDegrees,tuning.maxPitchDegrees,tuning.zoom]
+    .forEach((value,i)=>memory.float(0x7ebbd0+4*i,value));
+   const input=new NativeCameraInput(memory,()=>2,{frame:0,sampledFrame:0,x:0,y:0,width:1,height:1,sensitivity:5,captured:false},null);
+   const camera=new NativePlayerCamera(memory,pool.lifecycle.players,()=>b.world.flags,()=>pool.lifecycle.ordered(),()=>map,()=>2,input);
+   placement.bindChaserStart(()=>!!(b.game.flags[500>>>5]&markerMask),(point,angle)=>camera.placeChaserStart(placement,point,angle));
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    path=>path===eventPath?Promise.resolve(prepared?prepareEventArtifact(raw):raw):read(path),{create:fail,tag:fail},null);
+   commands.bindObjectResources(resources);commands.bindParticleResources(resources);
+   commands.bindObjectPlacement({create:(p,id,bank)=>placement.createObject(pool,p,id,bank),release:a=>pool.lifecycle.release(a),motion:fail});
+   try{
+    await commands.event(5);await commands.prepassHandlers.get(0x701d)!(post);
+    b.world.flags=0;
+    let current:NativePoolActor|null=null;
+    if(kind!=='disabled'){
+     const playerModel=tables.character(4).body;await resources.model(playerModel);
+     const player=pool.allocate(playerModel)!;placement.place(player,[44,-17,authored.position[2]],2);pool.lifecycle.players.player=player;
+     b.game.flags[500>>>5]|=markerMask;
+     if(kind==='live'){
+      const chaserModel=tables.character(1).body;await resources.model(chaserModel);
+      current=pool.allocate(chaserModel)!;placement.heading(current,1.25);pool.lifecycle.players.chasers[0]=current;
+     }
+    }
+    assert.equal(commands.execute(post)?.yield,true);await commands.settled();assert.deepEqual(commands.execute(post),{yield:false});
+    const resource=contexts.events.find(entry=>entry.id===5)!.resource as NativeEventDataResource;
+    const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===7&&t.actors?.some(a=>a instanceof NativePoolActor&&a.id===620))!;
+    const slot=task.actors!.findIndex(a=>a instanceof NativePoolActor&&a.id===620),marker=task.actors![slot] as NativePoolActor;
+    assert.ok(pool.lifecycle.owns(marker));assert.equal(task.objectSerials![slot],marker.serial);assert.equal(marker.model,null);assert.equal(marker.physics,null);
+    assert.equal(pool.models.some(model=>model.actor===marker),false);assert.equal(pool.bodies.some(body=>body.actor===marker),false);
+    assert.equal(camera.initializations,kind==='disabled'?0:1);
+    const start=[0x317e20,0x317e24,0x317e28,0x317e2c].map(a=>memory.readFloat(a));
+    if(kind==='pending'){
+     assert.deepEqual(start.slice(0,2),authored.position.slice(0,2));assert.equal(start[3],heading);
+     assert.equal(memory.cameraActor,pool.lifecycle.players.player);
+    }else assert.deepEqual(start,[0,0,0,0]);
+    if(current){
+     assert.equal(memory.cameraActor,current);
+     assert.deepEqual([...current.physics!.position].slice(0,2),authored.position.slice(0,2));
+     assert.equal(current.model!.heading,heading);assert.equal(current.physics!.heading,1.25);
+    }
+   }finally{
+    pool.lifecycle.players.player=null;pool.lifecycle.players.chasers[0]=null;pool.lifecycle.releaseAll();await contexts.pop(0);resources.dispose();
+   }
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 7030/38 assigns posted Detect object flags and runs its actual motion markers',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
  try{

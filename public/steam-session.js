@@ -493,6 +493,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   };
   const cameraInput=new NativeCameraInput(playerStartup,()=>0,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},gameInput?clearRelativePointer:null);
   const camera=new NativePlayerCamera(playerStartup,players,()=>binding.world.flags,()=>actors.ordered(),()=>publisher.active?.collision??null,deviceMode,cameraInput);
+  placement.bindChaserStart(()=>!!(binding.game.flags[500>>>5]&(1<<(500&31))),
+   (position,heading)=>camera.placeChaserStart(placement,position,heading));
   let formAura;
   function updateAlternateAura(actor,effect,replace){
    if(formAura&&(formAura.actor!==actor||formAura.generation!==actor.allocationGeneration))throw Error('Native 059B93 stale player emitter');

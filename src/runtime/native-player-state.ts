@@ -8,7 +8,7 @@ import type {NativeWorldActor,NativeCameraCandidates,WorldPoint} from './native-
 const f=Math.fround;
 export const NATIVE_PLAYER_STARTUP_BASE=0x2e43d8;
 const scriptControlByte=0x317e1a-NATIVE_PLAYER_STARTUP_BASE;
-export const NATIVE_PLAYER_STARTUP_BYTES=scriptControlByte+1;
+export const NATIVE_PLAYER_STARTUP_BYTES=0x317e30-NATIVE_PLAYER_STARTUP_BASE;
 /** One view for player/camera globals outside the existing world storage.
  * Camera frame consumers can use these same views; no camera is simulated. */
 export class NativePlayerStartupGlobals {

@@ -519,6 +519,7 @@ export class NativeActorPlacement {
  private powerSwitches?:PowerSwitchBindings;
  private rollingObjects?:RollingObjectBindings;
  private savePoints?:SavePointBindings;
+ private chaserStart?:{enabled:()=>boolean;place:(position:WorldPoint,heading:number)=>void};
  constructor(collision:()=>NativeMapCollision|null,padding:()=>number,edgeSpacing:()=>number,breakables?:BreakableBindings,powerSwitches?:PowerSwitchBindings){this.collision=collision;this.padding=padding;this.edgeSpacing=edgeSpacing;this.breakables=breakables;this.powerSwitches=powerSwitches;}
  bindRollingObjects(bindings:RollingObjectBindings){
   if(this.rollingObjects)throw Error('Native 043AD0 rolling object owner already bound');
@@ -527,6 +528,10 @@ export class NativeActorPlacement {
  bindSavePoints(bindings:SavePointBindings){
   if(this.savePoints)throw Error('Native 045ED0 save point owner already bound');
   this.savePoints=bindings;
+ }
+ bindChaserStart(enabled:()=>boolean,place:(position:WorldPoint,heading:number)=>void){
+  if(this.chaserStart)throw Error('Native 0644E0 chaser marker owner already bound');
+  this.chaserStart={enabled,place};
  }
  heading(actor:NativePoolActor,angle:number){if(actor.model){actor.model.heading=angle;actor.model.placementRevision++;}if(actor.physics)actor.physics.heading=angle;}
  /** 023DE0/025400 looks for a level footprint before changing the player body. */
@@ -566,7 +571,7 @@ export class NativeActorPlacement {
   if(!actor)return null;
   try{
    const detectObject=!!(actor.flags8&0x100);
-   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100||actor.flags8&0x2000))
+   if(actor.characterId===81||(actor.flags8&1)||!detectObject&&(actor.flags&0x100))
     throw Error('Native0482D0 object special initialization unavailable');
    const {model,physics:body}=actor,v=new DataView(record.buffer,record.byteOffset,record.length),f=Math.fround;
    const angle=(at:number)=>f(f(v.getInt16(at,true)*f(2*Math.PI))/360);
@@ -600,13 +605,23 @@ export class NativeActorPlacement {
     if(!this.powerSwitches)throw Error('Native 048800 power-switch owner unavailable');
     bindPowerSwitch(actor,pool,this.powerSwitches);
    }
-   if(actor.flags8&4)this.bindRollingObject(pool,actor);
-   if(actor.flags8&8){
+   else if(actor.flags8&4)this.bindRollingObject(pool,actor);
+   else if(actor.flags8&8){
     if(!this.breakables)throw Error('Native 043480 breakable object owner unavailable');
     bindBreakable(pool,actor,this.breakables);
    }
-   if(!(actor.flags8&0xe)&&(actor.flags8&0x10))initializeNativeHiddenKidObject(actor,0);
-   else if(!(actor.flags8&0x1e)&&(actor.flags8&0x40))this.bindSavePoint(pool,actor);
+   else if(actor.flags8&0x10)initializeNativeHiddenKidObject(actor,0);
+   else if(actor.flags8&0x2000){
+    if(!this.chaserStart)throw Error('Native 0644E0 chaser marker owner unavailable');
+    if(this.chaserStart.enabled()){
+     if(!model)throw Error('Native 0644E0 marker model unavailable');
+     this.chaserStart.place([...model.position],model.heading);
+    }
+    // BA2D0 → BA4D0 leaves the serial-bearing POST_OBJ actor in its EV slot.
+    if(model){pool.releaseModel(model as NativeActorModel<T>);model.actor=null;actor.model=null;}
+    if(body){pool.releaseBody(body);body.actor=null;actor.physics=null;}
+   }
+   else if(!(actor.flags&0x804)&&(actor.flags8&0x40))this.bindSavePoint(pool,actor);
    return actor;
   }catch(error){pool.lifecycle.release(actor);throw error;}
  }
