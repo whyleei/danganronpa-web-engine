@@ -2,6 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../tools/local-cpk-reader.ts';
 import {resolveNativeVoice,resolveNativeBgm,resolveNativeSe,resolveAcbWave,AcbWaveResolver} from '../src/server/sound-cues.ts';
+import {parseUtf} from '../src/assets/utf.ts';
+import {readAwb} from '../src/formats/inspect.ts';
 
 /** Independent minimal UTF serializer: all values are explicit row values. */
 function utf(name:string,rows:Record<string,number|string|Buffer>[]):Buffer{
@@ -92,6 +94,17 @@ test('Steam gate effects resolve their wave, timed 7101 stop, and AISAC curves',
    assert.deepEqual(result.waves[0].automation,[{kind,startMs:0,points}]);
    if(id===1242)assert.deepEqual(result.actions,[{kind:'stop-cue',cueId:360,startMs:50}]);
   }
+  // BallMnkm_rollSpeed is an external graph with no default or bound
+  // setter on this path. Its installed loop remains playable at base pitch.
+  const rolling=resolveNativeSe(sound,228),acb=await cpk.bytes(rolling.acbPath);
+  const loop=new AcbWaveResolver(acb).resolve(rolling.cueId);
+  assert.deepEqual([loop.waveId,loop.sampleRate,loop.loop,loop.loopStartSample,loop.loopEndSample],
+   [86,48000,true,75771,202057]);
+  assert.equal(loop.automation,undefined);
+  const bank=parseUtf(acb).rows[0].AwbFile;
+  assert.ok(Buffer.isBuffer(bank));
+  const member=readAwb(bank).waves.find((wave:{id:number})=>wave.id===loop.waveId);
+  assert.ok(member?.size>0);
  }finally{await cpk.close();}
 });
 

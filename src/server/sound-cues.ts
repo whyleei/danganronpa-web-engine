@@ -60,14 +60,20 @@ export class AcbWaveResolver {
  }
  /** 1930F0 publishes elapsed sequence time as control 2000+row. A47DC
   * decodes GraphTable types 1/2 as linear amplitude and signed pitch cents. */
- private sequenceAutomation(sequence:UtfRow,startMs:number,inherited:readonly AcbAutomation[]):readonly AcbAutomation[]{
+ private sequenceAutomation(sequence:UtfRow,startMs:number,inherited:readonly AcbAutomation[],controlMap:boolean):readonly AcbAutomation[]{
   const ids=sequence.LocalAisacs;
-  if(!Buffer.isBuffer(ids)||!ids.length)return inherited;
+  if(!Buffer.isBuffer(ids)||!ids.length){
+   if(controlMap)throw new Error('ACB cue control map has no local graph');
+   return inherited;
+  }
   if(ids.length%2||ids.length>16)throw new Error('ACB local AISAC references outside supported layout');
   const automation=[...inherited];
+  let unboundControl=false;
   for(let at=0;at<ids.length;at+=2){
    const index=ids.readUInt16BE(at),aisac=this.row('AisacTable',index);
-   if(number(aisac,'Type')!==1||number(aisac,'ControlId')!==2000+index||aisac.RandomRange!==0||
+   const mode=number(aisac,'Type'),control=number(aisac,'ControlId');
+   const unbound=mode===0&&controlMap&&this.table('AisacControlNameTable').some(row=>number(row,'AisacControlId')===control);
+   if((!unbound&&(mode!==1||control!==2000+index))||aisac.RandomRange!==0||
     number(aisac,'AutoModulationIndex')!==65535||number(aisac,'DefaultControlFlag')!==0)
     throw new Error('ACB AISAC control mode not supported');
    const graphs=binary(aisac,'GraphIndexes');
@@ -76,7 +82,7 @@ export class AcbWaveResolver {
     const graph=this.row('GraphTable',graphs.readUInt16BE(n)),type=number(graph,'Type');
     if(type!==1&&type!==2)throw new Error('ACB AISAC graph type not supported: '+type);
     const kind=type===1?'gain':'detune';
-    if(automation.some(c=>c.kind===kind))throw new Error('ACB overlapping AISAC graphs not supported');
+    if(!unbound&&automation.some(c=>c.kind===kind))throw new Error('ACB overlapping AISAC graphs not supported');
     const controls=binary(graph,'Controls'),destinations=binary(graph,'Destinations'),curve=binary(graph,'Curve');
     const count=controls.length/4;
     if(!Number.isInteger(count)||!count||count>64||destinations.length!==2*count||curve.length!==2*count)
@@ -88,9 +94,14 @@ export class AcbWaveResolver {
       throw new Error('ACB AISAC point or curve not supported');
      points.push([time,value]);
     }
-    automation.push({kind,startMs,points});
+    // 1AD960 registers the type 0 graph but installs a control only with a
+    // default flag or a parameter value. 18C47C bypasses an unbound graph.
+    // The cue API has no live external control value for this sequence.
+    if(unbound)unboundControl=true;
+    else automation.push({kind,startMs,points});
    }
   }
+  if(controlMap&&!unboundControl)throw new Error('ACB cue control map has no external graph');
   return automation;
  }
  private walk(cueId:number,previous:AcbSelection,random:()=>number,allTracks:boolean):AcbPlayback{
@@ -189,7 +200,9 @@ export class AcbWaveResolver {
    integer(id,'ACB cue ID',0xffffffff);
    const cue=this.cues.get(id);
    if(!cue)throw new Error('ACB cue ID missing');
-   if(number(cue,'NumAisacControlMaps',0))throw new Error('ACB dynamic cue controls not supported');
+   const controlMaps=number(cue,'NumAisacControlMaps',0);
+   if(controlMaps&&(number(cue,'ReferenceType')!==3||controlMaps>64||binary(cue,'AisacControlMap').length!==controlMaps))
+    throw new Error('ACB cue control map layout not supported');
    if(cuePath.has(id)||cuePath.size>=8)throw new Error('Cyclic or nested ACB cue limit');
    cuePath.add(id);
    const path=new Set<string>(),waves:AcbWave[]=[],actions:AcbAction[]=[];
@@ -219,7 +232,7 @@ export class AcbWaveResolver {
        const data=binary(this.row(param.table,param.index),'Command');
        for(const {code,length,at} of eventCommands(data))if(code===65&&length===4&&data.readUInt16BE(at)===0)categoryId=data.readUInt16BE(at+2);
       }
-      const curves=this.sequenceAutomation(sequence,startMs,automation);
+      const curves=this.sequenceAutomation(sequence,startMs,automation,Boolean(controlMaps)&&index===number(cue,'ReferenceIndex'));
       sequenceActions(sequence,startMs,actions);
       if(!count&&!number(sequence,'NumActionTracks',0))throw new Error('ACB sequence has no tracks');
       for(const i of count?choices(sequence,key,count):[]){
