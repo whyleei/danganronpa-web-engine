@@ -6319,6 +6319,21 @@ test('Steam form movies replace real player and companion parts at the native cu
      globals.word(0x7b92f8,1);globals.word(0x80352c,1);globals.word(0x80352e,1);
      callback(actor,clock);globals.word(0x80352e,0);
      assert.equal(scissors.lockTarget(actor),enemy);assert.equal(globals.readDword(0x2e4504),14);
+     const single=scissors.planFinisher(actor,false)!;
+     assert.deepEqual(single.source,[...actor.model!.position]);assert.equal(single.directed,false);
+     assert.deepEqual(single.targets.map(({actor:target})=>target),[enemy]);
+     const crowd:NativePoolActor[]=[];
+     for(let i=0;i<5;i++){
+      const side=await enemies.create(point.data,point.chunk) as NativePoolActor;
+      placement.place(side,[x+.32+i*.03,y+i*.016,z],0);crowd.push(side);
+     }
+     const excluded=await enemies.create(point.data,point.chunk) as NativePoolActor;
+     placement.place(excluded,[x+.35,y,z],0);excluded.flags|=16;
+     const multiple=scissors.planFinisher(actor,true)!;
+     assert.deepEqual(multiple.targets.map(({actor:target})=>target),[enemy,...crowd,other]);
+     assert.equal(multiple.previewTypes.length,5);
+     assert.ok(multiple.targets.every(target=>target.generation===target.actor.allocationGeneration));
+     for(const side of [...crowd,excluded])enemies.discard(side);
      const beforeLook=[globals.readFloat(0x802cd0),globals.readFloat(0x802cd4)];
      camera.update();
      assert.equal(camera.trace.at(-1),'0583C0-05B9C0');
@@ -6335,6 +6350,7 @@ test('Steam form movies replace real player and companion parts at the native cu
      enemies.discard(other);callback(actor,clock);assert.equal(scissors.lockTarget(actor),enemy);
      globals.word(0x80352c,0);callback(actor,clock);
      assert.equal(scissors.lockTarget(actor),null);assert.equal(globals.readDword(0x2e4504),1);
+     assert.equal(scissors.planFinisher(actor,true),null);
      placement.place(enemy,[actor.model!.position[0]+15,actor.model!.position[1],actor.model!.position[2]],0);
      const characterTable=new DataView(characters.buffer,characters.byteOffset,characters.byteLength),row=Number(characterTable.getBigUint64(24,true))+72*actor.characterId;
      const boneA=characterTable.getInt16(row+28,true),boneB=characterTable.getInt16(row+30,true);

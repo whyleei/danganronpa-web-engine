@@ -3,6 +3,8 @@ import {existsSync} from 'node:fs';
 import test from 'node:test';
 import {NativeFinisherPresentation,NativeFinisherTable,NATIVE_FINISHER_TABLE} from '../../src/runtime/native-finisher-presentation.ts';
 import {NativeFinisherModels} from '../../src/runtime/native-finisher-models.ts';
+import {NativeFinisherStylePicker} from '../../src/runtime/native-finisher-selection.ts';
+import {NativeFinisherCutscene} from '../../src/runtime/native-finisher-cutscene.ts';
 import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
@@ -18,6 +20,20 @@ import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeUiResources,nativeUiResourcePath} from '../../src/runtime/native-ui-resource.ts';
 import {advanceFade,readFadePalette,startFadeFromColor,startFadeToColor,type FadeState} from '../../src/runtime/fade.ts';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+
+test('048DD0 preserves independent style histories and prioritizes only the preview type',()=>{
+ const picker=new NativeFinisherStylePicker(),random=NativeRandom.seeded(14);
+ const singles=Array.from({length:3},()=>picker.pick([6],false,random).style);
+ const multiple=Array.from({length:3},()=>picker.pick([6,9],true,random).style);
+ assert.deepEqual([...singles].sort(),[0,1,2]);assert.deepEqual([...multiple].sort(),[3,4,5]);
+ assert.notEqual(picker.pick([6],false,random).style,singles[2]);
+ assert.notEqual(picker.pick([6],true,random).style,multiple[2]);
+ assert.deepEqual(new NativeFinisherStylePicker().pick([78,6],true,random),{style:4,previewTypes:[78,6]});
+ assert.deepEqual(new NativeFinisherStylePicker().pick([78],false,random),{style:2,previewTypes:[78]});
+ const reordered=new NativeFinisherStylePicker().pick([6,78,9,11,17,16],true,random);
+ assert.deepEqual(reordered.previewTypes,[78,6,9,11,17]);
+ assert.ok(reordered.style===3||reordered.style===5);
+});
 
 test('Steam finisher marker samples play the six installed CHOKKIN64 Flash styles', {skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
@@ -41,11 +57,14 @@ test('Steam finisher marker samples play the six installed CHOKKIN64 Flash style
    async path=>paths.has(path),()=>{});
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(5)),fades:([boolean,number,number])[]=[],started:number[]=[];
   const fade:FadeState={worldFlags:0,color:0,rate:0,progress:0,direction:0},palette=readFadePalette(params);
+  const fadeBusy=()=>!!(fade.worldFlags&0x400000);
+  const setFade=(out:boolean,ticks:number,color:number)=>{
+   fades.push([out,ticks,color]);(out?startFadeToColor:startFadeFromColor)(fade,ticks,color,palette);
+  };
   const presentation=new NativeFinisherPresentation({ui,language:3,exists:async path=>paths.has(path),device:()=>2,random:rng,cue:id=>cues.push(id),
    prepareEffect:async id=>{if(!resources.effects.has(id))await resources.effect(id);particles.prepare(resources.effects.get(id)!);},
    startEffect:(id,point)=>{started.push(id);return particles.start(resources.effects.get(id)!,point);},
-   fadeBusy:()=>!!(fade.worldFlags&0x400000),
-   fade(out,ticks,color){fades.push([out,ticks,color]);(out?startFadeToColor:startFadeFromColor)(fade,ticks,color,palette);},
+   fadeBusy,fade:setFade,
   });
   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
@@ -159,6 +178,43 @@ test('Steam finisher marker samples play the six installed CHOKKIN64 Flash style
    assert.ok(fades.some(([out,ticks,color])=>out&&ticks===5&&color===6));
    assert.ok(fades.some(([out,ticks,color])=>!out&&ticks===15&&color===6));
    assert.equal(particles.pools.emitterCount,0);
+   const target=pool.allocate(123,1)!;
+   const plan={style:0,source:[0,0,0] as [number,number,number],
+    targets:[{actor:target,generation:target.allocationGeneration}],previewTypes:[6],directed:false};
+   const transitions:string[]=[];
+   const cutscene=new NativeFinisherCutscene({
+    table,models:finisherModels,presentation,fadeBusy,fade:setFade,
+    enterScene(){transitions.push('install');assert.equal(pool.lifecycle.size,1);return ()=>{
+     assert.equal(pool.lifecycle.size,1);assert.equal(ui.textures.size,0);transitions.push('restore');
+    };},
+    offerDamage(selected,damage){
+     assert.equal(selected.targets[0].actor,target);assert.equal(damage,1000);
+     assert.ok(fade.worldFlags&0x800000);assert.equal(pool.lifecycle.size,1);transitions.push('damage');
+    },
+    restored:()=>transitions.push('world-ready'),revealed:()=>transitions.push('revealed'),
+   });
+   const eye:[number,number,number]=[5,0,500],clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const step=()=>{
+    for(const actor of pool.lifecycle.ordered())if(actor.model instanceof NativeActorModel&&actor!==target){
+     motion.update(actor.model,clock);actor.model.flags&=~0x1000;
+    }
+    cutscene.advance(clock,pose,eye);
+    advanceFade(fade,32);ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);
+   };
+   cutscene.start(plan);
+   await cutscene.settled;
+   assert.equal(visible().length,0);assert.deepEqual(presentation.backgroundWork(),[]);
+   step();assert.equal(cutscene.sceneActive,false);assert.ok(fadeBusy());
+   for(let n=0;n<900&&cutscene.active;n++)step();
+   assert.equal(cutscene.active,false);
+   assert.deepEqual(transitions,['install','damage','restore','world-ready','revealed']);
+   assert.equal(pool.lifecycle.owns(target),true);
+   cutscene.start(plan);
+   cutscene.cancel();
+   await cutscene.settled;
+   assert.equal(ui.textures.size,0);assert.equal(pool.lifecycle.size,1);
+   assert.deepEqual(transitions,['install','damage','restore','world-ready','revealed']);
+   pool.lifecycle.release(target);
   }finally{finisherModels.close();presentation.close();ui.dispose();resources.dispose();}
  }finally{await reader.close();}
 });

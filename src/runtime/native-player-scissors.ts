@@ -14,6 +14,7 @@ import type {NativeRandom} from './native-random.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+import {NativeFinisherStylePicker,type NativeFinisherPlan} from './native-finisher-selection.ts';
 
 const clips=[[110,111,112,112,112,112],[110,111,113,112,112,112],[110,111,113,114,115,112]];
 const kinds=[[15,15,16,16,16,16],[15,15,15,16,16,16],[15,15,15,15,15,16]] as const;
@@ -52,6 +53,7 @@ export class NativePlayerScissors<T>{
  private readonly motion:NativeModelMotion;
  private readonly random:NativeRandom;
  private readonly bindings:ScissorBindings;
+ private readonly finisherStyles=new NativeFinisherStylePicker();
  private readonly floor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
  private active?:{player:NativePoolActor;generation:number;state:15|16|18;trails:ActorLease[];target?:ActorLease;emitter?:NativeEmitterHandle};
  private chargeVisual?:{player:NativePoolActor;lease:ActorLease};
@@ -127,6 +129,57 @@ export class NativePlayerScissors<T>{
  requestLock(player:NativePoolActor){
   if(!this.lockHeld(0x80352e))return false;
   this.acquireLock(player);return true;
+ }
+ /** 048DD0 combines two 040460 searches, then 041870 reorders them around
+  * the held target. Its five-model limit applies to the preview only. */
+ planFinisher(player:NativePoolActor,multiple:boolean):NativeFinisherPlan|null{
+  const target=this.lockTarget(player);
+  if(!target?.model||!player.model||!this.pool.lifecycle.owns(player))return null;
+  const source:WorldPoint=[...player.model.position],directed=!!(this.g.readDword(0x7ebbc4)&4);
+  let actors:NativePoolActor[];
+  if(directed){
+   const actor=nativeControllerCameraActor(this.pool.lifecycle.players);
+   if(!(actor instanceof NativePoolActor)||!this.pool.lifecycle.owns(actor))return null;
+   actors=[actor];
+  }else{
+   const center:WorldPoint=[...target.model.position];
+   // Native starts with the target-centered results, then adds unique player-centered ones.
+   const aroundTarget=this.finisherCandidates(target,center);
+   const aroundPlayer=this.finisherCandidates(target,source);
+   actors=[...new Set([...aroundTarget,...aroundPlayer,target])];
+   actors.sort((a,b)=>this.finisherDistance(a,center)-this.finisherDistance(b,center));
+  }
+  if(!multiple)actors.length=1;
+  const types=actors.map(actor=>{
+   const type=this.characters.getInt16(this.characterBase+72*actor.characterId+2,true);
+   return type===77?actor.characterId:type;
+  });
+  const {style,previewTypes}=this.finisherStyles.pick(types,multiple,this.random);
+  return {style,source,previewTypes,directed,targets:actors.map(actor=>({actor,generation:actor.allocationGeneration}))};
+ }
+ private finisherDistance(actor:NativePoolActor,from:WorldPoint){
+  const dx=f(actor.model!.position[0]-from[0]),dy=f(actor.model!.position[1]-from[1]);
+  return f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+ }
+ private finisherCandidates(locked:NativePoolActor,origin:WorldPoint){
+  const actors=this.pool.lifecycle,range=f(this.param(56)*f(.01));
+  const matches:{actor:NativePoolActor;distance:number}[]=[];
+  for(const controller of actors.players.controllers){
+   const actor=controller?.actor;
+   if(!(actor instanceof NativePoolActor)||actor===locked||!actor.model||!actors.owns(actor)||
+      !actor.workView.getInt16(80,true)||!(actor.flags&4)||(actor.flags&16))continue;
+   const dx=f(actor.model.position[0]-origin[0]),dy=f(actor.model.position[1]-origin[1]);
+   const squared=f(f(dx*dx)+f(dy*dy));
+   if(squared>=f(range*range))continue;
+   const bearing=nativeBearing(origin,[...actor.model.position]);
+   if(!nativeAiAngleWithin(0,nativeWrapAngle(f(bearing+f(-3.1241393))),nativeWrapAngle(f(bearing+f(Math.PI)))))continue;
+   const collision=this.bindings.collision();
+   if(!collision)throw Error('Native 048DD0 finisher target collision owner unavailable');
+   const distance=f(Math.sqrt(squared));
+   if(nativeEnemyTargetReachable(locked,actor,collision,()=>actors.ordered(),this.floor,distance,origin,{ignored:locked,below:3,above:2}))
+    matches.push({actor,distance});
+  }
+  return matches.sort((a,b)=>a.distance-b.distance).map(entry=>entry.actor);
  }
  private acquireLock(player:NativePoolActor){
   if(this.g.readDword(0x7ebbc4)&4){

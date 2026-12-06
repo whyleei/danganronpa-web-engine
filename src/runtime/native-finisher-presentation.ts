@@ -139,7 +139,7 @@ export class NativeFinisherPresentation<T> {
  private readonly bindings:Bindings<T>;
  constructor(bindings:Bindings<T>){this.bindings=bindings;}
 
- async open(style:FinisherStyle,targetId:number){
+ async open(style:FinisherStyle,targetId:number,publish=true){
   if(this.active)throw Error('Native C3C00 finisher presentation already owned');
   const active:Active<T>={style,records:[],current:0,cueSteps:[0,0],ready:false,layers:[],pulse:false};
   this.active=active;
@@ -179,14 +179,19 @@ export class NativeFinisherPresentation<T> {
     if(this.active!==active){ui.releaseTexture(id);return false;}
     active.eye=ui.textures.get(id)!;
    }
-   this.nextMovie(active);
    active.ready=true;
+   if(publish)this.show();
    return true;
   }catch(error){
    if(this.active!==active)return false;
    this.close();
    throw error;
   }
+ }
+ show(){
+  const active=this.active;
+  if(!active?.ready||active.current)throw Error('Native 048D60 finisher presentation cannot be published');
+  this.nextMovie(active);
  }
  private configureDoor(record:NativeUiResource<T>,coordinates:Uint8Array){
   const count=this.bindings.device()===1?5:3;
@@ -210,7 +215,7 @@ export class NativeFinisherPresentation<T> {
  }
  advance(player:MotionMarker,target:MotionMarker,clock:Pick<NativeWorldClock,'normalizedDelta'>,pose?:EffectPose){
   const active=this.active;
-  if(!active?.ready)return;
+  if(!active?.current)return;
   for(const [index,model] of [player,target].entries()){
    if(!(model.flags&4)||!(model.commands&0x1000))continue;
    const choices=active.style.cues[index][active.cueSteps[index]];
@@ -273,7 +278,7 @@ export class NativeFinisherPresentation<T> {
  /** Borrow geometry for the existing renderer without advancing presentation. */
  backgroundWork():NativeUiQuadWork<T>[] {
   const active=this.active;
-  if(!active?.ready)return [];
+  if(!active?.current)return [];
   const out:NativeUiQuadWork<T>[]=[];
   for(const {recipe,texture,uvs,x,visible}of active.layers){
    if(!visible)continue;
