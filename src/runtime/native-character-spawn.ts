@@ -478,7 +478,7 @@ class PlacedEnemyController {
  }
  /** 04A170 → 03FF60(17) enters the same fixed-priority hit slot. */
  offerFinisherHit(source:Position,damage:number){
-  if(this.nativeKind!==0||this.rescue)throw Error('Native036A60 finisher reaction unavailable for enemy class '+this.nativeKind);
+  if((this.kind!==0&&!this.rampage)||this.rescue)throw Error('Native036A60 finisher reaction unavailable for enemy class '+this.nativeKind);
   if((this.pendingHit?.priority??-1)>=10)return false;
   const origin:Position=[...this.actor.model!.position];
   const bearing=origin[0]===source[0]&&origin[1]===source[1]?0:nativeBearing([...origin],[...source]);
@@ -488,7 +488,7 @@ class PlacedEnemyController {
  }
  /** 03FB90 → 036AB0 runs on a separate player marker from the damage. */
  releaseFinisherTarget(){
-  if(this.nativeKind!==0||this.rescue)throw Error('Native036AB0 finisher release unavailable for enemy class '+this.nativeKind);
+  if((this.kind!==0&&!this.rampage)||this.rescue)throw Error('Native036AB0 finisher release unavailable for enemy class '+this.nativeKind);
   this.finisherRelease=true;
  }
  /** 04DAF0 → 03FF60(12) queues a zero-damage interruption on the attacker. */
@@ -513,7 +513,7 @@ class PlacedEnemyController {
   if(!hit)return;
   const {actor}=this,work=actor.workView;
   if(work.getInt16(80,true)<=0||this.scriptRetired)return;
-  if(hit.selection===17){
+  if(hit.selection===17){ // 067A60 mask 0x39780 also passes kind 17 to 0371A0.
    // 0371A0 clears protection for kind 17 before dispatch.
    actor.stageFlags&=~1;
    if(this.state===8)frame.releaseControl();

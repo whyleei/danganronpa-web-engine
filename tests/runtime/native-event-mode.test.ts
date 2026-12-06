@@ -2760,6 +2760,20 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
        assert.equal(scissorTarget.physics!.verticalVelocity,lift);
       }
       enemies.discard(scissorTarget);
+      const finisherTarget=await enemies.create(scissorRow.data,scissorRow.chunk) as NativePoolActor;
+      const finisherGeneration=finisherTarget.allocationGeneration;
+      const finisherHp=finisherTarget.workView.getInt16(80,true);
+      assert.equal(reaction(finisherTarget),0);
+      assert.ok(enemies.offerFinisherHit(finisherTarget,finisherGeneration,source,25));
+      enemies.updateControllers(2,clock,poses,motion);
+      assert.equal(reaction(finisherTarget),39);
+      assert.equal(finisherTarget.model!.channels[0]!.clip,74);
+      frame();
+      assert.equal(finisherTarget.workView.getInt16(80,true),finisherHp-25);
+      enemies.releaseFinisherTarget(finisherTarget,finisherGeneration);
+      frame();
+      assert.equal(reaction(finisherTarget),26);
+      enemies.discard(finisherTarget);
       const meleeTarget=await enemies.create(scissorRow.data,scissorRow.chunk) as NativePoolActor;
       const melee=pool.lifecycle.players.controllers.find(c=>c?.actor===meleeTarget)!;
       assert.ok('offerEnemyMelee' in melee&&typeof melee.offerEnemyMelee==='function');
