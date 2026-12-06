@@ -75,6 +75,7 @@ test('EVTMDL borrows the first matching character model and honors the signed at
  parent.modelActor={actor,generation:actor.allocationGeneration};
  bindNativeEventModelAttachment(child,[parent],model,row);
  assert.equal(model.parent,null);
+ actor.serial=1;
  actor.model=new NativeActorModel(3);actor.model.psca=psca;
  bindNativeEventModelAttachment(child,[parent],model,row);
  assert.strictEqual(model.parent,actor.model);assert.equal(model.i16(224),-1);
@@ -85,7 +86,7 @@ test('EVTMDL borrows the first matching character model and honors the signed at
  assert.ok(Math.abs(nativeEventAngleDelta(3.1,-3.1)-(Math.PI*2-6.2))<.000001);
 });
 
-test('Steam e04_174 EVTPTC shares the live event model pose and releases its borrowed attachment at track end',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam e04_174 EVTPTC and EVTMDL borrow only the live event model pose',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [raw,maps,events,characters,pchr,ptcl]=await Promise.all(['data/_evt/e04_174_000.ev8',...['maps','event','character','pchr','ptcl'].map(n=>'data/_dat/'+n+'64.bnd')].map(path=>reader.bytes(path)));
@@ -119,7 +120,11 @@ test('Steam e04_174 EVTPTC shares the live event model pose and releases its bor
       emitterSamples.push({position:next,heading:nextHeading,size:nextSize});handle.move(next,nextHeading,nextSize);
      }};
     }}};
-    resource.attachConsumer(()=>{endNativeEventParticle(particle);releaseNativeEventModel(parent,modelOwner);});
+    let child:NativeEventTask|undefined;
+    resource.attachConsumer(()=>{
+     endNativeEventParticle(particle);releaseNativeEventModel(parent,modelOwner);
+     if(child)releaseNativeEventModel(child,modelOwner);
+    });
     const active={index:0,flags:2,durationTicks:320,elapsedTicks:32,frozen:false,initial:false,setup:false};
     try{
      sampleNativeEventParticle(particle,tasks,active,owner,clock);
@@ -149,9 +154,22 @@ test('Steam e04_174 EVTPTC shares the live event model pose and releases its bor
      const before=emitterSamples.length;
      sampleNativeEventParticle(particle,tasks,{...active,frozen:true},owner,clock);
      assert.equal(emitterSamples.length,before);
-     releaseNativeEventModel(parent,modelOwner);
+
+     const childActor=actors.allocate(modelId)!,childModel=childActor.model!;
+     const childRow=parent.records[0].slice(),childFields=new DataView(childRow.buffer,childRow.byteOffset,childRow.byteLength);
+     childRow[2608]=1;childFields.setInt16(2612,parent.group,true);
+     childRow.fill(0,2636,2668);childRow.set(psca.subarray(at,end),2636);
+     child={...parent,records:[childRow],memory:new Uint8Array(272),modelActor:{actor:childActor,generation:childActor.allocationGeneration}};
+     bindNativeEventModelAttachment(child,tasks,childModel,childRow);
+     assert.equal(childModel.parent,model);
+     actors.lifecycle.release(attached);
+     // BA850 leaves the task reference and original generation in place until the event ends.
+     assert.equal(parent.modelActor!.actor,attached);
+     assert.equal(attached.allocationGeneration,parent.modelActor!.generation);
      sampleNativeEventParticle(particle,tasks,active,owner,clock);
      assert.equal(particle.particleAttachment,undefined);assert.deepEqual(emitterSamples.at(-1)?.position,[0,0,0]);
+     sampleNativeEventModel(child,tasks,{...active,frozen:true},modelOwner,clock);
+     assert.equal(childModel.parent,null);assert.equal(child.parentGeneration,undefined);
     }finally{await resource.dispose();}
     assert.equal(actors.lifecycle.size,0);assert.equal(particle.eventParticle,undefined);
     const drainTicks=Math.max(100,...nativeBpeSpriteTracks(resources.effects.get(effect)!).map(track=>track.life[1]))+1;

@@ -1,7 +1,7 @@
 import type {NativeEventSample} from './event-timeline.ts';
 import type {NativeBpeRuntime} from './native-bpe-runtime.ts';
 import type {NativeCharacterResources} from './native-character-preload.ts';
-import type {NativeEventTask} from './native-event-tasks.ts';
+import {liveNativeEventActor,type NativeEventTask} from './native-event-tasks.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform} from './native-event-animation.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
@@ -24,14 +24,13 @@ export function nativeEventParticleName(row:Uint8Array){
 
 /** 06E200 borrows the first active task in the authored group and caches its part. */
 function particleAttachment(task:NativeEventTask,tasks:readonly NativeEventTask[],row:Uint8Array,v:DataView){
- const bound=task.particleAttachment,actor=bound?.task.modelActor;
- if(bound?.task.active&&actor&&actor.generation===actor.actor.allocationGeneration&&actor.actor.model===bound.model&&bound.model.allocationGeneration===bound.generation)return bound;
+ const bound=task.particleAttachment;
+ if(bound?.task.active&&liveNativeEventActor(bound.task)?.model===bound.model&&bound.model.allocationGeneration===bound.generation)return bound;
  task.particleAttachment=undefined;
  const target=tasks.find(t=>t.active&&t.group===v.getInt16(2608,true));
  if(!target||(target.type!==23&&target.type!==24))return;
- const slot=target.modelActor;
- if(!slot||slot.generation!==slot.actor.allocationGeneration||!slot.actor.model)return;
- const model=slot.actor.model;
+ const model=liveNativeEventActor(target)?.model;
+ if(!model)return;
  if(!model.psca)throw Error('Native 06E200 EVTPTC parent PSCa unavailable');
  const name=row.subarray(2632,2664),end=name.indexOf(0);
  const part=Math.max(0,findNativePscaNamedPart(model.psca,end<0?name:name.subarray(0,end)));

@@ -33,8 +33,7 @@ export function bindNativeEventModelAttachment(task:NativeEventTask,tasks:readon
  }else{
   const group=v.getInt16(2612,true),target=tasks.find(t=>t.active&&t.group===group);
   if(target){
-   const slot=target.type===23||target.type===24?target.modelActor:undefined;
-   const parent=slot&&slot.actor.allocationGeneration===slot.generation?slot.actor.model:null;
+   const parent=target.type===23||target.type===24?liveNativeEventActor(target)?.model:null;
    if(!parent)return;
    if(parent===model)throw Error('Native EVTMDL self attachment');
    if(!parent.psca)throw Error('Native EVTMDL parent PSCa unavailable');
@@ -132,7 +131,10 @@ export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly Nativ
  }
  const model=actor.model,channel=model?.channels[0];
  if(!model||!channel)throw Error('Native 074800 EVTMDL primary model/channel unavailable');
- if(model.parent&&(!model.parent.actor||model.parent.allocationGeneration!==task.parentGeneration))model.parent=null;
+ const parent=model.parent;
+ if(parent&&(!parent.actor?.serial||parent.actor.model!==parent||parent.allocationGeneration!==task.parentGeneration)){
+  model.parent=null;task.parentGeneration=undefined;
+ }
  if(changed||created){
   if(changed)requestNativeActorMotion(actor,clip);
   channel.clip=clip;
