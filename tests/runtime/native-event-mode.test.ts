@@ -3279,12 +3279,19 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
        const shieldRow=shieldEvent.placements().find(p=>p.type==='character'&&p.group===2&&p.id===1);
        assert.ok(shieldRow);
        const spawnShield=await enemies.prepareGenerated(shieldRow.data,shieldRow.chunk,id=>preload.prepare(id));
+       const scoutRow=debrisEvent.placements().find(p=>p.type==='character'&&p.group===15&&p.id===1);
+       assert.ok(scoutRow);
+       const idleScoutRecord=scoutRow.data.slice();
+       // Stop the placement's scripted combat entry so +480 sees ordinary AI state 1.
+       new DataView(idleScoutRecord.buffer,idleScoutRecord.byteOffset).setInt16(2602,19,true);
+       const spawnScout=await enemies.prepareGenerated(idleScoutRecord,scoutRow.chunk,id=>preload.prepare(id));
        for(const {allocate,reaction} of [
         {allocate:()=>debrisPlacement.createObject(pool,debrisRow,395,null),reaction:'debris'},
         {allocate:allocateRecovery,reaction:'launch'},
         {allocate:spawnFall,reaction:'forcedFall'},
         {allocate:spawnRescue,reaction:'rescue'},
         {allocate:spawnShield,reaction:'shield'},
+        {allocate:spawnScout,reaction:'scout'},
        ]){
         const target=allocate();
         assert.ok(target instanceof NativePoolActor);
@@ -3294,6 +3301,7 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
          // bit that the authored, attackable rescue actor already has.
          if(reaction!=='debris'&&reaction!=='rescue')target.flags|=0x800;
          if(reaction==='rescue')assert.equal(target.flags&0x801,0x800);
+         if(reaction==='scout')target.workView.setInt16(80,30000,true); // Keep the knockback nonlethal to observe action 31.
          const body=target.physics!,halfX=body.halfX,model=target.model!;
          const shield=reaction==='shield'?target.attachments[2]!:null;
          if(shield)assert.equal(shield.model!.parent,model);
@@ -3340,6 +3348,17 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
           }else if(shield){
            assert.equal(target.attachments[2],shield);assert.equal(shield.model!.parent,null);
            assert.ok(attackCues.slice(cueCount).some(([cue,kind])=>cue===50024&&kind===4));
+          }else if(reaction==='scout'){
+           enemies.discard(falling);
+           const action=()=>target.workView.getInt16(190,true);
+           const visited=new Set<number>([action()]);
+           for(let n=0;n<240&&action()!==31;n++){
+            solver.advance(body,[],clock);
+            for(let axis=0;axis<3;axis++)model.position[axis]=body.position[axis];
+            advanceHazardControllers();visited.add(action());
+           }
+           assert.equal(action(),31,`scout recovery visited ${[...visited]}`);
+           assert.ok(visited.has(26));
           }
          }
         }finally{enemies.discard(falling);enemies.discard(target);}
