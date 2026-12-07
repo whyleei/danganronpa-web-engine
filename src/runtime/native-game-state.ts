@@ -125,15 +125,36 @@ export class NativeGameState {
  }
  get medalBalance(){return this.view.getInt32(0x84,true);}
  get medalsEarned(){return this.view.getInt32(0x31790,true);}
+ kotodamaShopChapter(){
+  return this.bytes.subarray(0x31760,0x31763).some(value=>(value<<24>>24)>0)?6:this.work[7];
+ }
+ ownedKotodamaModifiers(){
+  const count=this.view.getUint32(0x1a8,true);
+  if(count>32)throw Error('Native 099550 invalid acquired kotodama modifier count');
+  return Array.from({length:count},(_,i)=>this.view.getInt32(0x1ac+4*i,true));
+ }
  /** F0260 reads the seven scissor levels and the acquired modifier list. */
  shopStock(kotodama:NativeKotodamaReset):readonly[boolean,boolean]{
-  const v=this.view,scissors=Array.from(this.bytes.subarray(0x7c,0x83)).every(level=>level>=3);
-  const lastStage=this.bytes.subarray(0x31760,0x31763).some(value=>(value<<24>>24)>0);
-  const chapter=lastStage?6:this.work[7];
-  const count=v.getUint32(0x1a8,true);
-  if(count>32)throw Error('Native F0260 invalid acquired kotodama modifier count');
-  const acquired=new Set(Array.from({length:count},(_,i)=>v.getInt32(0x1ac+4*i,true)));
-  return [kotodama.availableShopModifiers(chapter).every(id=>acquired.has(id)),scissors];
+  const scissors=this.bytes.subarray(0x7c,0x83).every(level=>level>=3);
+  const acquired=new Set(this.ownedKotodamaModifiers());
+  return [kotodama.availableShopModifiers(this.kotodamaShopChapter()).every(id=>acquired.has(id)),scissors];
+ }
+ /** EE250 uses the same inventory as 0994F0. 098EE0/099560 add the
+  * modifier to the catalog, while 099500 publishes its newly acquired bit. */
+ buyKotodamaModifier(kotodama:NativeKotodamaReset,id:number,price:number){
+  const acquired=this.ownedKotodamaModifiers(),count=acquired.length;
+  if(count>=32||acquired.includes(id)||!kotodama.availableShopModifiers(this.kotodamaShopChapter()).includes(id)||
+   price!==kotodama.shopModifierPrice(id)||price>this.medalBalance)return null;
+  const result=this.awardMedals(-price),v=this.view;
+  v.setInt32(0x1ac+4*count,id,true);v.setUint32(0x1a8,count+1,true);
+  const word=4*(id>>>5),bit=1<<(id&31);
+  for(const offset of [0x3ac,0x3bc])v.setUint32(offset+word,v.getUint32(offset+word,true)|bit,true);
+  const catalog=v.getUint32(0x3ac,true);
+  let unlocked=0;
+  for(let bits=catalog;bits;bits&=bits-1)unlocked++;
+  if(unlocked>=16)result.trophies.push(17);
+  if(unlocked===32)result.trophies.push(18);
+  return result.trophies;
  }
  /** EF5C0 reads three prices per saved stat, with a seven-dword row stride. */
  scissorUpgrade(params:Uint8Array,row:number){
@@ -412,6 +433,29 @@ export class NativeKotodamaReset {
  availableShopModifiers(chapter:number){
   if(this.count<32||!Number.isInteger(chapter))throw Error('Native F0260 kotodama shop table unavailable');
   return Array.from({length:32},(_,i)=>i).filter(i=>this.view.getUint8(this.secondary+56*i+17)<=chapter);
+ }
+ private shopModifierOffset(id:number){
+  if(!Number.isInteger(id)||id<0||id>=Math.min(32,this.count))throw Error('Native KOTODAMA64 shop modifier unavailable');
+  return this.secondary+56*id;
+ }
+ shopModifierPrice(id:number){
+  const price=this.view.getInt32(this.shopModifierOffset(id)+12,true);
+  if(price<0)throw Error('Native KOTODAMA64 modifier price is negative');
+  return price;
+ }
+ shopModifier(id:number,language:number){
+  const row=this.shopModifierOffset(id),v=this.view;
+  if(!Number.isInteger(language)||language<0||language>=4)throw Error('Native KOTODAMA64 shop language outside 0..3');
+  const pointer=v.getBigUint64(row+24+8*language,true);
+  if(pointer<1n||pointer>BigInt(v.byteLength-2)||pointer%2n)throw Error('Native KOTODAMA64 modifier name outside source');
+  const begin=Number(pointer);
+  let end=begin;
+  while(end+2<=v.byteLength&&v.getUint16(end,true))end+=2;
+  if(end+2>v.byteLength)throw Error('Native KOTODAMA64 modifier name unterminated');
+  const name=new TextDecoder('utf-16le').decode(this.primary.data.subarray(begin,end));
+  return {id,name,attack:v.getInt32(row,true),capacity:v.getInt32(row+4,true),rate:v.getUint8(row+8),
+   price:this.shopModifierPrice(id),recommended:!!v.getUint8(row+16),chapter:v.getUint8(row+17),
+   defaultOrder:v.getUint8(row+(language===3?21:22))};
  }
  private validateWeapon(id:number){if(!Number.isInteger(id)||id<0||id>=8)throw Error('Native kotodama id outside0..7');}
  private multiplier(left:number,right:number){

@@ -83,7 +83,7 @@ export class NativeGameUi<T>{
   onResult?:(selected:0|1)=>void;
   phase:ChoicePhase;wait:number;captureTicks:number;capture?:{opacity:number};selected:0|1;
   unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;chapterSave:boolean;bucket:number;skipEvent:boolean;
-  shop:boolean;closingStarted:boolean;
+  shop:boolean;inlineShop:boolean;closingStarted:boolean;
  };
  private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
  private nextHelp:number|null=null;
@@ -175,7 +175,7 @@ export class NativeGameUi<T>{
  }
  lastChoice:{selected:0|1;flag:number|null;value:number|null}|null=null;
  get choiceStatus(){const c=this.choice;return c?{phase:c.phase,selected:c.selected,flag:c.choice.flag}:null;}
- get choiceCapture(){return this.choice?.chapterSave?undefined:this.choice?.capture;}
+ get choiceCapture(){return this.choice?.chapterSave||this.choice?.inlineShop?undefined:this.choice?.capture;}
  get choiceCaptureBucket(){return this.choice?this.choice.bucket-1:undefined;}
  bindChoice(bindings:ChoiceBindings){
   if(this.choiceBindings)throw Error('Native F2DC0 choice owner already bound');
@@ -259,9 +259,9 @@ export class NativeGameUi<T>{
  openChapterSaveChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
   this.openChoice({prompt,options,flag:null},0,undefined,onResult,true);
  }
- /** EFB67 starts the shared captured confirmation at bucket 4106. */
- openShopChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
-  this.openChoice({prompt,options,flag:null},1,undefined,onResult,false,4106,false,true);
+ /** EFB67 requests a captured background; EDCB0 and EE250 draw over the shop. */
+ openShopChoice(prompt:string,options:readonly [string,string]|readonly [],onResult:(selected:0|1)=>void,capture=true){
+  this.openChoice({prompt,options,flag:null},options.length?1:0,undefined,onResult,false,4106,false,true,!capture);
  }
  shopChoiceWork(){
   const work:NativeUiGeometry<T>[]=[];
@@ -271,13 +271,17 @@ export class NativeGameUi<T>{
   }
   return work;
  }
- private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false,bucket=chapterSave?4096:4105,skipEvent=false,shop=false){
+ private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false,bucket=chapterSave?4096:4105,skipEvent=false,shop=false,inlineShop=false){
   if(this.choiceHandle<0||!this.choiceBindings||this.choice)throw Error('Native F2DC0 choice owner is unavailable');
   const r=this.r(this.choiceHandle);
+  // F2130 style 1 uses the shop panel and its matching cursor art.
+  r.texture('p_sys_pl',r.textureSlot(shop?4:3));
+  for(const name of ['p_syso_cursor_yes','p_sys_cursor_no','p_sys_cursor_ok'])r.texture(name,r.textureSlot(shop?2:1));
   r.v.setInt32(288,bucket,true);
   r.visible(false);r.seekLabel('fl_stop');
-  this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:chapterSave?'opening':onResult?'capture':'lock',
-   capture:chapterSave?{opacity:0}:undefined,chapterSave,bucket,skipEvent,shop,closingStarted:false,hudHidden:false,
+  const direct=chapterSave||inlineShop;
+  this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:direct?'opening':onResult?'capture':'lock',
+   capture:direct?{opacity:0}:undefined,chapterSave,bucket,skipEvent,shop,inlineShop,closingStarted:false,hudHidden:false,
    activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:shop?0:4096};
   this.lastChoice=null;
  }
@@ -289,7 +293,7 @@ export class NativeGameUi<T>{
  updateChoice(delta:number,input:{advance?:boolean;choiceDirection?:number}){
   const c=this.choice;
   if(!c)return false;
-  const r=this.r(this.choiceHandle),b=this.choiceBindings!,enabled=!!this.globals.readByte(0x2fcf68),one=c.choice.options.length===1;
+  const r=this.r(this.choiceHandle),b=this.choiceBindings!,enabled=!!this.globals.readByte(0x2fcf68),options=c.choice.options.length;
   const stopped=()=>!r.bytes[4]||!!r.bytes[6];
   switch(c.phase){
    case 'lock':c.unlock=b.lock();c.phase='hide-hud';break;
@@ -323,7 +327,7 @@ export class NativeGameUi<T>{
       c.phase='accepted';c.onResult!(0);break;
      }
      c.phase='closing';
-    }else if(!one&&input.choiceDirection){
+    }else if(options===2&&input.choiceDirection){
      const selected=input.choiceDirection<0?0:1;
      if(selected!==c.selected)b.sound(5);
      c.selected=selected;
@@ -341,9 +345,9 @@ export class NativeGameUi<T>{
    case 'show-hud':b.hud(true);c.hudHidden=false;c.phase='unlock';break;
    case 'unlock':c.unlock?.(false);this.choice=undefined;return true;
   }
-  r.visibleName('p_syso_cursor_yes',!one&&c.selected===0);
-  r.visibleName('p_sys_cursor_no',!one&&c.selected===1);
-  r.visibleName('p_sys_cursor_ok',one);
+  r.visibleName('p_syso_cursor_yes',options===2&&c.selected===0);
+  r.visibleName('p_sys_cursor_no',options===2&&c.selected===1);
+  r.visibleName('p_sys_cursor_ok',options===1);
   return true;
  }
  choiceText(rules:NativeFontRules){
@@ -351,7 +355,7 @@ export class NativeGameUi<T>{
   if(!c?.capture?.opacity||!c.alpha||!this.globals.readByte(0x2fcf68))return [];
   const r=this.r(this.choiceHandle);
   const prompt=c.choice.prompt.split('\n'),index=prompt.length===2?137:136;
-  const buttonIndices=c.choice.options.length===1?[140]:[138,139];
+  const buttonIndices=c.choice.options.length===1?[140]:c.choice.options.length===2?[138,139]:[];
   const bucket=c.bucket+1;
   const opacity=Math.trunc(c.alpha/32)/128;
   const body=this.flash.textAnchor(index),position=r.clipPosition(body.name),work=[];

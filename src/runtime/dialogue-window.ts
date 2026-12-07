@@ -78,7 +78,7 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
  let rule=rules.rule(options.baseRule??speakerRule,options.colorVariant),x=16*(options.x??51),y=16*(options.y??455),visible=0;
  const start=x,out:NativeTextGlyph[]=[],stack:number[]=[];
  const normal=options.nativeLineScale===undefined?(options.baseRule??speakerRule):speakerRule;
- let firstGlyph=0,maxWidth=0;
+ let firstGlyph=0,maxWidth=0,spacing=0,horizontalSize:number|undefined;
  const centerLine=()=>{
   maxWidth=Math.max(maxWidth,Math.trunc((x-start-32)/16));
   if(options.centerLines===undefined)return;
@@ -92,14 +92,15 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
  for(let at=0;at<source.length;){
   if(source[at]==='<'){const m=/^<CLT\s*(\d*)>/.exec(source.slice(at));if(!m)throw new Error('Unsupported native dialogue text control');if(m[1]){stack.push(Number(m[1]));rule=select(Number(m[1]));}else{if(!stack.length)throw new Error('Native dialogue color stack underflow');stack.pop();rule=select(stack.at(-1)??0);}at+=m[0].length;continue;}
   if(source[at]==='#'){
-   // B9610 dispatches R (font rule), c (three RGB high nibbles) and . (delimiter).
-   const control=/^#(?:R(\d+)(?:\.(\d+))?|c([0-9a-fA-F]{1,3})|(\.))/.exec(source.slice(at));
+   // B9610 dispatches R (rule), c (RGB), i (spacing), u (horizontal scale), and . (delimiter).
+   const control=/^#(?:R(\d+)(?:\.(\d+))?|c([0-9a-fA-F]{1,3})|i(-?\d+)|u(\d+)|\.)/.exec(source.slice(at));
    if(control){
-    if(control[1])rule=rules.rule(Number(control[1]),Number(control[2]??0));
+    if(control[1]){rule=rules.rule(Number(control[1]),Number(control[2]??0));horizontalSize=undefined;}
     else if(control[3]){
      const rgb=parseInt(control[3],16);
      rule={...rule,color:(rgb&0xf00)<<12|(rgb&0xf0)<<8|(rgb&0xf)<<4};
-    }
+    }else if(control[4])spacing=16*Number(control[4]);
+    else if(control[5])horizontalSize=10*Number(control[5]);
     at+=control[0].length;continue;
    }
   }
@@ -111,9 +112,11 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
    continue;
   }
   if(visible++>=(options.visibleGlyphs??Infinity))break;
-  if(cp===32||cp===12288){x+=(cp===32?128:256)+32;continue;}
-  const font=fonts.get(rule.font);if(!font)throw new Error('Native font atlas not loaded: '+rule.font);const glyph=font.glyph(cp),width=Math.trunc(16*glyph.width*scale/1000),height=Math.trunc(16*glyph.height*scale/1000);
-  out.push({glyph,font:rule.font,rule,x:x/16,y:(y+Math.trunc(32*size/1000))/16,width:width/16,height:height/16});x+=width+32;
+  if(cp===32||cp===12288){x+=(cp===32?128:256)+32+spacing;continue;}
+  const font=fonts.get(rule.font);if(!font)throw new Error('Native font atlas not loaded: '+rule.font);
+  const glyph=font.glyph(cp),horizontalScale=Math.trunc(8*(horizontalSize??size)/15);
+  const width=Math.trunc(16*glyph.width*horizontalScale/1000),height=Math.trunc(16*glyph.height*scale/1000);
+  out.push({glyph,font:rule.font,rule,x:x/16,y:(y+Math.trunc(32*size/1000))/16,width:width/16,height:height/16});x+=width+32+spacing;
  }centerLine();return {glyphs:out,endX:x/16,endY:y/16,maxWidth};
 }
 

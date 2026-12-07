@@ -950,8 +950,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return [uv.getInt16(4*index,true),uv.getInt16(4*index+2,true)];
    },medals:()=>binding.game.medalBalance,soldOut:()=>binding.game.shopStock(kotodamaData),flash:flashTable,
    purchase:{
-    game:binding.game,params,readStrings:()=>bytes(noticeFiles.strings),trophy:recordTrophy,
-    prepareChoice:()=>gameUi.prepareChoice(),openChoice:(prompt,options,result)=>gameUi.openShopChoice(prompt,options,result),
+    game:binding.game,params,kotodama:kotodamaData,readStrings:()=>bytes(noticeFiles.strings),trophy:recordTrophy,
+    prepareChoice:()=>gameUi.prepareChoice(),openChoice:(prompt,options,result,capture)=>gameUi.openShopChoice(prompt,options,result,capture),
     updateChoice:(delta,input)=>gameUi.updateChoice(delta,input),cancelChoice:()=>gameUi.resetChoice(),
    },
    fade:binding.fade,palette:readFadePalette(params),
@@ -1252,7 +1252,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
-   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,37,38,39,55,60,61]});
+   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,34,35,36,37,38,39,55,60,61]});
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     origin:dialogueOrigin,

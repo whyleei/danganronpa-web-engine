@@ -467,7 +467,7 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
   const kotodama=new NativeKotodamaReset(stock);
   const cpkPaths=new Set(reader.index.assets.map(entry=>entry.path)),read=(path:string)=>reader.bytes(path);
   const rules=new NativeFontRules(await read('data/_dat/Font_Rule64.bnd')),shopFonts=new Map<number,NativeBitmapFont>();
-  for(const [id,name] of [[0,'FontNormal'],[2,'FontKids']] as const){
+  for(const [id,name] of [[0,'FontNormal'],[1,'FontDeco'],[2,'FontKids']] as const){
    const prefix='data/_font/ha/'+name;
    const [table,btx]=await Promise.all([read(prefix+'.table'),read(prefix+'.btx')]);
    const {width,height}=decodeBtx(btx);
@@ -538,8 +538,8 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
     cue:id=>cues.push(id),music:()=>{music=true;return ()=>{music=false;};},device:()=>0,
     buttonUv:index=>[uv.getInt16(index*4,true),uv.getInt16(index*4+2,true)],language:3,
     flash,fade:b.fade,palette:readFadePalette(params),medals:()=>b.game.medalBalance,soldOut:()=>b.game.shopStock(kotodama),
-    purchase:{game:b.game,params,readStrings:async()=>textBytes,trophy:id=>trophies.push(id),
-     prepareChoice:()=>shopUi.prepareChoice(),openChoice:(prompt,options,result)=>shopUi.openShopChoice(prompt,options,result),
+    purchase:{game:b.game,params,kotodama,readStrings:async()=>textBytes,trophy:id=>trophies.push(id),
+     prepareChoice:()=>shopUi.prepareChoice(),openChoice:(prompt,options,result,capture)=>shopUi.openShopChoice(prompt,options,result,capture),
      updateChoice:(delta,input)=>{shopUi.updateChoice(delta,input);},cancelChoice:()=>shopUi.resetChoice()}});
    const nativeWorld=new DataView(b.game.bytes.buffer,b.game.bytes.byteOffset,b.game.bytes.length);
    b.game.work[7]=2;nativeWorld.setInt32(0x84,1234,true);
@@ -624,6 +624,80 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    assert.equal(shop.state,'menu');assert.equal(shop.selected,1);
    assert.equal(ui.records.filter(Boolean).length,6); // Parent records and the shared choice asset.
    tick({...neutral,direction:-1});assert.equal(shop.selected,0);
+   tick({...neutral,confirm:true});
+   for(let i=0;i<42;i++)tick();
+   await shop.settled();
+   for(let i=0;i<42;i++)geometry=tick();
+   assert.ok(geometry.some(work=>work.texture&&work.bucket===4103));
+   const list=ui.records.find(record=>record?.names.has('p_shop_dkdm_cursor_000'));
+   assert.ok(list);
+   const available=kotodama.availableShopModifiers(2).filter(id=>id!==0).map(id=>kotodama.shopModifier(id,3));
+   assert.ok(available.length>8);
+   const defaultFirst=available.reduce((a,b)=>a.defaultOrder<=b.defaultOrder?a:b);
+   const names=()=>shop.text().filter(row=>available.some(item=>item.name===row.sourceText));
+   assert.equal(names()[0]?.sourceText,defaultFirst.name);
+   tick({...neutral,up:true,upHeld:true});
+   assert.equal(list.names.get('p_shop_dkdm_cursor_007')?.v.getUint8(22),1);
+   assert.notEqual(names()[0]?.sourceText,defaultFirst.name);
+   tick({...neutral,down:true,downHeld:true});
+   assert.equal(list.names.get('p_shop_dkdm_cursor_000')?.v.getUint8(22),1);
+   for(const key of ['attack','capacity','rate'] as const){
+    tick({...neutral,sort:true});
+    const first=available.find(item=>item.name===names()[0]?.sourceText);
+    assert.equal(first?.[key],Math.max(...available.map(item=>item[key])));
+   }
+   tick({...neutral,sort:true});assert.equal(names()[0]?.sourceText,defaultFirst.name);
+   tick({...neutral,sort:true});
+   const selected=available.find(item=>item.name===names()[0]?.sourceText);
+   assert.ok(selected);assert.equal(selected.attack,Math.max(...available.map(item=>item.attack)));
+   for(const text of shop.text())assert.ok(layoutNativeDialogue(text.sourceText,rules,shopFonts,text).glyphs.length);
+   const textPlay=shop.text().find(row=>row.sourceText.startsWith('#i-2'));
+   assert.ok(textPlay);
+   const sameLabel=textPlay.sourceText.slice(4);
+   assert.ok(layoutNativeDialogue(textPlay.sourceText,rules,shopFonts,textPlay).maxWidth<
+    layoutNativeDialogue(sameLabel,rules,shopFonts,textPlay).maxWidth);
+   nativeWorld.setInt32(0x84,selected.price-1,true);
+   tick({...neutral,confirm:true});assert.equal(cues.at(-1),0);assert.equal(shopUi.choiceStatus,null);
+   nativeWorld.setInt32(0x84,1234,true);
+   const equipBefore=b.game.bytes.slice(0x28,0x7c);
+   const waitForChoice=()=>{
+    for(let i=0;i<100&&shopUi.choiceStatus?.phase!=='waiting';i++)tick();
+    const choice=shopUi.choiceStatus;
+    assert.equal(choice?.phase,'waiting');
+    assert.equal(shopUi.choiceCapture,undefined);
+    return choice;
+   };
+   tick({...neutral,confirm:true});assert.equal(waitForChoice().selected,1);
+   assert.ok(tick().some(row=>row.bucket===4106));
+   const confirmation=shopUi.choiceText(rules);
+   assert.ok(confirmation.some(row=>row.sourceText.includes(String(1234-selected.price))));
+   assert.ok(confirmation.some(row=>row.sourceText.includes(selected.name)));
+   tick({...neutral,confirm:true});
+   for(let i=0;i<100&&shopUi.choiceStatus;i++)tick();
+   assert.equal(b.game.medalBalance,1234);
+   tick({...neutral,confirm:true});waitForChoice();
+   tick({...neutral,direction:-1});tick({...neutral,confirm:true});
+   for(let i=0;i<100&&b.game.medalBalance===1234;i++)tick();
+   assert.equal(b.game.medalBalance,1234-selected.price);
+   assert.deepEqual(b.game.ownedKotodamaModifiers(),[0,selected.id]);
+   assert.equal(globals.readDword(0x7b970c)&(1<<selected.id),1<<selected.id);
+   assert.equal(globals.readDword(0x7b971c)&(1<<selected.id),1<<selected.id);
+   assert.deepEqual(b.game.bytes.slice(0x28,0x7c),equipBefore);
+   assert.equal(cues.at(-1),971);
+   assert.equal(waitForChoice().selected,0);
+   tick();
+   const acknowledgement=shopUi.choiceText(rules);
+   assert.ok(acknowledgement.some(row=>row.sourceText.includes(selected.name)));
+   assert.ok(acknowledgement.every(row=>row.sourceText!==strings.read(265,3)&&row.sourceText!==strings.read(266,3)));
+   tick({...neutral,confirm:true});
+   for(let i=0;i<100&&shopUi.choiceStatus;i++)tick();
+   assert.equal(cues.at(-1),16);
+   assert.equal(list.names.get('p_shop_dkdm_stmp_tx_000')?.v.getUint8(22),1);
+   tick({...neutral,confirm:true});assert.equal(cues.at(-1),0);
+   assert.equal(b.game.medalBalance,1234-selected.price);
+   tick({...neutral,cancel:true});
+   for(let i=0;i<60&&shop.state==='submenu';i++)tick();
+   assert.equal(shop.state,'menu');assert.equal(ui.records.filter(Boolean).length,6);
    tick({...neutral,cancel:true});assert.equal(shop.state,'closing');
    for(let i=0;i<60&&shop.running;i++)tick();
    assert.ok(!shop.running&&!controlled&&!music);

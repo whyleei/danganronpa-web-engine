@@ -58,7 +58,7 @@ import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
-import {NATIVE_SCISSOR_SHOP_FILES,NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
+import {NATIVE_KOTODAMA_SHOP_FILES,NATIVE_SCISSOR_SHOP_FILES,NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
 import {NATIVE_PROFILE_FILE} from '../src/runtime/native-profile-overlay.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
@@ -708,7 +708,7 @@ try{
      add('data/_font/ha/'+font+'.table',{format:'bin'});
      add('data/_font/ha/'+font+'.btx',{format:'png'});
     }
-    for(const [file,kind] of [...NATIVE_SHOP_FILES,...NATIVE_SCISSOR_SHOP_FILES,['sys_pl.pak',28] as const]){
+    for(const [file,kind] of [...NATIVE_SHOP_FILES,...NATIVE_SCISSOR_SHOP_FILES,...NATIVE_KOTODAMA_SHOP_FILES,['sys_pl.pak',28] as const]){
      const path=nativeFlashResourcePath(file,kind,3);
      add(path,{format:'bin'});await flashAudio(path);
     }

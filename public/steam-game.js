@@ -42,9 +42,10 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     skipWait:dialogueSkipHeld,choiceDirection:direction};
   },
   takeArchiveInput:()=>{
-   const {up,down,upHeld,downHeld}=menuInput;
-   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection,up,down,upHeld,downHeld};
+   const {up,down,upHeld,downHeld,sort}=menuInput;
+   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection,up,down,upHeld,downHeld,sort};
    inputEdge=archiveCancel=false;choiceDirection=archivePadDirection=0;
+   menuInput.sort=false;
    return sample;
   },
   takeControllerChoiceInput:()=>{
@@ -575,7 +576,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    const touchFinisher=inputEdge&&session.finisherVisible&&session.gameInput.device==='touch';
    finisherFireEdge=input.firePressed||touchFinisher;
    if(touchFinisher)inputEdge=false;
-   menuInput=input.menu;
+   menuInput={...input.menu,sort:input.profilePressed};
    choiceDirection=input.choiceDirection||Number(!!(input.dpadPressed&0x2000))-Number(!!(input.dpadPressed&0x8000));
    archiveCancel=input.menuCancel;
    archivePadDirection=Number(!!(input.dpadPressed&0x2000))-Number(!!(input.dpadPressed&0x8000));
