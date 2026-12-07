@@ -3,10 +3,15 @@ import {multiplyAffine,nativeModelMatrixInto,selectPoseRecords} from './model-tr
 import type {NativeActorModel,NativeActorPool,NativePoolActor} from './native-actor-pool.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
+import type {ModelPrimitive} from './bnc-model.ts';
+import type {SkinPose} from './renderer3d.ts';
 
 const f=Math.fround;
 const valid=0x1000;
 const blend=(a:number,b:number,t:number)=>t===1?b:t===0?a:f(a+f(f(b-a)*t));
+const shadowCastersPerView=64;
+// Steam shaders 66/67 use the authored local position for every influence.
+const shadowSkinOffsets=new Float32Array(16*3);
 
 /** 002D77/002DCD apply the committed view before the model is evaluated. */
 export function prepareNativeCameraFacing(actor:NativePoolActor,yaw:number,pitch:number){
@@ -38,6 +43,10 @@ function blendRotation(a:Float32Array,b:Float32Array,t:number,out:Float32Array){
 type Joint={offset:number;applied:Float32Array;target:Float32Array;appliedRotation:Float32Array;
  targetRotation:Float32Array;matrix:Float32Array;basis?:Float32Array;worldBasis?:Float32Array};
 type Pose={generation:number;skeleton:BncAnimation;joints:Joint[];children:number[][];order:number[];visited:Uint8Array};
+export type NativeShadowCaster={
+ model:NativeActorModel;
+ draws:{primitive:ModelPrimitive;skin:SkinPose}[];
+};
 
 /** 1082E0/1073B0 writes the allocated joint records. The same matrix views
  * are used for 108180, 107140 attachments and the GPU bone palette. */
@@ -281,5 +290,31 @@ export class NativeModelPose {
  renderPalette(model:NativeActorModel,bones:readonly number[],out:Float32Array){
   for(let i=0;i<bones.length;i++)out.set(this.matrix(model,bones[i]),16*i);
   this.counts.palettes++;
+ }
+
+ /** 119900 collects shadow meshes in main-model submission order. 11A580
+  * indexes the submitting model's joint chain with the shadow mesh palette. */
+ prepareShadowCasters(models:Iterable<NativeActorModel>,focus:readonly [number,number],halfWidth:number){
+  const limit=f(f(halfWidth+20)**2);
+  const casters:NativeShadowCaster[]=[];
+  for(const model of models){
+   if(casters.length===shadowCastersPerView)break;
+   const shadow=model.shadow;
+   if((model.flags&3)!==2||!shadow)continue;
+   if(!model.parent){
+    const dx=f(model.position[0]-focus[0]),dy=f(model.position[1]-focus[1]);
+    if(f(f(dx*dx)+f(dy*dy))>=limit)continue;
+   }
+   const shape=shadow.resource?.model;
+   if(!this.pool.modelBusy[shadow.poolIndex]||!shape||!('primitives' in shape))
+    throw Error('Native 119900 shadow GPU packet unavailable');
+   const draws=shape.primitives.map(primitive=>{
+    const matrices=new Float32Array(16*16);
+    this.renderPalette(model,primitive.palette,matrices);
+    return {primitive,skin:{matrices,offsets:shadowSkinOffsets}};
+   });
+   casters.push({model,draws});
+  }
+  return casters;
  }
 }

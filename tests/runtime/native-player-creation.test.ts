@@ -1,4 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeActorPool,NativePoolActor,initializeNativeActorBounds} from '../../src/runtime/native-actor-pool.ts';
 import {NativeCharacterResources,type PreparedCharacterModel} from '../../src/runtime/native-character-preload.ts';
 import {NativeActorPlacement,nativeWcmPlacementWork} from '../../src/runtime/native-actor-placement.ts';import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';import {NativeWorldLoop,type NativeWorldSystems} from '../../src/runtime/native-world-loop.ts';
@@ -7,6 +9,67 @@ import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/r
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';import type {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';import type {NativeSceneTables} from '../../src/runtime/scene-data.ts';import type {NativeLinScanState} from '../../src/runtime/native-lin-scan.ts';
 import {createNativePlayerFixture as fixture} from '../fixtures/native-player.ts';
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
+import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
+import {decodeBtx} from '../../src/formats/btx.ts';
+
+test('Steam 119900 shadow geometry reuses the committed player and attachment joint palettes',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),{players,placement}=fixture();
+ try{
+  const [pchr,ptcl,chars]=await Promise.all(['pchr','ptcl','character'].map(name=>reader.bytes('data/_dat/'+name+'64.bnd')));
+  const state={settingsByte:0,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(pchr,ptcl,state,path=>reader.bytes(path),
+   async path=>decodeBtx(await reader.bytes(path),path),async path=>reader.index.assets.some(asset=>asset.path===path),()=>{});
+  const beforeState1=()=>assert.fail('Unexpected player state entry');
+  const pool=new NativeActorPool(resources,players,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),
+   releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+  const factory=new NativePlayerCreation(chars,pool,placement,{worldFlags:()=>0,initialPosition:()=>[0,0,0],
+   modelVisibility:()=>-1,preload:beforeState1,work22:()=>0,update:beforeState1,enterState1:beforeState1,
+   motionBanks:beforeState1,camera:beforeState1});
+  try{
+   // These are the body, animated attachments and their ordinary render recipes
+   // for Steam CHARACTER 1. The factory loads the three shadow recipes.
+   const characterTable=new DataView(chars.buffer,chars.byteOffset,chars.byteLength);
+   const record=Number(characterTable.getBigUint64(24,true))+72;
+   for(const offset of [0,6,12,18,20]){
+    const id=characterTable.getInt16(record+offset,true);if(id)await resources.model(id);
+   }
+   const player=await factory.createCharacter(1);
+   assert.ok(player?.model);
+   const body=player.model,face=player.attachments[0]!.model!,hair=player.attachments[1]!.model!;
+   const models=[body,face,hair],pose=new NativeModelPose(pool);
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   for(const model of models){
+    assert.equal(model.flags&2,2);
+    pose.evaluate(model,clock);
+   }
+   const focus:[number,number]=[body.position[0],body.position[1]];
+   const casters=pose.prepareShadowCasters(models,focus,5);
+   assert.deepEqual(casters.map(caster=>caster.model),models);
+   assert.deepEqual(casters.map(caster=>caster.draws.length),[9,1,3]);
+   assert.equal(pose.counts.evaluations,3);
+   for(const {model,draws} of casters){
+    const packet=model.shadow!.resource!.model;
+    assert.ok('primitives' in packet);
+    for(const [i,draw] of draws.entries()){
+     assert.equal(draw.primitive,packet.primitives[i]);
+     const expected=new Float32Array(16*16);
+     pose.renderPalette(model,draw.primitive.palette,expected);
+     assert.deepEqual(draw.skin.matrices,expected);
+     assert.ok(draw.skin.offsets.every(value=>value===0));
+    }
+    assert.equal(model.shadow!.flags&0x1000,0);
+   }
+   assert.deepEqual(pose.prepareShadowCasters(models,[focus[0]+25,focus[1]],5).map(caster=>caster.model),[face,hair]);
+   face.flags|=1;hair.flags&=~2;
+   assert.deepEqual(pose.prepareShadowCasters(models,focus,5).map(caster=>caster.model),[body]);
+   const staleShadow=body.shadow!;
+   players.player=player;
+   pool.lifecycle.discardPlayer(player);
+   assert.equal(pool.modelBusy[staleShadow.poolIndex],0);
+   assert.deepEqual(pose.prepareShadowCasters(models,focus,5),[]);
+  }finally{await resources.dispose();}
+ }finally{await reader.close();}
+});
 
 test('06F1B0 expands signed WCM camera sections and restores the authored zero-range defaults',()=>{
  const record=new Uint8Array(2636),src=new DataView(record.buffer);
