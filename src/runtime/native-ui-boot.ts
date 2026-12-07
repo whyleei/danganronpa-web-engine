@@ -282,7 +282,7 @@ export class NativeGameUi<T>{
   const direct=chapterSave||inlineShop;
   this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:direct?'opening':onResult?'capture':'lock',
    capture:direct?{opacity:0}:undefined,chapterSave,bucket,skipEvent,shop,inlineShop,closingStarted:false,hudHidden:false,
-   activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:shop?0:4096};
+   activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
   this.lastChoice=null;
  }
  private setChoiceFlag(active:boolean){
@@ -317,7 +317,6 @@ export class NativeGameUi<T>{
     }
     break;
    case 'waiting':
-    if(c.shop)c.alpha=Math.min(4096,c.alpha+8*delta);
     if(input.advance){
      if(c.choice.flag!==null)writeNativeScriptFlag(c.machine!.flags,c.choice.flag,Number(c.selected===0),c.machine!.nativeGlobals);
      const result={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
@@ -354,7 +353,10 @@ export class NativeGameUi<T>{
   const c=this.choice;
   if(!c?.capture?.opacity||!c.alpha||!this.globals.readByte(0x2fcf68))return [];
   const r=this.r(this.choiceHandle);
-  const prompt=c.choice.prompt.split('\n'),index=prompt.length===2?137:136;
+  const prompt=c.choice.prompt.split('\n');
+  // F2500 picks simple or question anchors from the supplied text buffer
+  // count. Both shop paths pass one buffer, even if its string contains LF.
+  const index=c.shop?(c.choice.options.length?136:134):prompt.length===2?137:136;
   const buttonIndices=c.choice.options.length===1?[140]:c.choice.options.length===2?[138,139]:[];
   const bucket=c.bucket+1;
   const opacity=Math.trunc(c.alpha/32)/128;

@@ -672,6 +672,7 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    const confirmation=shopUi.choiceText(rules);
    assert.ok(confirmation.some(row=>row.sourceText.includes(String(1234-selected.price))));
    assert.ok(confirmation.some(row=>row.sourceText.includes(selected.name)));
+   assert.ok(confirmation.every(row=>row.opacity===1));
    tick({...neutral,confirm:true});
    for(let i=0;i<100&&shopUi.choiceStatus;i++)tick();
    assert.equal(b.game.medalBalance,1234);
@@ -685,8 +686,12 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    assert.deepEqual(b.game.bytes.slice(0x28,0x7c),equipBefore);
    assert.equal(cues.at(-1),971);
    assert.equal(waitForChoice().selected,0);
-   tick();
    const acknowledgement=shopUi.choiceText(rules);
+   const modal=ui.records.find(record=>record?.names.has('p_sys_pl'));
+   const simpleAnchor=modal?.clipPosition(flash.textAnchor(134).name);
+   assert.ok(simpleAnchor);
+   assert.equal(acknowledgement[0]?.y,Math.trunc(simpleAnchor[1]));
+   assert.equal(acknowledgement[0]?.opacity,1);
    assert.ok(acknowledgement.some(row=>row.sourceText.includes(selected.name)));
    assert.ok(acknowledgement.every(row=>row.sourceText!==strings.read(265,3)&&row.sourceText!==strings.read(266,3)));
    tick({...neutral,confirm:true});
