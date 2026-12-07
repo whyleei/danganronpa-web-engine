@@ -710,6 +710,19 @@ try{
     await cue(resolveNativeSe(sound,180),true);
    }
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
+   if(opcode===0x7030&&word(p)===0x31){
+    // 0889A0 prepares the 087490 Flash instances and the 2FD460 texture table.
+    for(const name of ['event','target','heart','clear','gameover','danger']){
+     const kind=name==='event'||name==='target'||name==='heart'?27:28;
+     const path=nativeFlashResourcePath('shokushu_'+name+'.pak',kind,3);
+     add(path,{format:'bin'});await flashAudio(path);
+    }
+    for(const name of ['alert_01','alert_02','alert_bg_00','alert_bg_01','alert_bg_02','bg','cursor','hart_00','hart_01',
+     'hit','komaru_00','komaru_01','komaru_02','syokusyu_00','syokusyu_01','cutin','gekitai','syokusyu','hand_000','hand_001','hand_002'])
+     add(nativeUiResourcePath('tentacle_'+name+'.btx',22,3),{format:'bin'});
+    await cue(resolveNativeBgm(sound,42)); // 08C300
+    for(const id of [5,454,1105])await cue(resolveNativeSe(sound,id),true); // 08B2A0/08AB60
+   }
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x703e||opcode===0x7030&&word(p)===0x48){
     add('data/_dat/strings64.bnd',{format:'bin'});
