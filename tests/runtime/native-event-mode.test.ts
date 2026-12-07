@@ -5026,9 +5026,15 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
    const aiming=new NativePlayerAiming(pool,startup,residueUi);
    let aiChoice:number|undefined,aiArgument=0,scoutAlarms=0;
    let ballScissorCharges=0;
+   const ballShockCues:number[]=[],ballShockEffects:number[]=[];
+   const shockTuning=nativeEnemyShockTiming(new DataView(params.buffer,params.byteOffset,params.byteLength),Number(params.readBigUInt64LE(24)));
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:style=>controlStyles.push(style),
     scissorCharge:()=>{ballScissorCharges++;},
+    shock:{...shockTuning,cue:id=>ballShockCues.push(id),effect:(id,position,heading)=>{
+     ballShockEffects.push(id);
+     return particles.start(resources.effects.get(id)!,[...position],heading);
+    }},
     projectileRandom:g.random,
     contactProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
     flyingWindupTicks:params.readInt16LE(Number(params.readBigUInt64LE(24))+1308),
@@ -5475,6 +5481,11 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         assert.ok(enemies.offerStandardHit(scissorTarget,[x+2,y,z],[x+.2,y,z],0,320,false,4));
         enemies.updateControllers(2,clock,sweepPose,motion);
         assert.equal(action(),55);assert.equal(hp(),initialHp-40);
+        const effectsBeforeShock=ballShockEffects.length;
+        assert.ok(enemies.offerStandardHit(scissorTarget,[x+2,y,z],[x+.2,y,z],0,100,false,2));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(action(),55);assert.equal(hp(),initialHp-40);
+        assert.equal(ballShockEffects.length,effectsBeforeShock);
         cut(16);
         assert.equal(action(),47);assert.equal(ballScissorCharges,2);assert.equal(hp(),initialHp-40);
         assert.equal(scissorTarget.physics!.halfX,Math.fround(halfWidth*.5));
@@ -5492,6 +5503,30 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         });
         assert.equal(dancer.workView.getInt16(80,true),hp);
        }finally{enemies.discard(dancer);}
+       for(const type of ['direct','chain'] as const){
+        const stunned=spawnFall();
+        assert.ok(stunned instanceof NativePoolActor);
+        try{
+         const [x,y,z]=stunned.model!.position,hp=stunned.workView.getInt16(80,true);
+         const beforeCues=ballShockCues.length,beforeEffects=ballShockEffects.length;
+         placement.place(target,[x+20,y,z],0);
+         if(type==='direct')assert.ok(enemies.offerStandardHit(stunned,[x+2,y,z],[x+.2,y,z],0,100,false,2));
+         else{
+          const controller=slots.find(c=>c?.actor===stunned)!;
+          assert.ok('offerChainShock' in controller&&typeof controller.offerChainShock==='function');
+          controller.offerChainShock([x+2,y,z],60);
+         }
+         enemies.updateControllers(2,clock,sweepPose,motion);
+         assert.equal(stunned.workView.getInt16(190,true),type==='direct'?92:49);
+         assert.equal(ballShockCues.length,beforeCues+(type==='direct'?1:0));
+         assert.equal(ballShockEffects.length,beforeEffects+(type==='direct'?2:1));
+         const damage=Math.trunc((type==='direct'?100:60)*stunned.workView.getInt16(type==='direct'?214:228,true)/100);
+         for(let n=0;n<2;n++)tick(()=>{
+          stunned.model!.flags&=~0x1000;motion.update(stunned.model!,clock);
+         });
+         assert.equal(stunned.workView.getInt16(80,true),hp-damage);
+        }finally{enemies.discard(stunned);}
+       }
        const safeMap=map;
        const advanceHazardControllers=(afterMotion?:()=>void)=>{
         enemies.updateControllers(0,clock,sweepPose,motion);

@@ -559,7 +559,7 @@ class PlacedEnemyController {
   if(hit.selection===10){this.applyBallFallImpact(frame,hit);return;}
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
   if(this.kind===5&&hit.selection===8){this.applyBallHeavyHit(frame,hit);return;}
-  if(this.kind===5&&hit.priority&&![4,5,6,15,16].includes(hit.selection))
+  if(this.kind===5&&hit.priority&&![2,4,5,6,9,15,16].includes(hit.selection))
    throw Error('Native0371A0 class5 hit reaction unavailable: '+hit.selection);
   if(this.rampage){
    // 067A60 turns an ordinary contact into the wake action outside these
@@ -611,6 +611,15 @@ class PlacedEnemyController {
    this.applyDanceHit(frame,hit);
    return;
   }
+  if(this.kind===5&&hit.selection===2&&work.getInt16(190,true)===55){
+   // 041800 rejects direct shock during a roll. 0379A0 still emits the contact.
+   if(!this.hitEffectCooldown){
+    if(!frame.impact)throw Error('Native0379A0 ball shock impact owner unavailable');
+    frame.impact(hit.origin,2,false);this.hitEffectCooldown=4;
+   }
+   this.pendingHit=null;
+   return;
+  }
   if(this.kind===4&&!hit.powered&&hit.priority===3&&
    (hit.selection===2||this.shieldAttached&&hit.selection<=1&&work.getInt16(190,true)!==23)){
    if(hit.selection!==2){
@@ -632,7 +641,7 @@ class PlacedEnemyController {
    this.pendingHit=null;
    return;
   }
-  if(hit.priority>2&&!(this.shieldAttached&&hit.priority===3&&work.getInt16(190,true)===23&&hit.selection<=1)&&
+  if(hit.priority>2&&!(this.shieldAttached&&hit.priority===3&&work.getInt16(190,true)===23&&hit.selection<=1)&&!(this.kind===5&&hit.selection===2)&&
    hit.selection!==3&&hit.selection!==7&&hit.selection!==8&&hit.selection!==9)throw Error('Native 0371A0 specialized enemy reaction unavailable');
   // 0371A0@37277 reduces a nonzero attack kind's priority 2 before dispatch.
   const weak=!this.rescue&&hit.selection===0&&hit.priority===2;
