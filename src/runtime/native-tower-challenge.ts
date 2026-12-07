@@ -13,6 +13,7 @@ import type {NativeModelPose} from './native-model-pose.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import {NativeUnsupportedEnemyController} from './native-character-spawn.ts';
 import type {WorldTrigger} from './world-interaction.ts';
+import type {NativeBigBangArena,NativeSweepRibbon} from './native-big-bang-combat.ts';
 
 type TowerConfig={breachFlag:number;clearFlag:number;guardianGroup:number;waveSlots:number};
 export type NativeTowerConfig=TowerConfig&{groups:readonly [number,number];waveGroups:readonly number[]};
@@ -47,6 +48,7 @@ type TowerState={resource:NativeEventDataResource;map:NativeMapCollision;config:
  * map and actor bodies. Only the temporary probe belongs to this operation. */
 export class NativeTowerChallenge {
  private state?:TowerState;
+ private arena?:NativeBigBangArena;
  private readonly pool:Pick<NativeActorPool<unknown>,'lifecycle'|'allocateBody'|'releaseBody'>;
  private readonly globals:NativeScriptGlobals;
  private readonly startup:NativePlayerStartupGlobals;
@@ -57,14 +59,22 @@ export class NativeTowerChallenge {
  private readonly playerTaskBusy:()=>boolean;
  private readonly sweepDependencies?:SweepDependencies;
  private beams:NativeTowerBeam[]=[];
+ private ribbons:readonly NativeSweepRibbon[]=[];
  constructor(pool:NativeTowerChallenge['pool'],globals:NativeScriptGlobals,startup:NativePlayerStartupGlobals,flags:Uint32Array,
   collision:()=>NativeMapCollision|null,player:()=>NativePoolActor|null,hide:()=>boolean,playerTaskBusy:()=>boolean,sweepDependencies?:SweepDependencies){
   this.pool=pool;this.globals=globals;this.startup=startup;this.flags=flags;this.collision=collision;
   this.player=player;this.hide=hide;this.playerTaskBusy=playerTaskBusy;
   this.sweepDependencies=sweepDependencies;
  }
- get active(){return !!this.state;}
+ get active(){return !!this.state||this.hasArena;}
+ get hasArena(){return !!this.arena?.live;}
  get frameBeams():readonly NativeTowerBeam[]{return this.beams;}
+ get frameRibbons():readonly NativeSweepRibbon[]{return this.ribbons;}
+ beginBigBang(resource:NativeEventDataResource,arena:NativeBigBangArena){
+  this.clear();
+  this.arena=arena;
+  resource.attachConsumer(()=>{if(this.arena===arena)this.clear();});
+ }
  begin(resource:NativeEventDataResource,config:NativeTowerConfig,marker:NativePoolActor,clock:NativeWorldClock){
   const map=this.collision(),channel=marker.model?.channels[0];
   if(!resource.ready||!map||!channel||!this.pool.lifecycle.owns(marker))throw Error('Native 093CE0 tower map or marker owner unavailable');
@@ -113,6 +123,7 @@ export class NativeTowerChallenge {
   if([config.breachFlag,config.clearFlag].some(flag=>flag<0||flag>=this.flags.length*32))throw Error('Native tower flag outside the save bitset');
  }
  private install(resource:NativeEventDataResource,map:NativeMapCollision,config:TowerConfig,groups:Ray[][][],waveSets:TowerState['waveSets'],sweep?:Sweep){
+  this.clear();
   const state:TowerState={resource,map,config,groups,waveSets,sweep,visible:true,phase:0,lightPhase:0,lightMode:0,
    baseLight:[this.startup.readDword(0x802d68),this.startup.readDword(0x802d78)]};
   resource.attachConsumer(()=>{if(this.state===state)this.clear();});
@@ -256,6 +267,7 @@ export class NativeTowerChallenge {
   else state.lightPhase=nextTick%period;
  }
  update(delta:number){
+  if(this.arena?.live){this.arena.stage(delta);return;}
   const state=this.state;
   if(!state)return;
   this.checkMap(state);
@@ -338,6 +350,7 @@ export class NativeTowerChallenge {
  }
  stage(delta:number){
   this.beams=[];
+  this.ribbons=this.arena?.ribbons??[];
   const state=this.state;
   if(!state?.visible||this.hide())return;
   this.checkMap(state);
@@ -351,7 +364,7 @@ export class NativeTowerChallenge {
   }
   state.phase=(state.phase+2*delta)%period;
  }
- clear(){this.state=undefined;this.beams=[];}
+ clear(){this.arena?.dispose();this.arena=undefined;this.state=undefined;this.beams=[];this.ribbons=[];}
  private checkMap(state:TowerState){
   if(!state.resource.ready||this.collision()!==state.map)throw Error('Native tower lost its EV or collision owner');
  }

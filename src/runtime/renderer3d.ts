@@ -2,6 +2,7 @@ import { identityMatrix,requireMatrix } from './model-transform.ts';
 import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 import type {NativeTowerBeam} from './native-tower-challenge.ts';
+import type {NativeSweepRibbon} from './native-big-bang-combat.ts';
 import type {NativeShadowCaster} from './native-model-pose.ts';
 import type {ModelPrimitive} from './bnc-model.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
@@ -394,6 +395,19 @@ export class Renderer3D {
       }
     }finally{gl.disable(gl.BLEND);gl.depthMask(true);}
     return count;
+  }
+  /** 0903E0 submits planar, untextured 11F200 quads after the world. */
+  drawWorldRibbons(ribbons:readonly NativeSweepRibbon[]){
+    if(!ribbons.length)return 0;
+    this.ensureQuad();
+    const gl=this.gl,model=identityMatrix();
+    gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ZERO);
+    try{
+      for(const {positions,alpha,endAlpha} of ribbons)
+        this.drawQuad({positions,uvs:[0,0,0,0,0,0,0,0],color:[1,1,0,1]},model,3,[alpha,endAlpha]);
+    }finally{gl.disable(gl.BLEND);gl.depthMask(true);}
+    return ribbons.length;
   }
   /** FE6B0 type 9, using 120D10's alpha, additive and reverse-subtract states. */
   drawParticleSprites<T extends {width:number;height:number}>(sprites:readonly NativeParticleSprite<T>[],camera:{yaw:number;pitch:number},resolve:(texture:T)=>number){

@@ -12,6 +12,7 @@ import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runti
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
 import {applyNativeBigBangWeakPoint,nativeBigBangTuning} from '../../src/runtime/native-big-bang-combat.ts';
+import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -1895,7 +1896,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
   const [maps,events,characters,models,effects,tuning,kotodama,params]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0);
+  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,h,contexts}=fixture(1,0);
   const event=new NativeEventFile(await read('data/_evt/'+tables.event(1128).file));
   const mapTrack=event.animationTracks().find(track=>track[0]?.type==='OBJTYP_DSOMAP')!;
   const mapId=new NativeMapTable(maps).eventMapId(nativeEventMapName(mapTrack[0].data));
@@ -1922,6 +1923,16 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
+  const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
+  const eventPath='data/_evt/'+tables.event(1128).file;
+  let usePrepared=false;
+  await contexts.pop();h.commit([84,203,5],lin);contexts.attachCurrent(lin);
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async path=>usePrepared&&path===eventPath?prepareEventArtifact(await read(path)):read(path),
+   {create:unexpected,tag:tagNativePlacedActor},null);
+  const challenge=new NativeTowerChallenge(pool,g,globals,b.game.flags,()=>map,()=>player,()=>false,()=>false);
+  commands.bindTowerChallenge({owner:challenge,clock:()=>clock,bigBang:resource=>enemies.beginBigBangArena(resource)});
+  b.world.flags=0x100000;await commands.event(1128);b.world.flags=0;
   await resources.model(1);
   const player=pool.allocate(1)!;
   actors.players.player=player;
@@ -1930,6 +1941,15 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    await factory.prepareCharacter(81);
    const boss=await enemies.create(record.data,record.index);
    assert.ok(boss instanceof NativePoolActor);
+   const vm=new LinMachine(lin,{host:commands,work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
+   vm.enterBorrowed(1219);
+   const start=vm.step();
+   assert.equal(start.kind,'continue',JSON.stringify(start));
+   assert.equal(vm.pc,1229);
+   assert.ok(challenge.hasArena);
+   const hazards=[...actors.ordered()].filter(actor=>actor.id>=317&&actor.id<=319);
+   assert.equal(hazards.length,3);
+   assert.ok(hazards.every(a=>a.model!.flags&1));
    const work=boss.workView,head=boss.attachments[0]!.model!,glasses=boss.attachments[1]!.model!;
    const marker=[...actors.ordered()].find(actor=>actor.id===320)!;
    assert.equal(actors.players.controllers[0]?.actor,boss);
@@ -1944,12 +1964,14 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(glasses.parent,head);assert.equal(glasses.u16(224),1);
    assert.ok(boss.model!.motionSet);assert.ok(boss.model!.channels[1]);
    const tick=()=>{
-    for(const actor of pool.actors)if(actor.serial)actor.update?.(actor,clock);
+    for(const actor of pool.actors)if(actor.serial&&!(actor.stageFlags&0x10))actor.update?.(actor,clock);
+    challenge.update(clock.integerDelta);
     enemies.updateControllers(0,clock,pose,motion);
     for(const actor of pool.actors)if(actor.serial&&actor.model){
      actor.model.flags&=~0x1000;
      motion.update(actor.model,clock);
     }
+    challenge.stage(clock.integerDelta);
    };
    tick();
    assert.equal(work.getUint16(144,true),1);
@@ -2048,16 +2070,58 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    for(let i=0;i<45;i++)tick();
    assert.equal(sweep.workView.getInt16(28,true),0);
    assert.ok(particles.uses(resources.effects.get(157)!));
+   const clips=new Set<number>();
    sweepTicks=0;
-   assert.throws(()=>{while(sweepTicks++<300)tick();},/01E5A0 Big Bang sweep projection/);
+   let ribbons=challenge.frameRibbons;
+   while(!cues.includes(569)&&sweepTicks++<320){
+    tick();
+    if(challenge.frameRibbons.length>ribbons.length)ribbons=challenge.frameRibbons;
+   }
+   assert.ok(cues.includes(567)&&cues.includes(568)&&cues.includes(569));
+   assert.equal(ribbons.length,63);
+   assert.ok(ribbons[0].alpha>ribbons.at(-1)!.endAlpha);
+   assert.ok(ribbons.every(work=>work.positions.length===12&&work.positions[2]===Math.fround(-7.45)));
+   const calls:string[]=[],gl=new Proxy({},{get(_target,key:string){
+    if(key===key.toUpperCase())return key;
+    if(key.startsWith('create'))return ()=>({key});
+    if(key==='getShaderParameter'||key==='getProgramParameter')return ()=>true;
+    if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+    return ()=>{calls.push(key);};
+   }}) as WebGL2RenderingContext;
+   const renderer=new Renderer3D(gl);
+   try{
+    assert.equal(renderer.drawWorldRibbons(ribbons),63);
+    assert.equal(calls.filter(call=>call==='drawElements').length,63);
+   }finally{renderer.dispose();}
+   assert.ok(particles.uses(resources.effects.get(178)!));
+   assert.ok(hazards.every(a=>!(a.model!.flags&1)));
+   player.word(36,0);
+   tick();
+   assert.equal(player.u16(1370),9);
+   assert.equal(player.hitSource?.actor,boss);
+   while(work.getUint16(144,true)===4&&sweepTicks++<660){clips.add(boss.model!.channels[0]!.clip);tick();}
+   assert.equal(work.getUint16(144,true),1);
+   assert.ok([...clips].some(clip=>clip===136||clip===137));
+   assert.ok([...clips].some(clip=>clip===138||clip===139));
+   assert.ok(hazards.every(a=>a.model!.flags&1));
    enemies.discard(boss);
    assert.equal(actors.placedCount,0);assert.equal(actors.players.controllerCount,0);
    assert.ok([boss,marker,sweep,...beams].every(actor=>!actors.owns(actor)));
+   assert.ok(hazards.every(actor=>!actors.owns(actor)));
    assert.equal(flags.length,0);
+   usePrepared=true;
+   const preparedLin=readPreparedLin(prepareLinArtifact(lin.data));
+   await contexts.pop();h.commit([84,203,5],preparedLin);contexts.attachCurrent(preparedLin);
+   b.world.flags=0x100000;await commands.event(1128);b.world.flags=0;
    globals.byte(0x7eaac4,0);
    const easy=await enemies.create(record.data,record.index);
    assert.ok(easy instanceof NativePoolActor);
    assert.equal(easy.workView.getInt16(96,true),15000);
+   const preparedVm=new LinMachine(preparedLin,{host:commands,work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
+   preparedVm.enterBorrowed(1219);
+   assert.equal(preparedVm.step().kind,'continue');
+   assert.equal(preparedVm.pc,1229);
+   assert.equal(challenge.hasArena,true);
    let easyTicks=0;
    while(easy.workView.getUint8(118)!==2&&easyTicks++<900)tick();
    assert.equal(easy.workView.getUint16(144,true),4);
@@ -2099,7 +2163,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.ok(cues.includes(1175));
    assert.equal(staggered.stageFlags&1,0);assert.ok(indicator.flags&1);
    enemies.discard(staggered);
-  }finally{actors.clearPlayers();actors.releaseAll();}
+  }finally{challenge.clear();actors.clearPlayers();actors.releaseAll();await contexts.pop();}
  }finally{await reader.close();}
 });
 

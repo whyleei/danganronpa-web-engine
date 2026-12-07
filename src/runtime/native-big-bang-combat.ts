@@ -2,9 +2,10 @@ import {NativePoolActor,type NativeActorModel,type NativeActorPool} from './nati
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+import type {NativeEventDataResource} from './native-event-resource.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
-import {requestNativePlayerMotion} from './native-player-motion-request.ts';
+import {requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeRandom} from './native-random.ts';
 import type {WorldPoint} from './native-world-state.ts';
@@ -100,9 +101,9 @@ export class NativeBigBangImpact {
  clear(){this.head=undefined;this.body=undefined;this.surface=undefined;this.alpha=0;this.phase=0;}
 }
 
-export const NATIVE_BIG_BANG_MODELS=[309,320,322] as const;
-export const NATIVE_BIG_BANG_EFFECTS=[153,155,157,160,177] as const;
-export const NATIVE_BIG_BANG_CUES=[565,575,576,1174,1175] as const;
+export const NATIVE_BIG_BANG_MODELS=[309,317,318,319,320,322] as const;
+export const NATIVE_BIG_BANG_EFFECTS=[153,155,157,160,177,178] as const;
+export const NATIVE_BIG_BANG_CUES=[565,567,568,569,575,576,1174,1175] as const;
 
 export type NativeBigBangBindings={
  globals:NativePlayerStartupGlobals; motion:NativeModelMotion; pose:()=>NativeModelPose|undefined;
@@ -115,7 +116,7 @@ export type NativeBigBangBindings={
 const earlyActions=[[3,3],[4,4],[10,10],[5,7],[4,4],[10,10],[3,3],[5,7]];
 const laterActions=[[4,4],[3,3],[10,10],[11,11],[5,7],[4,4],[11,11],[10,10],[5,7],[3,3]];
 const laserClips=[[109,110,111],[140,141,142],[144,145,146]] as const;
-const sweepClips=[[101,103],[102,104]] as const; // 0189B0 initial and projected phases
+const sweepClips=[[101,103,136,138],[102,104,137,139]] as const; // 0189B0 phases
 const smokeIntervals=[[30,90],[15,90],[5,30],[0,30]] as const; // 2DE760, both endpoints halved
 const weakPointTextureOffsets=[160,0,64,128,192] as const; // 01DD70, units of 64 / 16384
 // 2DE8B0. Headings and positions are authored absolute world coordinates.
@@ -125,6 +126,121 @@ const laserBeams=[
  [[-1.2740904092788696,-.2,-14.3,61],[-1.4486232995986938,11,-9.1,200],[-1.1519173383712769,-7.6,-13.4,260]],
 ] as const;
 const f=Math.fround;
+
+export type NativeSweepRibbon={positions:readonly number[];alpha:number;endAlpha:number};
+/** 08CD30/093400 installs this arena for the live boss selected by 040190. */
+export class NativeBigBangArena {
+ private readonly actors:NativeActorPool<unknown>['lifecycle'];
+ private readonly placement:NativeActorPlacement;
+ private readonly bindings:NativeBigBangBindings;
+ private readonly boss:NativePoolActor;
+ private readonly hazard:readonly [NativePoolActor,NativePoolActor,NativePoolActor];
+ private readonly bounds:readonly [number,number,number,number];
+ private previous:WorldPoint=[0,0,0];
+ private effect?:NativeEmitterHandle;
+ private readonly points:WorldPoint[]=Array(64);
+ private writes=0;
+ private remaining=0;
+ private closed=false;
+ constructor(pool:Pick<NativeActorPool<unknown>,'lifecycle'|'allocate'>,placement:NativeActorPlacement,bindings:NativeBigBangBindings,boss:NativePoolActor,resource:NativeEventDataResource){
+  this.actors=pool.lifecycle;this.placement=placement;this.bindings=bindings;this.boss=boss;
+  const rect=resource.volumes.find(volume=>volume.group===5&&volume.id===1);
+  if(!resource.ready||!rect)throw Error('Native 093400 Big Bang arena RECT00 unavailable');
+  const {cornerA:a,cornerB:b}=rect;
+  this.bounds=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
+  const models:NativePoolActor[]=[];
+  try{
+   for(const id of [317,318,319]){
+    const actor=pool.allocate(id,1);
+    if(!actor?.model)throw Error('Native 02D0F0 Big Bang sweep floor model unavailable');
+    models.push(actor);
+    placement.place(actor,[0,0,-7.5],0);
+    placement.heading(actor,f(-Math.PI/2));
+    actor.model.flags|=1;actor.stageFlags|=0x10;
+   }
+   if(!models[0].model!.channels[0])throw Error('Native 02D0F0 Big Bang sweep floor motion unavailable');
+   this.hazard=[models[0],models[1],models[2]];
+   this.hazard[1].update=()=>this.updateHazard();
+  }catch(error){
+   for(const actor of models)this.actors.release(actor);
+   throw error;
+  }
+ }
+ get live(){return !this.closed;}
+ private cameraPoint():WorldPoint{
+  const {globals}=this.bindings;
+  return [0,1,2].map(i=>f(globals.readFloat(0x802cc4+4*i)+globals.readFloat(0x802cf4+4*i))) as WorldPoint;
+ }
+ /** 02D220 positions the local pair. PCHR317 is the fixed arena layer. */
+ showHazard(side:number){
+  for(const [i,actor] of this.hazard.entries()){
+   if(i)this.placement.place(actor,[f(side?-5.954:6.046),f(-17.342),f(-7.5)],0);
+   requestNativeActorMotion(actor,0);
+   actor.model!.flags&=~1;
+  }
+ }
+ startHazard(){
+  this.effect=this.bindings.effect(178,this.cameraPoint(),1);
+  this.hazard[0].model!.channels[0]!.speed=64;
+  this.hazard[1].stageFlags&=~0x10;
+ }
+ stopHazard(){
+  this.hazard[0].model!.channels[0]!.speed=32;
+  for(const actor of this.hazard)actor.model!.flags|=1;
+  this.hazard[1].stageFlags|=0x10;
+  this.effect?.stop();this.effect=undefined;
+ }
+ private updateHazard(){
+  if(this.effect?.alive())this.effect.move(this.cameraPoint());
+  const player=this.actors.players.player,center=this.hazard[1].model!.position;
+  if(!(player instanceof NativePoolActor)||!player.model||player.stageFlags&0x21)return;
+  const dx=f(player.model.position[0]-center[0]),dy=f(player.model.position[1]-center[1]);
+  if(f(f(dx*dx)+f(dy*dy))<=9)return;
+  player.stageFlags|=8;player.word(1368,1);player.word(1370,9);player.bytes[1372]=0;
+  player.hitSource={actor:this.boss,generation:this.boss.allocationGeneration};
+  center.forEach((n,i)=>player.float(40+4*i,n));
+  player.word(38,player.u16(36));player.word(36,1);
+ }
+ resetTrack(){this.writes=0;}
+ append(point:WorldPoint){this.points[this.writes++%64]=point;this.remaining=1920;}
+ /** 091F60 clips the pending planar displacement and ages 0903E0's ribbon. */
+ stage(delta:number){
+  if(this.closed)return;
+  this.remaining=Math.max(0,this.remaining-delta);
+  const player=this.actors.players.player,body=player instanceof NativePoolActor?player.physics:null;
+  if(!body)return;
+  const [left,top,right,bottom]=this.bounds;
+  const [x,y,z]=body.position,pending=body.pendingMovement;
+  const px=f(x+pending[0]),py=f(y+pending[1]);
+  if(px>=f(left+.05)||py>=f(top+.05)||px<=f(right-.05)||py<=f(bottom-.05)){
+   if(px<left||px>right)pending[0]=0;
+   if(py<top||py>bottom)pending[1]=0;
+   if(x<=left||x>=right||y<=top||y>=bottom){this.previous.forEach((n,i)=>body.position[i]=n);return;}
+  }
+  this.previous=[x,y,z];
+ }
+ /** 0903E0 samples the newest 64 points, newest first, with 11F200 alpha. */
+ get ribbons():readonly NativeSweepRibbon[]{
+  if(this.closed||!this.remaining)return [];
+  const count=Math.min(64,this.writes),out:NativeSweepRibbon[]=[];
+  const age=f(this.remaining/1920);
+  const alpha=(index:number)=>{const value=Math.trunc(f(f(age-f(index/count))*127));return value<4?0:2*value/255;};
+  for(let i=0;i<count-1;i++){
+   const a=this.points[(this.writes-1-i)%64],b=this.points[(this.writes-2-i)%64];
+   const dx=f(a[0]-b[0]),dy=f(a[1]-b[1]),length=f(Math.hypot(dx,dy));
+   if(!length)continue;
+   const x=f(dx/length),y=f(dy/length),bx=f(b[0]-f(x*.002)),by=f(b[1]-f(y*.002));
+   out.push({positions:[a[0],a[1],a[2],bx,by,a[2],f(a[0]-f(y*.1)),f(a[1]+f(x*.1)),a[2],
+    f(bx-f(y*.1)),f(by+f(x*.1)),a[2]],alpha:alpha(i),endAlpha:alpha(i+1)});
+  }
+  return out;
+ }
+ dispose(){
+  if(this.closed)return;
+  this.stopHazard();this.closed=true;
+  for(const actor of this.hazard)this.actors.release(actor);
+ }
+}
 
 /** Class 13 installs an actor callback; its phase-4 virtuals are empty in 2105C8. */
 export class NativeBigBangController<T=unknown>{
@@ -136,7 +252,8 @@ export class NativeBigBangController<T=unknown>{
  private readonly originalRadius:number;
  private readonly beams:NativePoolActor[]=[];
  private windup?:NativeEmitterHandle;
- private sweep?:{actor:NativePoolActor;emitter?:NativeEmitterHandle};
+ private sweep?:{actor:NativePoolActor;emitter?:NativeEmitterHandle;elapsed?:number;direction?:number};
+ private arena?:NativeBigBangArena;
  readonly actor:NativePoolActor;
  private readonly pool:NativeActorPool<T>;
  private readonly placement:NativeActorPlacement;
@@ -188,6 +305,11 @@ export class NativeBigBangController<T=unknown>{
   globals.dword(0x7ebbc4,globals.readDword(0x7ebbc4)|4);
   enableRanges();
   globals.dword(0x7ebbc4,globals.readDword(0x7ebbc4)|1);
+ }
+ createArena(resource:NativeEventDataResource){
+  const arena=new NativeBigBangArena(this.pool,this.placement,this.bindings,this.actor,resource);
+  this.arena=arena;
+  return arena;
  }
  private parameter(offset:number){return this.bindings.params.getInt32(this.bindings.paramBase+offset,true);}
  private bone(model:NativeActorModel,index:number,local:WorldPoint,clock:NativeWorldClock){
@@ -269,6 +391,7 @@ export class NativeBigBangController<T=unknown>{
    const previous=work.getUint8(154);
    work.setUint8(154,previous===255?0:this.bindings.random.inclusive(0,2));
   }else{
+   this.arena?.resetTrack();
    work.setUint8(146,0);
    work.setInt16(150,0,true);
   }
@@ -384,7 +507,7 @@ export class NativeBigBangController<T=unknown>{
   const [x,y,z]=playerModel.position;
   this.placement.place(actor,[x,y,f(z+1)],0);
   model.scaleZ=100;model.flags|=0x41;
-  const sweep:{actor:NativePoolActor;emitter?:NativeEmitterHandle}={actor};
+  const sweep:NonNullable<NativeBigBangController<T>['sweep']>={actor};
   this.sweep=sweep;
   actor.workView.setInt16(28,1440,true);
   actor.update=(_actor,clock)=>{
@@ -395,7 +518,33 @@ export class NativeBigBangController<T=unknown>{
     if(!remaining)sweep.emitter=this.bindings.effect(157,this.bone(this.model,8,[0,-.0625,0],clock),1);
    }
    if(sweep.emitter?.alive())sweep.emitter.move(this.bone(this.model,8,[0,-.0625,0],clock));
+   if(sweep.elapsed!==undefined)this.projectSweep(sweep,model,clock);
   };
+ }
+ /** 01AD70 samples four points across the fixed tick. 01E5A0 advances the
+  * RNG but stores pattern 1 regardless of the draw. */
+ private projectSweep(sweep:NonNullable<NativeBigBangController<T>['sweep']>,model:NativeActorModel,clock:NativeWorldClock){
+  const arena=this.arena;
+  if(!arena?.live)throw Error('Native 01AD70 Big Bang arena owner released');
+  const elapsed=sweep.elapsed!,quarter=f(clock.floatingDelta*.25);
+  let time=elapsed,point:WorldPoint=[0,0,0];
+  for(let i=0;i<4;i++){
+   const ratio=f(time/2880),t=sweep.direction===1?f(1-ratio):ratio;
+   const angle=f(f(f(f(t*300)*f(2*Math.PI))/360)+f(2.0943951023931953));
+   point=[f(f(Math.cos(angle))*14),f(f(f(f(Math.sin(angle))*7)-10)-3),f(-7.45)];
+   arena.append(point);
+   time=f(time+quarter);
+  }
+  const next=f(elapsed+clock.floatingDelta);
+  if(next>2880){sweep.elapsed=undefined;model.flags|=1;return;}
+  sweep.elapsed=next;
+  const position=this.bone(this.model,8,[0,0,0],clock);
+  for(let i=0;i<3;i++)model.position[i]=position[i];
+  const x=f(position[0]-point[0]),y=f(position[1]-point[1]),z=f(position[2]-point[2]);
+  const horizontal=f(Math.hypot(x,y));
+  model.heading=f(Math.atan2(-y,-x));
+  model.float(128,f(f(Math.atan2(z,horizontal))+f(Math.PI/2)));
+  model.float(120,4);model.scaleZ=f(Math.hypot(horizontal,z));model.flags&=~1;
  }
  private advanceSweep(clock:NativeWorldClock,player:NativePoolActor){
   const work=this.actor.workView,channel=this.model.channels[0]!;
@@ -414,7 +563,7 @@ export class NativeBigBangController<T=unknown>{
   }
   const reaction=work.getInt8(113);
   if(reaction>0){this.enterStagger(13,reaction);return;}
-  const [start,project]=sweepClips[work.getUint8(146)];
+  const direction=work.getUint8(146),[start,project,hold,end]=sweepClips[direction];
   if(channel.clip===start){
    work.setUint8(120,4);
    if(channel.flags&1){
@@ -423,9 +572,32 @@ export class NativeBigBangController<T=unknown>{
    }
   }else if(channel.clip===project){
    work.setUint8(120,4);
-   const remaining=work.getInt16(148,true)-clock.integerDelta;
-   if(remaining<=0)throw Error('Native 01E5A0 Big Bang sweep projection owner unavailable');
-   work.setInt16(148,remaining,true);
+   const timer=work.getInt16(148,true);
+   if(timer){
+    const remaining=Math.max(0,timer-clock.integerDelta);
+    if(!remaining){
+     const arena=this.arena,sweep=this.sweep;
+     if(!arena?.live||!sweep)throw Error('Native 01E5A0 Big Bang sweep projection owner unavailable');
+     this.bindings.random.inclusive(1,4);
+     sweep.elapsed=0;sweep.direction=direction;
+     this.bindings.cue(567);
+     arena.showHazard(this.bindings.random.inclusive(0,1));
+     this.bindings.cue(568);
+    }
+    work.setInt16(148,remaining,true);
+   }
+   if(channel.flags&1){
+    if(!this.arena?.live)throw Error('Native 02D2C0 Big Bang floor owner unavailable');
+    this.arena.startHazard();this.bindings.cue(569);
+    work.setInt16(150,5760,true);this.request(hold,true);
+   }
+  }else if(channel.clip===hold){
+   work.setUint8(120,4);
+   const remaining=Math.max(0,work.getInt16(150,true)-clock.integerDelta);
+   work.setInt16(150,remaining,true);
+   if(!remaining){this.arena?.stopHazard();this.request(end,true);}
+  }else if(channel.clip===end&&(channel.flags&1)){
+   this.idle();
   }
  }
  private advanceStagger(clock:NativeWorldClock,player:NativePoolActor){
@@ -530,6 +702,7 @@ export class NativeBigBangController<T=unknown>{
  private releaseSweep(){
   const sweep=this.sweep;
   if(!sweep)return;
+  if(this.arena?.live)this.arena.stopHazard();
   sweep.emitter?.stop();
   this.pool.lifecycle.release(sweep.actor);
   this.sweep=undefined;
@@ -538,6 +711,7 @@ export class NativeBigBangController<T=unknown>{
   this.windup?.stop();this.windup=undefined;
   this.releaseBeams();
   this.releaseSweep();
+  this.arena?.dispose();
   this.pool.lifecycle.release(this.marker);
  }
  releaseActor=()=>this.releaseBody();

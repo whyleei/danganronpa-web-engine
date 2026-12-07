@@ -56,7 +56,8 @@ export class NativeContextCommands {
   startAutomaticPlacement?:(record:Uint8Array,current:()=>boolean)=>Promise<{actor:NativeWorldActor;rollback:()=>void}|undefined>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
- private tower?:{owner:Pick<NativeTowerChallenge,'active'|'begin'|'beginSweep'|'signal'|'startGuardian'>;clock:()=>NativeWorldClock};
+ private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasArena'|'begin'|'beginSweep'|'beginBigBang'|'signal'|'startGuardian'>;
+  clock:()=>NativeWorldClock;bigBang?:(resource:NativeEventDataResource)=>Parameters<NativeTowerChallenge['beginBigBang']>[1]};
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
  private objectPlacement?:ObjectPlacementOwner;
@@ -856,6 +857,8 @@ export class NativeContextCommands {
   const p=c.operands,type=word(p,2),operation=word(p,4),eventId=word(p,6);
   const tower=this.tower;
   if(!tower)return;
+  // Class 7's +72/+80/+88 point to the original empty virtual.
+  if(tower.owner.hasArena&&(operation===2||operation===3||operation>=10&&operation<=18))return {yield:false};
   if(operation>=10&&operation<=18&&!tower.owner.active)return {yield:false};
   if(operation===11){
    const binding=this.enemyGenerators,events=this.contexts.events;
@@ -863,10 +866,15 @@ export class NativeContextCommands {
    return this.waitForCommand(c,tower.owner.startGuardian(binding,()=>this.contexts.host.depth<8&&this.contexts.events===events));
   }
   if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
-  if(operation!==1||(type!==5&&type!==6))return;
+  if(operation!==1||(type!==5&&type!==6&&type!==7))return;
   if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
   const slot=this.contexts.events.find(event=>event.id===eventId);
   if(!(slot?.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native 093CE0 tower EV unavailable');
+  if(type===7){
+   if(!tower.bigBang)throw Error('Native 08CD30 Big Bang arena factory unavailable');
+   tower.owner.beginBigBang(slot.resource,tower.bigBang(slot.resource));
+   return {yield:false};
+  }
   const {jump,label}=readLinArgumentBlock(m.file,c);
   const fields=new Uint16Array(type===5?60:30);
   for(let pc=jump.nextOffset;pc<label.offset;){

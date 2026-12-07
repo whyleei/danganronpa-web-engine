@@ -22,6 +22,8 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
 import type {NativeBoss2Combat} from './native-boss2-combat.ts';
+import type {NativeEventDataResource} from './native-event-resource.ts';
+import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
@@ -3373,6 +3375,12 @@ export class NativePlacedEnemies<T> {
   const slot=actors.players.controllers.findIndex(c=>c?.actor===actor);
   if(slot!==-1)actors.releaseController(slot);
   else this.release(actor);
+ }
+ beginBigBangArena(resource:NativeEventDataResource){
+  const {players}=this.factory.pool.lifecycle,actor=nativeControllerCameraActor(players);
+  const controller=players.controllers.find(entry=>entry?.actor===actor);
+  if(!(controller instanceof NativeBigBangController))throw Error('Native 08CD30 directed Big Bang controller unavailable');
+  return controller.createArena(resource);
  }
  /** 03FC20 targets the controller attached to the live actor lease. */
  offerStandardHit(actor:NativePoolActor,source:Position,origin:Position,region:number,damage:number,powered:boolean,selection=0){

@@ -491,7 +491,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
  }
  function drawCommittedFrame(alpha){
-  const {background,drawWorld,fade,sprites,bands,towerBeams,showOverlay,map,mapUvOffsets,fog,lighting,capture,finisherBackground,shadow}=displayState;
+  const {background,drawWorld,fade,sprites,bands,towerBeams,worldRibbons,showOverlay,map,mapUvOffsets,fog,lighting,capture,finisherBackground,shadow}=displayState;
   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
   const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
   const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
@@ -520,13 +520,14 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    return handle;
   });
   const towerDraws=renderer.drawTowerBeams(towerBeams,interpolatedInput??displayCamera.input);
+  const ribbonDraws=renderer.drawWorldRibbons(worldRibbons);
   const bandDraws=renderer.drawScreenBands(bands,960,544);
   const uiDrawsBeforeCapture=capture?.layers?renderer.drawUiQuads(capture.layers[0],960,544):0;
   const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
   const uiDraws=finisherDraws+uiDrawsBeforeCapture+renderer.drawUiQuads(capture?.layers?.[1]??(capture?[]:displayUi),960,544);
   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
   return {mapDraws,characterDraws,shadowDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
-   total:mapDraws+characterDraws+shadowDraws+particleDraws+towerDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
+   total:mapDraws+characterDraws+shadowDraws+particleDraws+towerDraws+ribbonDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
  }
 
  const root=new SteamGameRoot(world,modeQueue,{
@@ -730,7 +731,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     capture:capture?{texture:captureTexture,opacity:capture.opacity,layers:captureLayers}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands(),
-    towerBeams:drawWorld&&mode===1&&submode===0?session.towerChallenge.frameBeams:[]};
+    towerBeams:drawWorld&&mode===1&&submode===0?session.towerChallenge.frameBeams:[],
+    worldRibbons:drawWorld&&mode===1&&submode===0?session.towerChallenge.frameRibbons:[]};
    const textures=new Set([...pendingUi,...pendingFinisherBackground].map(quad=>quad.texture).filter(id=>id!==undefined));
    for(const id of textures)if(!displayTextures.has(id))renderer.pinTexture(id);
    for(const id of displayTextures)if(!textures.has(id))renderer.unpinTexture(id);
