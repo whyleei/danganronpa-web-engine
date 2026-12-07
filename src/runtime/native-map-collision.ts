@@ -19,9 +19,17 @@ function cross(a:CollisionPoint,b:CollisionPoint,c:CollisionPoint):CollisionPoin
  const x=sub(b[0],a[0]),y=sub(b[1],a[1]),z=sub(b[2],a[2]),u=sub(c[0],a[0]),v=sub(c[1],a[1]),w=sub(c[2],a[2]);return [sub(mul(w,y),mul(v,z)),sub(mul(u,z),mul(w,x)),sub(mul(v,x),mul(u,y))];
 }
 /** 1091A0 uses (b-a)x(c-b), separately from109040's(c-a). */
-function slope(a:CollisionPoint,b:CollisionPoint,c:CollisionPoint){const x=sub(b[0],a[0]),y=sub(b[1],a[1]),z=sub(b[2],a[2]),u=sub(c[0],b[0]),v=sub(c[1],b[1]),w=sub(c[2],b[2]);
- let normal:CollisionPoint=[sub(mul(w,y),mul(v,z)),sub(mul(u,z),mul(w,x)),sub(mul(v,x),mul(u,y))];const length=f(Math.sqrt(add(add(mul(normal[0],normal[0]),mul(normal[1],normal[1])),mul(normal[2],normal[2]))));
- normal=length<f(.000001)?[0,0,1]:normal.map(n=>mul(n,div(1,length))) as unknown as CollisionPoint;const xy=f(Math.sqrt(add(mul(normal[0],normal[0]),mul(normal[1],normal[1]))));return (Math.trunc(div(mul(sub(f(Math.PI/2),f(Math.atan2(normal[2],xy))),360),f(2*Math.PI)))<<24)>>24;
+export function nativeFaceNormal(a:CollisionPoint,b:CollisionPoint,c:CollisionPoint):CollisionPoint{
+ const x=sub(b[0],a[0]),y=sub(b[1],a[1]),z=sub(b[2],a[2]),u=sub(c[0],b[0]),v=sub(c[1],b[1]),w=sub(c[2],b[2]);
+ const [nx,ny,nz]=[sub(mul(w,y),mul(v,z)),sub(mul(u,z),mul(w,x)),sub(mul(v,x),mul(u,y))];
+ const length=f(Math.sqrt(add(add(mul(nx,nx),mul(ny,ny)),mul(nz,nz))));
+ if(length<f(.000001))return [0,0,1];
+ const inverse=div(1,length);
+ return [mul(nx,inverse),mul(ny,inverse),mul(nz,inverse)];
+}
+function slope(a:CollisionPoint,b:CollisionPoint,c:CollisionPoint){
+ const [x,y,z]=nativeFaceNormal(a,b,c),xy=f(Math.sqrt(add(mul(x,x),mul(y,y))));
+ return (Math.trunc(div(mul(sub(f(Math.PI/2),f(Math.atan2(z,xy))),360),f(2*Math.PI)))<<24)>>24;
 }
 const orient=(a:CollisionPoint,b:CollisionPoint,x:number,y:number)=>sub(mul(sub(b[0],a[0]),sub(y,a[1])),mul(sub(b[1],a[1]),sub(x,a[0])));
 export class NativeMapCollision {

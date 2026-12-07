@@ -3,16 +3,17 @@ import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 import type {NativeTowerBeam} from './native-tower-challenge.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
-export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;uvTracks?:Float32Array;colors?:Float32Array;skin?:{positions:Float32Array;normals?:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
+export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;uvTracks?:Float32Array;colors?:Float32Array;normals?:Float32Array;skin?:{positions:Float32Array;normals?:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
 export type MapDrawState={
   pass:0|2|3;blend:'replace'|'alpha'|'additive';depthWrite:boolean;track:number;
-  twoSided:boolean;fogged:boolean;
+  twoSided:boolean;fogged:boolean;lit?:boolean;
 };
 export type MapFog={color:readonly [number,number,number,number];offset:number;slope:number};
 export type LightRgb=readonly [number,number,number];
 type LightBank={diffuse:LightRgb;ambient:LightRgb};
 export type NativeSceneLight={direction:LightRgb;main:LightBank;alternate:LightBank};
 export type NativeModelLight={bank:1|2;extra:LightRgb;fogged:boolean};
+const nativeMapLight:NativeModelLight={bank:1,extra:[0,0,0],fogged:false};
 export type NativeModelDrawStyle={uvOffset:readonly [number,number];blend:'one-one'};
 type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
 type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'|'blend'>&{texture?:number;bucket?:number};
@@ -110,8 +111,8 @@ export class Renderer3D {
     if((uvs&&(uvs.length!==count*2||uvs.some(n=>!Number.isFinite(n))))||(colors&&(colors.length!==count*4||colors.some(n=>!Number.isFinite(n))))) {gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid texture/color attributes');}
     if(uvTracks&&(uvTracks.length!==count||uvTracks.some(n=>!Number.isInteger(n)||n<0||n>7))){gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid model UV track indices');}
     const skin=data.skin;if(skin&&(skin.positions.length!==positions.length||skin.positions.some(n=>!Number.isFinite(n))||skin.boneIndices.length!==count*4||skin.weights.length!==count*4||skin.boneIndices.some(n=>!Number.isInteger(n)||n<0||n>15)||skin.weights.some(n=>!Number.isFinite(n)||n<0||n>1))){gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid GPU skin attributes');}
-    const normals=skin?.normals;
-    if(normals&&(normals.length!==positions.length||normals.some(n=>!Number.isFinite(n)))){gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid GPU skin normals');}
+    const normals=skin?.normals??data.normals;
+    if(normals&&(normals.length!==positions.length||normals.some(n=>!Number.isFinite(n)))){gl.deleteVertexArray(vao);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);throw new Error('Invalid GPU normals');}
     const uvTrackIndex=normals?20:17,stride=uvTrackIndex+Number(!!uvTracks),interleaved=new Float32Array(count*stride);
     for(let i=0;i<count;i++){
       const at=i*stride;
@@ -374,7 +375,7 @@ export class Renderer3D {
       gl.blendFuncSeparate(gl.SRC_ALPHA,state.blend==='alpha'?gl.ONE_MINUS_SRC_ALPHA:gl.ONE,gl.ONE,gl.ZERO);
     }
     const uv=2*state.track;
-    try{this.draw(id,model,tint,texture,undefined,undefined,state.fogged,undefined,offsets?.[uv],offsets?.[uv+1]);}
+    try{this.draw(id,model,tint,texture,undefined,undefined,state.fogged,state.lit?nativeMapLight:undefined,offsets?.[uv],offsets?.[uv+1]);}
     finally{
       gl.uniform1i(this.preserveZeroAlpha,0);
       if(state.blend!=='replace')gl.disable(gl.BLEND);

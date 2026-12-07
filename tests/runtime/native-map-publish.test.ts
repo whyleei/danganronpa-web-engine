@@ -207,14 +207,42 @@ test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:
  const reader=await localCpkReader();
  try{
   const table=new NativeMapTable(await reader.bytes('data/_dat/maps64.bnd'));
-  const load=async(id:number)=>decodeBnmMap(await reader.bytes('data/_map/'+table.record(id).geometry),true);
-  const [nine,seventeen,fiftyEight,seventyThree,oneOhOne]=await Promise.all([9,17,58,73,101].map(load));
+  const load=(id:number)=>reader.bytes('data/_map/'+table.record(id).geometry);
+  const sources=await Promise.all([9,17,58,73,101].map(load));
+  const [nine,seventeen,fiftyEight,seventyThree,oneOhOne]=sources.map(source=>decodeBnmMap(source,true));
   for(const map of [nine,seventeen,fiftyEight,seventyThree,oneOhOne])assert.equal(map.unsupported,undefined);
   const opaque=fiftyEight.packets.find(packet=>packet.blend==='replace')!;
   const translucent=nine.packets.find(packet=>packet.blend==='alpha')!;
   const additive=oneOhOne.packets.find(packet=>packet.blend==='additive')!;
   assert.deepEqual([opaque.pass,opaque.depthWrite,translucent.pass,translucent.depthWrite,additive.pass,additive.depthWrite],[0,true,2,true,2,false]);
   assert.ok(additive.geometry.colors!.some((value,i)=>i%4===3&&value===Math.fround(204/255)));
+  assert.equal(opaque.lit,false); // PSM9 face flag 0x2000 selects shader 25.
+  assert.equal(opaque.geometry.normals,undefined);
+  const source=sources[4],vertices=Number(source.readBigUInt64LE(16)),faces=Number(source.readBigUInt64LE(24));
+  const normals=Number(source.readBigUInt64LE(96)),uvs=Number(source.readBigUInt64LE(40));
+  const readPoint=(at:number)=>[0,4,8].map(offset=>source.readFloatLE(at+offset));
+  const byVertex=new Map<string,Set<string>>();
+  for(let i=0;i<source.readUInt32LE(faces);i++){
+   const face=faces+4+i*44,flags=source.readUInt16LE(face+16),uv=source.readInt16LE(face+20);
+   if(flags&8||uv<0)continue;
+   const uvAt=uvs+4+40*uv;
+   if(source[uvAt+32]>=128)continue;
+   assert.equal(flags&0x2004,4);
+   for(let j=0;j<(flags&0x4000?3:4);j++){
+    const vertex=vertices+4+16*source.readUInt32LE(face+4*j);
+    const point=readPoint(vertex).join('/');
+    const n=readPoint(normals+4+12*source.readUInt16LE(vertex+12))
+     .map(c=>Math.fround(Math.trunc(Math.fround(c*127))/127)).join('/');
+    let values=byVertex.get(point);if(!values){values=new Set();byVertex.set(point,values);}values.add(n);
+   }
+  }
+  assert.ok(byVertex.size>100);
+  for(const {lit,geometry} of oneOhOne.packets){
+   assert.equal(lit,true);
+   assert.equal(geometry.normals!.length,geometry.positions.length);
+   for(let i=0;i<geometry.positions.length;i+=3)
+    assert.ok(byVertex.get(geometry.positions.subarray(i,i+3).join('/'))?.has(geometry.normals!.subarray(i,i+3).join('/')));
+  }
   const animated=seventyThree.uvAnimation!;
   const scroll=seventyThree.packets.find(packet=>packet.track===1)!;
   assert.equal(scroll.blend,'alpha');
@@ -250,7 +278,7 @@ test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:
   };
   let handle=0;
   const renderer={gl,upload:()=>++handle,begin:()=>{},drawMap:Renderer3D.prototype.drawMap,
-   draw:(...args:unknown[])=>log.push(['draw',args[0],...args.slice(8)])} as unknown as Renderer3D;
+   draw:(...args:unknown[])=>{log.push(['draw',args[0],...args.slice(8)]);log.push(['lighting',args[7]]);}} as unknown as Renderer3D;
   const world=new World3D(renderer),matrix=identityMatrix();
   for(const [i,packet] of [opaque,translucent,additive,scroll].entries()){
    const instance=world.add(i,world.upload(packet.geometry),matrix);
@@ -266,6 +294,8 @@ test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:
    ...(scroll.depthWrite?[]:[['depthMask',true]]),
   ]);
   assert.deepEqual(log.filter(op=>op[0]==='zeroAlpha').map(op=>op[1]),[1,0,1,0,1,0,1,0]);
+  assert.deepEqual(log.filter(op=>op[0]==='lighting').map(op=>op[1]),
+   [undefined,...Array(3).fill({bank:1,extra:[0,0,0],fogged:false})]);
  }finally{await reader.close();}
 });
 
