@@ -702,6 +702,14 @@ try{
    if(opcode===0x7030&&word(p)===0x1a&&word(p,2)===8&&word(p,4)===1){
     await Promise.all([event(word(p,6)),typedResources.prepare(1),typedResources.prepare(4)]);
    }
+   if(opcode===0x7030&&word(p)===0x1a&&[1,2].includes(word(p,2))&&word(p,4)===1){
+    await event(word(p,6));
+    for(const id of [6,11])await typedResources.prepare(id);
+    for(const id of [42,44])await typedResources.prepareDependency(id,4);
+    for(const id of [43,258])model(id);
+    for(const id of [29,31])effect(id);
+    await cue(resolveNativeSe(sound,180),true);
+   }
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x703e||opcode===0x7030&&word(p)===0x48){

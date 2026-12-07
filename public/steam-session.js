@@ -71,6 +71,7 @@ import {decodeNativePlacedCharacter,nativePlacedEnemyCue,nativeEnemyShockTiming,
 import {NATIVE_ENEMY_GRENADE_EXPLOSION} from './runtime/native-enemy-grenades.js';
 import {NativeEnemyGenerators} from './runtime/native-enemy-generators.js';
 import {NativeTowerChallenge} from './runtime/native-tower-challenge.js';
+import {attachNativeTargetArms} from './runtime/native-target-challenge.js';
 import {prepareNativePlayerPrepass} from './runtime/native-player-prepass.js';
 import {createPreparedLinLoader,decodeLinInstructionAt} from './formats/lin.js';
 import {LinMachine} from './runtime/lin-machine.js';
@@ -864,6 +865,47 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return {integerDelta:playerStartup.readDword(0x802c9c),floatingDelta,normalizedDelta:Math.fround(floatingDelta/32)};
   }});
   towerChallenge.bindCrossingForm(playerForm);
+  const releaseChallengeActor=actor=>{playerCreation.releaseAttachments(actor);actors.release(actor);};
+  towerChallenge.bindTargetChallenge({
+   globals:playerStartup,actors,random:globals.random,
+   async prepare(current){
+    for(const id of [6,11])await playerCreation.prepareCharacter(id,current);
+    for(const id of [42,44])if(!characterResources.motions.has(id))await characterResources.motion(id);
+    for(const id of [43,258])await characterResources.ensureEventModel(id);
+    for(const id of [29,31]){
+     if(!characterResources.effects.has(id))await characterResources.effect(id);
+     particleRuntime.prepare(characterResources.effects.get(id));
+    }
+    const tuning=await bytes('data/_dat/enemy64.bnd'),header=new DataView(tuning.buffer,tuning.byteOffset,tuning.byteLength);
+    return header.getInt16(Number(header.getBigUint64(24,true))+6*232+4,true);
+   },
+   create(kind,position,heading){
+    const actor=playerCreation.createResidentCharacter(kind?11:6);
+    if(!actor)throw Error('Native 091BC0 target allocation failed');
+    try{
+     actorPool.bindMotion(actor,kind?44:42);
+     placement.place(actor,position,0);placement.heading(actor,heading);
+     return actor;
+    }catch(error){releaseChallengeActor(actor);throw error;}
+   },
+   release:releaseChallengeActor,cue:playPositionedEffect,
+   camera:(actor,point,initial)=>camera.focusTargetChallenge(actor,point,initial),
+   effect(id,position,clock,actor){
+    const effect=characterResources.effects.get(id);
+    if(!effect)throw Error('Native 091BC0 target effect unavailable');
+    if(!actor)return particleRuntime.start(effect,position);
+    if(!eventPose)throw Error('Native 08E7E0 target effect pose owner unavailable');
+    const model=actor.model,point=sample=>{
+     eventPose.evaluate(model,sample);
+     return eventPose.bonePoint(model,13,[0,0,0]);
+    };
+    const emitter=particleRuntime.start(effect,point(clock));
+    return emitter?{stop:emitter.stop,update:sample=>emitter.move(point(sample))}:undefined;
+   },
+   arm:actor=>attachNativeTargetArms(actor,actorPool,a=>playerCreation.releaseAttachments(a)),
+   disarm:actor=>playerCreation.releaseAttachments(actor),
+   detach(){throw Error('Native 0940B0 target bomb flight and contact owner unavailable');},
+  });
   const oldModePhase6=[],modeStages=[];
   if(!diagnostic){
    // Steam .data initializers for the BE790 HUD label selection.

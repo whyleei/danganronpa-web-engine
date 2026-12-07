@@ -74,6 +74,7 @@ import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mod
 import {NativeEventPlayback} from '../../src/runtime/native-event-playback.ts';
 import {NativeInlineEvent} from '../../src/runtime/native-inline-event.ts';
 import {NativeTowerChallenge,nativeTowerSweepPath} from '../../src/runtime/native-tower-challenge.ts';
+import {attachNativeTargetArms} from '../../src/runtime/native-target-challenge.ts';
 import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeDeathCinematic} from '../../src/runtime/native-death-cinematic.ts';
@@ -4512,6 +4513,159 @@ test('Steam type 4 borrows EVENT643 WCM and drives the shared side-view player a
     factory.releaseAttachments(player);actors.release(player);resources.dispose();
    }
    assert.equal(actors.size,0);
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam EVENT727 target challenges use the authored volumes and pooled target motions',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,characters,models,effects,enemies,params,kotodama,raw]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','params','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)),read('data/_scr/ha/e53_001_001.lin')]);
+  const tables=new NativeSceneTables(maps,events,characters,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(83).file),1000),eventData=await read('data/_evt/'+tables.event(727).file);
+  const tuning=new DataView(enemies.buffer,enemies.byteOffset,enemies.byteLength);
+  const hp=tuning.getInt16(Number(tuning.getBigUint64(24,true))+6*232+4,true);
+  assert.equal(hp,300);
+  for(const type of [1,2] as const){
+   const prepared=type===2,file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
+   const {b,g,h,contexts}=fixture(1,0x100000);await contexts.pop();h.commit([53,1,1],file);contexts.attachCurrent(file);
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const preload=new NativeCharacterPreloader(characters,resources,state),unexpected=()=>assert.fail('Unexpected challenge dependency');
+   const owners={player:null as NativePoolActor|null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+   const pool=new NativeActorPool(resources,owners,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:unexpected});
+   const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+   const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},random=NativeRandom.seeded(8),motion=new NativeModelMotion();
+   const particle=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cueIds:number[]=[];
+   const pose=new NativeModelPose(pool),data=new NativeKotodamaReset(kotodama);
+   data.reset(b.game);
+   const shots=new NativePlayerShots(pool,startup,data,particle,placement,()=>{},()=>{});
+   const input=new NativeCameraInput(startup,()=>2,{frame:0,sampledFrame:0,x:0,y:0,width:2,height:2,sensitivity:5,captured:false},null);
+   const camera=new NativePlayerCamera(startup,owners,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
+   const cp=decodeNativeCameraParameters(params,nativeCameraParameterIndex(1));
+   [cp.pitchDegrees,cp.distance,cp.lateralOffset,cp.heightOffset,cp.inputSpeed,cp.minPitchDegrees,cp.maxPitchDegrees,cp.zoom]
+    .forEach((value,i)=>startup.float(0x7ebbd0+i*4,value));
+   startup.dword(0x2e4504,1);startup.float(0x802ca4,1);startup.word(0x7b92d0,32);
+   const factory=new NativePlayerCreation(characters,pool,placement,{...state,worldFlags:()=>b.world.flags,modelVisibility:()=>0,
+    initialPosition:()=>[192,-230,0],preload:id=>preload.prepare(id),update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
+   const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>owners.player,()=>false,()=>false);
+   const release=(actor:NativePoolActor)=>{factory.releaseAttachments(actor);actors.release(actor);};
+   challenge.bindTargetChallenge({globals:startup,actors,random,
+    async prepare(current){
+     for(const id of [6,11])await factory.prepareCharacter(id,current);
+     for(const id of [42,44])if(!resources.motions.has(id))await resources.motion(id);
+     for(const id of [43,258])await resources.ensureEventModel(id);
+     for(const id of [29,31]){await resources.effect(id);particle.prepare(resources.effects.get(id)!);}
+     return hp;
+    },
+    create(kind,position,heading){
+     const actor=factory.createResidentCharacter(kind?11:6)!;
+     pool.bindMotion(actor,kind?44:42);placement.place(actor,position,0);placement.heading(actor,heading);return actor;
+    },
+    release,effect:(id,position)=>particle.start(resources.effects.get(id)!,position),cue:id=>cueIds.push(id),
+    camera:(actor,point,initial)=>camera.focusTargetChallenge(actor,point,initial),
+    arm:actor=>attachNativeTargetArms(actor,pool,a=>factory.releaseAttachments(a)),disarm:a=>factory.releaseAttachments(a),detach:unexpected,
+   });
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async()=>prepared?prepareEventArtifact(eventData):eventData,{create:unexpected,tag:unexpected},null);
+   commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
+   commands.bindObjectResources(resources);
+   commands.bindObjectPlacement({create:(record,model,animation)=>placement.createObject(pool,record,model,animation),release:a=>actors.release(a),motion:unexpected});
+   try{
+    await commands.event(727);
+    const place=decodeLinInstructionAt(file,348);
+    await commands.prepassHandlers.get(0x701d)!(place);
+    b.world.flags=0;
+    commands.execute(place);await commands.settled();assert.deepEqual(commands.execute(place),{yield:false});
+    await resources.model(1);
+    const player=owners.player=pool.allocate(1)!;startup.cameraActor=player;
+    const resource=contexts.events[0].resource as NativeEventDataResource;
+    const rect=resource.volumes.find(v=>v.group===2&&v.id===type)!;
+    const center:WorldPoint=[(rect.cornerA[0]+rect.cornerB[0])/2,(rect.cornerA[1]+rect.cornerB[1])/2,rect.cornerA[2]];
+    const count=()=>[...actors.ordered()].filter((a):a is NativePoolActor=>a instanceof NativePoolActor&&[6,11].includes(a.characterId));
+    const vm=new LinMachine(file,{host:commands,work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
+    vm.enterBorrowed(type===1?688:822);assert.equal(vm.step().kind,'yield');
+    await commands.settled();assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,type===1?698:832);
+    assert.ok(challenge.active);assert.equal(count().length,0);
+    placement.place(player,[Math.min(rect.cornerA[0],rect.cornerB[0])-1,center[1],center[2]],0);
+    challenge.updateChallengeCamera(clock);assert.equal(count().length,0);
+    placement.place(player,center,0);
+    challenge.updateChallengeCamera(clock);
+    const targets=count();
+    assert.equal(targets.length,12);assert.ok(targets.every(a=>a.model!.flags&1));
+    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const tick=()=>{
+     for(const actor of [...actors.ordered()])if(actor instanceof NativePoolActor)actor.update?.(actor,clock);
+     const live=[...actors.ordered()].filter((actor):actor is NativePoolActor=>actor instanceof NativePoolActor);
+     const bodies=live.flatMap(actor=>actor.physics&&!(actor.physics.flags&0x90)?[actor.physics]:[]);
+     for(const actor of live){
+      if(actor.physics&&actor.model){
+       solver.advance(actor.physics,bodies,clock);
+       actor.physics.position.forEach((value,index)=>actor.model!.position[index]=value);
+      }
+      if(actor.model){
+       motion.update(actor.model,clock);
+       actor.model.flags&=~0x1000;
+      }
+     }
+     if(startup.cameraOverride)camera.update();
+     challenge.updateChallengeCamera(clock);
+    };
+    for(let i=0;i<64&&!targets.some(a=>a.flags&0x400);i++)tick();
+    const exposed=targets.filter(a=>a.flags&0x400);
+    assert.equal(exposed.length,6);
+    assert.equal(exposed.filter(a=>a.characterId===11).length,type===1?1:0);
+    assert.ok(camera.updates>0);assert.equal(startup.cameraOverride,null);
+    assert.equal(startup.readFloat(0x2e44f4),Math.fround(cp.distance+.5));
+    for(const actor of exposed){
+     const body=actor.physics!,point=resource.placements.find(p=>p.type==='object'&&p.group===type+2&&
+      p.position[0]===body.position[0]&&p.position[1]===body.position[1]);
+     assert.ok(point);assert.equal(body.position[2],Math.fround(point.position[2]+.5));
+    }
+    const struck=exposed.find(a=>a.characterId===(type===1?11:6))!;
+    if(type===1){
+     assert.deepEqual(struck.attachments.map(a=>a?.id),[43,258,43,258]);
+     assert.deepEqual(struck.attachments.map(a=>a?.model?.i16(224)),[29,29,45,45]);
+    }
+    const targetBody=struck.physics!,targetModel=struck.model!;
+    const capsules=Array.from({length:targetBody.view.getInt32(1584,true)},(_,i)=>({
+     boneA:targetBody.i16(112+4*i),boneB:targetBody.i16(114+4*i),radius:targetBody.f32(1400+4*i),
+     localA:targetBody.point(296+24*i),localB:targetBody.point(308+24*i),
+    }));
+    const bounds=refreshNativeActorBounds(struck,{shapes:()=>capsules,volumes:()=>({
+     count:0,ends:new Float32Array(struck.bytes.buffer,256,46*6),radii:new Float32Array(struck.bytes.buffer,72,46)}),
+     evaluatePose:()=>pose.evaluate(targetModel,clock),bonePosition:(_model,bone,out,at)=>pose.bonePosition(targetModel,bone,out,at)})!;
+    assert.ok(bounds.count>0);
+    struck.bytes[68]=bounds.count;
+    await Promise.all([resources.ensureEventModel(4),resources.ensureEventModel(256),shots.prepare()]);
+    const weapon=pool.allocate(4,1)!;
+    const probe=pool.allocateBody()!;
+    startup.aimingBody=probe;probe.halfX=.2;
+    startup.byte(0x317360,1);startup.dword(0x313cf0,data.value(384));
+    startup.float(0x317370,40);startup.float(0x317390,4);
+    const muzzle=[bounds.ends[0]-.2,bounds.ends[1],(bounds.ends[2]+bounds.ends[5])/2];
+    muzzle.forEach((value,i)=>{startup.float(0x317340+4*i,value);startup.float(0x317350+4*i,value+(i===0?2:0));});
+    shots.fire(weapon,false,pose,clock);
+    const round=[...actors.ordered()].find(a=>a.id===256);
+    assert.ok(round instanceof NativePoolActor);
+    round.update!(round,clock);
+    shots.collide(solver,[targetBody],clock,{game:b.game,enemies:{offerStandardHit:unexpected}});
+    assert.ok(struck.u16(1368)>0);
+    assert.equal(struck.u16(36),1);
+    tick();
+    actors.release(weapon);startup.aimingBody=null;pool.releaseBody(probe);
+    assert.equal(struck.model!.channels[0]!.clip,55);
+    assert.deepEqual(cueIds,[]);
+    await contexts.pop();
+    assert.equal(challenge.active,false);assert.equal(count().length,0);assert.equal(startup.cameraOverride,null);
+    assert.strictEqual(owners.player,player);
+   }finally{
+    shots.clear();if(startup.aimingBody)pool.releaseBody(startup.aimingBody as NativeActorBody);
+    challenge.clear();while(h.depth<8)await contexts.pop();actors.releaseAll();resetNativeParticlePools(particle.pools);resources.dispose();
+   }
   }
  }finally{await reader.close();}
 });

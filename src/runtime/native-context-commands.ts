@@ -56,7 +56,7 @@ export class NativeContextCommands {
   startAutomaticPlacement?:(record:Uint8Array,current:()=>boolean)=>Promise<{actor:NativeWorldActor;rollback:()=>void}|undefined>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
- private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasEmptySignals'|'hasCrossingCamera'|'begin'|'beginSweep'|'beginBigBang'|'beginSideTraversal'|'beginCrossingCamera'|'crossingSignal'|'signal'|'startGuardian'>;
+ private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasEmptySignals'|'hasCrossingCamera'|'begin'|'beginSweep'|'beginBigBang'|'beginSideTraversal'|'beginCrossingCamera'|'beginTargets'|'crossingSignal'|'signal'|'startGuardian'>;
   clock:()=>NativeWorldClock;bigBang?:(resource:NativeEventDataResource)=>Parameters<NativeTowerChallenge['beginBigBang']>[1]};
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
@@ -714,6 +714,9 @@ export class NativeContextCommands {
  private objectActor(eventId:number,group:number,id:number){
   const resource=this.contexts.events.find(e=>e.id===eventId)?.resource;
   if(!(resource instanceof NativeEventDataResource))throw Error('Native06C330 object motion event unavailable');
+  return this.resourceObjectActor(resource,eventId,group,id);
+ }
+ private resourceObjectActor(resource:NativeEventDataResource,eventId:number,group:number,id:number){
   const task=resource.runtime.tasks.find(t=>t.active&&t.type===38&&(eventId<=0||t.eventId===eventId)&&(group<=0||t.group===group));
   if(!task||id<=0)return;
   const count=task.records.length<<24>>24;
@@ -860,7 +863,7 @@ export class NativeContextCommands {
   const p=c.operands,type=word(p,2),operation=word(p,4),eventId=word(p,6);
   const tower=this.tower;
   if(!tower)return;
-  // Classes 4 and 7 point their +72/+80/+88 slots to 09B7B0.
+  // Classes 1, 2, 4 and 7 point their +72/+80/+88 slots to 09B7B0.
   if(tower.owner.hasEmptySignals&&(operation===2||operation===3||operation>=10&&operation<=18))return {yield:false};
   if(tower.owner.hasCrossingCamera&&(operation===2||operation===3)){
    tower.owner.crossingSignal(operation===3,tower.clock());return {yield:false};
@@ -873,10 +876,19 @@ export class NativeContextCommands {
    return this.waitForCommand(c,tower.owner.startGuardian(binding,()=>this.contexts.host.depth<8&&this.contexts.events===events));
   }
   if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
-  if(operation!==1||(type!==4&&type!==5&&type!==6&&type!==7&&type!==8))return;
+  if(operation!==1||![1,2,4,5,6,7,8].includes(type))return;
   if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
   const slot=this.contexts.events.find(event=>event.id===eventId);
   if(!(slot?.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native 093CE0 tower EV unavailable');
+  if(type===1||type===2){
+   const {resource}=slot,events=this.contexts.events,file=m.file;
+   const current=()=>resource.ready&&this.contexts.host.depth<8&&this.contexts.file===file&&this.contexts.events===events;
+   const object=(group:number,id:number)=>{
+    const actor=this.resourceObjectActor(resource,resource.id,group,id);
+    return actor instanceof NativePoolActor?actor:undefined;
+   };
+   return this.waitForCommand(c,tower.owner.beginTargets(type,resource,object,current));
+  }
   if(type===7){
    if(!tower.bigBang)throw Error('Native 08CD30 Big Bang arena factory unavailable');
    tower.owner.beginBigBang(slot.resource,tower.bigBang(slot.resource));

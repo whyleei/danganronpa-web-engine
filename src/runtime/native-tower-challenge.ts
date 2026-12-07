@@ -16,6 +16,7 @@ import type {WorldTrigger} from './world-interaction.ts';
 import type {NativeBigBangArena,NativeSweepRibbon} from './native-big-bang-combat.ts';
 import {nativeDegreesToRadians,projectNativeScreenPoint,publishNativeCameraLook,publishNativeCameraOrbit,type NativeScreenProjection} from './native-camera.ts';
 import type {NativePlayerFormChange} from './native-player-form-change.ts';
+import {NativeTargetChallenge,type NativeTargetChallengeBindings} from './native-target-challenge.ts';
 
 type TowerConfig={breachFlag:number;clearFlag:number;guardianGroup:number;waveSlots:number};
 export type NativeTowerConfig=TowerConfig&{groups:readonly [number,number];waveGroups:readonly number[]};
@@ -55,6 +56,8 @@ export class NativeTowerChallenge {
  private arena?:NativeBigBangArena;
  private side?:SideTraversal;
  private crossing?:CrossingCamera;
+ private targets?:NativeTargetChallenge;
+ private targetBindings?:NativeTargetChallengeBindings;
  private crossingForm?:Pick<NativePlayerFormChange<unknown>,'prepareDirectReturn'|'returnToPrimary'>;
  private revision=0;
  private readonly sideCallback:NativePoolActor['update'];
@@ -80,9 +83,9 @@ export class NativeTowerChallenge {
    sideUpdate(actor,clock);
   }:null;
  }
- get active(){return !!this.state||this.hasArena||!!this.side||this.hasCrossingCamera;}
+ get active(){return !!this.state||this.hasArena||!!this.side||this.hasCrossingCamera||!!this.targets?.active;}
  get hasArena(){return !!this.arena?.live;}
- get hasEmptySignals(){return this.hasArena||!!this.side;}
+ get hasEmptySignals(){return this.hasArena||!!this.side||!!this.targets?.active;}
  get hasCrossingCamera(){return !!this.crossing;}
  get cameraRevision(){return this.revision;}
  get frameBeams():readonly NativeTowerBeam[]{return this.beams;}
@@ -95,6 +98,15 @@ export class NativeTowerChallenge {
  bindCrossingForm(owner:NonNullable<NativeTowerChallenge['crossingForm']>){
   if(this.crossingForm)throw Error('Native 058690 crossing form owner already bound');
   this.crossingForm=owner;
+ }
+ bindTargetChallenge(bindings:NativeTargetChallengeBindings){this.targetBindings=bindings;}
+ async beginTargets(type:1|2,resource:NativeEventDataResource,object:(group:number,id:number)=>NativePoolActor|undefined,current:()=>boolean){
+  if(!this.targetBindings)throw Error('Native 0928F0 target bindings unavailable');
+  const targets=await NativeTargetChallenge.prepare(type,resource,this.targetBindings,object,current);
+  if(!current())throw Error('Native 0928F0 target installation cancelled');
+  this.clear();
+  this.targets=targets;
+  resource.attachConsumer(()=>{if(this.targets===targets)this.clear();});
  }
  /** 08CDE0 publishes the traversal callback after LIN's 7039 parameters. */
  async beginCrossingCamera(resource:NativeEventDataResource,args:Uint16Array,current:()=>boolean){
@@ -124,7 +136,11 @@ export class NativeTowerChallenge {
   this.revision++;
   return !over;
  }
- updateChallengeCamera(){
+ updateChallengeCamera(clock?:NativeWorldClock){
+  if(this.targets){
+   if(!clock)throw Error('Native 091FD0 target world sample unavailable');
+   this.targets.update(this.player(),clock);
+  }
   if(!this.crossing){this.updateSideCamera();return;}
   const {height,distance,yaw,pitch}=this.crossing,body=this.player()?.physics;
   if(body&&(this.globals.world.flags&0x800)){
@@ -494,6 +510,7 @@ export class NativeTowerChallenge {
   state.phase=(state.phase+2*delta)%period;
  }
  clear(){
+  this.targets?.dispose();this.targets=undefined;
   if(this.side){
    this.bindSidePlayer(this.side,null);
    this.side=undefined;this.revision++;

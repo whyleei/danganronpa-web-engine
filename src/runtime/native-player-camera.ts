@@ -166,6 +166,22 @@ export class NativePlayerCamera{
  }
  private freeCamera(actor:NativeWorldActor){if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native05BF00 common actor/model required');const g=this.globals,flags=this.world(),p=this.parameters(),blocked=!!(flags&0x18800000);if(!(g.readDword(0x802be8)&2)){if(actor.u16(36)===26){g.dword(0x2e44ec,g.readDword(0x317d94));g.float(0x2e4490,1);this.goal();this.state.resetCount=2;this.copyDesiredToCurrent();}else{if(!blocked)this.input.poll();if(!blocked&&g.readFloat(0x803528)!==0){const angle=g.readFloat(0x803524),speed=f(f(g.readFloat(0x803528)*f(.0078125))*p.inputSpeed),modifier=actor.flags&1?actor.workView.getFloat32(88,true):1,dt=g.readFloat(0x802ca4),yawDelta=nativeDegreesToRadians(f(f(f(f(f(Math.cos(angle))*speed)*modifier)*g.readFloat(0x7b9304))*dt)),pitchDelta=nativeDegreesToRadians(f(f(f(f(f(Math.sin(angle))*speed)*modifier)*g.readFloat(0x7b9308))*dt));g.float(0x2e44ec,normalizeNativeCameraAngle(f(g.readFloat(0x2e44ec)-yawDelta)));const pitch=normalizeNativeCameraAngle(f(pitchDelta+g.readFloat(0x2e44f0)));g.float(0x2e44f0,Math.min(nativeDegreesToRadians(p.maxPitchDegrees),Math.max(nativeDegreesToRadians(p.minPitchDegrees),pitch)));g.dword(0x2e4490,1053609165);}else if(!blocked&&(g.readWord(0x80352e)&g.readWord(0x7b92dc))){g.float(0x2e44ec,actor.model.heading);g.float(0x2e4490,1);g.float(0x2e44f0,nativeDegreesToRadians(p.pitchDegrees));this.goal();this.state.resetCount=2;this.copyDesiredToCurrent();}else if(g.readByte(0x317d93))g.byte(0x317d93,0);else if(g.readByte(0x7b931a)&&!blocked&&g.readFloat(0x803520)!==0&&!(g.readWord(0x7b92dc)&g.readWord(0x80352c)))this.dampForMovement(actor);}}
   const target=nativeFreeCameraTarget(actor.model.position,this.state.goal[6],p);target.forEach((n,i)=>g.float(0x2e44e0+4*i,n));g.byte(0x2e4498,0);g.byte(0x2e449c,0);g.float(0x2e44f4,p.distance);g.float(0x2e44f8,p.zoom);this.resolveCamera();}
+ /** 08F430/060EE0's stationary target branch uses the existing view history. */
+ focusTargetChallenge(actor:NativeWorldActor,point:WorldPoint,initial:boolean){
+  if(!(actor instanceof NativePoolActor)||!actor.model)throw Error('Native 08F430 camera actor unavailable');
+  const g=this.globals,p=this.parameters(),[x,y,z]=actor.model.position;
+  const bearing=normalizeNativeCameraAngle(f(Math.atan2(f(point[1]-y),f(point[0]-x))));
+  const lateral=f(bearing-f(Math.PI/2));
+  const tx=f(x+f(f(Math.cos(lateral))*p.lateralOffset)),ty=f(y+f(f(Math.sin(lateral))*p.lateralOffset)),tz=f(z+p.heightOffset);
+  const dx=f(point[0]-tx),dy=f(point[1]-ty),dz=f(point[2]-tz);
+  const length=f(Math.sqrt(f(f(f(dx*dx)+f(dy*dy))+f(dz*dz))));
+  g.byte(0x78661f,0);
+  g.float(0x2e44e0,tx);g.float(0x2e44e4,ty);g.float(0x2e44e8,tz);
+  g.float(0x2e44ec,f(Math.atan2(dy,dx)));g.float(0x2e44f0,length?f(dz/length):0);
+  g.float(0x2e44f4,f(p.distance+.5));g.float(0x2e44f8,p.zoom);
+  this.state.smoothingScale=initial?1:f(.1);this.state.skipFirstCollision=true;this.state.skipSecondCollision=false;
+  this.resolveCamera();this.updates++;return 1;
+ }
  /** ACC00 switches to a view offset from the puzzle object's heading. */
  focusPuzzleObject(actor:NativePoolActor){
   const model=actor.model;

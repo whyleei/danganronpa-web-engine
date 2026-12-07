@@ -434,7 +434,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
     if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
    }
-   session.towerChallenge.updateChallengeCamera();
+   session.towerChallenge.updateChallengeCamera(clock);
    phase4Count++;
    return;
   }
