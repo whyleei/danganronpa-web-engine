@@ -315,6 +315,61 @@ test('Steam BPE wind flag affects linear, base-relative and finite-travel axes',
  }finally{await reader.close();}
 });
 
+test('Steam BPE retains the emitter slot for the sampled tail even after particles expire',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(table,table,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  const runtime=new NativeBpeRuntime(NativeRandom.seeded(5));
+  const tick=()=>{runtime.advanceEmitters(32);runtime.advanceParticles(32,1);};
+  const start=async(id:number)=>{
+   await resources.effect(id);
+   const effect=resources.effects.get(id)!;
+   return {effect,handle:runtime.start(effect,[0,0,4])!};
+  };
+  try{
+   const natural=await start(23);
+   // Latest track: 2 delay frames, 10 enabled ticks and a 60-frame tail.
+   for(let i=0;i<70;i++)tick();
+   assert.equal(runtime.pools.particleCount,0);
+   assert.equal(natural.handle.alive(),true);
+   assert.equal(runtime.uses(natural.effect),true);
+   tick();
+   assert.equal(natural.handle.alive(),false);
+   assert.equal(runtime.uses(natural.effect),false);
+
+   const long=await start(62);tick();assert.ok(runtime.pools.particleCount>0);
+   assert.deepEqual([...runtime.pools.emitterFlags.subarray(0,3)],[0,1,0]);
+   long.handle.stop();
+   for(let i=0;i<149;i++)tick();
+   assert.equal(runtime.pools.particleCount,0);
+   assert.equal(long.handle.alive(),true);
+   tick();assert.equal(long.handle.alive(),false);
+
+   const short=await start(45);tick();short.handle.stop();
+   assert.deepEqual([...runtime.pools.emitterFlags.subarray(0,3)],[0,0,1]);
+   for(let i=0;i<20;i++)tick();
+   short.handle.stop();
+   for(let i=0;i<99;i++)tick();
+   assert.equal(runtime.pools.particleCount,0);
+   assert.equal(short.handle.alive(),true);
+   tick();assert.equal(short.handle.alive(),false);
+   assert.equal(runtime.pools.emitterCount,0);
+
+   // If teardown occurs between the two particle stages, the expired slot
+   // no longer owns the effect but its unconsumed sprite still borrows it.
+   const detached=await start(45);tick();detached.handle.stop();
+   for(let i=0;i<100;i++)runtime.advanceEmitters(32);
+   assert.equal(detached.handle.alive(),false);
+   assert.ok(runtime.pools.particleCount>0);
+   assert.equal(runtime.uses(detached.effect),true);
+   runtime.retire(detached.effect);
+   assert.equal(runtime.uses(detached.effect),false);
+   assert.equal(runtime.pools.particleCount,0);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
 test('Steam BPE trail copies use the common cadence and freeze movement and SPA',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

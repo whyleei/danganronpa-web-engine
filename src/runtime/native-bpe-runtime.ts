@@ -15,7 +15,7 @@ type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;o
  duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;trail:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
 type EmitterTrack={track:Track;cooldown:number;duration:number;delay:number;position:Point;heading:number};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:EmitterTrack[];
- resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;linger:number};
+ resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;tailTicks:number};
 type Particle<T>={emitter:Emitter<T>;emission:EmitterTrack;position:Point;origin:Point;heading:number;distance:Point;direction:Point;velocity:Point;acceleration:Point;orbit?:Point[];
  swing?:[number,number,number,number][];remaining:number;lifetime:number;motionRemaining:number;channel:SpriteKey[];frame:number;frameTicks:number;angle:number;scale:number;windScale:number;
  followOffset?:Point;travel?:{previous:Point;roll:number};frozenFrame?:boolean;rise?:Range;cameraRadius:number};
@@ -112,11 +112,14 @@ export class NativeBpeRuntime<T>{
  private readonly emitters=new Array<Emitter<T>|undefined>(256);
  private readonly particles=new Array<Particle<T>|undefined>(1024);
  private readonly recipes=new WeakMap<PreparedNativeEffect<T>,Track[]>();
+ private emitterCursor=0;
  private trailTicks=0;
  private rng:NativeRandom;
  constructor(rng:NativeRandom){this.rng=rng;}
  get remainingTrailTicks(){return this.trailTicks;}
- uses(resource:PreparedNativeEffect<T>){return this.emitters.some(emitter=>emitter?.resource===resource);}
+ uses(resource:PreparedNativeEffect<T>){
+  return this.emitters.some(emitter=>emitter?.resource===resource)||this.particles.some(particle=>particle?.emitter.resource===resource);
+ }
  /** FD840/FD430 gate existing emitters. Their already-spawned particles
   * retain their independent lifetime and animation in FD920. */
  pauseExistingEmitters(paused:boolean){
@@ -155,19 +158,28 @@ export class NativeBpeRuntime<T>{
  start(resource:PreparedNativeEffect<T>,position:Point,heading=defaultHeading,size=1):NativeEmitterHandle|undefined{
   if(![...position,heading,size].every(Number.isFinite))throw Error('Native BPE nonfinite emitter transform');
   this.prepare(resource);
-  const slot=this.pools.emitterFlags.indexOf(0);
+  const flags=this.pools.emitterFlags;
+  let slot=flags.indexOf(0,this.emitterCursor);
+  if(slot<0&&this.emitterCursor)slot=flags.indexOf(0);
   if(slot<0)return undefined;
   const tracks=this.recipes.get(resource)!.map<EmitterTrack>(track=>({track,position:[...position],heading:f(heading),delay:32*this.rng.inclusive(...track.delay),
    cooldown:0,duration:32*this.rng.inclusive(...track.duration)}));
-  const emitter:Emitter<T>={position,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,linger:0};
-  this.emitters[slot]=emitter;this.pools.emitterFlags[slot]=1;this.pools.emitterCount++;
+  const emitter:Emitter<T>={position,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,tailTicks:0};
+  // FD170 increments the scan origin, independent of the slot it found.
+  this.emitterCursor=(this.emitterCursor+1)%flags.length;
+  this.emitters[slot]=emitter;flags[slot]=1;this.pools.emitterCount++;
   return {move:(next:Point,heading?:number,size?:number)=>{
    if(this.emitters[slot]!==emitter)return;
    emitter.position=next;
    if(heading!==undefined)emitter.heading=f(heading);
    if(size!==undefined)emitter.size=f(size);
   },
-   stop:()=>{if(this.emitters[slot]===emitter&&!emitter.stopped){emitter.stopped=true;emitter.linger=3200;}},
+   stop:()=>{
+    if(this.emitters[slot]!==emitter)return;
+    emitter.stopped=true;
+    // FD720 extends the remaining slot lifetime to at least 100 frames.
+    emitter.tailTicks=Math.max(emitter.tailTicks,3200);
+   },
    cancelBeforeUpdate:()=>{
     if(this.emitters[slot]!==emitter)return;
     if(emitter.particles)throw Error('Cannot cancel an emitter after its particles were published');
@@ -181,9 +193,11 @@ export class NativeBpeRuntime<T>{
   const {track,position:source,heading}=emission;
   count=Math.max(1,count);
   const burstCount=count;
+  let longestLife=0;
   for(let slot=0;count>0&&slot<this.particles.length;slot++){
    if(this.particles[slot])continue;
    const lifetime=32*this.rng.inclusive(...track.life),motionRemaining=32*this.rng.inclusive(...track.motionLife);
+   longestLife=Math.max(longestLife,lifetime);
    const offset=track.offset.map(range=>this.value(range)) as Point;
    if(heading!==defaultHeading)[offset[0],offset[1]]=rotateParticleOffset(offset[0],offset[1],heading);
    const point=source.map((n,i)=>f(n+offset[i])) as Point;
@@ -234,6 +248,7 @@ export class NativeBpeRuntime<T>{
    this.pools.particleBits[slot>>>5]|=1<<(slot&31);
    emitter.particles++;count--;
   }
+  return longestLife;
  }
  advanceEmitters(delta:number){
   if(!this.pools.emitterCount)return;
@@ -251,14 +266,17 @@ export class NativeBpeRuntime<T>{
      if(time.cooldown<0){
       time.cooldown=32*this.rng.inclusive(...time.track.interval);
       const count=this.rng.inclusive(...time.track.count),scale=f(f(this.value(time.track.burstScale)*f(.01))*e.size);
-      this.burst(e,time,count,scale);
+      e.tailTicks=Math.max(e.tailTicks,this.burst(e,time,count,scale));
      }
      time.duration-=delta;
     }
    }
-   if(e.stopped)e.linger-=delta;
-   if(!e.particles&&(e.stopped?e.linger<=0:e.tracks.every(t=>!t.track.loop&&t.duration<0))){
-    this.removeEmitter(i);
+   // FD470 starts the tail countdown on the tick that disables the final
+   // track. FF9B0 reports the longest sampled lifetime when it emits a burst.
+   // An early floor hit can kill a particle without releasing the emitter.
+   if(e.stopped||e.tracks.every(t=>!t.track.loop&&t.duration<0)){
+    e.tailTicks-=delta;
+    if(e.tailTicks<=0)this.removeEmitter(i);
    }
   }
  }
@@ -282,7 +300,7 @@ export class NativeBpeRuntime<T>{
   this.trailTicks=trailDue?320:this.trailTicks-delta;
   this.pools.particleWords.fill(0);
   let count=0,firstHole=0,seenHole=false;
-  if(this.pools.emitterCount)for(let i=0;i<this.particles.length;i++){
+  if(this.pools.emitterCount||this.pools.particleBits.some(Boolean))for(let i=0;i<this.particles.length;i++){
    const p=this.particles[i];
    if(!p){if(!seenHole){firstHole=i;seenHole=true;}continue;}
    const {position:source,heading,track}=p.emission;
