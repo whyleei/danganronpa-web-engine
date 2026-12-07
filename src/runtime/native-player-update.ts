@@ -58,6 +58,7 @@ export type NativePlayerUpdateOwners={
  interruptWorldCamera?:()=>void;
  playFallCue?:(id:number,position:[number,number,number])=>void;
  requestGameOver?:(actor:NativePoolActor,withoutAttacker:boolean)=>void;
+ prepareBigBangEndingChasers?:()=>void;
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
  kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'> & Partial<Pick<NativeKotodamaReset,'controlDuration'>>;
@@ -409,6 +410,7 @@ export class NativePlayerUpdate{
   else if(state===18&&!hero&&this.owners?.scissors)this.owners.scissors.dodge(actor,clock);
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else if(state===22)this.updateEnemyControl(actor,clock);
+  else if(state===24)this.updateBigBangEnding(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -535,6 +537,23 @@ export class NativePlayerUpdate{
    actor.word(38,actor.u16(36));actor.word(36,0);
   }
   g.dword(0x2e4504,1);
+ }
+
+ /** 0570A0 enters the shared defeated-boss motion before requesting task 22. */
+ private updateBigBangEnding(actor:NativePoolActor){
+  const model=actor.model!,owners=this.owners,pose=this.pose;
+  this.g.dword(0x2e4504,1);
+  actor.stageFlags=(actor.stageFlags&~8)|1;
+  if(model.channels[0]?.clip!==170){
+   if(!owners||!pose||!owners.prepareBigBangEndingChasers)throw Error('Native 0570A0 ending motion owner unavailable');
+   pose.clearJointTimer(model,3);pose.setMotionChannel(model,4,0);
+   requestNativeActorMotion(actor,1,1);
+   requestNativePlayerMotion(actor,170,0,true,true,owners.motion);
+   actor.workView.setInt32(128,0,true);
+   owners.prepareBigBangEndingChasers();
+  }
+  if((model.channels[0]!.flags&1)&&(this.g.readDword(0x7ebbc4)&4))
+   throw Error('Native 04B7D0 EVENT1164 ending task unavailable');
  }
 
  /** 0526C0 / 052AD0 and 052EE0 / 053180 use the existing pose and body. */

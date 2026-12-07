@@ -201,6 +201,18 @@ export class NativePlayerChasers<T>{
   this.reposition(.8,-30);
   this.resetTraversalHistory();
  }
+ /** 064660 clears following and combat history before the first chaser joins the ending. */
+ beginBigBangEnding(){
+  const {chasers}=this.factory.pool.lifecycle.players,first=chasers[0];
+  if(!first)return;
+  if(!(first instanceof NativePoolActor))throw Error('Native 064660 ending chaser unavailable');
+  this.resetTraversalHistory();
+  for(const chaser of chasers)if(chaser instanceof NativePoolActor){
+   const mask=chaser.characterId>=1&&chaser.characterId<=3?4:12;
+   chaser.workView.setUint32(112,chaser.workView.getUint32(112,true)&~mask,true);
+  }
+  this.setMotionState(first,11);
+ }
  private resetTraversalHistory(){
   for(const chaser of this.factory.pool.lifecycle.players.chasers){
    if(!chaser)continue;
@@ -271,6 +283,10 @@ export class NativePlayerChasers<T>{
   else if(state===4)this.crossWithPlayer(actor,history);
   else if(state===5)this.openDoor(actor);
   else if(state>=6&&state<=9)this.defend(actor,state,clock);
+  else if(state===11){
+   actor.stageFlags=(actor.stageFlags&~9)|1;
+   if(model.channels[0]?.clip!==170)this.request(actor,170,true,true);
+  }
   else throw Error('Native063665 chaser movement state unavailable: '+state);
   applyNativeActorMotion(actor,clock.floatingDelta);
   applyNativePlayerSurface(actor,g,this.runtime.collision(),this.floor,clock.integerDelta);

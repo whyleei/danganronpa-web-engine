@@ -336,6 +336,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   },
   postEffects(amount,sample){
    session.shots?.advanceRadialEffects(amount,poses,sample);
+   screenEffects.distortion.advance(amount);
    screenEffects.advance([0x802cc4,0x802cc8,0x802ccc].map(a=>g.readFloat(a)),g.readFloat(0x802cdc),particleWorld.floor);
    const [a,b,c]=screenEffects.levels;
    g.word(0x802bd8,a|(b<<8));g.byte(0x802bda,c);
@@ -491,7 +492,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
  }
  function drawCommittedFrame(alpha){
-  const {background,drawWorld,fade,sprites,bands,towerBeams,worldRibbons,showOverlay,map,mapUvOffsets,fog,lighting,capture,finisherBackground,shadow}=displayState;
+  const {background,drawWorld,fade,sprites,bands,towerBeams,worldRibbons,showOverlay,map,mapUvOffsets,fog,lighting,capture,finisherBackground,shadow,distortion}=displayState;
   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
   const interpolated=interpolatedInput?nativeCameraMatrices(interpolatedInput):null;
   const viewProjection=interpolated?.webglViewProjection??displayCamera.matrix;
@@ -526,8 +527,9 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   const captureDraws=capture&&capture.opacity>0?renderer.drawCapturedFrame(capture.texture,capture.opacity,960,544):0;
   const uiDraws=finisherDraws+uiDrawsBeforeCapture+renderer.drawUiQuads(capture?.layers?.[1]??(capture?[]:displayUi),960,544);
   const fadeDraws=fade===null?0:renderer.drawScreenFade(fade,960,544);
+  const distortionDraws=distortion?renderer.drawScreenDistortion(distortion,960,544):0;
   return {mapDraws,characterDraws,shadowDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,
-   total:mapDraws+characterDraws+shadowDraws+particleDraws+towerDraws+ribbonDraws+bandDraws+uiDraws+captureDraws+fadeDraws};
+   total:mapDraws+characterDraws+shadowDraws+particleDraws+towerDraws+ribbonDraws+bandDraws+uiDraws+captureDraws+fadeDraws+distortionDraws};
  }
 
  const root=new SteamGameRoot(world,modeQueue,{
@@ -727,7 +729,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    const shadow=shadowView?{view:shadowView,transforms:shadowTransforms,
     casters:poses.prepareShadowCasters(shadowTransforms.keys(),shadowView.focus,shadowView.halfWidth)}:null;
    displayState={map,mode,submode,drawWorld,finisherScene,finisherBackground:pendingFinisherBackground,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
-    lighting,shadow,
+    lighting,shadow,distortion:screenEffects.distortion.work,
     capture:capture?{texture:captureTexture,opacity:capture.opacity,layers:captureLayers}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands(),

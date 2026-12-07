@@ -38,6 +38,30 @@ export function advanceNativeScriptShake(g:NativePlayerStartupGlobals,delta:numb
 }
 
 export const NATIVE_SCREEN_SPARKS_ID=120;
+/** 12A3C0/12A560 advance the ramp per post-effects update. Only the hold
+ * duration uses the normalized time sample. */
+export class NativeScreenDistortion{
+ private transition?:{center:[number,number];spread:[number,number];samples:number;amount:number;peak:number;step:number;hold:number;elapsed:number;release:number;phase:1|2|3};
+ start(center:[number,number],spread:[number,number],samples:number,attack:number,hold:number,release:number,peak:number){
+  const amount=Math.trunc(this.transition?.amount??0);
+  this.transition={center,spread,samples,amount,peak,step:f((peak-amount)/attack),hold,elapsed:0,release,phase:1};
+ }
+ advance(delta:number){
+  const t=this.transition;
+  if(!t)return;
+  t.amount=f(t.amount+t.step);
+  if(t.phase===1&&t.amount>=t.peak){t.amount=t.peak;t.step=0;t.phase=2;}
+  else if(t.phase===2&&t.hold>0){
+   t.elapsed=f(t.elapsed+delta);
+   if(t.elapsed>=t.hold){t.step=-f(t.peak/t.release);t.phase=3;}
+  }else if(t.phase===3&&t.amount<=0)this.transition=undefined;
+ }
+ get work(){
+  const t=this.transition;
+  if(t&&t.amount>=1)return {center:t.center,spread:t.spread,samples:t.samples,opacity:Math.trunc(t.amount)/255};
+ }
+}
+export type NativeScreenDistortionWork=NonNullable<NativeScreenDistortion['work']>;
 export class NativeScreenEffects<T>{
  private resources:NativeCharacterResources<T>;
  private particles:NativeBpeRuntime<T>;
@@ -52,6 +76,7 @@ export class NativeScreenEffects<T>{
  private ambientShake=false;
  private preparing?:{command:LinInstruction;task:Promise<void>;error?:unknown};
  readonly levels=new Uint8Array(3);
+ readonly distortion=new NativeScreenDistortion();
  constructor(resources:NativeCharacterResources<T>,particles:NativeBpeRuntime<T>){this.resources=resources;this.particles=particles;}
  get remainingFrames(){return this.frames;}
  /** 12A1E0 snapshots the current intensity before the queue clears it. */

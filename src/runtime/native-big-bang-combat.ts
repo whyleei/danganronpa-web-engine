@@ -116,8 +116,8 @@ export class NativeBigBangImpact {
 }
 
 export const NATIVE_BIG_BANG_MODELS=[309,317,318,319,320,322] as const;
-export const NATIVE_BIG_BANG_EFFECTS=[153,155,157,160,161,162,177,178] as const;
-export const NATIVE_BIG_BANG_CUES=[565,567,568,569,575,576,581,582,583,1174,1175] as const;
+export const NATIVE_BIG_BANG_EFFECTS=[152,153,155,157,160,161,162,177,178] as const;
+export const NATIVE_BIG_BANG_CUES=[565,567,568,569,575,576,578,579,580,581,582,583,586,1174,1175] as const;
 
 export type NativeBigBangBindings={
  globals:NativePlayerStartupGlobals; motion:NativeModelMotion; pose:()=>NativeModelPose|undefined;
@@ -125,6 +125,7 @@ export type NativeBigBangBindings={
  enableRanges:()=>void; flag:(id:number)=>void; cue:(id:number,volume?:number)=>void;
  effect:(id:number,position:WorldPoint,size:number)=>NativeEmitterHandle|undefined;
  armSurface?:{startArm:(actor:NativePoolActor)=>void;clearArm:(actor:NativePoolActor)=>void};
+ defeatDistortion:()=>void;
 };
 
 // 2DE7F0 / 2DE840. The two columns select the damage phase.
@@ -389,12 +390,19 @@ export class NativeBigBangController<T=unknown>{
  }
  private selectAttack(clock:NativeWorldClock){
   const work=this.actor.workView;
-  const hp=work.getInt16(96,true),hits=Math.min(work.getUint8(125),100);
+  const hp=work.getInt16(96,true);
+  if(hp<=0){
+   this.request(112,true);
+   this.windup?.stop();this.windup=undefined;
+   work.setUint16(144,15,true);work.setUint16(152,0,true);
+   return;
+  }
+  const hits=Math.min(work.getUint8(125),100);
   const plan=hits?laterActions:earlyActions;
   const slot=work.getUint16(122,true)%plan.length;
   const reacted=work.getInt8(113)<0;
   const damaged=work.getInt16(98,true)-hp>this.parameter(5484);
-  const action=hp<=0?15:reacted&&hits===1?11:plan[slot][Number(damaged)];
+  const action=reacted&&hits===1?11:plan[slot][Number(damaged)];
   if(action!==3&&action!==4&&action!==11)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
   work.setUint8(125,hits);
   if(reacted)work.setUint8(113,0);
@@ -466,10 +474,10 @@ export class NativeBigBangController<T=unknown>{
    target.word(38,target.u16(36));target.word(36,1);
   }
  }
- private shake(strength:number,ticks:number){
+ private shake(strength:number,ticks:number,frequency=.7){
   const {globals}=this.bindings,amplitude=f(strength);
   if(globals.readDword(0x802d24,true)<=128||globals.readFloat(0x802d1c)<=amplitude){
-   globals.float(0x802d1c,amplitude);globals.float(0x802d20,.7);
+   globals.float(0x802d1c,amplitude);globals.float(0x802d20,frequency);
    globals.dword(0x802d24,32*ticks);globals.dword(0x802d28,32*ticks);
   }
  }
@@ -743,6 +751,48 @@ export class NativeBigBangController<T=unknown>{
   this.bindings.armSurface?.clearArm(arm);
   this.bindings.globals.word(0x802bea,128);
  }
+ /** 018770 holds the landing clip until the common body solver reports
+  * contact; the end animation then starts the scripted return movement. */
+ private advanceDefeat(clock:NativeWorldClock,player:NativePoolActor){
+  const {actor}=this,body=actor.physics!,work=actor.workView,channel=this.model.channels[0]!;
+  const {cue,effect,defeatDistortion}=this.bindings;
+  if(channel.clip===112&&(channel.flags&1))this.request(113,true);
+  else if(channel.clip===113&&(channel.flags&1)){
+   this.request(114);cue(578);
+   const velocity=body.verticalVelocity=f(Math.sqrt(f(f(60*2)*body.gravity)));
+   const airTime=f(f(f(2*velocity)/body.gravity)*f(.004166667));
+   work.setFloat32(168,f(100/f(airTime*60)),true);
+  }else if(channel.clip===114){
+   this.setDefeatMovement(-work.getFloat32(168,true),clock);
+   if(body.contactFlags&3){cue(579);this.shake(.01,45,.8);this.request(115,true);}
+  }else if(channel.clip===115&&(channel.flags&1)){
+   work.setUint16(144,16,true);
+   this.request(116);this.head.channels[0]!.clip=35;
+   defeatDistortion();
+  }else if(channel.clip===116){
+   const x=work.getFloat32(48,true),y=work.getFloat32(52,true);
+   const dx=f(body.position[0]-x),dy=f(body.position[1]-y),distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+   if((channel.flags&4)&&(channel.commands&0x100)){
+    const v=f(1-Math.min(1,f(distance/400))),bias=f(v*f(v*v));
+    cue(586,Math.trunc(f(Math.min(1,f(f(f(bias*f(.95))+f(.05))*f(1.2)))*100)));
+    this.shake(f(f(bias*f(.04))+f(.002)),3-Math.trunc(f(bias*-21)));
+   }
+   if(distance>=f(clock.normalizedDelta*f(.6))&&!(body.contactFlags&0x404)){
+    this.setDefeatMovement(f(.4),clock);return;
+   }
+   body.position[0]=x;body.position[1]=y;
+   effect(152,[f(2.62),f(-27.606),-5.5],5);
+   cue(580);this.request(117,true);this.shake(.08,120);
+   player.word(38,player.u16(36));player.word(36,24);
+   const chaser=this.pool.lifecycle.players.chasers[0];
+   if(chaser instanceof NativePoolActor){chaser.word(38,chaser.u16(36));chaser.word(36,11);}
+  }
+ }
+ private setDefeatMovement(speed:number,clock:NativeWorldClock){
+  const {heading}=this.model,move=this.actor.physics!.pendingMovement;
+  move[0]=f(f(f(Math.cos(heading))*speed)*clock.normalizedDelta);
+  move[1]=f(f(f(Math.sin(heading))*speed)*clock.normalizedDelta);
+ }
  /** 01D890 calls 01D6E0 on the emission timer. Its separate sound timer
   * ages on every tick, and distance attenuation uses only the two floor axes. */
  private advanceSmoke(level:number,clock:NativeWorldClock,player:NativePoolActor){
@@ -802,10 +852,11 @@ export class NativeBigBangController<T=unknown>{
    work.setInt16(148,elapsed,true);
    if(elapsed>=1920)this.selectAttack(clock);
   }else if(action===3)this.advanceLaser(clock);
-  else if(action===4||action===11||action===13||action===14){
+  else if(action===4||action===11||action===13||action===14||action===15||action===16){
    if(!(player instanceof NativePoolActor))throw Error('Native 0195A0 Big Bang player owner unavailable');
    if(action===4)this.advanceSweep(clock,player);
    else if(action===11)this.advanceArmCounter(clock,player);
+   else if(action===15||action===16)this.advanceDefeat(clock,player);
    else this.advanceStagger(clock,player);
   }
   else throw Error('Native 01D080 Big Bang action '+action+' unavailable');

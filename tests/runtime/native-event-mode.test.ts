@@ -12,6 +12,7 @@ import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runti
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
 import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} from '../../src/runtime/native-big-bang-combat.ts';
+import {NativeScreenDistortion} from '../../src/runtime/native-screen-effects.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
@@ -1907,11 +1908,13 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
   const owners={player:null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
-  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const stateExit=new Map<number,(actor:NativeWorldActor)=>void>();
+  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>0,scale:()=>1,stateExit,releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
   const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
   const unexpected=()=>assert.fail('Unexpected player boot callback');
+  const preloader=new NativeCharacterPreloader(characters,resources,state);
   const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>0,initialPosition:()=>record.position,
-   modelVisibility:()=>0,preload:id=>new NativeCharacterPreloader(characters,resources,state).prepare(id),work22:()=>0,
+   modelVisibility:()=>0,preload:id=>preloader.prepare(id),work22:()=>0,
    update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   globals.byte(0x7eaac4,1);
@@ -1920,9 +1923,11 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const parameters=new DataView(params.buffer,params.byteOffset,params.byteLength),cues:number[]=[],flags:number[]=[];
   const armSurface=new NativeBigBangImpact();
+  const distortion=new NativeScreenDistortion();
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
+    defeatDistortion:()=>distortion.start([.5,.5],[32/960,32/544],2,1,90,18,235),
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
   const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
   const eventPath='data/_evt/'+tables.event(1128).file;
@@ -1965,16 +1970,24 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(marker.model!.parent,head);assert.ok(marker.model!.flags&1);
    assert.equal(glasses.parent,head);assert.equal(glasses.u16(224),1);
    assert.ok(boss.model!.motionSet);assert.ok(boss.model!.channels[1]);
+   let defeatBody:NativePoolActor|undefined;
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
    const tick=()=>{
     for(const actor of pool.actors)if(actor.serial&&!(actor.stageFlags&0x10))actor.update?.(actor,clock);
     challenge.update(clock.integerDelta);
     enemies.updateControllers(0,clock,pose,motion);
+    if(defeatBody){
+     const body=defeatBody.physics!;
+     solver.advance(body,[],clock);
+     for(let i=0;i<3;i++)defeatBody.model!.position[i]=body.position[i];
+    }
     for(const actor of pool.actors)if(actor.serial&&actor.model){
      actor.model.flags&=~0x1000;
      motion.update(actor.model,clock);
     }
     challenge.stage(clock.integerDelta);
     armSurface.advance(.5,pose,clock);
+    distortion.advance(.5);
    };
    tick();
    assert.equal(work.getUint16(144,true),1);
@@ -2198,6 +2211,77 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(arm.u32(248)&0x40000,0);
    assert.equal(globals.readWord(0x802bea),128);
    enemies.discard(staggered);
+   const defeated=await enemies.create(record.data,record.index);
+   assert.ok(defeated instanceof NativePoolActor);
+   const defeatedWork=defeated.workView,defeatedChannel=defeated.model!.channels[0]!;
+   for(let i=0;i<720&&defeatedChannel.clip!==110;i++)tick();
+   assert.equal(defeatedChannel.clip,110);
+   tick();
+   assert.equal(applyNativeBigBangWeakPoint(defeated,0,30000,damage,id=>flags.push(id)),true);
+   assert.equal(defeatedWork.getInt16(96,true),0);
+   for(let i=0;i<960&&defeatedWork.getUint16(144,true)!==15;i++)tick();
+   assert.equal(defeatedChannel.clip,112);
+   defeatBody=defeated;
+   const body=defeated.physics!,clipsOnDefeat=new Set<number>();
+   let maxHeight=body.position[2],distortionWork:NativeScreenDistortion['work'];
+   for(let i=0;i<1500&&defeatedChannel.clip!==117;i++){
+    clipsOnDefeat.add(defeatedChannel.clip);
+    tick();
+    maxHeight=Math.max(maxHeight,body.position[2]);
+    distortionWork??=distortion.work;
+   }
+   assert.equal(defeatedChannel.clip,117,JSON.stringify({clip:defeatedChannel.clip,position:[...body.position],contacts:body.contactFlags,base:[defeatedWork.getFloat32(48,true),defeatedWork.getFloat32(52,true)]}));
+   assert.deepEqual([...clipsOnDefeat],[112,113,114,115,116]);
+   assert.ok(maxHeight>0);assert.equal(distortionWork?.opacity,235/255);
+   assert.deepEqual(cues.filter(id=>id>=578&&id<=580),[578,579,580]);
+   assert.ok(cues.includes(586));
+   assert.equal(player.u16(36),24);
+   assert.ok(particles.uses(resources.effects.get(152)!));
+   const chasers=new NativePlayerChasers(factory,b.game,characters,params,placement,{globals,motion,random,collision:()=>map,cue:unexpected});
+   stateExit.set(2,actor=>chasers.exit(actor as NativePoolActor));
+   b.game.chaserSlots[0]=4;
+   await factory.prepareCharacter(4);
+   await chasers.create();
+   const companion=actors.players.chasers[0] as NativePoolActor;
+   assert.equal(companion.followTarget,player);
+   await preloader.prepareMotionSet(1);
+   bindNativePlayerMotionBanks(pool,player,characters,1);
+   player.workView.setInt32(248,-1,true);
+   const update=new NativePlayerUpdate(globals,b.game,params,random,undefined,{actors,motion,collision:()=>map,
+    prepareBigBangEndingChasers:()=>chasers.beginBigBangEnding(),updateAlternateAura:unexpected,
+    updateWeaponCounter:(count,selection)=>assert.equal(count,b.game.stock[selection])});
+   update.bindPose(pose);
+   b.game.nativeBoot.playerModelId=1;
+   await factory.prepareCharacter(1);
+   const equipped=factory.createResidentCharacter(1)!;
+   player.attachments[2]=equipped.attachments[2];equipped.attachments[2]=null;
+   factory.releaseAttachments(equipped);actors.release(equipped);
+   update.update(player,clock);
+   companion.update!(companion,clock);
+   const ending=player.model!.channels[0]!;
+   assert.equal(ending.clip,170);
+   assert.equal(companion.u16(36),11);assert.equal(companion.model!.channels[0]!.clip,170);
+   for(let i=0;i<720&&!(ending.flags&1);i++)tick();
+   assert.ok(ending.flags&1);
+   assert.throws(()=>update.update(player,clock),/Native 04B7D0 EVENT1164/);
+   const glCalls:string[]=[],distortionGl=new Proxy({drawingBufferWidth:1920,drawingBufferHeight:1088},{get(target,key:string){
+    if(key in target)return target[key as keyof typeof target];
+    if(key===key.toUpperCase())return key;
+    if(key.startsWith('create'))return ()=>({key});
+    if(key==='getShaderParameter'||key==='getProgramParameter')return ()=>true;
+    if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+    if(key==='getError')return ()=>'NO_ERROR';
+    return ()=>{glCalls.push(key);};
+   }}) as unknown as WebGL2RenderingContext;
+   const distortionRenderer=new Renderer3D(distortionGl);
+   try{
+    assert.ok(distortionWork);
+    assert.equal(distortionRenderer.drawScreenDistortion(distortionWork,960,544),1);
+    assert.ok(glCalls.indexOf('copyTexImage2D')<glCalls.indexOf('drawElements'));
+    assert.equal(distortionRenderer.textureCount,0);
+   }finally{distortionRenderer.dispose();}
+   for(let i=0;i<210;i++)distortion.advance(.5);
+   assert.equal(distortion.work,undefined);
   }finally{challenge.clear();actors.clearPlayers();actors.releaseAll();await contexts.pop();}
  }finally{await reader.close();}
 });

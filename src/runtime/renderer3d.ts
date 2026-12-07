@@ -59,6 +59,8 @@ export class Renderer3D {
   private readonly radialSurface:WebGLUniformLocation;
   private readonly radialEnabled:WebGLUniformLocation;
   private readonly radialBands:WebGLUniformLocation;
+  private readonly screenDistortion:WebGLUniformLocation;
+  private readonly screenDistortionCenter:WebGLUniformLocation;
   private shadowTarget?:ShadowTarget;
   private shadowReady=false;
   private readonly shadowMeshes=new Map<ModelPrimitive,number>();
@@ -120,10 +122,19 @@ export class Renderer3D {
       uniform highp int modelLightBank;uniform highp int shadowStage;
       uniform highp sampler2D shadowTex;in vec3 shadowPoint;
       uniform vec3 lightDirection,mainDiffuse,mainAmbient,alternateDiffuse,alternateAmbient,extraAmbient;
+      uniform vec3 screenDistortion;
+      uniform vec2 screenDistortionCenter;
       void main(){
         if(shadowStage==1){
           uint bits=packHalf2x16(vec2(shadowPoint.z,0.0));
           color=vec4(float(bits&255u),float((bits>>8u)&255u),0.0,255.0)/255.0;
+          return;
+        }
+        if(screenDistortion.z>0.0){
+          vec2 stepUv=(screenDistortionCenter-texcoord)*screenDistortion.xy;
+          vec3 samples=vec3(0.0);
+          for(int i=0;i<int(screenDistortion.z);i++)samples+=texture(baseTexture,texcoord+float(i)*stepUv).rgb;
+          color=vec4(samples/screenDistortion.z,tint.a);
           return;
         }
         color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(!preserveZeroAlpha&&color.a<0.0039)discard;
@@ -145,6 +156,7 @@ export class Renderer3D {
     const uniform=(name:string)=>{const u=gl.getUniformLocation(p,name);if(u===null)throw new Error(`Missing uniform ${name}`);return u;};
     this.model=uniform('model');this.vp=uniform('viewProjection');this.color=uniform('tint');
     this.preserveZeroAlpha=uniform('preserveZeroAlpha');
+    this.screenDistortion=uniform('screenDistortion');this.screenDistortionCenter=uniform('screenDistortionCenter');
     this.mapFogColor=uniform('mapFogColor');this.mapFogDepth=uniform('mapFogDepth');this.mapFogEnabled=uniform('mapFogEnabled');
     this.lighting={bank:uniform('modelLightBank'),direction:uniform('lightDirection'),mainDiffuse:uniform('mainDiffuse'),mainAmbient:uniform('mainAmbient'),alternateDiffuse:uniform('alternateDiffuse'),alternateAmbient:uniform('alternateAmbient'),extra:uniform('extraAmbient')};
     this.textured=uniform('textured');this.sampler=uniform('baseTexture');
@@ -473,6 +485,20 @@ export class Renderer3D {
   }
   drawCapturedFrame(texture:number,opacity:number,width:number,height:number):number{
     return this.drawUiQuads([{texture,positions:[0,0,width,0,0,height,width,height],uvs:[0,1,1,1,0,0,1,0],color:[1,1,1,opacity]}],width,height);
+  }
+  /** Steam shader 16 samples toward the center. Composite with the existing
+   * full-frame pass after the scene and UI have both submitted. */
+  drawScreenDistortion(work:import('./native-screen-effects.ts').NativeScreenDistortionWork,width:number,height:number):number{
+    const texture=this.captureFramebuffer(),gl=this.gl;
+    try{
+      gl.useProgram(this.program);
+      gl.uniform2f(this.screenDistortionCenter,work.center[0],1-work.center[1]);
+      gl.uniform3f(this.screenDistortion,...work.spread,work.samples);
+      return this.drawCapturedFrame(texture,work.opacity,width,height);
+    }finally{
+      gl.uniform3f(this.screenDistortion,0,0,0);
+      this.releaseTexture(texture);
+    }
   }
   uploadTexture(source:TexImageSource,addressing:{clampU?:boolean;clampV?:boolean}={}):number{
     const gl=this.gl,texture=gl.createTexture();if(!texture)throw new Error('Texture allocation failed');
