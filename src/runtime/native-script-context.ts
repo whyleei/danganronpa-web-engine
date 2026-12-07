@@ -194,7 +194,7 @@ export class NativeScriptContexts {
   if(errors.length===1)throw errors[0];
   if(errors.length)throw new AggregateError(errors,'Native LIN context cleanup failed');
  }
- async pushOwned(ids:[number,number,number]){const generation=this.loadGeneration,previousDepth=this.host.depth,previous=this.frames[previousDepth],file=loadedLin(await this.load(scriptName(ids)));if(generation!==this.loadGeneration||this.host.depth!==previousDepth||this.frames[previousDepth]!==previous||previous?.closing)throw Error('Native script load cancelled by context change');if(this.host.depth===8){this.host.commit(ids,file,'load');this.attachCurrent(file);return;}
+ async pushOwned(ids:[number,number,number],current:()=>boolean=()=>true){const generation=this.loadGeneration,previousDepth=this.host.depth,previous=this.frames[previousDepth],file=loadedLin(await this.load(scriptName(ids)));if(!current()||generation!==this.loadGeneration||this.host.depth!==previousDepth||this.frames[previousDepth]!==previous||previous?.closing)throw Error('Native script load cancelled by context change');if(this.host.depth===8){this.host.commit(ids,file,'load');this.attachCurrent(file);return;}
   const depth=this.host.depth-1;if(depth<0)throw Error('Native script context stack overflow');const at=this.at(depth);this.setDepth(depth);this.host.state.globals.fill(0,at,at+STRIDE);ids.forEach((id,i)=>{this.view.setUint16(at+2*i,id,true);this.view.setUint16(0x7b972c-BASE+2*i,id,true);});this.view.setUint32(at+12,file.bytecodeOffset,true);this.view.setUint32(at+16,file.bytecodeOffset,true);this.view.setUint32(at+24,file.textOffset,true);this.view.setUint32(0x76a400-BASE,0,true);this.frames[depth]={file,events:Array.from({length:4},()=>({id:0,flags:0}))};initializeNativeLinLoad(this.globals);
   this.view.setUint8(0x769df5-BASE,0); // A5DC0@A5E53, only on a new owned load.
  }
@@ -205,14 +205,15 @@ export class NativeScriptContexts {
   const first=this.host.depth;
   if(first<0||first>=8||this.view.getUint8(this.at(7)+28))
    throw Error('Native 09CD20 requires an owned root LIN');
-  const owned=this.frame(7);
+  let executingOwner:Frame|undefined;
   for(let depth=first;depth<=7;depth++){
    const frame=this.frame(depth);
-   if(frame.closing||frame.execution?.machine!==machine||
-      (depth<7&&!this.view.getUint8(this.at(depth)+28)))
+   if(frame.closing||(!executingOwner&&frame.execution?.machine!==machine))
     throw Error('Native 09CD20 requires the active LIN and its borrowed contexts');
+   if(!executingOwner&&!this.view.getUint8(this.at(depth)+28))executingOwner=frame;
   }
-  owned.execution!.released=undefined;
+  // A5B30 unwinds parent owners too, including cutscenes loaded by A5DC0.
+  executingOwner!.execution!.released=undefined;
   for(let depth=first;depth<=7;depth++){
    const generation=this.loadGeneration+1;
    await this.pop(0);

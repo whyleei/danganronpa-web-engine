@@ -3,6 +3,7 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativeUiGeometry,NativeUiResources,NativeUiTexture} from './native-ui-resource.ts';
 
 const f=Math.fround;
+const nativeMilliseconds=(ms:number)=>f(f(f(ms/1000)*60)*32);
 const circle=Array.from({length:361},(_,i)=>[Math.cos(i*Math.PI/180),Math.sin(i*Math.PI/180)] as const);
 const square=[224,16,736,16,224,528,736,528],uvs=[0,0,1,0,0,1,1,1],white=[1,1,1,1];
 export const NATIVE_DEATH_RESCUE_UI=Array.from({length:3},(_,level)=>[
@@ -21,11 +22,37 @@ export function nativeDeathRescueTiming(params:Uint8Array,level:number){
  const data=new DataView(params.buffer,params.byteOffset,params.byteLength),base=Number(data.getBigUint64(24,true));
  if(!Number.isInteger(level)||level<0||level>2||!Number.isSafeInteger(base)||base+864>data.byteLength)
   throw Error('Native 04C490 missing rescue timing table');
- const units=(ms:number)=>f(f(f(ms/1000)*60)*32),at=base+816+16*level;
+ const units=nativeMilliseconds,at=base+816+16*level;
  const [wideStart,wideEnd,narrowStart,narrowEnd]=[0,4,8,12].map(offset=>data.getInt32(at+offset,true));
  const duration=data.getInt32(base+808,true),step=duration-(narrowEnd+10);
  return {wideStart:units(wideStart),wideEnd:units(wideEnd),narrowStart:units(narrowStart),narrowEnd:units(narrowEnd),
   duration:units(step+duration-66*Math.trunc(step/66))};
+}
+
+/** 04D140 shares the 04C490 windows and uses the unadjusted period. */
+export function nativeEndingCircleTiming(params:Uint8Array,level:number){
+ const timing=nativeDeathRescueTiming(params,level);
+ const data=new DataView(params.buffer,params.byteOffset,params.byteLength);
+ return {start:timing.wideStart,end:timing.wideEnd,duration:nativeMilliseconds(data.getInt32(Number(data.getBigUint64(24,true))+808,true))};
+}
+
+/** 04C270's two texture jobs and 04C030's projected ring. */
+export function nativeDangerCircleWork<T>(ui:NativeUiResources<T>,slots:readonly number[],battery:number,
+ globals:NativePlayerStartupGlobals,fraction?:number):NativeUiGeometry<T>[] {
+ const work:NativeUiGeometry<T>[]=slots.slice(battery>0?0:1).map((slot,index)=>({
+  texture:ui.textures.get(slot) as NativeUiTexture<T>,bucket:4101,order:index,positions:square,uvs,color:white,
+ }));
+ if(fraction===undefined||fraction<=0)return work;
+ const projection=272*globals.readFloat(0x802cbc)/Math.tan(globals.readFloat(0x802cf0)*.5);
+ const pixels=projection*(fraction*.5)/.6;
+ if(!Number.isFinite(pixels)||pixels<=0)return work;
+ const outer=pixels+.5,inner=Math.max(0,pixels-.5),color=[1,1,1,128/255];
+ for(let i=0;i<360;i++){
+  const [a,b]=circle[i],[c,d]=circle[i+1];
+  work.push({texture:null,bucket:4102,order:i,
+   positions:[480+a*outer,272+b*outer,480+c*outer,272+d*outer,480+a*inner,272+b*inner,480+c*inner,272+d*inner],uvs,color});
+ }
+ return work;
 }
 
 /** 04C270's two screen work items and 04C030's camera-facing ring share the
@@ -104,22 +131,8 @@ export class NativeDeathRescue<T>{
  }
  work():NativeUiGeometry<T>[] {
   if(!this.ready||this.stage==='idle'||this.stage==='done')return [];
-  const work:NativeUiGeometry<T>[]=this.slots.slice(this.game.playerBattery>0?0:1).map((slot,index)=>({
-   texture:this.ui.textures.get(slot) as NativeUiTexture<T>,bucket:4101,order:index,positions:square,uvs,color:white,
-  }));
-  if(this.stage==='intro'||this.feedback>0&&(Math.trunc(this.feedback/160)&1))return work;
-  const radius=(this.remaining/this.timing!.duration)*.5;
-  if(radius<=0)return work;
-  const projection=272*this.globals.readFloat(0x802cbc)/Math.tan(this.globals.readFloat(0x802cf0)*.5);
-  const pixels=projection*radius/.6;
-  if(!Number.isFinite(pixels)||pixels<=0)return work;
-  const outer=pixels+.5,inner=Math.max(0,pixels-.5),color=[1,1,1,128/255];
-  for(let i=0;i<360;i++){
-   const [a,b]=circle[i],[c,d]=circle[i+1];
-   work.push({texture:null,bucket:4102,order:i,
-    positions:[480+a*outer,272+b*outer,480+c*outer,272+d*outer,480+a*inner,272+b*inner,480+c*inner,272+d*inner],uvs,color});
-  }
-  return work;
+  const fraction=this.stage==='intro'||this.feedback>0&&(Math.trunc(this.feedback/160)&1)?undefined:this.remaining/this.timing!.duration;
+  return nativeDangerCircleWork(this.ui,this.slots,this.game.playerBattery,this.globals,fraction);
  }
  private releaseTextures(){for(const slot of this.slots.splice(0))if(this.ui.textures.has(slot))this.ui.releaseTexture(slot);}
  dispose(){

@@ -1,5 +1,5 @@
-import {NativeEventTimeline} from './event-timeline.ts';
-import {loadNativeEventResource,type NativeEventDataResource} from './native-event-resource.ts';
+import type {NativeEventTimeline} from './event-timeline.ts';
+import {loadNativeEventResource,nativeCinematicCameraTimeline,type NativeEventDataResource} from './native-event-resource.ts';
 import {nativeEnemyMotionClip} from './native-ai-sequence.ts';
 import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayerMotion} from './native-player-motion-request.ts';
 import type {NativePoolActor,NativeActorPool} from './native-actor-pool.ts';
@@ -77,17 +77,6 @@ export class NativeDeathCinematic<T>{
  async settled(){await this.preparing;await this.ending;await this.retiring;}
  private save(actor:NativePoolActor){this.leases.push({actor,generation:actor.allocationGeneration});return actor;}
  private banks(id:number){return this.bytes.getInt16(Number(this.bytes.getBigUint64(24,true))+id*72+26,true);}
- private cameraTimeline(resource:NativeEventDataResource){
-  const inactive=new Set<number>();
-  for(const task of resource.runtime.tasks){
-   if(task.type===23)inactive.add(task.chunk);
-   else if(task.type!==27&&task.type!==28)throw Error('Native 04F4B0 unexpected death EV task '+task.type);
-  }
-  return new NativeEventTimeline(resource.file,{staticChunks:inactive,dialogueBusy:()=>false,
-   script:()=>{throw Error('Native 04F4B0 death EV unexpectedly dispatched LIN');},
-   animation:(row,sample)=>resource.runtime.sampleCamera(row,sample),
-  },undefined,resource.timeControl);
- }
  prepare(source:Source,companionOnAlternatePath:boolean){
   const events=NATIVE_DEATH_EVENT_PAIRS[source.variant];
   if(!NATIVE_DEATH_RUNTIME_VARIANTS.some(variant=>variant===source.variant))throw Error('Native 04DC90 death scene variant unavailable');
@@ -127,7 +116,7 @@ export class NativeDeathCinematic<T>{
       if(this.closed)return;
       await resource.prepare();
       if(this.closed)return;
-      const timeline=this.cameraTimeline(resource);
+      const timeline=nativeCinematicCameraTimeline(resource);
       this.cameraEvents.push({resource,timeline});
      }finally{if(!this.cameraEvents.some(event=>event.resource===resource))await resource.dispose();}
     }
@@ -269,7 +258,7 @@ export class NativeDeathCinematic<T>{
    b.cue(788);
   }
   const camera=this.cameraEvents[Number(this.rescueOutcome)];
-  camera.timeline=this.cameraTimeline(camera.resource);
+  camera.timeline=nativeCinematicCameraTimeline(camera.resource);
   camera.timeline.start(0,frame,false);
  }
  endPlayback(){

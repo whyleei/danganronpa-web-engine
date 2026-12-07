@@ -12,6 +12,7 @@ import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runti
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
 import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} from '../../src/runtime/native-big-bang-combat.ts';
+import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from '../../src/runtime/native-big-bang-ending.ts';
 import {NativeScreenDistortion} from '../../src/runtime/native-screen-effects.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
@@ -1897,7 +1898,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
   const [maps,events,characters,models,effects,tuning,kotodama,params]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,h,contexts}=fixture(1,0);
+  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,h,contexts}=fixture(1,0,{},name=>read('data/_scr/ha/'+name));
   const event=new NativeEventFile(await read('data/_evt/'+tables.event(1128).file));
   const mapTrack=event.animationTracks().find(track=>track[0]?.type==='OBJTYP_DSOMAP')!;
   const mapId=new NativeMapTable(maps).eventMapId(nativeEventMapName(mapTrack[0].data));
@@ -2247,9 +2248,39 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    await preloader.prepareMotionSet(1);
    bindNativePlayerMotionBanks(pool,player,characters,1);
    player.workView.setInt32(248,-1,true);
+   globals.dword(0x802cf0,1061752795);
+   let reportTextureRead!:()=>void,allowTextureRead!:()=>void;
+   const enteredTexture=new Promise<void>(resolve=>{reportTextureRead=resolve;});
+   const resumeTexture=new Promise<void>(resolve=>{allowTextureRead=resolve;});
+   let holdTexture=true;
+   const endingUi=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>b.world.flags,
+    resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),async load(path){
+     if(holdTexture&&path.endsWith('_y.btx')){reportTextureRead();await resumeTexture;}
+     return read(path);
+    },
+    texture:async bytes=>{const texture=decodeNativeUiTexture(bytes);return {...texture,resource:texture};},releaseTexture:()=>{},occupied:()=>false});
+   const endingCues:number[]=[],voices:number[]=[],endingEffects:number[]=[],hudStages:number[]=[],clockControls:number[]=[];
+   let cover=true,restored=0,finished=0,followUp:ScriptSession|undefined;
+   const endingTask=new NativeBigBangEnding({globals,game:b.game,memory:b.memory,params,characters,pool,creation:factory,preload:preloader,motion,
+    pose:()=>pose,placement,tables,readEvent:read,ui:endingUi,random,
+    fade:()=>{cover=true;},fadeBusy:()=>cover,
+    enterWorld(){
+     const parked=[...actors.ordered()].map(actor=>({actor,flags:actor.stageFlags}));
+     for(const {actor} of parked)actor.stageFlags|=2;
+     return ()=>{for(const {actor,flags} of parked)actor.stageFlags=flags;restored++;};
+    },overlay:show=>assert.equal(show,false),danger:stage=>hudStages.push(stage),cue:id=>endingCues.push(id),voice:row=>voices.push(row.line),
+    startClock:()=>({stop:()=>{},setControl:(name,value)=>{assert.equal(name,'deadCircle_speed');clockControls.push(value);}}),
+    effect(id,position,size){endingEffects.push(id);return particles.start(resources.effects.get(id)!,position,0,size);},
+    async loadFollowUp(current){
+     await contexts.pushOwned([...NATIVE_BIG_BANG_END_LIN],current);
+     followUp=new ScriptSession(contexts.file,{...b.scanMetadata,work:b.game.work,flags:b.game.flags,nativeGlobals:g,
+      host:{execute:command=>executeNativeMovieStop(command,globals)??([0x7008,0x7030,0x7016,0x701a].includes(command.opcode)?{yield:false}:undefined)}},
+      h,async name=>read('data/_scr/ha/'+name));
+    },
+    finish(actor){assert.equal(actor,defeated);assert.equal(restored,1);enemies.discard(actor);actors.clearPlayers();finished++;}});
    const update=new NativePlayerUpdate(globals,b.game,params,random,undefined,{actors,motion,collision:()=>map,
     prepareBigBangEndingChasers:()=>chasers.beginBigBangEnding(),updateAlternateAura:unexpected,
-    updateWeaponCounter:(count,selection)=>assert.equal(count,b.game.stock[selection])});
+    updateWeaponCounter:(count,selection)=>assert.equal(count,b.game.stock[selection]),startBigBangEnding:()=>endingTask.start()});
    update.bindPose(pose);
    b.game.nativeBoot.playerModelId=1;
    await factory.prepareCharacter(1);
@@ -2263,7 +2294,62 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(companion.u16(36),11);assert.equal(companion.model!.channels[0]!.clip,170);
    for(let i=0;i<720&&!(ending.flags&1);i++)tick();
    assert.ok(ending.flags&1);
-   assert.throws(()=>update.update(player,clock),/Native 04B7D0 EVENT1164/);
+   try{
+    endingTask.start();endingTask.advance(clock,0,false);
+    await Promise.race([enteredTexture,endingTask.settled().then(()=>{throw Error('Ending atlas load was not reached');})]);
+    endingTask.dispose();holdTexture=false;allowTextureRead();await endingTask.settled();
+    assert.equal(endingTask.active,false);assert.equal(endingUi.textures.size,0);assert.equal(globals.readWord(0x802be8)&2,0);
+    update.update(player,clock);
+    assert.equal(endingTask.phase,'cover');
+    await endingTask.settled();
+    endingTask.advance(clock,0,false);
+    assert.equal(endingTask.phase,'cover');assert.equal(globals.readWord(0x802be8)&2,2);
+    cover=false;
+    endingTask.advance(clock,1,false);
+    assert.equal(endingTask.phase,'opening');assert.equal(globals.readWord(0x802be8)&2,0);
+    const phases=new Set<string>();let samples=0,cameraChanged=false,ringJobs=0;
+    const initialCamera=globals.readFloat(0x802cc4);
+    for(let frame=2;frame<3000&&endingTask.active;frame++){
+     phases.add(endingTask.phase!);
+     for(const actor of pool.actors)if(actor.serial&&actor.model&&!(actor.stageFlags&2)){
+      actor.model.flags&=~0x1000;motion.update(actor.model,clock);
+     }
+     endingTask.advance(clock,frame,endingTask.phase==='circle'&&samples++%3===0);
+     if(endingTask.phase==='circle'||endingTask.phase==='feedback')ringJobs=Math.max(ringJobs,endingTask.work().length);
+     cameraChanged||=globals.readFloat(0x802cc4)!==initialCamera;
+     if(endingTask.phase==='follow-up'){
+      phases.add('follow-up');
+      await endingTask.settled();
+      endingTask.advance(clock,frame,false);
+      assert.equal(endingTask.active,true);assert.equal(restored,0);
+      const movie=followUp!.update(32);
+      assert.equal(movie?.kind,'movie',JSON.stringify(movie));
+      if(movie?.kind==='movie'){assert.equal(movie.movieId,514);assert.equal(movie.mode,11);}
+      endingTask.advance(clock,frame+1,false,true);
+     }
+    }
+    assert.deepEqual([...phases],['opening','circle','feedback','closing','follow-up']);
+    assert.deepEqual(hudStages,[0,1,7,1,4]);assert.deepEqual(voices,[73,25]);
+    assert.ok(ringJobs>=361);
+    assert.ok(endingCues.includes(1118)&&endingCues.filter(id=>id===1122).length===2);
+    assert.equal(endingCues.at(-1),1026);
+    assert.deepEqual([...new Set(endingEffects)].sort((a,b)=>a-b),[59,90,91,117,183]);
+    assert.ok(clockControls.some(value=>value>0&&value<1));
+    assert.ok(cameraChanged);assert.equal(finished,1);assert.equal(endingUi.textures.size,0);
+    assert.equal(actors.players.player,null);
+    assert.deepEqual(contexts.file.data,await read('data/_scr/ha/e84_103_005.lin'));
+    assert.equal(contexts.host.depth,6);
+    followUp!.machine.completeMovie(21);
+    const secondMovie=followUp!.update(32);
+    assert.equal(secondMovie?.kind,'movie');
+    if(secondMovie?.kind==='movie')assert.equal(secondMovie.movieId,515);
+    followUp!.machine.completeMovie(36);
+    const jump=followUp!.update(32);
+    assert.equal(jump?.kind,'transition',JSON.stringify(jump));
+    await followUp!.settled();
+    assert.equal(followUp!.phase,'running',followUp!.error);assert.equal(contexts.host.depth,7);
+    assert.deepEqual(contexts.coordinates,[84,4,5]);
+   }finally{endingTask.dispose();await endingTask.settled();endingUi.dispose();}
    const glCalls:string[]=[],distortionGl=new Proxy({drawingBufferWidth:1920,drawingBufferHeight:1088},{get(target,key:string){
     if(key in target)return target[key as keyof typeof target];
     if(key===key.toUpperCase())return key;

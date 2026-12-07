@@ -2,7 +2,7 @@ import {NativeEventTasks,type NativeEventManager,type NativeEventScriptRegistry}
 import {NativeEventFile,NativeSceneTables,type Placement,type SceneAnimationRecord,type MScriptRecord} from './scene-data.ts';import type {NativeContextResource} from './native-script-context.ts';
 import {decodeRectVolumes,type RectVolume} from './world-interaction.ts';
 import {isPreparedEvent,readPreparedEvent} from './prepared-event.ts';
-import type {NativeEventTimeControl} from './event-timeline.ts';
+import {NativeEventTimeline,type NativeEventTimeControl} from './event-timeline.ts';
 /** Data/lifetime side of04EE90/04B870. Reuses recovered converters and retains
  * raw source only when the decoder still references it. Task execution/actor
  * construction are explicit later owners.
@@ -45,5 +45,19 @@ export class NativeEventDataResource implements NativeContextResource {
  }
 }
 export async function loadNativeEventResource(tables:NativeSceneTables,id:number,load:(path:string)=>Promise<Uint8Array>,manager:NativeEventManager,scripts?:NativeEventScriptRegistry){if(manager===undefined)throw Error('Native EV manager owner must be explicit');const record=tables.event(id);return new NativeEventDataResource(id,record.flags,await load('data/_evt/'+record.file),manager,scripts);}
+
+/** 04F930/04F4B0 filter the prepared event to camera tasks. DSOCHR rows
+ * in these cinematics are independent of the task's staged motion banks. */
+export function nativeCinematicCameraTimeline(resource:NativeEventDataResource){
+ const staticChunks=new Set<number>();
+ for(const task of resource.runtime.tasks){
+  if(task.type===23)staticChunks.add(task.chunk);
+  else if(task.type!==27&&task.type!==28)throw Error('Native 04F4B0 unexpected cinematic EV task '+task.type);
+ }
+ return new NativeEventTimeline(resource.file,{staticChunks,dialogueBusy:()=>false,
+  script:()=>{throw Error('Native 04F4B0 cinematic EV unexpectedly dispatched LIN');},
+  animation:(record,sample)=>resource.runtime.sampleCamera(record,sample),
+ },undefined,resource.timeControl);
+}
 
 

@@ -59,6 +59,7 @@ export type NativePlayerUpdateOwners={
  playFallCue?:(id:number,position:[number,number,number])=>void;
  requestGameOver?:(actor:NativePoolActor,withoutAttacker:boolean)=>void;
  prepareBigBangEndingChasers?:()=>void;
+ startBigBangEnding?:()=>void;
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
  kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'> & Partial<Pick<NativeKotodamaReset,'controlDuration'>>;
@@ -552,8 +553,10 @@ export class NativePlayerUpdate{
    actor.workView.setInt32(128,0,true);
    owners.prepareBigBangEndingChasers();
   }
-  if((model.channels[0]!.flags&1)&&(this.g.readDword(0x7ebbc4)&4))
-   throw Error('Native 04B7D0 EVENT1164 ending task unavailable');
+  if((model.channels[0]!.flags&1)&&(this.g.readDword(0x7ebbc4)&4)){
+   if(!owners?.startBigBangEnding)throw Error('Native 04B7D0 EVENT1164 ending task unavailable');
+   owners.startBigBangEnding();
+  }
  }
 
  /** 0526C0 / 052AD0 and 052EE0 / 053180 use the existing pose and body. */

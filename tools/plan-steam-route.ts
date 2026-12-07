@@ -49,6 +49,8 @@ import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {NATIVE_BALL_RESIDUE_TEXTURE} from '../src/runtime/native-player-aiming.ts';
 import {NATIVE_BIG_BANG_CUES,NATIVE_BIG_BANG_EFFECTS,NATIVE_BIG_BANG_MODELS} from '../src/runtime/native-big-bang-combat.ts';
+import {NATIVE_BIG_BANG_END_EVENT,NATIVE_BIG_BANG_END_LIN,NATIVE_BIG_BANG_END_BANKS,NATIVE_BIG_BANG_END_EFFECTS,NATIVE_BIG_BANG_END_CUES,NATIVE_BIG_BANG_END_VOICES} from '../src/runtime/native-big-bang-ending.ts';
+import {steamMoviePath} from '../src/runtime/native-movie.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/native-map-publish.ts';
 import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
@@ -337,6 +339,18 @@ try{
      for(const id of NATIVE_BIG_BANG_MODELS)model(id);
      for(const id of NATIVE_BIG_BANG_EFFECTS)effect(id);
      for(const id of NATIVE_BIG_BANG_CUES)await cue(resolveNativeSe(sound,id),true);
+     for(const [id,bank] of NATIVE_BIG_BANG_END_BANKS){
+      const staged=tables.character(id);
+      for(const modelId of [staged.body,staged.face.model,staged.hair.model,...staged.accessories.map(x=>x.model)])model(modelId);
+      motionFiles(tables.motionSet(bank));
+     }
+     model(NATIVE_DEATH_ATTACHMENT);
+     for(const id of NATIVE_BIG_BANG_END_EFFECTS)effect(id);
+     for(const id of NATIVE_BIG_BANG_END_CUES)await cue(resolveNativeSe(sound,id),true);
+     for(const voice of NATIVE_BIG_BANG_END_VOICES)await cue(resolveNativeVoice(sound,voice));
+     for(const file of NATIVE_DEATH_RESCUE_UI.flat())add(nativeUiResourcePath(file,22,3),{format:'bin'});
+     scriptQueue.push(scriptName(NATIVE_BIG_BANG_END_LIN));
+     await event(NATIVE_BIG_BANG_END_EVENT);
     }
     if(placement.type==='character'&&character.body===81){
      for(const id of [...NATIVE_BOSS_MISSILE_MODELS,...NATIVE_BOSS_SHELL_MODELS])model(id);
@@ -647,6 +661,7 @@ try{
    if(opcode===0x700e||opcode===0x7010){
     const target=scriptName([word(p),word(p,2),word(p,4)]);
     if(!observedScripts.has(target))externalScripts.add(target);
+    if(opcode===0x700e&&name===scriptName(NATIVE_BIG_BANG_END_LIN))add('data/_scr/ha/'+target,{format:'lin'});
    }
    if(opcode===0x7030&&word(p)===0x28&&word(p,2))effect(NATIVE_SCREEN_SPARKS_ID);
    if(opcode===0x7030&&word(p)===0){
@@ -786,7 +801,10 @@ try{
     try{await cue(resolveNativeSe(sound,id),true);}
     catch(error){deferred.add(name+'@'+offset+' pressure gate SE '+id+': '+(error instanceof Error?error.message:String(error)));}
    }
-   if(opcode===0x7005&&p[2]!==2)deferred.add(name+'@'+offset+' movie variant from compact trace');
+   if(opcode===0x7005&&p[2]!==2){
+    if(name===scriptName(NATIVE_BIG_BANG_END_LIN))add(steamMoviePath(word(p),'ha'),{format:'mp4',audioTrack:0});
+    else deferred.add(name+'@'+offset+' movie variant from compact trace');
+   }
   }
  }
  // The flag lives across calls and borrowed contexts. Retain indexed source

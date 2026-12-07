@@ -89,12 +89,3 @@ export function createGameMovie({surface,canvas,client,signal}){
   }
  };
 }
-
-/** B6C20 groups numbered Steam members by hundred. Title/logo callers can
- * provide their own resolved path to the same browser player. */
-export function steamMoviePath(id,folder){
- if(!Number.isSafeInteger(id)||id<0||id>65535)throw Error('Invalid Steam movie ID');
- const caption=String(id).padStart(3,'0');
- const group=String(Math.floor(id/100)*100).padStart(3,'0');
- return 'data/'+folder+'/'+group+'/movie_'+caption+'.usm';
-}

@@ -17,8 +17,8 @@ import {RenderIndependentClock} from './runtime/native-clock.js';
 import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/presentation-interpolation.js';
 import {createRenderScheduler,renderSize,resizeDrawingBuffer} from './performance.js';
 import {createSteamSession} from './steam-session.js';
-import {createGameMovie,steamMoviePath} from './game-movie.js';
-import {beginNativeMovie,endNativeMovie,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume} from './runtime/native-movie.js';
+import {createGameMovie} from './game-movie.js';
+import {beginNativeMovie,endNativeMovie,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume,steamMoviePath} from './runtime/native-movie.js';
 
 const unavailable=address=>{throw Error('Native '+address+' owner unavailable');};
 
@@ -294,7 +294,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   managerPhase(phase){
    const pending=modeQueue.dispatchPhase(phase);
    if(pending)unavailable('synchronous mode phase '+phase);
-   if(phase===3){
+   if(phase===3&&!session.playingBigBangFollowUp){
     const event=session.novelMode?session.novelMode.lastEvent:session.installedMode?session.installedMode.lastEvent:session.chapterResult?session.chapterResult.lastEvent:lastLin;
     if(event?.kind==='movie')advanceMovie(event);
     else if(movieRequest&&movieRequest.machine!==session.contexts.execution?.machine)unavailable('09C160 lost LIN movie context');
@@ -388,7 +388,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  session.bindPlayPhase(phase=>{
   lastPhase=phase;
   if(phase===3){
-   if(session.gameOver.deathWorld){phase3Count++;return;}
+   session.finishBigBangFollowUp();
+   if(session.gameOver.deathWorld||session.bigBangEnding?.active||session.playingBigBangFollowUp){phase3Count++;return;}
    session.advanceScriptUi(clock.integerDelta);
    session.gameUi.advanceHelp();
    session.advanceOneShot(clock.integerDelta);
@@ -429,6 +430,17 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   }
   if(phase===5){
    if(binding.world.flags&0x200000)return;
+   if(session.bigBangEnding?.active||session.playingBigBangFollowUp){
+    session.bigBangEnding?.advance(clock,g.readDword(0x802c90),rescuePressed,movie.state==='playing'||movie.state==='finished'||movie.state==='skipped');
+    if(session.playingBigBangFollowUp){
+     session.advanceScriptUi(clock.integerDelta);
+     updateMainLin();
+     if(lastLin?.kind==='movie')advanceMovie(lastLin);
+    }
+    session.stageBigBangEndingUi(clock.integerDelta);
+    phase5Count++;
+    return;
+   }
    if(session.advanceShop(clock.integerDelta)){phase5Count++;return;}
    if(session.gameOver.deathWorld){
     session.gameOver.advance(clock.integerDelta,{...menuInput,confirm:inputEdge,rescue:rescuePressed,skipGuide:rescueSkipPressed});
@@ -616,7 +628,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    session.installedMode?.setClock(sample.integerDelta,frame);
   },
   completePhase3(){
-   if(session.gameOver.deathWorld)return true;
+   if(session.gameOver.deathWorld||session.bigBangEnding?.active||session.playingBigBangFollowUp)return true;
    if(session.session.phase==='loading'||session.inlineEvent.preparing)return false;
    session.inlineEvent.checkScript();
    if(session.session.phase==='faulted'||session.session.phase==='blocked')throw Error(session.session.error);

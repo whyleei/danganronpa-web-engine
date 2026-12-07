@@ -522,7 +522,7 @@ export class NativeGameUi<T>{
   this.health.showForWorldCamera(visible,!!g.readByte(0x786609));
  }
  /** BEAD0 uses the resident emergency and danger-loop HUD movies. */
- gameOverDanger(stage:0|1|2|3|4){
+ gameOverDanger(stage:0|1|2|3|4|7){
   const g=this.globals;
   if(!g.readByte(0x2fcf68)||this.handles[1]<1)return;
   const danger=this.r(this.handles[1]),loop=this.r(this.handles[6]);
@@ -531,7 +531,7 @@ export class NativeGameUi<T>{
    danger.visible(true);danger.seekLabel('fl_danger_ui_in');
   }else if(stage===1){loop.visible(true);loop.seekLabel('fl_loop_000');}
   else{
-   danger.seekLabel(stage===2?'fl_cut_50per':stage===3?'fl_cut_100per':'fl_danger_ui_out');
+   if(stage!==7)danger.seekLabel(stage===2?'fl_cut_50per':stage===3?'fl_cut_100per':'fl_danger_ui_out');
    loop.seekLabel('fl_stop');
   }
  }

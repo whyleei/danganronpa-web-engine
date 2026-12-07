@@ -48,6 +48,7 @@ runtimeFiles.set('/runtime/native-novel-mode.js','runtime/native-novel-mode.js')
 runtimeFiles.set('/runtime/native-save-slots.js','runtime/native-save-slots.js');
 runtimeFiles.set('/runtime/native-shop.js','runtime/native-shop.js');
 runtimeFiles.set('/runtime/native-big-bang-combat.js','runtime/native-big-bang-combat.js');
+runtimeFiles.set('/runtime/native-big-bang-ending.js','runtime/native-big-bang-ending.js');
 runtimeFiles.set('/runtime/prepared-event.js','runtime/prepared-event.js');
 staticFiles.set('/dialogue-panel.css',['dialogue-panel.css','text/css; charset=utf-8']);
 for(const name of ['game-input','game-sound','game-movie'])staticFiles.set(`/${name}.js`,[`${name}.js`,'text/javascript; charset=utf-8']);

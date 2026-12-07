@@ -5,6 +5,14 @@ import {releaseNativeSavedDialogue,type NativeScriptGlobals} from './native-scri
 const ACTIVE=0x100, BACKDROP=0x200, STOP_TIMER=0x400;
 const movieAudioGroups=[[0,16],[32,49],[66,88],[110,124],[138,153],[168,186],[204,209]] as const;
 
+/** B6C20 resolves numbered Steam movies by their group of one hundred. */
+export function steamMoviePath(id:number,folder:string){
+ if(!Number.isSafeInteger(id)||id<0||id>65535)throw Error('Invalid Steam movie ID');
+ const caption=String(id).padStart(3,'0');
+ const group=String(Math.floor(id/100)*100).padStart(3,'0');
+ return 'data/'+folder+'/'+group+'/movie_'+caption+'.usm';
+}
+
 /** 002690 reads the PARAMS64 movie numbers and gains as parallel terminated lists. */
 export function nativeMovieVolume(params:Uint8Array,id:number){
  const group=movieAudioGroups[Math.floor(id/100)];

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 // @ts-expect-error Buildless browser module executes directly in this test.
-import {createGameMovie,steamMoviePath} from '../../public/game-movie.js';
+import {createGameMovie} from '../../public/game-movie.js';
+import {steamMoviePath} from '../../src/runtime/native-movie.ts';
 
 class Element extends EventTarget {
  hidden=true;

@@ -41,6 +41,7 @@ import {decodeNativeCameraParameters,nativeCameraParameterIndex,nativeDegreesToR
 import {NativeGameOver} from './runtime/native-game-over.js';
 import {NativeDeathCinematic} from './runtime/native-death-cinematic.js';
 import {NativeDeathRescue} from './runtime/native-death-rescue.js';
+import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from './runtime/native-big-bang-ending.js';
 import {NativeContinueMenu,NATIVE_CONTINUE_FILES,selectNativeContinueAdvice} from './runtime/native-continue-menu.js';
 import {NativeShop} from './runtime/native-shop.js';
 import {bindNativeActorDialogue,bindNativeShopActorUse} from './runtime/actor-use.js';
@@ -97,7 +98,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
  const assetExists=client.exists;
  let session,healthHud,uiResources,gameUi,linFlash,linCutIn,skillReward,archiveReader,shop,portraits,pictures,countdown,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
 
- let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup,gameOver,enemyGenerators,playerForm,password,chapterResult,novelMode,saveSlots;
+ let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup,gameOver,bigBangEnding,enemyGenerators,playerForm,password,chapterResult,novelMode,saveSlots;
+ let endingLinFile,releaseEndingOverlay;
  function dispose(){
   return disposal??=(async()=>{
    controller.abort();
@@ -105,6 +107,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    password?.clear();
    saveSlots?.dispose();
    gameInput?.dispose();
+   bigBangEnding?.dispose();
+   await bigBangEnding?.settled();
+   releaseEndingOverlay?.();releaseEndingOverlay=undefined;endingLinFile=undefined;
    sound?.dispose();
    session?.stop();
    await settle?.();
@@ -429,7 +434,47 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   };
   // 104C00 / 1054C0 initialize the shared world shake oscillator.
   playerStartup.float(0x802d20,1);
-  let continueWorldBits=0,continueActors=[],continueRenderState=[];
+  let restoreDeathWorld;
+  function borrowCinematicWorld(ending=false){
+   const flagMask=0x20004010,added=flagMask&~binding.world.flags;
+   const overlay=!!playerStartup.readByte(0x76a105),hud=!!playerStartup.readByte(0x786614);
+   const cameraWords=Array.from({length:17},(_,i)=>0x802cbc+4*i).filter(at=>at!==0x802cf0);
+   const renderState=[0x7ebbc0,0x802d44,0x802d50,0x802d4c,0x802d78,0x802d7c,0x802d58,0x802d5c,0x802d60,
+    ...cameraWords].map(at=>[at,playerStartup.readDword(at)]);
+   const drawByte=playerStartup.readByte(0x802db8),showPrompt=playerStartup.readByte(0x76727e),hudForce=playerStartup.readByte(0x78661e);
+   const parked=Array.from(actors.ordered(),actor=>({actor,generation:actor.allocationGeneration,flags:actor.stageFlags}));
+   const effectWasActive=ending&&screenEffects.active;
+   binding.world.flags=(binding.world.flags|flagMask)>>>0;
+   playerStartup.byte(0x76727e,0);playerStartup.dword(0x7ebbc0,0);playerStartup.byte(0x802db8,0);
+   playerStartup.dword(0x802d44,combatParams.getUint32(combatParamBase+812,true));
+   playerStartup.dword(0x802d4c,1167847424);playerStartup.dword(0x802d50,1167867904);
+   playerStartup.dword(0x802d78,combatParams.getUint32(combatParamBase+788,true));
+   playerStartup.dword(0x802d7c,combatParams.getUint32(combatParamBase+792,true));
+   for(let i=0;i<3;i++)playerStartup.float(0x802d58+4*i,combatParams.getInt32(combatParamBase+796+4*i,true)/100);
+   if(effectWasActive)screenEffects.transition(1,false);
+   for(const {actor} of parked)actor.stageFlags|=2;
+   shots.clear();publisher.pauseMapSounds(true);sound.pauseExistingEffects();
+   return (completed=false)=>{
+    const unpark=()=>{
+     for(const {actor,generation,flags} of parked)if(actors.owns(actor)&&actor.allocationGeneration===generation)actor.stageFlags=flags;
+     binding.world.flags=(binding.world.flags&~added)>>>0;
+     publisher.pauseMapSounds(false);
+    };
+    if(completed){
+     releaseEndingOverlay=unpark;
+     binding.world.flags=(binding.world.flags&~0x4000)>>>0;
+     sound.stopEffects();
+    }else unpark();
+    for(const [at,value] of renderState)if(!completed||(at!==0x7ebbc0&&!cameraWords.includes(at)))playerStartup.dword(at,value);
+    playerStartup.byte(0x802db8,drawByte);
+    if(effectWasActive)screenEffects.transition(1,true);
+    sound.pauseExistingEffects(false);
+    if(ending&&!completed){
+     playerStartup.byte(0x76727e,showPrompt);playerStartup.byte(0x78661e,hudForce);
+     gameUi.showWorldCameraHud(hud);gameUi.showGameplayOverlay(overlay);
+    }
+   };
+  }
   const checkpoint=new DataView(binding.game.checkpoint.buffer,binding.game.checkpoint.byteOffset,binding.game.checkpoint.length);
   const hasCheckpoint=()=>[0x3cc,0x3ce,0x3d0].some(at=>checkpoint.getInt16(at,true));
   const continueMenu=input?new NativeContinueMenu(uiResources,{
@@ -453,37 +498,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   gameOver=new NativeGameOver(playerStartup,actors,characters,binding.fade,readFadePalette(params),()=>dialogue.clearOneShots(),continueMenu?{
    menu:continueMenu,
    enter(){
-    const mask=0x20004010;
-    continueWorldBits=mask&~binding.world.flags;
-    binding.world.flags=(binding.world.flags|mask)>>>0;
-    playerStartup.byte(0x76727e,0);
-    const deathRenderWords=[0x7ebbc0,0x802d44,0x802d50,0x802d4c,0x802d78,0x802d7c,0x802d58,0x802d5c,0x802d60,0x802db8,
-     0x802cbc,0x802cc0,0x802cc4,0x802cc8,0x802ccc,0x802cd0,0x802cd4,0x802cd8,0x802cdc,0x802ce0,0x802ce4,0x802ce8,0x802cec,0x802cf4,0x802cf8,0x802cfc];
-    continueRenderState=deathRenderWords.map(at=>[at,playerStartup.readDword(at)]);
-    playerStartup.dword(0x7ebbc0,0);
-    playerStartup.byte(0x802db8,0);
-    playerStartup.dword(0x802d44,combatParams.getUint32(combatParamBase+812,true));
-    playerStartup.dword(0x802d4c,1167847424);playerStartup.dword(0x802d50,1167867904);
-    playerStartup.dword(0x802d78,combatParams.getUint32(combatParamBase+788,true));
-    playerStartup.dword(0x802d7c,combatParams.getUint32(combatParamBase+792,true));
-    for(let i=0;i<3;i++)playerStartup.float(0x802d58+4*i,combatParams.getInt32(combatParamBase+796+4*i,true)/100);
-    continueActors=Array.from(actors.ordered(),actor=>({actor,generation:actor.allocationGeneration,flags:actor.stageFlags}));
-    for(const {actor} of continueActors)actor.stageFlags|=2;
-    shots.clear();
-    publisher.pauseMapSounds(true);
-    sound.pauseExistingEffects();
+    restoreDeathWorld=borrowCinematicWorld();
     for(let i=0;i<6;i++)playerStartup.float(0x802cc4+i*4,Math.fround(combatParams.getInt32(combatParamBase+700+4*i,true)*Math.fround(.01))+(i===2||i===5?500:0));
     playEffect(1118);
    },
    leave(){
-    for(const {actor,generation,flags} of continueActors)
-     if(actors.owns(actor)&&actor.allocationGeneration===generation)actor.stageFlags=flags;
-    continueActors=[];
-    for(const [at,value] of continueRenderState)playerStartup.dword(at,value);
-    continueRenderState=[];
-    binding.world.flags=(binding.world.flags&~continueWorldBits)>>>0;continueWorldBits=0;
-    publisher.pauseMapSounds(false);
-    sound.pauseExistingEffects(false);
+    restoreDeathWorld?.();restoreDeathWorld=undefined;
    },
    select(choice){
     if(choice!==0)throw Error('Native C4700 continue menu option '+choice+' owner unavailable');
@@ -606,7 +626,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    releaseTarget:({actor,generation})=>placedEnemies.releaseFinisherTarget(actor,generation),
   }):undefined;
   const alternateGauge={gain:charge=>gameUi.gainAlternateGauge(charge),recharge:(progress,threshold,rng)=>gameUi.rechargeAlternateGauge(progress,threshold,rng),drain:progress=>gameUi.drainAlternateGauge(progress)};
-  const playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,batterySkillRows:()=>skillRows,playerForm,updateAlternateAura,scissors,finisher:playerFinisher,alternateGauge,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:playEffect,weaponMenu,playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAlternateAim:input?()=>{const handle=sound.startEffect(92,100);void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});return handle;}:undefined,playShockLoop:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,showHitImpact:input?position=>particleRuntime.start(playerHitEffect(),position):undefined,startBallResidue:a=>aiming.startBallResidue(a,globals.random),interruptWorldCamera:()=>worldCamera.requestEnd(),playFallCue:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,requestGameOver:(actor,noAttacker)=>gameOver.request(actor,noAttacker),prepareBigBangEndingChasers:()=>chasers.beginBigBangEnding(),playAimCue:playEffect,aimInput:cameraInput,aimSprintHeld:gameInput?()=>gameInput.aimSprintHeld:undefined,skillValues:()=>skills,shots,kotodama:kotodamaData,controlledEnemy:input?{start:style=>{void gameUi.startControlledEnemy(style).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});},update:(elapsed,seconds,delta)=>gameUi.updateControlledEnemy(elapsed,seconds,delta),stop:()=>gameUi.stopControlledEnemy(),release:()=>placedEnemies.releaseControl()}:undefined,showShot:selection=>gameUi.showShot(selection),endRapidShot:()=>gameUi.endRapidShot(),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});
+  const playerUpdate=new NativePlayerUpdate(playerStartup,binding.game,params,globals.random,undefined,{actors:actorPool.lifecycle,motion:motionOwner,collision:()=>publisher.active?.collision??null,batterySkillRows:()=>skillRows,playerForm,updateAlternateAura,scissors,finisher:playerFinisher,alternateGauge,updateWeaponCounter:(count,selection)=>gameUi.updateCounter(count,selection),readWeaponSelection:gameInput?()=>gameInput.readWeaponSelection():undefined,previewWeaponSelection:id=>gameUi.shortcut(id),playWeaponSelectionCue:playEffect,weaponMenu,playFootstep:playEffect,playIdleVoice:playEffect,playHitVoice:playEffect,playAlternateAim:input?()=>{const handle=sound.startEffect(92,100);void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});return handle;}:undefined,playShockLoop:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,showHitImpact:input?position=>particleRuntime.start(playerHitEffect(),position):undefined,startBallResidue:a=>aiming.startBallResidue(a,globals.random),interruptWorldCamera:()=>worldCamera.requestEnd(),playFallCue:input?(id,position)=>eventSound.play({id,position,...mix(position)}):undefined,requestGameOver:(actor,noAttacker)=>gameOver.request(actor,noAttacker),prepareBigBangEndingChasers:()=>chasers.beginBigBangEnding(),startBigBangEnding:()=>{if(!bigBangEnding)throw Error('Native 04B7D0 ending owner unavailable');bigBangEnding.start();},playAimCue:playEffect,aimInput:cameraInput,aimSprintHeld:gameInput?()=>gameInput.aimSprintHeld:undefined,skillValues:()=>skills,shots,kotodama:kotodamaData,controlledEnemy:input?{start:style=>{void gameUi.startControlledEnemy(style).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});},update:(elapsed,seconds,delta)=>gameUi.updateControlledEnemy(elapsed,seconds,delta),stop:()=>gameUi.stopControlledEnemy(),release:()=>placedEnemies.releaseControl()}:undefined,showShot:selection=>gameUi.showShot(selection),endRapidShot:()=>gameUi.endRapidShot(),activatePickup:a=>pickups.activate(a),interactionPrompt:id=>gameUi.showInteractionPrompt(id),activateWorldCamera,secondaryInteractionPressed:()=>!!gameInput?.worldCameraFallback});
   aiming=new NativePlayerAiming(actorPool,playerStartup,uiResources,()=>shots?.clear());
   gameOver.bindPresentationCleanup(()=>{if(playerStartup.readByte(0x313d28))aiming.releaseBoneLinkNative();});
   stateEntry=new NativePlayerStateEntry(actorPool,placement,binding.game,characters,params,playerStartup,{alternate500:actor=>{gameUi.initializeScriptedPursuit(params);actor.update=(a,clock)=>playerUpdate.updateScriptedPursuit(a,clock);},spawnEffect64:a=>updateAlternateAura(a,NATIVE_FORM_EFFECT,false),healthRoot:()=>healthHud.requireRoot(),discardContinuation:a=>{formAura.cancelEntry(a);aiming.disposePrefix();},continueAfterD0BE0:a=>continueNativePlayerState(a,binding.game,playerStartup,gameUi,aiming,kotodamaData,params,()=>players.player,()=>requestPlayerMusic(true))});const stateExit=new NativePlayerStateExit(actorPool,binding.game,playerStartup,stateEntry,aiming);stateExits.set(1,a=>{playerFinisher?.cancel(a);playerForm.cancel(a);scissors.release(a);updateAlternateAura(a,0,false);playerUpdate.releaseWeaponMenu(a);playerUpdate.releaseShockSound(a);playerUpdate.releaseAlternateAimSound(a);playerUpdate.releaseRectTraversal(a);playerUpdate.releaseActorUse(a);placedEnemies?.releaseControl();gameUi.stopControlledEnemy(false);stateExit.exit(a);});playerCreation=new NativePlayerCreation(characters,actorPool,placement,{worldFlags:()=>binding.world.flags,initialPosition:()=>[readFloat(0x786a78),readFloat(0x786a7c),readFloat(0x786a80)],modelVisibility:()=>readFloat(0x802d60),preload:id=>characterPreloader.prepare(id),work22:()=>binding.game.work[22],update:(a,c)=>playerUpdate.update(a,c),enterState1:a=>stateEntry.enter(a),discardStateEntry:a=>{if(stateEntry.ownsPrefix(a))stateEntry.discardPrefix(a);},motionBanks:(a,bank)=>bindNativePlayerMotionBanks(actorPool,a,characters,bank),camera:angle=>camera.initialize(angle)});const chasers=new NativePlayerChasers(playerCreation,binding.game,characters,params,placement,{globals:playerStartup,motion:motionOwner,random:globals.random,collision:()=>publisher.active?.collision??null,cue:playEffect,
@@ -1433,6 +1453,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    towerChallenge.clear();
    shop.clear();
    gameOver.dispose();
+   bigBangEnding?.dispose();
+   releaseEndingOverlay?.();releaseEndingOverlay=undefined;endingLinFile=undefined;
    dialogue.clearOneShots();
    placedEnemies.clearFloorShocks();placedEnemies.clearProjectiles();placedEnemies.clearRescueVoices();
    releaseNativePlayActors(actors,particles);
@@ -1448,6 +1470,35 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return handle;
    },
   }):undefined;
+  if(input)bigBangEnding=new NativeBigBangEnding({
+   globals:playerStartup,game:binding.game,memory:binding.memory,params,characters,pool:actorPool,creation:playerCreation,
+   preload:characterPreloader,motion:motionOwner,pose:()=>eventPose,placement,tables,readEvent:bytes,ui:uiResources,random:globals.random,
+   fade:(out,ticks,palette)=>modeCall(out?0x2630:0x25d0,ticks,palette),fadeBusy:()=>!!(binding.world.flags&0x400000),
+   enterWorld:()=>borrowCinematicWorld(true),
+   overlay(visible){playerStartup.byte(0x78661e,Number(!visible));gameUi.showGameplayOverlay(visible);},
+   danger:stage=>gameUi.gameOverDanger(stage),cue:playEffect,
+   voice:voice=>{void sound.voice({...voice,volume:100}).catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});},
+   startClock(){
+    const handle=sound.startEffect(1119,100);
+    void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+    return handle;
+   },
+   effect(id,position,size){
+    const effect=characterResources.effects.get(id);
+    if(!effect)throw Error('Native 04CCE0 ending effect unavailable '+id);
+    return particleRuntime.start(effect,position,0,size);
+   },
+   async loadFollowUp(current){
+    await contexts.pushOwned([...NATIVE_BIG_BANG_END_LIN],current);
+    if(!current())return;
+    endingLinFile=contexts.file;
+    session=makePlaySession();
+   },
+   finish(boss){
+    placedEnemies.discard(boss);
+    actors.clearPlayers();
+   },
+  });
   if(input)gameOver.bindCinematic(new NativeDeathCinematic({
    memory:binding.memory,pool:actorPool,placement,creation:playerCreation,preload:characterPreloader,
    motion:motionOwner,characters,tables,readEvent:bytes,work22:()=>binding.game.work[22],cue:playEffect,
@@ -1605,7 +1656,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   session=makePlaySession();
 
   return {
-   gl,renderer,gameInput,motionOwner,pickups,gameOver,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
+   gl,renderer,gameInput,motionOwner,pickups,gameOver,bigBangEnding,continueMenu,bindEventPose:pose=>{eventPose=pose;},assetClient:client,loadingMode,binding,memory,host,globals,contexts,get session(){return session;},modeQueue,
    get installedMode(){return installedMode;},get chapterResult(){return chapterResult;},get novelMode(){return novelMode;},inlineEvent,eventMode,dialogue,dialoguePlayback,gameUi,uiResources,
    stopMovieVoice:()=>modeCall(0xbdc80),
    advanceOneShot:delta=>{dialogue.advanceOneShot(delta);pickupNotice?.advance(delta);},updateSoundMix:delta=>{sound?.updateEffectMix();sound?.advanceBgmVolume(delta);},
@@ -1657,6 +1708,17 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     const prepared=submitOneShot({delta,geometry,glyphs,portraitWork:portraits.work()});
     if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
     prepared.submit();
+   },
+   stageBigBangEndingUi(delta){
+    const geometry=uiResources.advanceDisplayPass(0).concat(uiResources.advanceDisplayPass(1),bigBangEnding.work());
+    advanceNativeMovieStop(playerStartup);
+    submitOneShot({delta,geometry}).submit();
+   },
+   get playingBigBangFollowUp(){return !!endingLinFile&&session.machine.file===endingLinFile;},
+   finishBigBangFollowUp(){
+    if(!endingLinFile||session.machine.file===endingLinFile)return;
+    endingLinFile=undefined;
+    releaseEndingOverlay?.();releaseEndingOverlay=undefined;
    },
    advanceShop(delta){
     if(!shop.running)return false;
