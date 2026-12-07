@@ -50,7 +50,8 @@ export class Renderer3D {
   private skinned:WebGLUniformLocation;private bones:WebGLUniformLocation;private offsets:WebGLUniformLocation;
   private model:WebGLUniformLocation;private vp:WebGLUniformLocation;private color:WebGLUniformLocation;private preserveZeroAlpha:WebGLUniformLocation;
   private mapFogColor:WebGLUniformLocation;private mapFogDepth:WebGLUniformLocation;private mapFogEnabled:WebGLUniformLocation;
-  private frameHasFog=false;private drawingFog=false;
+  private modelFogClamp:WebGLUniformLocation;
+  private frameHasFog=false;private drawingFog=false;private clampingModelFog=false;
   private readonly lighting:{bank:WebGLUniformLocation;direction:WebGLUniformLocation;mainDiffuse:WebGLUniformLocation;mainAmbient:WebGLUniformLocation;alternateDiffuse:WebGLUniformLocation;alternateAmbient:WebGLUniformLocation;extra:WebGLUniformLocation};
   private frameHasModelLight=false;private drawingLightBank=0;
   private uiMesh?:number;
@@ -76,6 +77,7 @@ export class Renderer3D {
       layout(location=6) in float uvTrack;
       uniform bool skinned;uniform mat4 bones[16];uniform vec3 offsets[16];
       uniform mat4 model;uniform mat4 viewProjection;uniform vec2 uvOffset;uniform vec2 modelUvOffsets[8];uniform vec2 mapFogDepth;
+      uniform bool modelFogClamp;
       uniform highp int modelLightBank;
       uniform highp int shadowStage;uniform mat4 shadowProjection;
       uniform bool radialEnabled;uniform vec4 radialSurface;
@@ -115,6 +117,7 @@ export class Renderer3D {
           vcolor*=1.0-abs(2.0*crest-1.0);
         }
         fogDepth=mapFogDepth.x+mapFogDepth.y*gl_Position.w;
+        if(modelFogClamp)fogDepth=clamp(fogDepth,0.0,1.0);
       }`);
     let fs:WebGLShader|undefined;const p=gl.createProgram();
     if(!p){gl.deleteShader(vs);throw new Error('Program allocation failed');}
@@ -160,6 +163,7 @@ export class Renderer3D {
     this.preserveZeroAlpha=uniform('preserveZeroAlpha');
     this.screenDistortion=uniform('screenDistortion');this.screenDistortionCenter=uniform('screenDistortionCenter');
     this.mapFogColor=uniform('mapFogColor');this.mapFogDepth=uniform('mapFogDepth');this.mapFogEnabled=uniform('mapFogEnabled');
+    this.modelFogClamp=uniform('modelFogClamp');
     this.lighting={bank:uniform('modelLightBank'),direction:uniform('lightDirection'),mainDiffuse:uniform('mainDiffuse'),mainAmbient:uniform('mainAmbient'),alternateDiffuse:uniform('alternateDiffuse'),alternateAmbient:uniform('alternateAmbient'),extra:uniform('extraAmbient')};
     this.textured=uniform('textured');this.sampler=uniform('baseTexture');
     this.uvOffset=uniform('uvOffset');
@@ -517,6 +521,9 @@ export class Renderer3D {
     if(activeLight)gl.uniform3f(this.lighting.extra,...activeLight.extra);
     const fog=this.frameHasFog&&(fogged||!!activeLight?.fogged);
     if(fog!==this.drawingFog){gl.uniform1i(this.mapFogEnabled,Number(fog));this.drawingFog=fog;}
+    // Character VS27/35 saturate before interpolation. Map PS25 saturates the interpolated value.
+    const modelFog=this.frameHasFog&&!!activeLight?.fogged;
+    if(modelFog!==this.clampingModelFog){gl.uniform1i(this.modelFogClamp,Number(modelFog));this.clampingModelFog=modelFog;}
     const u=style?.uvOffset?.[0]??mapU,v=style?.uvOffset?.[1]??mapV;
     if(u!==this.uvX||v!==this.uvY){gl.uniform2f(this.uvOffset,u,v);this.uvX=u;this.uvY=v;}
     if(modelUvOffsets!==this.uploadedUvOffsets){

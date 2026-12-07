@@ -448,6 +448,36 @@ test('Steam EVTCOLOR drives the alternate character light bank through the share
     }finally{await event.dispose();}
    }
    assert.deepEqual(traces[0],traces[1]);
+   // The original character VS clamps fog per vertex. A PSM9 draw on the
+   // same program must switch back to interpolating the unclamped depth.
+   const uniforms:number[]=[],shaders:string[]=[];
+   const gl=new Proxy({},{get(_target,key:string){
+    if(key===key.toUpperCase())return key;
+    if(key.startsWith('create'))return ()=>({key});
+    if(key==='getShaderParameter'||key==='getProgramParameter')return ()=>true;
+    if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+    if(key==='shaderSource')return (_shader:unknown,source:string)=>shaders.push(source);
+    if(key==='uniform1i')return (uniform:string,value:number)=>{if(uniform==='modelFogClamp')uniforms.push(value);};
+    return ()=>{};
+   }}) as WebGL2RenderingContext;
+   const gpu=new Renderer3D(gl),matrix=identityMatrix();
+   try{
+    const packet=map.geometry.packets.find(packet=>packet.fogged);
+    assert.ok(packet);
+    model.dword(248,0x80000000);
+    const fogLight=nativeModelLight(model,part);
+    assert.equal(fogLight?.fogged,true);
+    const skin=view.instances[index].skin;
+    const characterMesh=gpu.upload(uploaded[index]),mapMesh=gpu.upload(packet.geometry);
+    const texture=gpu.uploadTexture(model.resource!.textures[part.textureSlot].resource as unknown as TexImageSource);
+    const fog=publisher.sampleFog();
+    gpu.begin(matrix,undefined,{...fog,color:[...fog.color.slice(0,3),1] as [number,number,number,number]},traces[0]);
+    gpu.draw(characterMesh,matrix,undefined,texture,skin,undefined,false,fogLight);
+    gpu.drawMap(packet,mapMesh,matrix,[1,1,1,1],texture);
+    gpu.draw(characterMesh,matrix,undefined,texture,skin,undefined,false,fogLight);
+    assert.deepEqual(uniforms,[1,0,1]);
+    assert.ok(shaders.some(s=>s.includes('if(modelFogClamp)fogDepth=clamp(fogDepth,0.0,1.0)')));
+   }finally{gpu.dispose();}
    view.destroy();
    pool.releaseModel(model);
   }finally{resources.dispose();}
