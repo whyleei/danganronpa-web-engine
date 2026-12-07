@@ -5,7 +5,7 @@ import {NativeBodyFloorProbe} from './runtime/native-body-floor.js';
 import {refreshNativeActorBounds} from './runtime/native-actor-bounds.js';
 import {NativeModelPose,prepareNativeCameraFacing} from './runtime/native-model-pose.js';
 import {World3D} from './runtime/world3d.js';
-import {CharacterObject} from './runtime/character-object.js';
+import {CharacterObject,prepareNativeUnlitModelMaterial} from './runtime/character-object.js';
 import {identityMatrix} from './runtime/model-transform.js';
 import {writeBnbTransform} from './runtime/bnb-map.js';
 import {scriptName} from './runtime/script-host.js';
@@ -199,6 +199,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     const part=resource.model.primitives[index];
     instance.lighting=aimPointer?undefined:nativeModelLight(model,part);
     instance.radialSurface=radialSurface;
+    prepareNativeUnlitModelMaterial(instance,model,part);
     if(aimPointer){
      if(part.uvGroup!==1||part.materialFlags!==2)unavailable('119900 alternate aiming model material');
      instance.style={uvOffset:pendingBeam.uvOffset,blend:'one-one'};

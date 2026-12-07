@@ -15,6 +15,9 @@ import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} fro
 import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from '../../src/runtime/native-big-bang-ending.ts';
 import {NativeScreenDistortion} from '../../src/runtime/native-screen-effects.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
+import {CharacterObject,prepareNativeUnlitModelMaterial} from '../../src/runtime/character-object.ts';
+import {World3D} from '../../src/runtime/world3d.ts';
+import {identityMatrix} from '../../src/runtime/model-transform.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -2177,7 +2180,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(work.getUint8(118),0);
    tick();
    assert.equal(boss.model!.channels[0]!.clip,108);assert.equal(work.getUint8(118),4);
-   const beams=[...actors.ordered()].filter(actor=>actor.id===322);
+   const beams=[...actors.ordered()].filter((actor):actor is NativePoolActor=>actor instanceof NativePoolActor&&actor.id===322);
    assert.equal(beams.length,2);
    assert.ok(beams.every(actor=>actor.model!.flags&1));
    assert.deepEqual(cues,[565,575]);
@@ -2192,10 +2195,54 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(work.getUint8(119),2);
    assert.equal(glasses.bytes[217],10);
    assert.equal(material.offsets[2],.75);
-   for(let i=0;i<8;i++){tick();material.advance(i,32);}
-   assert.equal(work.getInt16(116,true),0);
-   assert.equal(glasses.bytes[217],110);
-   assert.equal(material.offsets[2],.75,'native UV animation does not overwrite the held atlas selection');
+   const gpuCalls:[string,...unknown[]][]=[],materialGl=new Proxy({},{get(_target,key:string){
+    if(key===key.toUpperCase())return key;
+    if(key.startsWith('create'))return ()=>({key});
+    if(key==='getShaderParameter'||key==='getProgramParameter')return ()=>true;
+    if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+    return (...args:unknown[])=>{gpuCalls.push([key,...args]);};
+   }}) as WebGL2RenderingContext;
+   const materialRenderer=new Renderer3D(materialGl),world=new World3D(materialRenderer);
+   const part=glassesResource.primitives[0],textureResource=glasses.resource!.textures[part.textureSlot].resource;
+   const texture=materialRenderer.uploadTexture(textureResource as unknown as TexImageSource);
+   const glassesView=new CharacterObject(world,glassesResource,1,new Map([[part.textureSlot,texture]]),true);
+   const beamSubmission={...glassesView.instances[0]};
+   const matrix=identityMatrix();
+   const drawGlasses=(frame:number,alpha:number)=>{
+    const instance=glassesView.instances[0];
+    prepareNativeUnlitModelMaterial(instance,glasses,part);
+    assert.ok(instance.style,JSON.stringify([glasses.u32(248).toString(16),part.flags,part.uvGroup,part.materialFlags,part.textureSlots]));
+    pose.evaluate(glasses,clock);
+    glassesView.prepareWorldPose((palette,output)=>pose.renderPalette(glasses,palette,output));
+    glassesView.prepareMaterialUvs(frame,32,!!(glasses.bytes[144]&0x20));
+    world.prepare();
+    gpuCalls.length=0;
+    assert.equal(world.render(matrix).skinnedDraws,1);
+    const draw=gpuCalls.findIndex(([name])=>name==='drawElements');
+    assert.ok(draw>=0);
+    assert.deepEqual(gpuCalls.slice(0,draw).findLast(([name])=>name==='blendFuncSeparate'),
+     ['blendFuncSeparate','SRC_ALPHA','ONE','ONE','ZERO']);
+    assert.deepEqual(gpuCalls.slice(0,draw).findLast(([name])=>name==='depthMask'),['depthMask',true]);
+    assert.deepEqual(gpuCalls.slice(0,draw).findLast(([name,location])=>name==='uniform4f'&&location==='tint'),
+     ['uniform4f','tint',1,1,1,alpha]);
+    const offsets=gpuCalls.slice(0,draw).findLast(([name])=>name==='uniform2fv')?.[2];
+    assert.ok(offsets instanceof Float32Array);
+    assert.equal(offsets[2],.75);
+    assert.ok(gpuCalls.slice(draw).some(([name,location,value])=>name==='uniform1i'&&location==='preserveZeroAlpha'&&value===0));
+   };
+   try{
+    drawGlasses(0,10/128);
+    for(let i=0;i<8;i++){tick();material.advance(i,32);}
+    assert.equal(work.getInt16(116,true),0);
+    assert.equal(glasses.bytes[217],110);
+    assert.equal(material.offsets[2],.75,'native UV animation does not overwrite the held atlas selection');
+    drawGlasses(8,110/128);
+    glasses.bytes[217]=128;drawGlasses(9,0);glasses.bytes[217]=110;
+   }finally{
+    glassesView.destroy();
+    materialRenderer.releaseTexture(texture);
+    world.dispose();materialRenderer.dispose();
+   }
    const publishPlayerBounds=()=>{
     player.flags|=1;
     const body=player.physics!;
@@ -2231,12 +2278,23 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.ok(work.getInt16(184,true)>0);assert.ok(work.getInt16(186,true)>0);
    tick();
    assert.equal(cues.filter(id=>id===1174).length,1);
-   let laserTicks=0,sawExposure=false;
+   let laserTicks=0,sawExposure=false,sawBeamFade=false;
    while(work.getUint16(144,true)===3&&laserTicks++<720){
     tick();
     sawExposure||=work.getUint8(120)===4;
+    const beam=beams.find(actor=>actors.owns(actor)&&actor.model&&!(actor.model.flags&1))?.model;
+    if(beam&&!sawBeamFade&&beam.bytes[217]>1){
+     const mesh=beam.resource!.model;
+     assert.ok('primitives' in mesh);
+     assert.equal(mesh.primitives[0].uvGroup,0);
+     prepareNativeUnlitModelMaterial(beamSubmission,beam,mesh.primitives[0]);
+     assert.equal(beamSubmission.style?.blend,'source-alpha-additive');
+     assert.equal(beamSubmission.tint[3],beam.bytes[217]/128);
+     sawBeamFade=true;
+    }
    }
    assert.ok(sawExposure);
+   assert.ok(sawBeamFade);
    assert.equal(work.getUint16(144,true),1,'the authored end clip returns to the idle selector');
    assert.ok(beams.every(actor=>!actors.owns(actor)));
    for(let i=0;i<8;i++)tick();

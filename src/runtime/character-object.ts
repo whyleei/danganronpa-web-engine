@@ -1,6 +1,25 @@
 import {World3D,type ModelInstance3D}from'./world3d.ts';
-import {type decodeNativeBnc}from'./bnc-model.ts';import {BncAnimation,MotionPlayer}from'./bnc-animation.ts';
+import {type decodeNativeBnc,type ModelPrimitive}from'./bnc-model.ts';import {BncAnimation,MotionPlayer}from'./bnc-animation.ts';
 import {identityMatrix,multiplyAffine}from'./model-transform.ts';
+import type {NativeActorModel} from './native-actor-pool.ts';
+import type {NativeModelDrawStyle} from './renderer3d.ts';
+
+const white=[1,1,1,1] as const;
+const additive:NativeModelDrawStyle={blend:'source-alpha-additive',depthWrite:true};
+
+/** 119900 stages the model alpha byte for 117A40's unlit additive packets.
+ * The 128 sentinel selects zero for this override and retains the depth draw. */
+export function prepareNativeUnlitModelMaterial(instance:ModelInstance3D,model:NativeActorModel,part:ModelPrimitive){
+ const flags=model.u32(248);
+ instance.style=undefined;
+ instance.tint=white;
+ // Other model overrides and auxiliary material shaders select separate state.
+ if(!(flags&0x200000)||(flags&0x10800000)||!(part.flags&2)||
+    part.materialFlags!==2||part.textureSlots?.some((slot,index)=>index>0&&slot>0))return;
+ const alpha=model.bytes[217],packed=flags&0x400000?model.u32(140):0x80808080;
+ instance.tint=[(packed>>>16&255)/128,(packed>>>8&255)/128,(packed&255)/128,alpha<128?alpha/128:0];
+ instance.style=additive;
+}
 /** Runtime object owns model instances, motion state, transform and GPU lifetime.
  * Native actor AI/collision/LIN spawn adapters are separate consumers.
  */

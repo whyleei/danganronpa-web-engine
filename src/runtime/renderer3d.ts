@@ -17,7 +17,9 @@ type LightBank={diffuse:LightRgb;ambient:LightRgb};
 export type NativeSceneLight={direction:LightRgb;main:LightBank;alternate:LightBank};
 export type NativeModelLight={bank:1|2;extra:LightRgb;fogged:boolean};
 const nativeMapLight:NativeModelLight={bank:1,extra:[0,0,0],fogged:false};
-export type NativeModelDrawStyle={uvOffset:readonly [number,number];blend:'one-one'};
+export type NativeModelDrawStyle=
+  | {blend:'one-one';uvOffset:readonly [number,number]}
+  | {blend:'source-alpha-additive';depthWrite:boolean;uvOffset?:readonly [number,number]};
 export type NativeRadialSurface={center:readonly [number,number,number];offset:number;color:readonly [number,number,number,number];bands?:readonly [number,number]};
 type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
 type ShadowTarget={framebuffer:WebGLFramebuffer;color:WebGLTexture;depth:WebGLRenderbuffer};
@@ -515,7 +517,7 @@ export class Renderer3D {
     if(activeLight)gl.uniform3f(this.lighting.extra,...activeLight.extra);
     const fog=this.frameHasFog&&(fogged||!!activeLight?.fogged);
     if(fog!==this.drawingFog){gl.uniform1i(this.mapFogEnabled,Number(fog));this.drawingFog=fog;}
-    const u=style?.uvOffset[0]??mapU,v=style?.uvOffset[1]??mapV;
+    const u=style?.uvOffset?.[0]??mapU,v=style?.uvOffset?.[1]??mapV;
     if(u!==this.uvX||v!==this.uvY){gl.uniform2f(this.uvOffset,u,v);this.uvX=u;this.uvY=v;}
     if(modelUvOffsets!==this.uploadedUvOffsets){
       gl.uniform2fv(this.modelUvOffsets,modelUvOffsets??this.zeroUvOffsets);
@@ -523,11 +525,16 @@ export class Renderer3D {
     }
     gl.uniform1i(this.skinned,skin?1:0);if(skin){if(skin.matrices.length!==256||skin.offsets.length!==48)throw new Error('Invalid skin palette');gl.uniformMatrix4fv(this.bones,false,skin.matrices);gl.uniform3fv(this.offsets,skin.offsets);}
     if(texture!==undefined&&!this.textures.has(texture))throw new Error('Unknown texture');gl.uniform1i(this.textured,texture===undefined?0:1);gl.uniform1i(this.sampler,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture===undefined?null:this.textures.get(texture)!);
-    if(style?.blend==='one-one'){
-      gl.enable(gl.BLEND);gl.depthMask(false);gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFuncSeparate(gl.ONE,gl.ONE,gl.ONE,gl.ZERO);
+    if(style){
+      const sourceAlpha=style.blend==='source-alpha-additive';
+      gl.enable(gl.BLEND);gl.depthMask(sourceAlpha&&style.depthWrite);gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFuncSeparate(sourceAlpha?gl.SRC_ALPHA:gl.ONE,gl.ONE,gl.ONE,gl.ZERO);
+      if(sourceAlpha)gl.uniform1i(this.preserveZeroAlpha,1);
       try{gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);}
-      finally{gl.disable(gl.BLEND);gl.depthMask(true);}
+      finally{
+        if(sourceAlpha)gl.uniform1i(this.preserveZeroAlpha,0);
+        gl.disable(gl.BLEND);gl.depthMask(true);
+      }
     }else gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
     this.submittedDraws++;
   }

@@ -73,8 +73,9 @@ export class World3D {
         this.renderer.drawMap(mapDraw,geometry,world,tint,texture,mapUvOffsets);
         mapDraws++;
       }
-      for(const {geometry,world,presentationTransform,tint,texture,skin,style} of this.blended){
-        this.renderer.draw(geometry,presentationTransform??world,tint,texture,skin,style);
+      for(const {geometry,world,presentationTransform,tint,texture,skin,style,materialUvOffsets} of this.blended){
+        const offsets=style?.blend==='source-alpha-additive'?materialUvOffsets:undefined;
+        this.renderer.draw(geometry,presentationTransform??world,tint,texture,skin,style,false,undefined,0,0,offsets);
         if(skin)skinnedDraws++;
       }
     }finally{this.blended.length=0;}
