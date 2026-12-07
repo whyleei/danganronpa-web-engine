@@ -4586,8 +4586,8 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
     for(const place of placements){
      commands.execute(place);await commands.settled();assert.deepEqual(commands.execute(place),{yield:false});
     }
-    await resources.model(1);
-    const player=owners.player=pool.allocate(1)!;startup.cameraActor=player;
+    await preload.prepare(1);
+    const player=owners.player=factory.createResidentCharacter(1)!;startup.cameraActor=player;
     const resource=contexts.events[0].resource as NativeEventDataResource;
     const rect=resource.volumes.find(v=>v.group===2&&v.id===type)!;
     const center:WorldPoint=[(rect.cornerA[0]+rect.cornerB[0])/2,(rect.cornerA[1]+rect.cornerB[1])/2,rect.cornerA[2]];
@@ -4674,12 +4674,25 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
      for(let i=0;i<260&&!cueIds.length;i++)tick();
      assert.notDeepEqual([...bomb.model!.position],launch);
      assert.deepEqual(cueIds,[180]);
-     const blast=[...bomb.model!.position] as WorldPoint;
-     // Isolate the original blast shape from player movement and invulnerability.
-     player.flags|=1;player.bytes[68]=1;player.float(72,.3);
-     for(let i=0;i<3;i++){player.float(256+4*i,blast[i]);player.float(268+4*i,blast[i]);}
+     // Isolate the original blast shape with a known player position.
+     placement.place(player,[...bomb.model!.position],0);
+     player.flags|=1;
+     player.bytes[68]=refreshNativeActorBounds(player,{shapes:()=>[],volumes:()=>({count:0,
+      ends:new Float32Array(player.bytes.buffer,256,6),radii:new Float32Array(player.bytes.buffer,72,1)}),
+      evaluatePose:unexpected,bonePosition:unexpected})!.count;
      tick();assert.equal(player.u16(36),1);assert.equal(player.u16(1368),1);assert.equal(player.u16(1370),8);
      assert.equal(player.hitSource,null);
+     b.game.nativeBoot.playerModelId=1;
+     bindNativePlayerMotionBanks(pool,player,characters,1);
+     player.workView.setInt32(248,-1,true);
+     const maxHP=nativeMaximumHealth(params,b.game),hitVoices:number[]=[];
+     b.game.changePlayerHealth(maxHP,maxHP);
+     const update=new NativePlayerUpdate(startup,b.game,params,random,undefined,{actors,motion,collision:()=>map,
+      playHitVoice:id=>hitVoices.push(id),updateWeaponCounter:()=>{}});
+     update.bindPose(pose);update.update(player,clock);
+     assert.equal(b.game.playerHealth,maxHP-1);
+     assert.ok([82,83].includes(player.model!.channels[0]!.clip));
+     assert.deepEqual(hitVoices,[786]);
      player.flags&=~1;player.bytes[68]=0;
      for(let i=0;i<32&&actors.owns(bomb);i++)tick();
      assert.equal(actors.owns(bomb),false);assert.equal(actors.owns(tail),false);
