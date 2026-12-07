@@ -100,8 +100,8 @@ export class NativeBigBangImpact {
  clear(){this.head=undefined;this.body=undefined;this.surface=undefined;this.alpha=0;this.phase=0;}
 }
 
-export const NATIVE_BIG_BANG_MODELS=[320,322] as const;
-export const NATIVE_BIG_BANG_EFFECTS=[153,160,177] as const;
+export const NATIVE_BIG_BANG_MODELS=[309,320,322] as const;
+export const NATIVE_BIG_BANG_EFFECTS=[153,155,157,160,177] as const;
 export const NATIVE_BIG_BANG_CUES=[565,575,576,1174,1175] as const;
 
 export type NativeBigBangBindings={
@@ -115,6 +115,7 @@ export type NativeBigBangBindings={
 const earlyActions=[[3,3],[4,4],[10,10],[5,7],[4,4],[10,10],[3,3],[5,7]];
 const laterActions=[[4,4],[3,3],[10,10],[11,11],[5,7],[4,4],[11,11],[10,10],[5,7],[3,3]];
 const laserClips=[[109,110,111],[140,141,142],[144,145,146]] as const;
+const sweepClips=[[101,103],[102,104]] as const; // 0189B0 initial and projected phases
 const smokeIntervals=[[30,90],[15,90],[5,30],[0,30]] as const; // 2DE760, both endpoints halved
 const weakPointTextureOffsets=[160,0,64,128,192] as const; // 01DD70, units of 64 / 16384
 // 2DE8B0. Headings and positions are authored absolute world coordinates.
@@ -135,6 +136,7 @@ export class NativeBigBangController<T=unknown>{
  private readonly originalRadius:number;
  private readonly beams:NativePoolActor[]=[];
  private windup?:NativeEmitterHandle;
+ private sweep?:{actor:NativePoolActor;emitter?:NativeEmitterHandle};
  readonly actor:NativePoolActor;
  private readonly pool:NativeActorPool<T>;
  private readonly placement:NativeActorPlacement;
@@ -234,7 +236,9 @@ export class NativeBigBangController<T=unknown>{
  private idle(){
   const {workView:work,physics}=this.actor;
   this.releaseBeams();
-  if(work.getUint16(144,true)===14){
+  this.releaseSweep();
+  const previous=work.getUint16(144,true);
+  if(previous===13||previous===14){
    this.actor.stageFlags&=~1;
    this.marker.model!.flags|=1;
   }
@@ -252,17 +256,22 @@ export class NativeBigBangController<T=unknown>{
   const reacted=work.getInt8(113)<0;
   const damaged=work.getInt16(98,true)-hp>this.parameter(5484);
   const action=hp<=0?15:reacted&&hits===1?11:plan[slot][Number(damaged)];
-  if(action!==3)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
+  if(action!==3&&action!==4)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
   work.setUint8(125,hits);
   if(reacted)work.setUint8(113,0);
   work.setUint16(122,slot+1,true);
-  work.setUint16(144,3,true);work.setInt16(148,1920,true);work.setUint16(152,1,true);
-  const previous=work.getUint8(154);
-  work.setUint8(154,previous===255?0:this.bindings.random.inclusive(0,2));
+  work.setUint16(144,action,true);work.setInt16(148,1920,true);work.setUint16(152,1,true);
   if(this.model.channels[0]!.clip!==100)this.request(100);
   const position=this.bone(this.model,8,[0,-.25,0],clock);
   this.bindings.cue(565);
-  this.windup=this.bindings.effect(153,position,1);
+  this.windup=this.bindings.effect(action===3?153:155,position,1);
+  if(action===3){
+   const previous=work.getUint8(154);
+   work.setUint8(154,previous===255?0:this.bindings.random.inclusive(0,2));
+  }else{
+   work.setUint8(146,0);
+   work.setInt16(150,0,true);
+  }
  }
  private makeBeams(pattern:number){
   for(const [heading,x,y,delay] of laserBeams[pattern]){
@@ -329,11 +338,7 @@ export class NativeBigBangController<T=unknown>{
   if((channel.flags&4)&&(channel.commands&0x200000))this.strike(pattern,clock);
   if(channel.clip===108&&(channel.flags&1))this.request(start,true);
   const reaction=work.getInt8(113);
-  if(reaction>0){
-   work.setInt8(113,-reaction);
-   this.enterLaserStagger();
-   return;
-  }
+  if(reaction>0){this.enterStagger(14,reaction);return;}
   if(channel.clip===start&&(channel.flags&1)){
    this.request(loop);
    work.setInt16(148,0,true);
@@ -350,17 +355,78 @@ export class NativeBigBangController<T=unknown>{
  }
  /** 01B870 posts the first stagger flag and retains the weak-point marker
   * until the common 01E7A0 exit. The variant comes from channel history. */
- private enterLaserStagger(){
+ private enterStagger(action:13|14,reaction:number){
   const {actor}=this,work=actor.workView;
   this.releaseBeams();
-  work.setUint16(144,14,true);work.setUint8(125,work.getUint8(125)+1);
+  this.releaseSweep();
+  work.setInt8(113,-reaction);
+  work.setUint16(144,action,true);work.setUint8(125,work.getUint8(125)+1);
   const flags=work.getUint8(176);
   if(!(flags&2)){work.setUint8(176,flags|2);this.bindings.flag(1482);}
   actor.stageFlags|=1;
   const previous=this.model.channels[0]!.previousClip;
-  this.request(previous===110?135:previous===141?143:previous===145?147:126);
+  this.request(action===13?126:previous===110?135:previous===141?143:previous===145?147:126);
   this.marker.model!.flags&=~1;
   work.setUint16(152,100,true);work.setInt16(148,0,true);
+ }
+ /** 01D490 creates the marker only after the authored 60-tick warning.
+  * Its own 01CE50 callback moves PTCL157 and never advances the boss clip. */
+ private makeSweep(player:NativePoolActor){
+  const playerModel=player.model,actors=this.pool.lifecycle;
+  if(!playerModel)throw Error('Native 01D490 Big Bang player model unavailable');
+  const actor=this.pool.allocate(309,1);
+  if(!actor?.model)throw Error('Native 01D490 Big Bang sweep model unavailable');
+  const model=actor.model,resource=model.resource?.model;
+  if(!resource||!('uvAnimation' in resource)||!resource.uvAnimation?.setTrackOffset(1,4096,0)){
+   actors.release(actor);
+   throw Error('Native 01D490 Big Bang sweep UV track unavailable');
+  }
+  const [x,y,z]=playerModel.position;
+  this.placement.place(actor,[x,y,f(z+1)],0);
+  model.scaleZ=100;model.flags|=0x41;
+  const sweep:{actor:NativePoolActor;emitter?:NativeEmitterHandle}={actor};
+  this.sweep=sweep;
+  actor.workView.setInt16(28,1440,true);
+  actor.update=(_actor,clock)=>{
+   const work=actor.workView,timer=work.getInt16(28,true);
+   if(timer){
+    const remaining=Math.max(0,timer-clock.integerDelta);
+    work.setInt16(28,remaining,true);
+    if(!remaining)sweep.emitter=this.bindings.effect(157,this.bone(this.model,8,[0,-.0625,0],clock),1);
+   }
+   if(sweep.emitter?.alive())sweep.emitter.move(this.bone(this.model,8,[0,-.0625,0],clock));
+  };
+ }
+ private advanceSweep(clock:NativeWorldClock,player:NativePoolActor){
+  const work=this.actor.workView,channel=this.model.channels[0]!;
+  if(work.getUint16(152,true)===1){
+   const timer=Math.max(0,work.getInt16(148,true)-clock.integerDelta);
+   work.setInt16(148,timer,true);
+   if(timer)return;
+   work.setUint16(152,2,true);
+   const direction=this.bindings.random.inclusive(0,1);
+   work.setUint8(146,direction);
+   this.windup?.stop();this.windup=undefined;
+   this.setWeakPoint(2);
+   this.request(sweepClips[direction][0],true);
+   this.makeSweep(player);
+   return;
+  }
+  const reaction=work.getInt8(113);
+  if(reaction>0){this.enterStagger(13,reaction);return;}
+  const [start,project]=sweepClips[work.getUint8(146)];
+  if(channel.clip===start){
+   work.setUint8(120,4);
+   if(channel.flags&1){
+    this.request(project,true);
+    work.setInt16(148,1920,true);work.setInt16(150,7680,true);
+   }
+  }else if(channel.clip===project){
+   work.setUint8(120,4);
+   const remaining=work.getInt16(148,true)-clock.integerDelta;
+   if(remaining<=0)throw Error('Native 01E5A0 Big Bang sweep projection owner unavailable');
+   work.setInt16(148,remaining,true);
+  }
  }
  private advanceStagger(clock:NativeWorldClock,player:NativePoolActor){
   const work=this.actor.workView,channel=this.model.channels[0]!,stage=work.getUint16(152,true);
@@ -450,9 +516,10 @@ export class NativeBigBangController<T=unknown>{
    work.setInt16(148,elapsed,true);
    if(elapsed>=1920)this.selectAttack(clock);
   }else if(action===3)this.advanceLaser(clock);
-  else if(action===14){
+  else if(action===4||action===13||action===14){
    if(!(player instanceof NativePoolActor))throw Error('Native 0195A0 Big Bang player owner unavailable');
-   this.advanceStagger(clock,player);
+   if(action===4)this.advanceSweep(clock,player);
+   else this.advanceStagger(clock,player);
   }
   else throw Error('Native 01D080 Big Bang action '+action+' unavailable');
  }
@@ -460,9 +527,17 @@ export class NativeBigBangController<T=unknown>{
   for(const actor of this.beams)this.pool.lifecycle.release(actor);
   this.beams.length=0;
  }
+ private releaseSweep(){
+  const sweep=this.sweep;
+  if(!sweep)return;
+  sweep.emitter?.stop();
+  this.pool.lifecycle.release(sweep.actor);
+  this.sweep=undefined;
+ }
  dispose(){
   this.windup?.stop();this.windup=undefined;
   this.releaseBeams();
+  this.releaseSweep();
   this.pool.lifecycle.release(this.marker);
  }
  releaseActor=()=>this.releaseBody();
