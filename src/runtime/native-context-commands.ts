@@ -262,12 +262,12 @@ export class NativeContextCommands {
  }
  private *wcmRecords(resource:NativeEventDataResource,group=0,chunk?:number):Generator<WcmPlacement>{
   for(const row of resource.placements){
-   if(row.type!=='wcm'||!row.name||(chunk!==undefined&&row.chunk!==chunk))continue;
+   if(row.type!=='wcm'||!row.data[2560]||(chunk!==undefined&&row.chunk!==chunk))continue;
    const task=resource.runtime.tasks[row.chunk];
    if(!task?.active||task.type!==34||task.records[row.index]!==row.data)
     throw Error('Native POST_WCM task/record mismatch');
    if(group>0&&task.group!==group)continue;
-   const modelId=this.tables.modelIdByName(row.name);
+   const modelId=this.tables.modelIdFromEventRecord(row.data);
    if(modelId>0)yield {row,task,modelId};
   }
  }

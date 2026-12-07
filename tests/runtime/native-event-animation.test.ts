@@ -309,6 +309,20 @@ test('Steam EVENT67 freezes EVTMDL and DSOCHR playback and preserves reused acto
     model.position[0]=123;model.position[1]=321;
     task.modelActor={actor,generation:actor.allocationGeneration};
     const memory=new DataView(task.memory.buffer),row=task.records[0],v=new DataView(row.buffer,row.byteOffset,row.byteLength);
+    if(type===23){
+     assert.ok(tables.eventCharacterId(row)>0);
+     const unknown=row.slice();
+     unknown.fill(0,2560,2624);
+     unknown[2560]=0x82; // Unpaired Shift-JIS lead byte in an opaque native name.
+     assert.equal(tables.eventCharacterId(unknown),0);
+     assert.equal(tables.eventCharacterMotionSetId(unknown),-1);
+     unknown[2592]=0x82;
+     assert.equal(tables.eventCharacterMotionSetId(unknown),0);
+     const empty=unknown.slice();
+     empty[2592]=0;
+     assert.deepEqual([...tables.eventCharacterMotionSets([empty,unknown])],[]);
+     assert.deepEqual([...tables.eventCharacterMotionSets([unknown,empty])],[0]);
+    }
     const duration=32*(v.getInt32(4,true)-v.getInt32(0,true));
     memory.setInt32(index,0,true);memory.setInt32(last,0,true);memory.setInt32(elapsed,32,true);
     memory.setInt32(type===23?140:152,duration,true);

@@ -25,17 +25,38 @@ export class NativeSceneTables {
  event(id:number){const b=this.events,r=this.record(b,id,24),file=b.str(b.ptr(r));if(!/^[a-z0-9_]+\.ev8$/i.test(file))throw new Error('Invalid event resource');return {id,file,flags:b.u32(r+8)};}
  character(id:number){const b=this.characters,r=this.record(b,id,72);return {id,body:b.i16(r),face:{model:b.i16(r+6),bone:b.i16(r+8)},hair:{model:b.i16(r+12),bone:b.i16(r+14)},accessories:[{model:b.i16(r+18),bone:b.i16(r+22)},{model:b.i16(r+20),bone:b.i16(r+24)}],name:b.str(b.ptr(r+64))};}
  characterByName(name:string){for(let id=1;id<this.characters.u32(32);id++){const c=this.character(id);if(c.name===name)return c;}throw new Error('EV8 character missing from CHARACTER64: '+name);}
- /** 0750D0 resolves EV motion sets through the secondary CHARACTER64 names. */
- characterMotionSetId(name:string){
-  if(!name)return 0;
+ /** 075150 matches the first DSOCHR record against CHARACTER64 until its sentinel. */
+ eventCharacterId(record:Uint8Array){
+  const name=new Bytes(record).nameBytes(2560,32),b=this.characters;
+  if(!name.length)return 0;
+  for(let id=0;id<b.u32(32);id++){
+   const at=this.record(b,id,72);
+   if(b.u16(at)===0xffff)break;
+   if(b.matchesName(b.ptr(at+64),name))return id;
+  }
+  return 0;
+ }
+ /** 0750D0 distinguishes an absent name (-1) from an unmatched name (0). */
+ eventCharacterMotionSetId(record:Uint8Array){
+  const name=new Bytes(record).nameBytes(2592,32);
+  if(!name.length)return -1;
   const b=this.characters,base=b.ptr(40),count=b.u32(48);
   b.need(base,count*24);
   for(let id=0;id<count;id++){
    const at=base+24*id;
    if(b.u16(at+2)===0xffff)break;
-   if(b.str(b.ptr(at+16))===name)return id;
+   if(b.matchesName(b.ptr(at+16),name))return id;
   }
   return 0;
+ }
+ /** 0735D0 preloads set 0 for the first named record only. */
+ eventCharacterMotionSets(records:readonly Uint8Array[]){
+  const banks=new Set<number>();
+  for(const [index,record] of records.entries()){
+   const bank=this.eventCharacterMotionSetId(record);
+   if(bank>0||(index===0&&bank===0))banks.add(bank);
+  }
+  return banks;
  }
  // CHARACTER64 secondary row selected by primary +26. 024A10/022C80
  // passes its body/face/hair bank IDs to BA6E0; B4480 uses 48-byte rows.
@@ -50,7 +71,7 @@ export class NativeSceneTables {
   const id=this.modelIdFromEventRecord(p.data);
   return id?this.model(id):null;
  }
- /** 0751D0 compares the raw name fields of POST_OBJ and EVTMDL records. */
+ /** 0751D0 compares the raw name fields of POST_OBJ, POST_WCM and EVTMDL records. */
  modelIdFromEventRecord(record:Uint8Array){
   const name=new Bytes(record).nameBytes(2560,32),b=this.models;
   if(!name.length)return 0;
@@ -274,8 +295,8 @@ export class NativeEventFile {
    const {type,sizes,destinations,length}=contract;
    for(const [i,data]of this.records(c,sizes,destinations,length,127).entries()){
     const v=new DataView(data.buffer),position=[80,84,88].map(o=>v.getFloat32(o,true)) as [number,number,number];if(position.some(n=>!Number.isFinite(n)))throw new Error('Nonfinite EV8 position');
-    // POST_OBJ lookup consumes raw bytes. This name is only display metadata.
-    const name=new Bytes(data).str(2560,type==='tbx'?64:32,type!=='object');
+    // POST_OBJ and POST_WCM consume raw bytes. This name is display metadata.
+    const name=new Bytes(data).str(2560,type==='tbx'?64:32,type!=='object'&&type!=='wcm');
     const rotationDegrees=type==='object'||type==='particle'?v.getFloat32(92,true)*180/Math.PI:v.getInt16(type==='tbx'?2624:2592,true);
     out.push({chunk,index:i,type,group:v.getUint16(8,true),id:v.getUint16(10,true),name,position,rotationDegrees,data});
    }

@@ -10,7 +10,6 @@ import {NATIVE_SCISSOR_CUES,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,
 import {NATIVE_FINISHER_DOOR_UV,NATIVE_FINISHER_EYE_TEXTURES,NativeFinisherTable} from '../src/runtime/native-finisher-presentation.ts';
 import {NATIVE_FINISHER_MODELS,NATIVE_FINISHER_MODEL_TEXTURES,NATIVE_FINISHER_MOTIONS} from '../src/runtime/native-finisher-models.ts';
 import {NATIVE_PLAYER_FINISHER_CUES} from '../src/runtime/native-player-finisher.ts';
-import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
@@ -323,7 +322,7 @@ try{
     const item=itemTable.forPlacement(placement);
     if(item)await planPickup(item);
    }else if(placement.type==='wcm'){
-    const id=tables.modelIdByName(placement.name);
+    const id=tables.modelIdFromEventRecord(placement.data);
     if(id)model(id);
     if(id===391)model(419);
     model(259);
@@ -483,9 +482,9 @@ try{
     if(id!==null)await map(id);
    }
    else if(first?.type==='OBJTYP_DSOCHR'){
-    const name=eventCharacterName(first.data);
-    if(name){
-     const character=tables.characterByName(name);
+    const id=tables.eventCharacterId(first.data);
+    if(id>0){
+     const character=tables.character(id);
      for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(a=>a.model)])model(id);
      motionFiles(tables.motions(character.id));
      if(track.some(({data})=>!(data[2645]&16))){
@@ -493,8 +492,7 @@ try{
        for(const cueId of nativeEventMotionSoundCues(id))motionSounds.add(cueId);
      }
     }
-    const motionSets=new Set(track.map(({data})=>tables.characterMotionSetId(eventCharacterName(data,2592))));
-    for(const bank of motionSets)if(bank>0)motionFiles(tables.motionSet(bank));
+    for(const bank of tables.eventCharacterMotionSets(track.map(({data})=>data)))motionFiles(tables.motionSet(bank));
    }
    else if(first?.type==='OBJTYP_EVTPTC')for(const record of track){
     const name=nativeEventParticleName(record.data),id=name?effectResources.effectId(name):null;

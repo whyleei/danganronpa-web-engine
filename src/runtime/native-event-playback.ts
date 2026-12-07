@@ -5,7 +5,7 @@ import type {NativeSceneTables,SceneAnimationRecord} from './scene-data.ts';
 import type {NativeGameState} from './native-game-state.ts';
 import type {NativeEventSample} from './event-timeline.ts';
 import {endNativeEventModel,releaseNativeEventModel,sampleNativeEventModel,type NativeEventModelBindings} from './native-event-model.ts';
-import {endNativeEventCharacter,eventCharacterName,sampleNativeEventCharacter,type NativeEventCharacterBindings} from './native-event-character.ts';
+import {endNativeEventCharacter,sampleNativeEventCharacter,type NativeEventCharacterBindings} from './native-event-character.ts';
 import {endNativeEventSound,sampleNativeEventSound,type EventSoundBindings} from './native-event-sound.ts';
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
 import type {NativeContextCommands} from './native-context-commands.ts';
@@ -91,16 +91,14 @@ export class NativeEventPlayback {
    }else if(task.type===23){
     const owner=this.bindings.eventCharacters;
     if(!owner)throw Error('Native 0735D0 DSOCHR character owner unavailable');
-    const name=eventCharacterName(task.records[0]);
+    const id=this.tables.eventCharacterId(task.records[0]);
     resource.attachConsumer(()=>releaseNativeEventModel(task,owner));
-    if(name){
-     const id=this.tables.characterByName(name).id;
+    if(id>0){
      new DataView(task.memory.buffer).setInt32(120,id,true);
      await owner.preloadCharacter(id);
      if(!current())throw Error('Native DSOCHR character preparation cancelled');
     }
-    const banks=new Set(task.records.map(r=>this.tables.characterMotionSetId(eventCharacterName(r,2592))));
-    for(const id of banks)if(id>0){
+    for(const id of this.tables.eventCharacterMotionSets(task.records)){
      await owner.preloadMotionSet(id);
      if(!current())throw Error('Native DSOCHR motion preparation cancelled');
     }

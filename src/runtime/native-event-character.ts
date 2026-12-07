@@ -18,12 +18,6 @@ export type NativeEventCharacterBindings=Omit<NativeEventModelBindings,'preload'
  motionSound?:NativeEventMotionSoundBindings;
 };
 
-export function eventCharacterName(row:Uint8Array,offset=2560){
- const bytes=row.subarray(offset,offset+32),end=bytes.indexOf(0);
- if(end<0)throw Error('Native DSOCHR unterminated name');
- return new TextDecoder('shift_jis',{fatal:true}).decode(bytes.subarray(0,end));
-}
-
 const characterModels=(actor:NativePoolActor)=>[actor.model,...actor.attachments.map(part=>part?.model??null)];
 const f=Math.fround;
 function requirePose(owner:NativeEventCharacterBindings){
@@ -115,10 +109,10 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
    }
   }
   if(born){
-   const first=tables.characterMotionSetId(eventCharacterName(task.records[0],2592));
+   const first=tables.eventCharacterMotionSetId(task.records[0]);
    if(first>0){owner.bindMotionSet(actor,first);v.setInt16(220,first,true);}
   }
-  const bank=tables.characterMotionSetId(eventCharacterName(row,2592));
+  const bank=tables.eventCharacterMotionSetId(row);
   if(bank>0&&bank!==v.getInt16(220,true)){owner.bindMotionSet(actor,bank);v.setInt16(220,bank,true);}
   const restart=sample.index===0||!!(flags&0x400);
   for(const [part,model] of characterModels(actor).entries()){

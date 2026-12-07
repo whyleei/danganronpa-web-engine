@@ -4520,7 +4520,7 @@ test('Steam type 4 borrows EVENT643 WCM and drives the shared side-view player a
   const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
   const eventPath='data/_evt/'+tables.event(643).file,raw=await read(eventPath);
   const event=new NativeEventFile(raw),spawn=event.placements().find(row=>row.type==='player')!,wcm=event.placements().find(row=>row.type==='wcm')!;
-  assert.equal(wcm.group,11);assert.equal(tables.modelIdByName(wcm.name),389);
+  assert.equal(wcm.group,11);assert.equal(tables.modelIdFromEventRecord(wcm.data),389);
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(100).file),1000);
   for(const prepared of [false,true]){
    const file=prepared?readPreparedLin(prepareLinArtifact(lin)):decodeLin(lin);
