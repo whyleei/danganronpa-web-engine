@@ -867,7 +867,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   towerChallenge.bindCrossingForm(playerForm);
   const releaseChallengeActor=actor=>{playerCreation.releaseAttachments(actor);actors.release(actor);};
   towerChallenge.bindTargetChallenge({
-   globals:playerStartup,actors,random:globals.random,
+   globals:playerStartup,actors,random:globals.random,placement,
    async prepare(current){
     for(const id of [6,11])await playerCreation.prepareCharacter(id,current);
     for(const id of [42,44])if(!characterResources.motions.has(id))await characterResources.motion(id);

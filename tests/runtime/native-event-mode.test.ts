@@ -4553,7 +4553,7 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
     initialPosition:()=>[192,-230,0],preload:id=>preload.prepare(id),update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
    const challenge=new NativeTowerChallenge(pool,g,startup,b.game.flags,()=>map,()=>owners.player,()=>false,()=>false);
    const release=(actor:NativePoolActor)=>{factory.releaseAttachments(actor);actors.release(actor);};
-   challenge.bindTargetChallenge({globals:startup,actors,random,
+   challenge.bindTargetChallenge({globals:startup,actors,random,placement,
     async prepare(current){
      for(const id of [6,11])await factory.prepareCharacter(id,current);
      for(const id of [42,44])if(!resources.motions.has(id))await resources.motion(id);
@@ -4576,10 +4576,12 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
    commands.bindObjectPlacement({create:(record,model,animation)=>placement.createObject(pool,record,model,animation),release:a=>actors.release(a),motion:unexpected});
    try{
     await commands.event(727);
-    const place=decodeLinInstructionAt(file,348);
-    await commands.prepassHandlers.get(0x701d)!(place);
+    const placements=[348,354].map(pc=>decodeLinInstructionAt(file,pc));
+    for(const place of placements)await commands.prepassHandlers.get(0x701d)!(place);
     b.world.flags=0;
-    commands.execute(place);await commands.settled();assert.deepEqual(commands.execute(place),{yield:false});
+    for(const place of placements){
+     commands.execute(place);await commands.settled();assert.deepEqual(commands.execute(place),{yield:false});
+    }
     await resources.model(1);
     const player=owners.player=pool.allocate(1)!;startup.cameraActor=player;
     const resource=contexts.events[0].resource as NativeEventDataResource;
@@ -4659,6 +4661,35 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
     actors.release(weapon);startup.aimingBody=null;pool.releaseBody(probe);
     assert.equal(struck.model!.channels[0]!.clip,55);
     assert.deepEqual(cueIds,[]);
+    if(type===1){
+     const placed=(group:number,id:number)=>{
+      const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===group)!;
+      const index=task.records.findIndex(row=>(row[10]|row[11]<<8)===id);
+      const actor=task.actors?.[index];
+      assert.ok(actor instanceof NativePoolActor&&actors.owns(actor));
+      return actor;
+     };
+     const anchor=placed(10,1),scenery=[2,1,3].map(id=>placed(5,id));
+     const poses=scenery.map(a=>[...a.model!.position]);
+     // Supply a lethal mailbox after the real projectile case to isolate recovery.
+     struck.word(1368,hp);struck.word(36,1);tick();
+     assert.equal(struck.model!.channels[0]!.clip,55);
+     assert.deepEqual(cueIds,[180]);
+     for(let i=1;i<60;i++)tick();
+     assert.equal(challenge.active,true);assert.equal(actors.owns(anchor),true);
+     tick();
+     assert.equal(challenge.active,false);assert.equal(actors.owns(anchor),false);
+     assert.equal(startup.cameraOverride,null);
+     assert.ok(scenery.every(a=>actors.owns(a)&&a.flags===64&&a.physics!.verticalVelocity>0));
+     tick();
+     for(const [i,a] of scenery.entries()){
+      assert.ok(a.model!.u32(248)&0x10000000);
+      assert.ok(a.model!.bytes[217]>=8&&a.model!.bytes[217]<127);
+      assert.notDeepEqual([...a.model!.position],poses[i]);
+     }
+     for(let i=0;i<120&&scenery.some(a=>actors.owns(a));i++)tick();
+     assert.ok(scenery.every(a=>!actors.owns(a)));
+    }
     await contexts.pop();
     assert.equal(challenge.active,false);assert.equal(count().length,0);assert.equal(startup.cameraOverride,null);
     assert.strictEqual(owners.player,player);

@@ -1,3 +1,5 @@
+import type {NativeActorPlacement} from './native-actor-placement.ts';
+import {nativeDegreesToRadians} from './native-camera.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
@@ -8,11 +10,12 @@ import type {NativeWorldClock} from './native-world-loop.ts';
 import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 
 type ActorLease={actor:NativePoolActor;generation:number};
-type Phase='lowered'|'rising'|'exposed'|'armed'|'struck'|'sinking'|'defeated'|'retiring';
+type Phase='lowered'|'rising'|'exposed'|'armed'|'struck'|'sinking'|'defeated'|'lethal'|'retiring';
 type TargetEffect={stop():void;update?(clock:NativeWorldClock):void};
 type Target=ActorLease&{lane:number;column:number;baseZ:number;phase:Phase;timer:number;brief:boolean;effect?:TargetEffect};
 export type NativeTargetChallengeBindings={
  globals:NativePlayerStartupGlobals;actors:NativeActorLifecycle;random:NativeRandom;
+ placement:Pick<NativeActorPlacement,'place'>;
  prepare:(current:()=>boolean)=>Promise<number>;
  create:(kind:0|1,position:WorldPoint,heading:number)=>NativePoolActor;
  release:(actor:NativePoolActor)=>void;
@@ -25,8 +28,8 @@ export type NativeTargetChallengeBindings={
 };
 const f=Math.fround;
 const options={
- 1:{base:1,volume:2,targets:3},
- 2:{base:2,volume:2,targets:4},
+ 1:{base:1,volume:2,targets:3,props:[2,1,3],extraProps:300},
+ 2:{base:2,volume:2,targets:4,props:[5,4,6],extraProps:301},
 } as const; // 08D070/08D0A0 use the two rows at 2FDB58/2FDB6C.
 const clips=[0,1,46,0,1,49] as const;
 
@@ -56,6 +59,7 @@ export class NativeTargetChallenge{
  private readonly object:(group:number,id:number)=>NativePoolActor|undefined;
  private readonly type:1|2;
  private base?:ActorLease;
+ private props:ActorLease[]=[];
  private previousBaseUpdate?:NativePoolActor['update'];
  private baseUpdate?:NativePoolActor['update'];
  private lastPosition?:WorldPoint;
@@ -66,7 +70,7 @@ export class NativeTargetChallenge{
  private selected=-1;
  private health=0;
  private finish=0;
- private stage:'outside'|'waiting'|'delay'|'round'|'closed'='outside';
+ private stage:'outside'|'waiting'|'delay'|'round'|'finished'|'closed'='outside';
  private override?:NativePlayerStartupGlobals['cameraOverride'];
  private cameraStarted=false;
 
@@ -86,7 +90,7 @@ export class NativeTargetChallenge{
   const {cornerA:a,cornerB:b}=volume;
   this.bounds=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
  }
- get active(){return this.stage!=='closed';}
+ get active(){return this.stage!=='closed'&&this.stage!=='finished';}
  private live({actor,generation}:ActorLease){
   return this.bindings.actors.owns(actor)&&actor.allocationGeneration===generation;
  }
@@ -122,7 +126,7 @@ export class NativeTargetChallenge{
   }
   if(this.health<=0){
    this.finish+=clock.integerDelta;
-   if(this.finish>1920)throw Error('Native 0931A0 target challenge scenery release unavailable');
+   if(this.finish>1920)this.finishChallenge();
   }
  }
  private enter(){
@@ -132,6 +136,9 @@ export class NativeTargetChallenge{
    p.type==='object'&&p.group===this.config.targets&&p.id===i+1));
   if(points.some(p=>!p))throw Error('Native 091BC0 target positions unavailable');
   this.base={actor:base,generation:base.allocationGeneration};
+  const scenery=[...this.config.props.map(id=>this.object(5,id)),
+   ...Array.from({length:32},(_,i)=>this.object(this.config.extraProps,i+1))];
+  this.props=scenery.flatMap(actor=>actor?[{actor,generation:actor.allocationGeneration}]:[]);
   this.previousBaseUpdate=base.update;
   this.baseUpdate=()=>{
    if(!this.base||!this.live(this.base)||!this.active)return;
@@ -185,7 +192,7 @@ export class NativeTargetChallenge{
   target.effect?.update?.(clock);
   const hittable=()=>{actor.flags=0x400;actor.stageFlags&=~1;};
   actor.flags=0;actor.stageFlags|=1;
-  if(this.health<=0&&target.phase!=='defeated'&&target.phase!=='retiring'){
+  if(this.health<=0&&target.phase!=='defeated'&&target.phase!=='lethal'&&target.phase!=='retiring'){
    if(model.flags&1){this.releaseTarget(target);return;}
    this.stopEffect(target);target.phase='defeated';target.timer=this.bindings.random.inclusive(30,60)*32;
   }
@@ -197,7 +204,8 @@ export class NativeTargetChallenge{
      requestNativeActorMotion(actor,61);
      const point:WorldPoint=[...model.position];
      this.bindings.effect(29,point,clock);this.bindings.cue(180,point);
-     target.phase='retiring';target.timer=0;
+     requestNativeActorMotion(actor,55); // 09185F replaces the preceding clip 61 request.
+     target.phase='lethal';
      return;
     }
    }
@@ -256,6 +264,9 @@ export class NativeTargetChallenge{
      target.phase='retiring';target.timer=0;
     }
     break;
+   case 'lethal':
+    target.phase='retiring';target.timer=0;
+    break;
    case 'retiring':
     target.timer+=delta;
     if(target.timer>=256)this.releaseTarget(target);
@@ -284,8 +295,51 @@ export class NativeTargetChallenge{
   this.stopEffect(target);
   if(this.live(target))this.bindings.release(target.actor);
  }
+ /** 091FD0 releases the camera anchor before 0931A0 hands the POST_OBJ
+  * actors to 08C370. Their motion continues in the regular world list. */
+ private finishChallenge(){
+  const props=this.props.filter(lease=>this.live(lease));
+  if(props.some(({actor})=>!actor.model||!actor.physics||actor.physics.gravity<=0))
+   throw Error('Native 08C690 target scenery body or model unavailable');
+  if(this.base&&this.live(this.base))this.bindings.release(this.base.actor);
+  this.base=undefined;
+  const {globals,random,placement,release}=this.bindings;
+  for(const lease of props){
+   const actor=lease.actor,body=actor.physics!,model=actor.model!;
+   actor.flags=64;
+   body.flags=18;body.contactFlags=0;body.ignoreMask=0;body.supportMask=0;
+   body.below=body.height=f(.01);
+   const height=f(random.float(1,4)*4);
+   body.verticalVelocity=f(Math.sqrt(f(f(height*2)*body.gravity)));
+   model.float(132,nativeDegreesToRadians(random.inclusive(-60,60)));
+   model.float(128,nativeDegreesToRadians(random.inclusive(-60,60)));
+   model.heading=nativeDegreesToRadians(random.float(-60,60));
+   placement.place(actor,[...model.position],1);
+   const heading=nativeDegreesToRadians(random.inclusive(-180,180));
+   const spin=f(nativeDegreesToRadians(random.inclusive(-18,18))*.5);
+   const speed=f(random.float(180,240)/1000);
+   const flight=f(f(f(body.verticalVelocity*2)/body.gravity)*f(1/240));
+   const duration=f(f(flight*f(.9))*1920);
+   let remaining=duration;
+   actor.update=(_actor,clock)=>{
+    if(!this.live(lease))return;
+    remaining=f(remaining-clock.integerDelta);
+    const ratio=f(remaining/duration),alpha=f(f(ratio*127)*ratio);
+    if(alpha<8){release(actor);return;}
+    model.dword(248,model.u32(248)|0x10000000);
+    model.bytes[217]=Math.trunc(alpha);
+    const dt=clock.normalizedDelta;
+    body.pendingMovement[0]=f(f(f(Math.cos(heading))*speed)*dt);
+    body.pendingMovement[1]=f(f(f(Math.sin(heading))*speed)*dt);
+    model.heading=f(model.heading+f(f(f(dt*spin)*ratio)*ratio));
+   };
+  }
+  this.props=[];
+  if(globals.cameraOverride===this.override)globals.cameraOverride=null;
+  this.stage='finished';
+ }
  dispose(){
-  if(!this.active)return;
+  if(this.stage==='closed')return;
   this.stage='closed';
   const g=this.bindings.globals;
   if(g.cameraOverride===this.override)g.cameraOverride=null;
@@ -293,6 +347,6 @@ export class NativeTargetChallenge{
    this.base.actor.update=this.previousBaseUpdate??null;
   }
   for(const target of this.owned)this.releaseTarget(target);
-  this.owned.length=0;this.base=undefined;
+  this.owned.length=0;this.base=undefined;this.props=[];
  }
 }
