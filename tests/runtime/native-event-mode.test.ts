@@ -10404,7 +10404,7 @@ test('086C40 prepares posted WCM before phase 2 and accepts it through the exist
  await mode.phase(6);assert.equal(task.active,false);
 });
 
-test('Steam event skip displays the CPK choice, preserves LIN and uses the common mode return', {skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam event skip uses the CPK choice for mode return and movie-only skip', {skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader(),load=(path:string)=>reader.bytes(path);
  let mode:NativeEventRuntimeMode|undefined;
  try{
@@ -10412,9 +10412,10 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
   const localized=new NativeLocalizedTextTable(strings);
   const [prompt,yes,no]=[267,268,269].map(id=>localized.read(id,3));
   assert.ok(prompt&&yes&&no);
+  for(const eventId of [64,65]){
   const {b,g,contexts,v,at}=fixture(1,0,{},name=>load('data/_scr/ha/'+name));
   await contexts.pop(0);
-  v.setUint16(at(0x7ecad0),64,true);
+  v.setUint16(at(0x7ecad0),eventId,true);
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   initializeNativeUiStaticState(globals);
   globals.byte(0x2fcf68,1);
@@ -10426,10 +10427,12 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
   const fail=()=>assert.fail('Unrelated choice or LIN dispatch');
   const cues:number[]=[],leaves:number[]=[],released:boolean[]=[],requests:number[][]=[];
   let input:{advance?:boolean;choiceDirection?:number}={},finishes=0,opens=0;
+  let holdScript=true,pauses=0,resumes=0,movieStops=0,paused=false;
   let glyphs:ReturnType<typeof gameUi.choiceText>=[];
   gameUi.bindChoice({lock:fail,hud:fail,interruptCamera:fail,captureReady:()=>{},sound:id=>cues.push(id)});
   mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{
-   host:()=>({execute:fail}),dialogueBusy:()=>false,scriptUiPending:()=>true,takeDialogueInput:()=>input,
+   host:()=>({execute:command=>eventId===65&&[0x7005,0x701a,0x7029,0x7011].includes(command.opcode)?undefined:fail()}),
+   dialogueBusy:()=>false,scriptUiPending:()=>holdScript,takeDialogueInput:()=>input,
    advanceUiPlayback:()=>{ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);},
    loadUiSubmission:async()=>{
     await gameUi.prepareChoice();
@@ -10444,10 +10447,16 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
      if(!skipped)gameUi.resetChoice();
     }};
    },
+   pauseEventMovie(){assert.equal(eventId,65);assert.equal(paused,false);paused=true;pauses++;
+    return ()=>{assert.equal(paused,true);paused=false;resumes++;};
+   },
+   stopEventMovie(){assert.equal(paused,true);movieStops++;},
    call(address,rate,index){
     leaves.push(address);
     if(address===0x25d0)startFadeFromColor(b.fade,rate,index,palette);
     if(address===0x2630)startFadeToColor(b.fade,rate,index,palette);
+    if(address===0xf2470)gameUi.startAcceptedEventChoiceOutro();
+    if(address===0xf2410)gameUi.advanceAcceptedEventChoiceOutro(rate);
     if(address===0xf24a0)gameUi.resetChoiceForEventExit();
    },
    async finishScripts(){finishes++;await contexts.pop(0);},
@@ -10460,7 +10469,13 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
    input=sample;
    v.setUint32(at(0x80352c),start?0x2000000:0,true);
    if(b.world.flags&0x400000)advanceFade(b.fade,32);
-   ev.setClock(32,++frame);ev.phase(3);await ev.settled();ev.phase(5);
+   ev.setClock(32,++frame);ev.phase(3);await ev.settled();
+   if(movieStops===1&&(g.scriptFlags&0x100)){
+    assert.equal(paused,false);
+    ev.session!.completeMovie(33);contexts.pc=ev.session!.machine!.pc;
+    endNativeMovie(globals,g);holdScript=true;
+   }
+   ev.phase(5);
   };
   const until=async(done:()=>boolean)=>{
    for(let n=0;n<170&&!done();n++)await tick();
@@ -10469,14 +10484,23 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
   await tick(true);await tick();
   assert.equal(opens,0);
   assert.equal(contexts.host.depth,7);
-  assert.ok(reader.sources.some(source=>source.path.endsWith('/e00_000_200.lin')));
+  assert.ok(reader.sources.some(source=>source.path.endsWith(eventId===64?'/e00_000_200.lin':'/e00_001_000.lin')));
   // The actual MSCRIPT and LIN are installed. Hold LIN dispatch to exercise
   // the mode's countdown and prompt without replaying the event dialogue.
   const wait=new DataView(ev.memory.buffer);
   await until(()=>ev.task.count===4&&wait.getInt32(32,true)===32);
-  await tick(true);
-  assert.equal(opens,0);
-  assert.equal(wait.getInt32(32,true),0);
+  if(eventId===65){
+   ev.session!.machine!.enterBorrowed(33);
+   holdScript=false;await tick();
+   assert.deepEqual(ev.lastEvent,{kind:'movie',offset:33,movieId:0,mode:0});
+   beginNativeMovie(globals,g,0,()=>{});
+   await until(()=>wait.getInt32(32,true)===0&&v.getInt32(at(0x76a414),true)<=0);
+  }else{
+   await tick(true);
+   assert.equal(opens,0);
+   assert.equal(wait.getInt32(32,true),0);
+  }
+  const eventDepth=contexts.host.depth;
   const open=async()=>{
    await tick(true);
    assert.equal(opens,released.length);
@@ -10498,7 +10522,11 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
   assert.equal(wait.getInt32(32,true),1920);
   assert.equal(b.world.flags&0x8000,0);
   assert.equal(g.scriptFlags&0x60,0x20);
-  assert.equal(contexts.host.depth,7);
+  if(eventId===65){
+   assert.equal(g.scriptFlags&0x100,0x100);assert.equal(contexts.pc,33);
+   assert.deepEqual([pauses,resumes,movieStops],[1,1,0]);
+  }
+  assert.equal(contexts.host.depth,eventDepth);
   assert.deepEqual(requests,[]);
   await until(()=>wait.getInt32(32,true)===0);
   await open();
@@ -10507,13 +10535,34 @@ test('Steam event skip displays the CPK choice, preserves LIN and uses the commo
   assert.deepEqual(released,[false,true]);
   assert.equal(gameUi.choiceStatus?.phase,'accepted');
   assert.equal(b.fade.rate,15);
-  assert.deepEqual(leaves.slice(-2),[0xbdc80,0x2630]);
-  await until(()=>requests.length===1);
-  assert.equal(finishes,1);
-  assert.equal(contexts.host.depth,8);
-  assert.equal(gameUi.choiceStatus,null);
-  assert.deepEqual(requests,[[1,0,1024]]);
+  if(eventId===65){
+   assert.equal(ev.task.count,6);
+   assert.equal(ev.memory[37],0);assert.equal(contexts.pc,33);
+   await until(()=>movieStops===1);
+   assert.equal(ev.task.count,5);assert.equal(contexts.pc,38);
+   assert.equal(gameUi.choiceStatus,null);
+   const cursor=ev.session!.timeline.tracks[0]!.ticks;
+   await tick();await tick();
+   assert.equal(ev.task.count,5);assert.equal(ev.session!.timeline.tracks[0]!.ticks,cursor);
+   await tick();
+   assert.equal(ev.task.count,4);
+   assert.deepEqual([pauses,resumes,movieStops,finishes],[2,2,1,0]);
+   assert.ok(!leaves.includes(0xbdc80));assert.deepEqual(requests,[]);
+   assert.equal(contexts.host.depth,eventDepth);assert.equal(ev.session!.machine!.pc,38);
+   assert.equal(b.game.work[6],0);
+   holdScript=false;await until(()=>b.game.work[6]===1);
+   assert.ok(ev.session!.timeline.releaseRequested);
+  }else{
+   assert.deepEqual(leaves.slice(-2),[0xbdc80,0x2630]);
+   await until(()=>requests.length===1);
+   assert.equal(finishes,1);
+   assert.equal(contexts.host.depth,8);
+   assert.equal(gameUi.choiceStatus,null);
+   assert.deepEqual(requests,[[1,0,1024]]);
+  }
   assert.deepEqual(cues,[2,5,2]);
+  await ev.dispose();mode=undefined;
+  }
  }finally{await mode?.dispose();await reader.close();}
 });
 

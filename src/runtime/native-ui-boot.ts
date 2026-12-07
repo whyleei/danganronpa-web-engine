@@ -228,6 +228,15 @@ export class NativeGameUi<T>{
   r.visible(false);
   r.seekLabel('fl_stop');
  }
+ /** F2470/F2410 closes the accepted prompt during the movie stop fade. */
+ startAcceptedEventChoiceOutro(){
+  if(this.choice?.phase!=='accepted'||!this.choice.skipEvent)throw Error('Native F2470 movie skip choice unavailable');
+  if(this.globals.readByte(0x2fcf68))this.r(this.choiceHandle).seekLabel('fl_out');
+ }
+ advanceAcceptedEventChoiceOutro(delta:number){
+  const c=this.choice;
+  if(c?.phase==='accepted'&&this.globals.readByte(0x2fcf68))c.alpha=Math.max(0,c.alpha-8*delta);
+ }
  executeChoice(command:LinInstruction,machine:LinMachine){
   const selector=command.operands[1];
   if(command.opcode!==0x7030||command.operands[0]||(selector!==0x2d&&selector!==0x40))return undefined;

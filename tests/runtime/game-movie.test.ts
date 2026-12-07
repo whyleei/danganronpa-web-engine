@@ -45,6 +45,24 @@ test('movie adapts autoplay denial, skip policy, ended, decode failure and lease
   assert.equal(player.state,'finished');
   assert.equal(player.captureFrame((frame:Video)=>{assert.equal(frame,video);assert.notEqual(frame.src,'');return 17;}),17);
   player.release();assert.equal(player.last?.state,'finished');assert.equal(video.src,'');
+  player.start(request);await flush();
+  const playing=video.plays;
+  const resume=player.pauseForEventChoice();
+  assert.equal(player.state,'paused');assert.equal(player.eventChoiceActive,true);
+  player.visibility();assert.equal(video.plays,playing);
+  assert.equal(player.presentEventChoice((frame:Video)=>frame.videoWidth),1280);
+  assert.equal(surface.hidden,true);assert.equal(player.eventChoicePresented,true);
+  resume();await flush();resume();
+  assert.equal(player.state,'playing');assert.equal(video.plays,playing+1);
+  assert.equal(surface.hidden,false);
+  const releaseChoice=player.pauseForEventChoice();
+  player.presentEventChoice((frame:Video)=>frame.videoWidth);
+  player.stopNativePlayback();
+  video.dispatchEvent(new Event('ended'));
+  releaseChoice();await flush();
+  assert.equal(player.state,'skipped');assert.equal(video.plays,playing+1);
+  assert.equal(player.captureFrame((frame:Video)=>frame.videoWidth),1280);
+  player.release();
   player.start({...request,skippable:true});await flush();
   assert.equal(skip.hidden,false);skip.dispatchEvent(new Event('click'));assert.equal(player.state,'skipped');player.release();
   player.start(request);
@@ -55,6 +73,13 @@ test('movie adapts autoplay denial, skip policy, ended, decode failure and lease
   assert.equal(player.state,'skipped');assert.equal(video.pauses,pauses+1);
   assert.equal(player.captureFrame((frame:Video)=>frame.videoWidth),1280);
   player.release();assert.equal(video.src,'');
+  player.start(request);
+  const staleChoice=player.pauseForEventChoice();
+  assert.equal(player.presentEventChoice((frame:Video|null)=>frame),null);
+  player.stopNativePlayback();await flush();
+  assert.equal(player.state,'skipped');assert.equal(video.src,'');
+  player.release();
+  staleChoice();assert.equal(surface.hidden,true);
   player.start(request);await flush();
   video.error={code:3};video.dispatchEvent(new Event('error'));assert.equal(player.state,'failed');assert.match(String(player.error),/MediaError 3/);
  }finally{player.dispose();Reflect.deleteProperty(globalThis,'document');}

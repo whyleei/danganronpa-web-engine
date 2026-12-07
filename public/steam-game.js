@@ -31,6 +31,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false,passwordTick=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
+  pauseEventMovie:()=>movie.pauseForEventChoice(),
   stopEventMovie:()=>movie.stopNativePlayback(),
   takeDialogueInput:()=>{
    const advance=inputEdge;
@@ -76,6 +77,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  function advanceMovie(event){
   const machine=session.contexts.execution?.machine;
   if(!machine)unavailable('09C160 LIN movie context');
+  // The event mode retains lastEvent during the three post-stop samples.
+  if(!movieRequest&&machine.pc!==event.offset)return;
   if(!movieRequest){
    const eventMode=binding.modeState.mode===1&&binding.modeState.submode===1;
    const {skippable,backdrop}=nativeMoviePresentation(event.mode,eventMode);
@@ -87,9 +90,10 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   }else if(movieRequest.machine!==machine||movieRequest.offset!==event.offset)unavailable('09C160 mismatched LIN movie request');
   if(movieSkip)movie.requestSkip();
   if(movie.state==='failed')throw Error('동영상 재생 중단 · '+movie.error?.message,{cause:movie.error});
+  if(movie.eventChoiceActive)return;
   if(movie.state!=='finished'&&movie.state!=='skipped')return;
   const reason=movie.state;
-  if(movieRequest.backdrop)movieFrameTexture=movie.captureFrame(source=>renderer.uploadTexture(source,{clampU:true,clampV:true}));
+  if(movieRequest.backdrop&&(reason==='finished'||movie.hasFrame()))movieFrameTexture=movie.captureFrame(source=>renderer.uploadTexture(source,{clampU:true,clampV:true}));
   movie.release();
   const ev=session.installedMode?.session;
   if(ev?.machine===machine)ev.completeMovie(event.offset);
@@ -513,6 +517,22 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  function resizePresentation(){
   resizeDrawingBuffer(canvas,gl,renderSize({cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,dpr:devicePixelRatio,...sizeCaps}));
  }
+ function captureMovieChoiceFrame(){
+  return movie.presentEventChoice(source=>{
+   renderer.begin(pendingCamera.matrix,[0,0,0,1]);
+   if(source){
+    const texture=renderer.uploadTexture(source,{clampU:true,clampV:true});
+    try{
+     const scale=Math.min(960/source.videoWidth,544/source.videoHeight);
+     const width=source.videoWidth*scale,height=source.videoHeight*scale;
+     const x=(960-width)/2,y=(544-height)/2;
+     captureReplayDraws+=renderer.drawUiQuads([{texture,positions:[x,y,x+width,y,x,y+height,x+width,y+height],
+      uvs:[0,0,1,0,0,1,1,1],color:[1,1,1,1]}],960,544);
+    }finally{renderer.releaseTexture(texture);}
+   }
+   return renderer.captureFramebuffer();
+  });
+ }
  function drawCommittedFrame(alpha){
   const {background,drawWorld,fade,sprites,bands,towerBeams,worldRibbons,showOverlay,map,mapUvOffsets,fog,lighting,capture,finisherBackground,shadow,distortion}=displayState;
   const interpolatedInput=previousCamera&&alpha<1?interpolateDisplayCamera(previousCamera.input,displayCamera.input,alpha):null;
@@ -689,12 +709,15 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    const capture=choiceCapture??puzzleCapture??session.worldCamera.capture;
    if(capture!==captureOwner){
     if(capture){
-     if(!displayState||movie.state)unavailable('128BA0 previous game framebuffer');
-     // Reuse the previous committed render snapshot while its resources are
-     // live. No simulation, and no persistent copy on ordinary frames.
      resizePresentation();
-     captureReplayDraws+=drawCommittedFrame(1).total;
-     const texture=renderer.captureFramebuffer();
+     let texture;
+     if(choiceCapture&&movie.eventChoiceActive)texture=captureMovieChoiceFrame();
+     else{
+      if(!displayState||movie.state)unavailable('128BA0 previous game framebuffer');
+      // Reuse the previous committed snapshot while its resources are live.
+      captureReplayDraws+=drawCommittedFrame(1).total;
+      texture=renderer.captureFramebuffer();
+     }
      if(captureTexture!==undefined)renderer.releaseTexture(captureTexture);
      captureTexture=texture;
     }else if(captureTexture!==undefined){renderer.releaseTexture(captureTexture);captureTexture=undefined;}
@@ -706,7 +729,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    for(const [model,view] of characterViews)
     if(!actorPool.modelBusy[model.poolIndex]||view.generation!==model.allocationGeneration)releaseCharacter(model,view);
    const map=session.publisher.active,mode=binding.modeState.mode,submode=binding.modeState.submode;
-   const drawWorld=!loading&&!session.novelMode&&!session.gameOver.continuing&&!(binding.world.flags&0x10000);
+   const movieChoice=!!choiceCapture&&movie.eventChoicePresented;
+   const drawWorld=!movieChoice&&!loading&&!session.novelMode&&!session.gameOver.continuing&&!(binding.world.flags&0x10000);
    const mapFlags=g.readByte(0x7ebbc0);
    const mapUv=drawWorld&&(mapFlags&1)&&!(g.readWord(0x802be4)&1)?map?.geometry.uvAnimation:undefined;
    const finisherScene=session.playerFinisherScene;
@@ -745,7 +769,10 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    }
    const captureBucket=choiceCapture?session.gameUi.choiceCaptureBucket:puzzleCapture?33:Infinity;
    const captureLayers=capture?[[],[]]:undefined;
-   if(captureLayers)for(const quad of pendingUi)captureLayers[Number((quad.bucket??0)>captureBucket)].push(quad);
+   if(captureLayers)for(const quad of pendingUi){
+    const above=(quad.bucket??0)>captureBucket;
+    if(above||!movieChoice)captureLayers[Number(above)].push(quad);
+   }
    const lighting=drawWorld&&map?session.publisher.sampleLighting():undefined;
    const shadowView=lighting&&(mapFlags&1)&&shadowTransforms.size&&mapInstances.some(({instance})=>instance.mapDraw.lit)
     ?nativeShadowView(displayCamera.input,lighting.direction):null;
@@ -753,7 +780,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     casters:poses.prepareShadowCasters(shadowTransforms.keys(),shadowView.focus,shadowView.halfWidth)}:null;
    displayState={map,mode,submode,drawWorld,finisherScene,finisherBackground:pendingFinisherBackground,mapUvOffsets:mapUv?.offsets,showOverlay:!!(mapFlags&2&&map?.overlay),fog:session.publisher.sampleFog(),
     lighting,shadow,distortion:screenEffects.distortion.work,
-    capture:capture?{texture:captureTexture,opacity:capture.opacity,layers:captureLayers}:undefined,
+    capture:capture?{texture:captureTexture,opacity:movieChoice?1:capture.opacity,layers:captureLayers}:undefined,
     background:loading?[0,0,0,1]:[(clear>>>16&255)/255,(clear>>>8&255)/255,(clear&255)/255,(clear>>>24)/255],
     fade:binding.world.flags&0xc00000?binding.fade.color:null,sprites,bands:session.gameOver.continuing?[]:screenEffects.bands(),
     towerBeams:drawWorld&&mode===1&&submode===0?session.towerChallenge.frameBeams:[],
@@ -763,12 +790,12 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    for(const id of displayTextures)if(!textures.has(id))renderer.unpinTexture(id);
    displayTextures=textures;
    displayUi=pendingUi;
-   preparedUi=displayUi.length;
+   preparedUi=movieChoice?captureLayers[1].length:displayUi.length;
   },
   present(alpha){
    if(gl.isContextLost())throw Error('Steam game canvas context lost');
    resizePresentation();
-   if(movie.state)return {gpuDraws:0};
+   if(movie.state&&!movie.eventChoicePresented)return {gpuDraws:0};
    const {mapDraws,characterDraws,shadowDraws,particleDraws,bandDraws,uiDraws,captureDraws,fadeDraws,total}=drawCommittedFrame(alpha);
    gl.flush();
    if(uiDraws!==preparedUi||gl.getError()!==gl.NO_ERROR)throw Error('Steam game GPU submission failed');
