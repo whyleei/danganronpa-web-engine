@@ -68,6 +68,7 @@ type Flight={actor:NativePoolActor;generation:number;trail?:NativeEmitterHandle;
  visual?:{actor:NativePoolActor;generation:number;pose:ShotPose}};
 type HitOwners={game:NativeGameState;enemies:Pick<NativePlacedEnemies<unknown>,'offerStandardHit'>&
  Partial<Pick<NativePlacedEnemies<unknown>,'offerProjectileHit'>>};
+type ShotContact={actor:NativePoolActor;impact:WorldPoint;region:number};
 
 /** 033510/034690/0323E0. The registry borrows a BA520 actor and a BPE
  * emitter from their common pools. Stage bit 2 keeps the projectile body
@@ -297,6 +298,22 @@ export class NativePlayerShots<T>{
   this.spawnImpact(damaging?hitEffect:guardEffect,origin,bias);
   this.playPositionedCue(damaging?hitCue:guardCue,[...origin]);
  }
+ /** 017C10 examines the full contact sample before the generic enemy pass.
+  * The head and weapon guard. Body region 1 and the glasses can expose a
+  * weapon-specific weak point owned by the multipart boss. */
+ private armouredBossContact(contacts:readonly ShotContact[],selection:number){
+  let last:ShotContact|undefined,weakPoint=false;
+  for(const contact of contacts){
+   const id=contact.actor.id;
+   if(id!==118&&id!==119&&id!==121&&id!==122)continue;
+   last=contact;
+   if(id===121||(id===118&&contact.region===1))weakPoint=true;
+  }
+  if(!last)return false;
+  if(weakPoint&&selection<=3)throw Error('Native 017C10 multipart boss weak point owner unavailable');
+  this.contactImpact(last.impact,selection,false,.5);
+  return true;
+ }
  /** 02FE60 first positions both the particle and sound one unit toward the
   * camera. 0321E0 then applies the ordinary particle-only bias. */
  enemyProjectileImpact(origin:WorldPoint,selection:number,damaging:boolean,bias=1){
@@ -353,14 +370,15 @@ export class NativePlayerShots<T>{
     for(let i=0;i<substeps;i++){
      const from:WorldPoint=[...body.position],to:WorldPoint=from.map((n,j)=>f(n+delta[j])) as WorldPoint;
      for(let j=0;j<3;j++)body.pendingMovement[j]=delta[j];
-     const hit=solver.advance(body,bodies,clock)&0x7c;
+     solver.advance(body,bodies,clock);
      for(let j=0;j<3;j++)model.position[j]=body.position[j];
      const contacts=[...nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,0x1400,0,0x31)];
      if(contacts.length){
       if(!owners)throw Error('Native 0323E0 projectile hit owner unavailable');
-      // 017C10 intercepts boss targets before the ordinary enemy dispatch.
+      const selection=actor.u16(1370),powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
+      const bossGuard=this.armouredBossContact(contacts,selection);
+      if(bossGuard&&selection===3&&actor.id===256){body.contactFlags|=4;body.flags|=0x80;}
       for(const {actor:target} of contacts){
-       if([118,119,121,122].includes(target.id))throw Error('Native 017C10 boss target dispatch unavailable');
        if(!(target.flags&0x400)&&(target.flags&0x4000)){
         if(!owners.enemies.offerProjectileHit)throw Error('Native 02DEA0 enemy projectile owner unavailable');
         continue;
@@ -369,9 +387,8 @@ export class NativePlayerShots<T>{
        if(audible&&!this.playPositionedCue)
         throw Error('Native 0321E0 positional sound owner unavailable');
       }
-      const selection=actor.u16(1370),powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
       let accepted=false;
-      for(const {actor:target,region} of contacts){
+      if(!bossGuard)for(const {actor:target,region} of contacts){
        if(target.flags&4&&!(target.stageFlags&1)&&owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered,selection))accepted=true;
       }
       // 03FC20 records one accepted contact list for weapon kinds 0–3 only.
@@ -406,7 +423,7 @@ export class NativePlayerShots<T>{
       }
       if(selection!==3){this.release(index,shot);break;}
      }
-     if(hit){
+     if(body.contactFlags&0x7c){
       this.pool.releaseBody(body);body.actor=null;actor.physics=null;
       for(let j=0;j<3;j++)model.position[j]=from[j];
       break;

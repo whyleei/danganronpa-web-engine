@@ -1993,6 +1993,32 @@ test('Steam boss mines from EVENT1126 use the shared projectile registry and rec
    enemies.updateControllers(0,clock,pose,motion);
    assert.ok(pair.every(actor=>!actors.owns(actor)));
    assert.equal(cues.filter(id=>id===NATIVE_BOSS_MINE_CUES[1]).length,3);
+
+   // Shoot the real Big Bang Monokuma head model through the same registry.
+   await resources.model(119);
+   const head=pool.allocate(119)!;
+   placement.place(head,[landing[0]+3,landing[1]+3,0],2);
+   assert.equal(head.flags&0x100c,0x100c);
+   const armour=publishBounds(head),centre=[armour.ends[0],armour.ends[1],(armour.ends[2]+armour.ends[5])/2];
+   assert.ok(armour.count>0);
+   const aimed=[centre[0]-.15,centre[1],centre[2]],previousHits=globals.readDword(0x3173d4);
+   aimed.forEach((n,i)=>{globals.float(0x317340+4*i,n);globals.float(0x317350+4*i,n+(i===0?2:0));});
+   shots.fire(weapon,false,pose,clock);
+   const blocked=[...actors.ordered()].find(actor=>actor.id===256);
+   assert.ok(blocked instanceof NativePoolActor);
+   blocked.update!(blocked,clock);
+   shots.collide(solver,[head.physics!],clock,{game,enemies});
+   assert.equal(shots.active,false);assert.equal(cues.at(-1),104);
+   assert.equal(globals.readDword(0x3173d4),previousHits);assert.equal(head.stageFlags&8,0);
+
+   weapon.word(1370,3);globals.float(0x31739c,4);globals.float(0x31737c,40);globals.float(0x317368,0);
+   shots.fire(weapon,false,pose,clock);
+   const pellets=[...actors.ordered()].filter((actor):actor is NativePoolActor=>actor instanceof NativePoolActor&&actor.id===256);
+   assert.equal(pellets.length,4);
+   for(const pellet of pellets)pellet.update!(pellet,clock);
+   shots.collide(solver,[head.physics!],clock,{game,enemies});
+   assert.equal(cues.at(-1),105);
+   assert.ok(pellets.every(pellet=>actors.owns(pellet)&&!pellet.physics));
   }finally{enemies.clearProjectiles();shots.clear();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
