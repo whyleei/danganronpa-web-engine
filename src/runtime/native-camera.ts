@@ -9,7 +9,7 @@ const add=(a:number,b:number)=>f(a+b),sub=(a:number,b:number)=>f(a-b),mul=(a:num
 const sin=(a:number)=>f(Math.sin(a)),cos=(a:number)=>f(Math.cos(a));
 export type NativeVector=readonly [number,number,number];
 /** 103D50 publishes the derived axes and angles of a directly positioned view. */
-export function publishNativeCameraLook(g:NativePlayerStartupGlobals){
+export function publishNativeCameraLook(g:Pick<NativePlayerStartupGlobals,'readFloat'|'float'>){
  const [x,y,z]=[0,1,2].map(i=>sub(g.readFloat(0x802cd0+4*i),g.readFloat(0x802cc4+4*i)));
  const horizontalSquared=add(mul(x,x),mul(y,y));
  const horizontal=f(Math.sqrt(horizontalSquared)),distance=f(Math.sqrt(add(horizontalSquared,mul(z,z))));

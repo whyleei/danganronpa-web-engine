@@ -5,6 +5,7 @@ import {publishNativeCameraLook,type NativeVector} from './native-camera.ts';
 import type {NativeCharacterPreloader} from './native-character-preload.ts';
 import {nativeDangerCircleWork,NATIVE_DEATH_RESCUE_UI,nativeEndingCircleTiming} from './native-death-rescue.ts';
 import {loadNativeEventResource,nativeCinematicCameraTimeline,type NativeEventDataResource} from './native-event-resource.ts';
+import type {NativeEventCamera} from './native-event-animation.ts';
 import type {NativeVoice} from './native-event-sound.ts';
 import type {NativeGameState} from './native-game-state.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
@@ -29,7 +30,7 @@ export const NATIVE_BIG_BANG_END_VOICES=[{speaker:1,bank:7,line:73},{speaker:0,b
 type Sound={stop:()=>void;setControl:(name:string,value:number)=>void};
 type Phase='cover'|'opening'|'circle'|'feedback'|'closing'|'follow-up';
 type Bindings<T,U>={
- globals:NativePlayerStartupGlobals;game:NativeGameState;memory:Uint8Array;params:Uint8Array;characters:Uint8Array;
+ globals:NativePlayerStartupGlobals;game:NativeGameState;eventCamera:NativeEventCamera;params:Uint8Array;characters:Uint8Array;
  pool:NativeActorPool<T>;creation:NativePlayerCreation<T>;preload:NativeCharacterPreloader;
  motion:NativeModelMotion;pose:()=>NativeModelPose;placement:NativeActorPlacement;
  tables:NativeSceneTables;readEvent:(path:string)=>Promise<Uint8Array>;ui:NativeUiResources<U>;random:NativeRandom;
@@ -58,13 +59,11 @@ export class NativeBigBangEnding<T,U>{
  private retiring?:Promise<void>;
  private readonly view:DataView;
  private readonly parameterBase:number;
- private readonly cameraMemory:DataView;
  private readonly b:Bindings<T,U>;
  constructor(b:Bindings<T,U>){
   this.b=b;
   this.view=new DataView(b.params.buffer,b.params.byteOffset,b.params.byteLength);
   this.parameterBase=Number(this.view.getBigUint64(24,true));
-  this.cameraMemory=new DataView(b.memory.buffer,b.memory.byteOffset,b.memory.byteLength);
  }
  get active(){return !!this.current;}
  get phase(){return this.current?.phase;}
@@ -254,8 +253,7 @@ export class NativeBigBangEnding<T,U>{
       b.fade(false,0,0);b.danger(0);
      }
      scene.timeline!.update(clock.integerDelta,frame);
-     scene.event!.runtime.publishCamera(this.cameraMemory,500);
-     publishNativeCameraLook(b.globals);
+     scene.event!.runtime.publishCamera(b.eventCamera,500);
      this.smoke(scene,clock);
      if(scene.phase==='opening')this.openingMarkers(scene,clock);
      if(scene.phase!=='opening'&&scene.phase!=='closing')return;

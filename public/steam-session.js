@@ -1537,7 +1537,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
   }):undefined;
   if(input)bigBangEnding=new NativeBigBangEnding({
-   globals:playerStartup,game:binding.game,memory:binding.memory,params,characters,pool:actorPool,creation:playerCreation,
+   globals:playerStartup,game:binding.game,eventCamera:binding.eventCamera,params,characters,pool:actorPool,creation:playerCreation,
    preload:characterPreloader,motion:motionOwner,pose:()=>eventPose,placement,tables,readEvent:bytes,ui:uiResources,random:globals.random,
    fade:(out,ticks,palette)=>modeCall(out?0x2630:0x25d0,ticks,palette),fadeBusy:()=>!!(binding.world.flags&0x400000),
    enterWorld:()=>borrowCinematicWorld(true),
@@ -1566,7 +1566,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
   });
   if(input)gameOver.bindCinematic(new NativeDeathCinematic({
-   memory:binding.memory,pool:actorPool,placement,creation:playerCreation,preload:characterPreloader,
+   eventCamera:binding.eventCamera,pool:actorPool,placement,creation:playerCreation,preload:characterPreloader,
    motion:motionOwner,characters,tables,readEvent:bytes,work22:()=>binding.game.work[22],cue:playEffect,
    rescueVoice:()=>playEffect(binding.game.flags[474>>>5]&(1<<(474&31))?globals.random.inclusive(822,823):globals.random.inclusive(819,821)),
    effect(id,actor,bone,clock){
@@ -1651,7 +1651,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    });
   }
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
-  const playback=new NativeEventPlayback(binding.memory,contexts,tables,binding.game,{prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null}});
+  const playback=new NativeEventPlayback(binding.memory,contexts,tables,binding.game,{eventCamera:binding.eventCamera,prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null}});
   function selectMode(mode,submode){
    installedMode=undefined;chapterResult=undefined;novelMode=undefined;
    if(mode===0&&submode===2){
@@ -1694,7 +1694,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return phase=>result.phase(phase);
    }
    if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');
-   const ev=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:advanceEventUi,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advanceScriptWorld,beforeScriptDispatch:advanceScriptTimers,scriptUiPending,openEventSkip,pauseEventMovie,stopEventMovie,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous},playback);
+   const ev=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{eventCamera:binding.eventCamera,host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:advanceEventUi,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advanceScriptWorld,beforeScriptDispatch:advanceScriptTimers,scriptUiPending,openEventSkip,pauseEventMovie,stopEventMovie,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous},playback);
    installedMode=ev;
    modeStages.push({stage:'086C40-owner-created',depth:host.depth});
    return phase=>ev.phase(phase);

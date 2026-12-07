@@ -10,6 +10,7 @@ import {endNativeEventSound,sampleNativeEventSound,type EventSoundBindings} from
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
 import type {NativeContextCommands} from './native-context-commands.ts';
 import {nativeEventMapName} from './native-map-table.ts';
+import type {NativeEventCamera} from './native-event-animation.ts';
 type PlacementRollback=void|(()=>void);
 type EventPlacements=Pick<NativeContextCommands,'prepareEventPlacements'>&{
  startEventPlacements:(resource:NativeEventDataResource,current:()=>boolean)=>PlacementRollback|Promise<PlacementRollback>;
@@ -20,6 +21,7 @@ const eventPlacementTypes=new Set([32,33,34,35,38,39]);
 const eventLookupTypes=new Set([30,31]);
 
 export type NativeEventPlaybackBindings={
+ eventCamera:NativeEventCamera;
  eventMapReady?:(file:string)=>boolean;
  prepareEventMap?:(name:string,current:()=>boolean)=>Promise<void>;
  eventModels?:NativeEventModelBindings;
@@ -75,7 +77,7 @@ export class NativeEventPlayback {
   if(placements&&typeof placements!=='function')return placements.then(launch);
   launch(placements);
  }
- publishCamera(resource:NativeEventDataResource){resource.runtime.publishCamera(this.runtime);}
+ publishCamera(resource:NativeEventDataResource){resource.runtime.publishCamera(this.bindings.eventCamera);}
  async prepare(resource:NativeEventDataResource,current:()=>boolean,prepareMap:NativeEventPlaybackBindings['prepareEventMap']|false=this.bindings.prepareEventMap){
   for(const task of resource.runtime.tasks){
    if(!current())throw Error('Native 086B50 event task preparation cancelled');

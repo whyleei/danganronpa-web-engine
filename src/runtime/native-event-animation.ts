@@ -1,5 +1,6 @@
 import type {EventCameraRecord,SceneAnimationRecord} from './scene-data.ts';
 import {NativeMotionBank,nativeMotionDurationFrames,restartNativeMotion,advanceNativeMotionChannel,type NativeMotionChannel,type NativeMotionTick} from './native-motion.ts';
+import {publishNativeCameraLook,type NativeVector} from './native-camera.ts';
 const f=Math.fround,add=(a:number,b:number)=>f(a+b),sub=(a:number,b:number)=>f(a-b),mul=(a:number,b:number)=>f(a*b),div=(a:number,b:number)=>f(a/b);
 export function nativeEventAngleDelta(from:number,to:number){
  const pi=f(Math.PI),circle=f(Math.PI*2);
@@ -45,6 +46,30 @@ export function evaluateNativeEventCamera(record:EventCameraRecord,input:{flags:
  if(kind===1)t=mul(t,t);else if(kind===2)t=sub(1,mul(sub(1,t),sub(1,t)));else if(kind===3)t=mul(sub(3,mul(t,2)),mul(t,t));else if(kind===4){const smooth=mul(sub(3,mul(t,2)),mul(t,t));t=sub(t,mul(sub(t,smooth),-1));}
  const values=sampleNativeEventTransform(record.data,t);
  return {kind:record.kind,position:values.slice(0,3) as [number,number,number],auxiliary:values.slice(3) as [number,number],time:t};
+}
+
+export type NativeEventCameraSample=NonNullable<ReturnType<typeof evaluateNativeEventCamera>>;
+/** 2FCD38 points to a single zero-initialized staging view. 06F830 and
+ * 06F9F0 replace their own fields before 075340/04F550 publishes the view. */
+export class NativeEventCamera {
+ private position:NativeVector=[0,0,0];
+ private target:NativeVector=[0,0,0];
+ private zoom=0;
+ private readonly runtime:DataView;
+ constructor(memory:Uint8Array){this.runtime=new DataView(memory.buffer,memory.byteOffset,memory.byteLength);}
+ publish(position?:NativeEventCameraSample,target?:NativeEventCameraSample,elevation=0){
+  if(position){this.position=position.position;this.zoom=position.auxiliary[1];}
+  if(target)this.target=target.position;
+  const readFloat=(address:number)=>this.runtime.getFloat32(address-0x760750,true);
+  const float=(address:number,value:number)=>this.runtime.setFloat32(address-0x760750,value,true);
+  float(0x802cbc,this.zoom);
+  float(0x802cc0,0);
+  for(let i=0;i<3;i++){
+   float(0x802cc4+4*i,i===2?f(this.position[i]+elevation):this.position[i]);
+   float(0x802cd0+4*i,i===2?f(this.target[i]+elevation):this.target[i]);
+  }
+  publishNativeCameraLook({readFloat,float});
+ }
 }
 
 export type NativeEventModel={flags:number;channel:NativeMotionChannel;bank:NativeMotionBank;bankFlags:0|0x200|0x400};

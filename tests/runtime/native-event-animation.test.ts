@@ -10,6 +10,7 @@ import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts'
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
 import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts';
+import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BASE,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {NativeActorBody,NativeActorChannel,NativeActorModel,NativeActorPool,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
 import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
@@ -61,6 +62,80 @@ test('event camera preserves native+8 time, easing and five curve outputs',()=>{
  assert.deepEqual(sampleNativeEventTransform(data,0),[8,Math.fround(15.2),Math.fround(1.7),0,Math.fround(.85)]);
  let sample=evaluateNativeEventCamera(row,{flags:2,durationTicks:100,elapsedTicks:42})!;assert.equal(sample.time,.5);assert.equal(sample.position[0],8);
  data[2561]=1;sample=evaluateNativeEventCamera(row,{flags:2,durationTicks:100,elapsedTicks:42})!;assert.equal(sample.time,.25);assert.equal(evaluateNativeEventCamera(row,{flags:10,durationTicks:100,elapsedTicks:42}),null);
+});
+test('Steam EV camera preserves staged fields across delayed and independently ending tracks',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const raw=await Promise.all(['e00_003_000','e00_005_000','e02_062_000'].map(name=>reader.bytes('data/_evt/'+name+'.ev8')));
+  for(const prepared of [false,true]){
+   const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES)),memory=new DataView(b.memory.buffer);
+   const write=(address:number,value:number)=>memory.setFloat32(address-NATIVE_RUNTIME_STORAGE_BASE,value,true);
+   const read=(address:number)=>memory.getFloat32(address-NATIVE_RUNTIME_STORAGE_BASE,true);
+   const view=()=>[0x802cc4,0x802cc8,0x802ccc,0x802cd0,0x802cd4,0x802cd8,0x802cbc].map(read);
+   const active=new NativeEventDataResource(66,1,prepared?prepareEventArtifact(raw[0]):raw[0],null,new NativeEventScriptRegistry());
+   const delayed=new NativeEventDataResource(67,1,prepared?prepareEventArtifact(raw[1]):raw[1],null,new NativeEventScriptRegistry());
+   const split=new NativeEventDataResource(248,1,prepared?prepareEventArtifact(raw[2]):raw[2],null,new NativeEventScriptRegistry());
+   const timeline=(event:NativeEventDataResource)=>new NativeEventTimeline(event.file,{
+    staticChunks:new Set(event.runtime.tasks.filter(t=>t.type!==27&&t.type!==28).map(t=>t.chunk)),
+    dialogueBusy:()=>false,script:()=>assert.fail('Focused camera test entered MSCRIPT'),
+    animation:(record,sample)=>event.runtime.sampleCamera(record,sample),
+   });
+   try{
+    await active.prepare();await delayed.prepare();
+    const first=timeline(active),second=timeline(delayed);
+    first.start(32,0);active.runtime.publishCamera(b.eventCamera);
+    const previous=view();
+    assert.deepEqual(previous,[8,15.2,1.7,3.8,15.2,1,1].map(Math.fround));
+    await active.dispose();
+    write(0x802cc4,81);write(0x802cd0,-92);write(0x802cbc,2);
+    write(0x802cc0,.25);write(0x802cf0,1.3);
+    second.start(32,0);delayed.runtime.publishCamera(b.eventCamera);
+    assert.deepEqual(view(),previous);assert.equal(read(0x802cc0),0);
+    assert.equal(read(0x802cf0),Math.fround(1.3));
+    for(let frame=1;frame<=28;frame++){
+     second.update(32,frame);delayed.runtime.publishCamera(b.eventCamera);
+     assert.deepEqual(view(),previous);
+    }
+    second.update(32,29);delayed.runtime.publishCamera(b.eventCamera);
+    const [position,target]=delayed.file.cameraTracks().map(track=>track[0].data);
+    const dataView=(bytes:Uint8Array)=>new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    assert.equal(position[752],1);assert.equal(target[752],1);
+    const authored=[position,target].flatMap(bytes=>{
+     const row=dataView(bytes);
+     return [80,84,88].map(at=>row.getFloat32(at,true));
+    });
+    assert.deepEqual(view(),[...authored,dataView(position).getFloat32(96,true)]);
+    const rows=delayed.file.cameraTracks().flat();
+    const lastFrame=Math.max(...rows.map(row=>row.endFrame))+rows.length+2;
+    for(let frame=30;frame<=lastFrame;frame++){
+     second.update(32,frame);delayed.runtime.publishCamera(b.eventCamera);
+    }
+    assert.equal(second.activeCount,0);
+    const last=view();
+    write(0x802cc4,103);
+    delayed.runtime.publishCamera(b.eventCamera);
+    assert.equal(read(0x802cc4),103);
+    const elevated=last.map((n,i)=>i===2||i===5?Math.fround(n+500):n);
+    delayed.runtime.publishCamera(b.eventCamera,500);assert.deepEqual(view(),elevated);
+    delayed.runtime.publishCamera(b.eventCamera,500);assert.deepEqual(view(),elevated);
+
+    await split.prepare();
+    const final=timeline(split);final.start(32,0);split.runtime.publishCamera(b.eventCamera);
+    let frame=1;
+    for(;frame<125&&final.activeCount!==1;frame++){
+     final.update(32,frame);split.runtime.publishCamera(b.eventCamera);
+    }
+    assert.equal(final.activeCount,1);
+    const transition=view();
+    for(let i=0;i<10;i++){
+     assert.equal(final.update(32,frame++),1);
+     split.runtime.publishCamera(b.eventCamera);
+     assert.deepEqual(view().slice(3,6),transition.slice(3,6));
+    }
+    assert.notDeepEqual(view().slice(0,3),transition.slice(0,3));
+   }finally{await Promise.all([active.dispose(),delayed.dispose(),split.dispose()]);}
+  }
+ }finally{await reader.close();}
 });
 test('EVTMDL borrows the first matching character model and honors the signed attachment part',()=>{
  const task=(type:number,group:number):NativeEventTask=>({type,group,chunk:0,eventId:1,active:true,memory:new Uint8Array(272),records:[],actors:null,manager:null,phase:'initialized',current:null});

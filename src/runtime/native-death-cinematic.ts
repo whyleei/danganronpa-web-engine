@@ -10,6 +10,7 @@ import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeSceneTables} from './scene-data.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
+import type {NativeEventCamera} from './native-event-animation.ts';
 
 export const NATIVE_DEATH_EVENT_PAIRS=[[1134,1135],[1136,1137],[1138,1139],[1140,1141],[1144,1145],[1146,1147],[1142,1143],[1148,1149],[1150,1151],
  [1152,1153],[1154,1155],[1156,1157],[1158,1159],[1160,1161],[1162,1163]] as const;
@@ -34,7 +35,7 @@ type Source={variant:number;characterType:number};
 type ActorLease={actor:NativePoolActor;generation:number};
 type CameraEvent={resource:NativeEventDataResource;timeline:NativeEventTimeline};
 type Bindings<T>={
- memory:Uint8Array;pool:NativeActorPool<T>;placement:NativeActorPlacement;
+ eventCamera:NativeEventCamera;pool:NativeActorPool<T>;placement:NativeActorPlacement;
  creation:NativePlayerCreation<T>;preload:NativeCharacterPreloader;motion:NativeModelMotion;
  characters:Uint8Array;tables:NativeSceneTables;readEvent:(path:string)=>Promise<Uint8Array>;
  work22:()=>number;cue:(id:number)=>void;effect:(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock)=>NativeEmitterHandle|undefined;
@@ -61,13 +62,11 @@ export class NativeDeathCinematic<T>{
  private attachment?:NativePoolActor;
  private emitters:NativeEmitterHandle[]=[];
  private readonly bytes:DataView;
- private readonly cameraMemory:DataView;
  private readonly bindings:Bindings<T>;
  constructor(bindings:Bindings<T>){
   this.bindings=bindings;
-  const {characters,memory}=bindings;
+  const {characters}=bindings;
   this.bytes=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
-  this.cameraMemory=new DataView(memory.buffer,memory.byteOffset,memory.byteLength);
  }
  get ready(){
   if(this.failure)throw Error('Native 04DC90 death scene preparation failed',{cause:this.failure.cause});
@@ -208,7 +207,7 @@ export class NativeDeathCinematic<T>{
   if(!this.playing)throw Error('Native 04C340 death scene is not running');
   const camera=this.cameraEvents[Number(this.rescueOutcome)];
   camera.timeline.update(clock.integerDelta,frame);
-  camera.resource.runtime.publishCamera(this.cameraMemory,500);
+  camera.resource.runtime.publishCamera(this.bindings.eventCamera,500);
   const b=this.bindings,player=this.player,channel=player?.model?.channels[0];
   if(player&&channel&&(channel.flags&1)&&!this.waitingForRescue&&!this.rescueOutcome){
    b.creation.releaseAttachments(player);b.pool.lifecycle.release(player);

@@ -2,7 +2,7 @@ import type {NativeEventDataResource} from './native-event-resource.ts';
 import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeEventPoint,SceneAnimationRecord} from './scene-data.ts';
 import type {NativeEventSample} from './event-timeline.ts';
-import {evaluateNativeEventCamera} from './native-event-animation.ts';
+import {evaluateNativeEventCamera,type NativeEventCamera,type NativeEventCameraSample} from './native-event-animation.ts';
 import {NativePoolActor,type NativeActorModel} from './native-actor-pool.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {EventSoundHandle} from './native-event-sound.ts';
@@ -25,7 +25,6 @@ export function publishNativeEventEnemy(task:NativeEventTask,index:number,actor:
 }
 const types=new Map([['OBJTYP_DSOMAP',21],['OBJTYP_EVTCOLOR',22],['OBJTYP_DSOCHR',23],['OBJTYP_EVTMDL',24],['OBJTYP_EVTPTC',25],['OBJTYP_EVTSE',26],['OBJTYP_EVCAMPOS',27],['OBJTYP_EVCAMTRG',28],['OBJTYP_MSCRIPT',29],['OBJTYP_PLIST',30],['OBJTYP_RECT00',31],['OBJTYP_POST_PLY',32],['OBJTYP_POST_ENM',33],['OBJTYP_POST_WCM',34],['OBJTYP_POST_TBX',35],['OBJTYP_POST_OBJ',38],['OBJTYP_POST_PTC',39]]);
 const eventColorAddresses=[0x802d68,0x802d64,0x802d78,0x802d7c,0x802d48,0x802d44];
-type CameraSample=NonNullable<ReturnType<typeof evaluateNativeEventCamera>>;
 /** Shared318670/070DF0 registry. Metadata only; no LIN or resource ownership. */
 export class NativeEventScriptRegistry {
  readonly rows:{state:number;group:number;index:number;start:number;script:[number,number,number]}[]=[];readonly dispatchClock={lastScriptFrame:0};overflow=0;
@@ -39,8 +38,8 @@ export class NativeEventScriptRegistry {
  * Confirmed 09B7B0 virtual leaves are native no-effect returns, not substitutes. */
 export class NativeEventTasks {
  readonly tasks:NativeEventTask[]=[];readonly manager:NativeEventManager;readonly scripts?:NativeEventScriptRegistry;
- private cameraPosition?:CameraSample;
- private cameraTarget?:CameraSample;
+ private cameraPosition?:NativeEventCameraSample;
+ private cameraTarget?:NativeEventCameraSample;
  private cameraPending=false;
  constructor(manager:NativeEventManager,scripts?:NativeEventScriptRegistry){this.manager=manager;this.scripts=scripts;}
  initialize(resource:NativeEventDataResource){
@@ -158,6 +157,8 @@ export class NativeEventTasks {
   task.current=record.data;
   const v=new DataView(task.memory.buffer);
   v.setUint32(40,sample.flags,true);
+  // Both virtual +24 callbacks count even while their key has yet to begin.
+  if(!sample.setup)this.cameraPending=true;
   if(sample.flags&9)return;
   v.setInt32(104,sample.index,true);
   v.setInt32(108,sample.durationTicks,true);
@@ -166,28 +167,13 @@ export class NativeEventTasks {
   const camera=evaluateNativeEventCamera({...record,kind},sample)!;
   if(kind==='position')this.cameraPosition=camera;
   else this.cameraTarget=camera;
-  this.cameraPending=true;
  }
- /** 086E70/086F00 commit the camera after visiting all EV tasks in order. */
- publishCamera(runtime:DataView,elevation=0){
-  if(!this.cameraPending)return;
-  const position=this.cameraPosition,target=this.cameraTarget;
-  if(!position||!target)throw Error('Native EV camera requires initial position and target samples');
-  const f=Math.fround,eye=position.position,aim=target.position;
-  const [x,y,z]=aim.map((n,i)=>f(n-eye[i]));
-  const planar=f(f(x*x)+f(y*y)),horizontal=f(Math.sqrt(planar)),distance=f(Math.sqrt(f(planar+f(z*z))));
-  const direction=distance<f(.000001)?[0,0,1]:[x,y,z].map(n=>f(n*f(1/distance)));
-  const put=(address:number,value:number)=>runtime.setFloat32(address-0x760750,value,true);
-  eye.forEach((n,i)=>put(0x802cc4+4*i,i===2?f(n+elevation):n));
-  aim.forEach((n,i)=>put(0x802cd0+4*i,i===2?f(n+elevation):n));
-  direction.forEach((n,i)=>put(0x802cf4+4*i,n));
-  put(0x802cbc,position.auxiliary[1]);
-  put(0x802cc0,0);
-  put(0x802cdc,f(Math.atan2(y,x)));
-  put(0x802ce0,f(Math.atan2(z,horizontal)));
-  put(0x802ce4,distance);
-  put(0x802ce8,horizontal);
-  put(0x802cec,z);
+ /** 086E70/086F00 publish after a camera callback. 04F550 publishes
+  * even after the selected cinematic camera's tracks have ended. */
+ publishCamera(camera:NativeEventCamera,elevation?:number){
+  if(!this.cameraPending&&elevation===undefined)return;
+  camera.publish(this.cameraPosition,this.cameraTarget,elevation);
+  this.cameraPosition=this.cameraTarget=undefined;
   this.cameraPending=false;
  }
  /** 04F9D0 virtual32 ->0701D0 virtual72 ->071710 frees task storage,

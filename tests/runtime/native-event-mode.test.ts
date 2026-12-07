@@ -150,7 +150,7 @@ test('Steam EVENT594 advances an empty EVTMDL track alongside an allocated model
    const allocated:NativePoolActor[]=[],loads:number[]=[];
    const eventModels={...common,preload:(id:number)=>{loads.push(id);return resources.ensureEventModel(id);},
     allocate:(id:number)=>{const actor=pool.allocate(id);if(actor)allocated.push(actor);return actor;}};
-   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventModels,eventCharacters:{...common,
+   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventCamera:b.eventCamera,eventModels,eventCharacters:{...common,
     preloadCharacter:id=>preloader.prepare(id),preloadMotionSet:id=>preloader.prepareMotionSet(id),createCharacter:never,bindMotionSet:never}});
    try{
     await resource.prepare();
@@ -1263,7 +1263,7 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
     player.hitSource={actor:attacker,generation:attacker.allocationGeneration};
     const cues:number[]=[],evReads:string[]=[],camera=new Set<string>(),motionFrames=new Set<number>(),emitted:number[]=[];
     let menuPrepared=0,restored=0,maxParticles=0,attachedBossModels=false;
-    const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
+    const scene=new NativeDeathCinematic({eventCamera:b.eventCamera,pool,placement,creation,preload:preloader,motion,characters,tables,
      async readEvent(path){evReads.push(path);const source=await read(path);return prepared?prepareEventArtifact(source):source;},
      work22:config.work22,cue:id=>cues.push(id),effect(id,actor,bone,sample){
       assert.ok(actor.model);pose.evaluate(actor.model,sample);emitted.push(id);
@@ -1337,7 +1337,7 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
    }
    let allowRead!:()=>void,readStarted!:()=>void;
    const held=new Promise<void>(resolve=>{allowRead=resolve;}),entered=new Promise<void>(resolve=>{readStarted=resolve;});
-   const cancelled=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
+   const cancelled=new NativeDeathCinematic({eventCamera:b.eventCamera,pool,placement,creation,preload:preloader,motion,characters,tables,
     async readEvent(path){readStarted();await held;return read(path);},work22:()=>0,cue:fail,effect:fail});
    cancelled.prepare({variant:0,characterType:6},false);
    await Promise.race([entered,cancelled.settled().then(()=>assert.fail('Cancelled EV read was never requested'))]);
@@ -1400,7 +1400,7 @@ test('Steam enemy defeat runs the real camera and motion through game-over phase
      if(outcome==='paid')guideSeen=false; // a separate first-use save for accepting the prompt.
      const clockControl:number[]=[];
      const readEvents:string[]=[];
-     const scene=new NativeDeathCinematic({memory:b.memory,pool,placement,creation,preload:preloader,motion,characters,tables,
+     const scene=new NativeDeathCinematic({eventCamera:b.eventCamera,pool,placement,creation,preload:preloader,motion,characters,tables,
       async readEvent(path){readEvents.push(path);return outcome==='paid'||directed?prepareEventArtifact(await read(path)):read(path);},
       work22:config.work22,cue:id=>rescueCues.push(id),effect:()=>undefined});
      const rescue=new NativeDeathRescue(ui,b.game,globals,params,{cue:id=>rescueCues.push(id),
@@ -2753,7 +2753,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
     texture:async bytes=>{const texture=decodeNativeUiTexture(bytes);return {...texture,resource:texture};},releaseTexture:()=>{},occupied:()=>false});
    const endingCues:number[]=[],voices:number[]=[],endingEffects:number[]=[],hudStages:number[]=[],clockControls:number[]=[];
    let cover=true,restored=0,finished=0,followUp:ScriptSession|undefined;
-   const endingTask=new NativeBigBangEnding({globals,game:b.game,memory:b.memory,params,characters,pool,creation:factory,preload:preloader,motion,
+   const endingTask=new NativeBigBangEnding({globals,game:b.game,eventCamera:b.eventCamera,params,characters,pool,creation:factory,preload:preloader,motion,
     pose:()=>pose,placement,tables,readEvent:read,ui:endingUi,random,
     fade:()=>{cover=true;},fadeBusy:()=>cover,
     enterWorld(){
@@ -10181,7 +10181,7 @@ test('Steam 7028/4 runs original inline EVTMDL, DSOCHR and child MSCRIPT before 
     async file=>file===path?artifact:read(file),{create:unexpected,tag:unexpected},null);
    const common={placement,motion,owns:(a:NativePoolActor)=>pool.lifecycle.owns(a),release:(a:NativePoolActor)=>pool.lifecycle.release(a)};
    const cues:EventSoundRequest[]=[],clock={delta:32,frame:1},samples={integerDelta:32,floatingDelta:32,normalizedDelta:1};
-   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{
+   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventCamera:b.eventCamera,
     prepareEventMap:async()=>assert.fail('Inline DSOMAP called the installed mode map loader'),
     eventModels:{...common,preload:model=>resources.ensureEventModel(model),allocate:model=>pool.allocate(model)},
     eventCharacters:{...common,pose:()=>pose,preloadCharacter:character=>preloader.prepare(character),preloadMotionSet:bank=>preloader.prepareMotionSet(bank),
@@ -10287,7 +10287,7 @@ test('Steam EVENT343 starts its posted objects before the first animation in 086
     return actor;
    },release:actor=>pool.lifecycle.release(actor),motion:unexpected});
    const common={placement,motion,owns:(a:NativePoolActor)=>pool.lifecycle.owns(a),release:(a:NativePoolActor)=>pool.lifecycle.release(a)};
-   const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{
+   const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{eventCamera:b.eventCamera,
     host:()=>commands,dialogueBusy:()=>false,eventPlacements:commands,
     prepareEventMap:async name=>{assert.equal(name,mapName);},
     eventModels:{...common,preload:id=>resources.ensureEventModel(id),allocate:id=>pool.allocate(id)},
@@ -10373,7 +10373,7 @@ test('Steam 086670 starts authored POST_ENM after preparation and leaves actor l
    commands.bindObjectResources(resources);
    commands.bindObjectPlacement({create:(row,id,bank)=>placement.createObject(pool,row,id,bank),
     release:actor=>pool.lifecycle.release(actor),motion:unexpected});
-   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventPlacements:commands});
+   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventCamera:b.eventCamera,eventPlacements:commands});
    const adapters={createHost:()=>({execute:unexpected}),loadScript:async()=>unexpected(),dialogueBusy:()=>false};
    try{
     await rectangles.prepare();
@@ -10446,7 +10446,7 @@ test('Steam EVENT635 automatically places the shared player before the EV clock 
    commands.bindPlayer(new NativePlayerCommand(contexts,b.game,factory,placement,{debug:false,chasers:unexpected,camera:unexpected,
     restorePlayer:unexpected,restoreChasers:unexpected,floor:unexpected,noFloorMode:unexpected,scheduleAC1D0:unexpected}));
    const calls:number[]=[];
-   const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{host:()=>commands,dialogueBusy:()=>false,eventPlacements:commands,
+   const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{eventCamera:b.eventCamera,host:()=>commands,dialogueBusy:()=>false,eventPlacements:commands,
     prepareEventMap:async name=>assert.equal(mapTable.eventMapId(name),101),call:address=>calls.push(address),requestMode:unexpected,previous:()=>({mode:1,submode:0})});
    try{
     b.world.flags|=0x100000;
@@ -10508,7 +10508,7 @@ test('086C40 prepares posted WCM before phase 2 and accepts it through the exist
   source.writeUInt32LE(offset,348+i*8);source.writeUInt32LE(size,352+i*8);
  }
  const empty=new Uint8Array(0),calls:string[]=[];
- const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(empty,table,empty,empty),b.game,async()=>source,{
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(empty,table,empty,empty),b.game,async()=>source,{eventCamera:b.eventCamera,
   host:()=>({execute:()=>undefined}),dialogueBusy:()=>false,
   eventPlacements:{
    async prepareEventPlacements(resource,task,current){
@@ -10551,7 +10551,7 @@ test('Steam event skip uses the CPK choice for mode return and movie-only skip',
   let holdScript=true,pauses=0,resumes=0,movieStops=0,paused=false;
   let glyphs:ReturnType<typeof gameUi.choiceText>=[];
   gameUi.bindChoice({lock:fail,hud:fail,interruptCamera:fail,captureReady:()=>{},sound:id=>cues.push(id)});
-  mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{
+  mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,load,{eventCamera:b.eventCamera,
    host:()=>({execute:command=>eventId===65&&[0x7005,0x701a,0x7029,0x7011].includes(command.opcode)?undefined:fail()}),
    dialogueBusy:()=>false,scriptUiPending:()=>holdScript,takeDialogueInput:()=>input,
    advanceUiPlayback:()=>{ui.advanceDisplayPass(0);ui.advanceDisplayPass(1);},
@@ -10694,7 +10694,7 @@ test('Steam assisted skip stops only the live movie or advances the existing exi
  events.writeBigUInt64LE(40n,24);events.writeUInt32LE(1,32);
  events.writeBigUInt64LE(64n,40);events.write('fixture.ev8',64);
  let movieStops=0;
- const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(unused,events,unused,unused),b.game,async()=>mscriptEvent([{start:600,end:610,script:[1,2,3]}]),{
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,new NativeSceneTables(unused,events,unused,unused),b.game,async()=>mscriptEvent([{start:600,end:610,script:[1,2,3]}]),{eventCamera:b.eventCamera,
   host:()=>({execute:()=>assert.fail('Unexpected LIN dispatch')}),dialogueBusy:()=>false,
   openEventSkip:()=>assert.fail('Assisted skip must not acquire the modal owner'),
   stopEventMovie:()=>{movieStops++;},
@@ -10741,7 +10741,7 @@ test('event UI phase owns the signed opening timer and preserves the suspended p
  const tables=new NativeSceneTables(unused,eventTable,unused,unused);
  const dialogue=new DialogueHost({windowState:b.dialogueWindow});
  const presentation:string[]=[];let verifySubmission=false;
- const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,async()=>mscriptEvent([{start:0,end:100,script:[1,2,3]}]),{
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,async()=>mscriptEvent([{start:0,end:100,script:[1,2,3]}]),{eventCamera:b.eventCamera,
   host:()=>({execute:()=>undefined}),dialogueBusy:()=>false,dialogue,
   advanceUiPlayback:()=>{
    if(!verifySubmission)return;
@@ -10818,7 +10818,7 @@ test('late event UI submission lease is released after mode cancellation',async(
  const tables=new NativeSceneTables(unused,eventTable,unused,unused);
  let begin!:()=>void,finish!:()=>void,releases=0;
  const entered=new Promise<void>(r=>{begin=r;}),pending=new Promise<void>(r=>{finish=r;});
- const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,async()=>mscriptEvent([{start:0,end:100,script:[1,2,3]}]),{
+ const mode=new NativeEventRuntimeMode(b.memory,contexts,tables,b.game,async()=>mscriptEvent([{start:0,end:100,script:[1,2,3]}]),{eventCamera:b.eventCamera,
   host:()=>({execute:()=>undefined}),dialogueBusy:()=>false,
   call:()=>{},requestMode:()=>assert.fail('Unexpected mode request'),previous:()=>({mode:1,submode:0}),
   loadUiSubmission:async()=>{
