@@ -18,6 +18,7 @@ import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
 import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
+import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES} from '../../src/runtime/native-enemy-grenades.ts';
 import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
@@ -1883,6 +1884,115 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     assert.equal(pool.lifecycle.size,0);
    }finally{generators.clear();enemies.clearProjectiles();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
   }
+ }finally{await reader.close();}
+});
+
+test('Steam boss mines from EVENT1126 use the shared projectile registry and receive real weapon rounds',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [maps,events,characters,models,effects,tuning,kotodama]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(108).file),1000);
+  const event=new NativeEventFile(await read('data/_evt/'+tables.event(1126).file));
+  const boss=event.placements().find(row=>row.type==='character')!;
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const owners={player:null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const unexpected=()=>assert.fail('Unexpected player boot callback');
+  const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>0,initialPosition:()=>boss.position,
+   modelVisibility:()=>0,preload:unexpected,work22:()=>0,update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const random=NativeRandom.seeded(9),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
+  const data=new NativeKotodamaReset(kotodama);data.reset(game);
+  const cues:number[]=[],hitKinds:(number|boolean)[][]=[];
+  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   surfaceGlobals:globals,contactProjectileSpread:1,
+   grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
+   enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+   projectileImpact:(position,selection,damaging)=>{
+    hitKinds.push([selection,damaging]);shots.enemyProjectileImpact(position,selection,damaging);
+   }});
+  const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+  try{
+   const bodyModel=tables.characterByName(boss.name).body;
+   for(const id of [bodyModel,1,4,256])await resources.model(id);
+   await enemies.prepareBossMines();await shots.prepare();
+   const source=pool.allocate(bodyModel)!,player=pool.allocate(1)!,weapon=pool.allocate(4,1)!;
+   placement.place(source,boss.position,2);player.flags|=1;
+   const landing:WorldPoint=[boss.position[0],Math.fround(boss.position[1]+10),0];
+   const mine=enemies.launchBossMine(source,landing,40,pose,clock)!;
+   const marker=[...actors.ordered()].find(a=>a.id===312)!;
+   assert.equal(marker.model!.parent,mine.model);
+   assert.equal(mine.flags&0x5000,0x5000);
+   assert.equal(enemies.offerProjectileHit(mine,6),true);
+   assert.equal(enemies.offerProjectileHit(mine,1),false);
+   let tick=0;
+   while(!cues.includes(NATIVE_BOSS_MINE_CUES[0])&&tick++<130){
+    enemies.updateControllers(0,clock,pose,motion);
+    solver.advance(mine.physics!,[],clock);
+    for(let i=0;i<3;i++)mine.model!.position[i]=mine.physics!.position[i];
+   }
+   assert.ok(tick<130);assert.equal(mine.model!.position[0],landing[0]);assert.equal(mine.model!.position[1],landing[1]);
+   assert.deepEqual(hitKinds,[[1,true]]);assert.equal(actors.owns(mine),true);
+   assert.equal(enemies.offerProjectileHit(mine,6),true);
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.deepEqual(hitKinds,[[1,true],[6,false]]);
+   const publishBounds=(actor:NativePoolActor)=>{
+    const model=actor.model!,body=actor.physics!;
+    const shapes=Array.from({length:body.view.getInt32(1584,true)},(_,i)=>({
+     boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
+     localA:body.point(296+24*i),localB:body.point(308+24*i),
+    }));
+    model.flags&=~0x1000;
+    const bounds=refreshNativeActorBounds(actor,{shapes:()=>shapes,volumes:()=>({
+     count:0,ends:new Float32Array(actor.bytes.buffer,256,46*6),radii:new Float32Array(actor.bytes.buffer,72,46)}),
+     evaluatePose:()=>pose.evaluate(model,clock),bonePosition:(_model,bone,out,at)=>pose.bonePosition(model,bone,out,at)})!;
+    actor.bytes[68]=bounds.count;
+    return bounds;
+   };
+   const bounds=publishBounds(mine),muzzle=[bounds.ends[0]-.2,bounds.ends[1],(bounds.ends[2]+bounds.ends[5])/2];
+   placement.place(player,[mine.model!.position[0]+2.6,mine.model!.position[1],0],2);publishBounds(player);
+   globals.aimingBody=pool.allocateBody()!;globals.aimingBody.halfX=.2;
+   globals.byte(0x317360,1);globals.float(0x317398,4);globals.float(0x317378,40);
+   muzzle.forEach((n,i)=>{globals.float(0x317340+4*i,n);globals.float(0x317350+4*i,n+(i===0?2:0));});
+   weapon.word(1370,2);shots.fire(weapon,false,pose,clock);
+   const round=[...actors.ordered()].find(actor=>actor.id===256);
+   assert.ok(round instanceof NativePoolActor);
+   round.update!(round,clock);
+   shots.collide(solver,[mine.physics!,player.physics!],clock,{game,enemies});
+   assert.equal(shots.active,false);assert.equal(actors.owns(mine),true);
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(actors.owns(mine),false);assert.equal(actors.owns(marker),false);
+   assert.equal(enemies.offerProjectileHit(mine,0),false);
+   assert.equal(cues.at(-1),NATIVE_BOSS_MINE_CUES[1]);
+   assert.ok(particles.uses(resources.effects.get(NATIVE_BOSS_MINE_EFFECT)!));
+   assert.equal(player.i16(1368),40);assert.equal(player.u16(1370),8);
+   assert.equal(player.hitSource?.actor,source);
+   placement.place(player,[landing[0],landing[1]+12,0],2);player.bytes[68]=0;
+   const pair=[
+    enemies.launchBossMine(source,landing,40,pose,clock)!,
+    enemies.launchBossMine(source,[landing[0]+.5,landing[1],0],40,pose,clock)!,
+   ];
+   for(let t=0;t<120&&cues.filter(id=>id===NATIVE_BOSS_MINE_CUES[0]).length<3;t++){
+    enemies.updateControllers(0,clock,pose,motion);
+    for(const actor of pair){
+     solver.advance(actor.physics!,[],clock);
+     for(let i=0;i<3;i++)actor.model!.position[i]=actor.physics!.position[i];
+    }
+   }
+   assert.equal(cues.filter(id=>id===NATIVE_BOSS_MINE_CUES[0]).length,3);
+   for(const actor of pair)publishBounds(actor);
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.ok(pair.every(actor=>!actors.owns(actor)));
+   assert.equal(cues.filter(id=>id===NATIVE_BOSS_MINE_CUES[1]).length,3);
+  }finally{enemies.clearProjectiles();shots.clear();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
 

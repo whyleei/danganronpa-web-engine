@@ -21,7 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
+import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -3273,6 +3273,7 @@ type PlacedEnemyBindings={
  surfaceGlobals?:NativePlayerStartupGlobals;
  grenadeEffects?:NativeGrenadeEffects;
  contactProjectileSpread?:number;
+ projectileImpact?:(position:WorldPoint,selection:number,damaging:boolean)=>void;
  flyingWindupTicks?:number;
  flyingProjectileSpeeds?:readonly[number,number];
  flyingApproachSpeed?:number;
@@ -3315,7 +3316,8 @@ export class NativePlacedEnemies<T> {
     target.offerBlast(origin,bindings.grenadeEffects.enemyDamage,hitKind);
    }else target.offerStandardHit(null,origin,region,9999,false,8);
   },bindings.grenadeEffects,bindings.projectileRandom,
-   bindings.enemyEffect&&bindings.contactProjectileSpread!==undefined?{start:bindings.enemyEffect,spread:bindings.contactProjectileSpread}:undefined);
+   bindings.enemyEffect&&bindings.contactProjectileSpread!==undefined?{start:bindings.enemyEffect,spread:bindings.contactProjectileSpread}:undefined,
+   bindings.projectileImpact);
   const {characters}=bindings;
   this.chars=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  }
@@ -3372,6 +3374,20 @@ export class NativePlacedEnemies<T> {
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
   return controller.offerStandardHit(source,origin,region,damage,powered,selection);
+ }
+ offerProjectileHit(actor:NativePoolActor,selection:number){
+  if(!this.projectiles)throw Error('Native 02DEA0 enemy projectile owner unavailable');
+  return this.projectiles.offerProjectileHit(actor,selection);
+ }
+ async prepareBossMines(){
+  const resources=this.factory.pool.resources;
+  for(const id of NATIVE_BOSS_MINE_MODELS)await resources.ensureEventModel(id);
+  if(!resources.effects.has(NATIVE_BOSS_MINE_EFFECT))await resources.effect(NATIVE_BOSS_MINE_EFFECT);
+ }
+ launchBossMine(actor:NativePoolActor,landing:WorldPoint,damage:number,pose:NativeModelPose,clock:NativeWorldClock){
+  if(!this.projectiles||!actor.model)throw Error('Native 016FA0 boss mine owner unavailable');
+  pose.evaluate(actor.model,clock);
+  return this.projectiles.launchBossMine(actor,pose.bonePoint(actor.model,149,[0,0,0]),landing,damage);
  }
  offerDeathRescue(actor:NativePoolActor,ticks:number){
   const actors=this.factory.pool.lifecycle;

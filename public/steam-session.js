@@ -702,6 +702,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    prepareDrops:shots?prepareDrops:undefined,
    impact:shots?(position,selection,damaging)=>shots.enemyImpact(position,selection,damaging):undefined,
+   projectileImpact:shots?(position,selection,damaging)=>shots.enemyProjectileImpact(position,selection,damaging):undefined,
    rescueImpact:shots?position=>shots.rescueImpact(position):undefined,
    startScoutAlarm(position){
     if(!sound)throw Error('Native06A900 positional sound owner unavailable');

@@ -66,7 +66,8 @@ const registryStride=144;
 type ShotPose=Pick<NativeModelPose,'evaluate'|'bonePosition'>;
 type Flight={actor:NativePoolActor;generation:number;trail?:NativeEmitterHandle;
  visual?:{actor:NativePoolActor;generation:number;pose:ShotPose}};
-type HitOwners={game:NativeGameState;enemies:Pick<NativePlacedEnemies<unknown>,'offerStandardHit'>};
+type HitOwners={game:NativeGameState;enemies:Pick<NativePlacedEnemies<unknown>,'offerStandardHit'>&
+ Partial<Pick<NativePlacedEnemies<unknown>,'offerProjectileHit'>>};
 
 /** 033510/034690/0323E0. The registry borrows a BA520 actor and a BPE
  * emitter from their common pools. Stage bit 2 keeps the projectile body
@@ -296,6 +297,14 @@ export class NativePlayerShots<T>{
   this.spawnImpact(damaging?hitEffect:guardEffect,origin,bias);
   this.playPositionedCue(damaging?hitCue:guardCue,[...origin]);
  }
+ /** 02FE60 first positions both the particle and sound one unit toward the
+  * camera. 0321E0 then applies the ordinary particle-only bias. */
+ enemyProjectileImpact(origin:WorldPoint,selection:number,damaging:boolean){
+  const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;
+  const direction=normalized(toward);
+  const position=origin.map((n,i)=>f(n+direction[i])) as WorldPoint;
+  this.contactImpact(position,contactEffects[selection]?selection:0,damaging);
+ }
  enemyImpact(origin:readonly [number,number,number],selection=0,damaging=true){
   if(selection===7){this.spawnImpact(NATIVE_PLAYER_HIT_EFFECT,origin,.5);return;}
   // The enemy reaction path owns its standard non-positional cue.
@@ -352,8 +361,10 @@ export class NativePlayerShots<T>{
       // 017C10 intercepts boss targets before the ordinary enemy dispatch.
       for(const {actor:target} of contacts){
        if([118,119,121,122].includes(target.id))throw Error('Native 017C10 boss target dispatch unavailable');
-       if(!(target.flags&0x400)&&(target.flags&0x4000))
-        throw Error('Native 0323E0 specialized projectile target unavailable');
+       if(!(target.flags&0x400)&&(target.flags&0x4000)){
+        if(!owners.enemies.offerProjectileHit)throw Error('Native 02DEA0 enemy projectile owner unavailable');
+        continue;
+       }
        const audible=!!(target.flags&0x400)||(target.flags&0x800?!(target.stageFlags&1):!(target.flags&4));
        if(audible&&!this.playPositionedCue)
         throw Error('Native 0321E0 positional sound owner unavailable');
@@ -374,6 +385,10 @@ export class NativePlayerShots<T>{
         const damaging=selection<=3;
         this.contactImpact(impact,selection,damaging);
         if(damaging)this.publishObjectHit(target,selection,damage);
+        continue;
+       }
+       if(target.flags&0x4000){
+        owners.enemies.offerProjectileHit!(target,selection);
         continue;
        }
        if(target.flags&0x800){
