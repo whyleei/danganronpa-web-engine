@@ -48,7 +48,7 @@ import {NativeShop} from './runtime/native-shop.js';
 import {bindNativeActorDialogue,bindNativeShopActorUse} from './runtime/actor-use.js';
 import {createGameInput} from './game-input.js';
 import {createGameSound} from './game-sound.js';
-import {NativeEventSoundTable,nativeEventSoundMix} from './runtime/native-event-sound.js';
+import {NATIVE_STEAM_VOICE_LANGUAGE,NativeEventSoundTable,nativeEventSoundMix} from './runtime/native-event-sound.js';
 import {NativeModelMotion} from './runtime/native-model-motion.js';
 import {NativeAiSelection} from './runtime/ai-selection.js';
 import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayerMotion} from './runtime/native-player-motion-request.js';
@@ -1293,7 +1293,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   if(input){
    sound=createGameSound(client,controller,message=>onProgress(message),volume=>new NativeBgmVolume(volume),id=>eventSound.table.priority(id),{
     effectSheet:id=>eventSound.table.effectSheet(id),voiceSheet:voice=>eventSound.table.voiceSheet(voice),active:sheet=>cleanup.hasSoundSheet(sheet),
-   });
+   },NATIVE_STEAM_VOICE_LANGUAGE);
    cleanup.releaseSoundSheet=sound.releaseSheet;
    cleanup.playTransitionCue=playEffect;
    await shots.prepare();

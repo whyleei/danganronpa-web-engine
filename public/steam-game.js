@@ -18,7 +18,7 @@ import {createDisplayTransformWriter,interpolateDisplayCamera} from './runtime/p
 import {createRenderScheduler,renderSize,resizeDrawingBuffer} from './performance.js';
 import {createSteamSession} from './steam-session.js';
 import {createGameMovie} from './game-movie.js';
-import {beginNativeMovie,endNativeMovie,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume,steamMoviePath} from './runtime/native-movie.js';
+import {beginNativeMovie,endNativeMovie,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume,steamMovieSource} from './runtime/native-movie.js';
 
 const unavailable=address=>{throw Error('Native '+address+' owner unavailable');};
 
@@ -86,7 +86,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    beginNativeMovie(g,globals,event.mode,session.stopMovieVoice);
    releaseMovieFrame();
    movieRequest={machine,offset:event.offset,backdrop};
-   movie.start({path:steamMoviePath(event.movieId,'ha'),audioTrack:0,skippable,volume:gain<0?undefined:gain/100});
+   movie.start({...steamMovieSource(event.movieId),skippable,volume:gain<0?undefined:gain/100});
   }else if(movieRequest.machine!==machine||movieRequest.offset!==event.offset)unavailable('09C160 mismatched LIN movie request');
   if(movieSkip)movie.requestSkip();
   if(movie.state==='failed')throw Error('동영상 재생 중단 · '+movie.error?.message,{cause:movie.error});

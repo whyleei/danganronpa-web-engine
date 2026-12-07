@@ -8,6 +8,7 @@ export type EventSoundRequest=EventSoundMix&{id:number;position?:Point};
 export type EventSoundHandle={accepted?:boolean;stop():void;pause?(paused:boolean):void};
 export type EventSoundBindings={table:NativeEventSoundTable;position:()=>Point;mix:(point:Point)=>EventSoundMix;play:(request:EventSoundRequest)=>EventSoundHandle};
 export type NativeVoice={speaker:number;bank:number;line:number};
+export const NATIVE_STEAM_VOICE_LANGUAGE='jp';
 export const NATIVE_TRANSITION_SOUND=1026; // BD650
 
 /** BDCC0 resolves an actor, one of eight banks, and a line within that bank. */

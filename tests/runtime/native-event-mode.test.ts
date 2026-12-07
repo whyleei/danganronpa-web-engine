@@ -1,5 +1,6 @@
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {parseUtf} from '../../src/assets/utf.ts';
 import {prepareEventArtifact,readPreparedEvent} from '../../src/runtime/prepared-event.ts';
 import {NativeContextCommands} from '../../src/runtime/native-context-commands.ts';
 import {decodeLinInstructionAt,prepareLinArtifact,readLinArgumentBlock,readPreparedLin,type LinSource} from '../../src/formats/lin.ts';
@@ -104,7 +105,7 @@ import {resolveNativeBgm,resolveNativeVoice} from '../../src/server/sound-cues.t
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeModeQueue,type NativeModeBindings} from '../../src/runtime/native-mode-queue.ts';
 import {NativeEventModeCommand} from '../../src/runtime/native-event-mode.ts';
-import {advanceNativeMovieStop,beginNativeMovie,endNativeMovie,executeNativeMovieStop,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume} from '../../src/runtime/native-movie.ts';
+import {advanceNativeMovieStop,beginNativeMovie,endNativeMovie,executeNativeMovieStop,nativeMovieBackdrop,nativeMoviePresentation,nativeMovieVolume,steamMovieSource} from '../../src/runtime/native-movie.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES,initializeNativeScriptStorage} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeScriptContexts} from '../../src/runtime/native-script-context.ts';import {ScriptTransitionHost,ScriptSession} from '../../src/runtime/script-host.ts';
 import {NativePoolActor,NativeActorModel,type NativeActorBody} from '../../src/runtime/native-actor-pool.ts';import {decodeLin,decodeLinInstructions} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';import {syntheticLin,command as op} from '../fixtures/lin.ts';
@@ -122,6 +123,15 @@ test('Steam movie LIN 7005 modes share saved voice, task and phase 5 state',{ski
  const reader=await localCpkReader();
  try{
   const [early,late,params]=await Promise.all(['data/_scr/ha/e00_001_000.lin','data/_scr/ha/e84_103_005.lin','data/_dat/params64.bnd'].map(path=>reader.bytes(path)));
+  const japanese=steamMovieSource(1),english=steamMovieSource(1,'en');
+  assert.equal(japanese.path,english.path);
+  const movie=await reader.bytes(japanese.path);
+  assert.equal(movie.toString('ascii',0,4),'CRID');
+  const table=parseUtf(movie.subarray(0,8+movie.readUInt32BE(4)),32,{stringEncoding:'shift_jis'});
+  const tracks=table.rows.filter(row=>row.stmid===0x40534641);
+  assert.deepEqual(tracks.map(row=>row.chno),[0,1]);
+  assert.equal(tracks[japanese.audioTrack]!.filename,'3D_movie_001_0809.wav');
+  assert.equal(tracks[english.audioTrack]!.filename,'US3D_movie_001_20150603.wav');
   for(const [source,expected] of [[early,[[33,0,0],[60,1,1]]],[late,[[21,514,11],[36,515,10],[51,0,2]]]] as const){
    for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
     const {b,g,v,at}=fixture(1,0x800000);

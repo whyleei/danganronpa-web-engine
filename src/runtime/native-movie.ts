@@ -1,6 +1,7 @@
 import type {LinInstruction} from '../formats/lin.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {releaseNativeSavedDialogue,type NativeScriptGlobals} from './native-script-globals.ts';
+import {NATIVE_STEAM_VOICE_LANGUAGE} from './native-event-sound.ts';
 
 const ACTIVE=0x100, BACKDROP=0x200, STOP_TIMER=0x400;
 const movieAudioGroups=[[0,16],[32,49],[66,88],[110,124],[138,153],[168,186],[204,209]] as const;
@@ -11,6 +12,11 @@ export function steamMoviePath(id:number,folder:string){
  const caption=String(id).padStart(3,'0');
  const group=String(Math.floor(id/100)*100).padStart(3,'0');
  return 'data/'+folder+'/'+group+'/movie_'+caption+'.usm';
+}
+
+/** B6C20 uses the shared voice setting, with Japanese on USM channel 1. */
+export function steamMovieSource(id:number,voice:'jp'|'en'=NATIVE_STEAM_VOICE_LANGUAGE){
+ return {path:steamMoviePath(id,'ha'),audioTrack:voice==='jp'?1:0};
 }
 
 /** 002690 reads the PARAMS64 movie numbers and gains as parallel terminated lists. */

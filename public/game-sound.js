@@ -52,7 +52,7 @@ const rejectedEffect={accepted:false,stop(){},setControl(){},done:Promise.resolv
 
 /** Native browser media adapter. Short voice lines use native AudioContext
  * decoding, long BGM/video remain ranged HTML media streams. */
-export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority,sheets){
+export function createGameSound(client,controller,onStatus,createBgmVolume,effectPriority,sheets,locale='jp'){
  let context,bgm,bgmGain,bgmEnvelope,bgmVolume,bgmId=-1,bgmGeneration=0,disposed=false,oneShotsPaused=false,voicePauses=0,bgmHolds=0;const voices=new Set(),effects=new Map(),effectMixers=new Set(),selections=new Map(),pendingCues=new Map();
  const voiceRequests=new Map();
  const categories=new Map();
@@ -92,7 +92,7 @@ export function createGameSound(client,controller,onStatus,createBgmVolume,effec
   }
   bus.ramps.set(action.parameter,ramp);
  }
- async function resolve(kind,fields,signal=controller.signal){const q=new URLSearchParams({kind,locale:'jp',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,String(v)]))}),r=await fetch('/api/sound?'+q,{signal});if(!r.ok)throw new Error('음성 자료 연결 실패: HTTP '+r.status);return r.json();}
+ async function resolve(kind,fields,signal=controller.signal){const q=new URLSearchParams({kind,locale,...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,String(v)]))}),r=await fetch('/api/sound?'+q,{signal});if(!r.ok)throw new Error('음성 자료 연결 실패: HTTP '+r.status);return r.json();}
  function resolveEffect(fields,signal){
   const id=fields.id,previous=pendingCues.get(id);
   const pending=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{

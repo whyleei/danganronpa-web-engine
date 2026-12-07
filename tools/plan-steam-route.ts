@@ -50,7 +50,7 @@ import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/nativ
 import {NATIVE_BALL_RESIDUE_TEXTURE} from '../src/runtime/native-player-aiming.ts';
 import {NATIVE_BIG_BANG_CUES,NATIVE_BIG_BANG_EFFECTS,NATIVE_BIG_BANG_MODELS} from '../src/runtime/native-big-bang-combat.ts';
 import {NATIVE_BIG_BANG_END_EVENT,NATIVE_BIG_BANG_END_LIN,NATIVE_BIG_BANG_END_BANKS,NATIVE_BIG_BANG_END_EFFECTS,NATIVE_BIG_BANG_END_CUES,NATIVE_BIG_BANG_END_VOICES} from '../src/runtime/native-big-bang-ending.ts';
-import {steamMoviePath} from '../src/runtime/native-movie.ts';
+import {steamMovieSource} from '../src/runtime/native-movie.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/native-map-publish.ts';
 import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
@@ -819,8 +819,8 @@ try{
     catch(error){deferred.add(name+'@'+offset+' pressure gate SE '+id+': '+(error instanceof Error?error.message:String(error)));}
    }
    if(opcode===0x7005&&p[2]!==2){
-    if(name===scriptName(NATIVE_BIG_BANG_END_LIN))add(steamMoviePath(word(p),'ha'),{format:'mp4',audioTrack:0});
-    else deferred.add(name+'@'+offset+' movie variant from compact trace');
+    const {path,audioTrack}=steamMovieSource(word(p));
+    add(path,{format:'mp4',audioTrack});
    }
   }
  }
