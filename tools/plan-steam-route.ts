@@ -712,6 +712,7 @@ try{
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x31){
     // 0889A0 prepares the 087490 Flash instances and the 2FD460 texture table.
+    scriptQueue.push(scriptName([0,0,105])); // 0892B0 state 52 opens the failure LIN.
     for(const name of ['event','target','heart','clear','gameover','danger']){
      const kind=name==='event'||name==='target'||name==='heart'?27:28;
      const path=nativeFlashResourcePath('shokushu_'+name+'.pak',kind,3);
@@ -721,7 +722,8 @@ try{
      'hit','komaru_00','komaru_01','komaru_02','syokusyu_00','syokusyu_01','cutin','gekitai','syokusyu','hand_000','hand_001','hand_002'])
      add(nativeUiResourcePath('tentacle_'+name+'.btx',22,3),{format:'bin'});
     await cue(resolveNativeBgm(sound,42)); // 08C300
-    for(const id of [5,454,1105])await cue(resolveNativeSe(sound,id),true); // 08B2A0/08AB60
+    // 0879B0 uses fixed and randomized rows at 214910/214940. 0892B0 plays the result cues.
+    for(const id of [5,438,439,440,441,442,443,444,445,446,454,455,456,1105])await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x703e||opcode===0x7030&&word(p)===0x48){
