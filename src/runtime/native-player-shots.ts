@@ -299,10 +299,10 @@ export class NativePlayerShots<T>{
  }
  /** 02FE60 first positions both the particle and sound one unit toward the
   * camera. 0321E0 then applies the ordinary particle-only bias. */
- enemyProjectileImpact(origin:WorldPoint,selection:number,damaging:boolean){
+ enemyProjectileImpact(origin:WorldPoint,selection:number,damaging:boolean,bias=1){
   const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;
   const direction=normalized(toward);
-  const position=origin.map((n,i)=>f(n+direction[i])) as WorldPoint;
+  const position=origin.map((n,i)=>f(n+f(direction[i]*f(bias)))) as WorldPoint;
   this.contactImpact(position,contactEffects[selection]?selection:0,damaging);
  }
  enemyImpact(origin:readonly [number,number,number],selection=0,damaging=true){

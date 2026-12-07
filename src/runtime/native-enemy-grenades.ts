@@ -33,6 +33,10 @@ export const NATIVE_BOSS_MISSILE_BOUNDS=56;
 export const NATIVE_BOSS_MISSILE_EFFECTS=[39,71,72,150] as const;
 export const NATIVE_BOSS_MISSILE_CUES=[342,343] as const;
 export const NATIVE_BOSS_MISSILE_DROPS=[1,10,17,0] as const;
+export const NATIVE_BOSS_SHELL_MODELS=[84,270] as const;
+export const NATIVE_BOSS_SHELL_EFFECTS=[71,72,151] as const;
+export const NATIVE_BOSS_SHELL_CUES=[348,350,352,353] as const;
+export type NativeBossShellPattern=0|1|2|3|4|5;
 const mineShotDamage=[50,25,100,50,0,0,0,0,0,0,0,0,0,0,0,100,100,0,0,0,0];
 const missileShotDamage=[100,25,100,50,0,0,0,0,0,0,0,0,0,0,0,1000,1000,0,0,0,0];
 const f=Math.fround,mul=(a:number,b:number)=>f(f(a)*f(b)),add=(a:number,b:number)=>f(f(a)+f(b)),sub=(a:number,b:number)=>f(f(a)-f(b)),div=(a:number,b:number)=>f(f(a)/f(b));
@@ -47,21 +51,24 @@ type EnemyHazardSplash={kind:'splash';body:ActorRef;holder:null};
 type EnemyMine={kind:'mine';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;landing:WorldPoint;
  damage:number;health:number;pendingHit:number|null;delay:number;phase:'rise'|'fall'|'settling'|'armed';
  phaseAngle:number;restZ:number;travel:number;scaleTicks:number};
-type MissileTrail={emitter:NativeEmitterHandle;left:number};
-type EnemyMissile={kind:'missile';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;target:ActorRef|null;
+type ProjectileTrails={updates:number;trails:Array<{emitter:NativeEmitterHandle;left:number}|null>;nextTrail:number};
+type EnemyMissile=ProjectileTrails&{kind:'missile';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;target:ActorRef|null;
  damage:number;health:number;pendingHit:number|null;pitch:number;axisY:number;speed:number;blastRadius:number;
- left:number;scaleDuration:number;scaleTicks:number;targetScale:number;tracking:boolean;updates:number;
- trails:Array<MissileTrail|null>;nextTrail:number};
-type EnemyProjectile=EnemyGrenade|EnemyContactProjectile|EnemyHazardSplash|EnemyMine|EnemyMissile;
+ left:number;scaleDuration:number;scaleTicks:number;targetScale:number;tracking:boolean};
+type EnemyShell=ProjectileTrails&{kind:'shell';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;
+ damage:number;pendingHit:number|null;riseTicks:number;landing:WorldPoint;left:number;scaleTicks:number;
+ phase:'rise'|'fall'|'ground'|'reflected';bounce:number;hasBounced:boolean;beeps:number;direction:WorldPoint;
+ reflected:(contactMask:number)=>void};
+type EnemyProjectile=EnemyGrenade|EnemyContactProjectile|EnemyHazardSplash|EnemyMine|EnemyMissile|EnemyShell;
 export type NativeGrenadeEffects={sound:(id:number,position:WorldPoint)=>void;explode:(position:WorldPoint,heading:number)=>void;enemyDamage:number};
 export type NativeContactProjectileEffects={spread:number;start:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined};
-type NativeProjectileImpact=(position:WorldPoint,selection:number,damaging:boolean)=>void;
+type NativeProjectileImpact=(position:WorldPoint,selection:number,damaging:boolean,cameraBias?:number)=>void;
 type NativeProjectileDrop=(actor:NativePoolActor,itemId:number)=>void;
 type EnemyProjectileContact=(actor:NativePoolActor,origin:WorldPoint,region:number,forced:boolean,hitKind?:number)=>void;
 
 const actorRef=(actor:NativePoolActor):ActorRef=>({actor,generation:actor.allocationGeneration});
 const difference=(to:WorldPoint,from:WorldPoint):WorldPoint=>[sub(to[0],from[0]),sub(to[1],from[1]),sub(to[2],from[2])];
-function missileUnit(vector:WorldPoint):WorldPoint|null{
+function projectileUnit(vector:WorldPoint):WorldPoint|null{
  const [x,y,z]=vector,length=f(Math.sqrt(add(add(mul(x,x),mul(y,y)),mul(z,z))));
  return length>0?[div(x,length),div(y,length),div(z,length)]:null;
 }
@@ -150,7 +157,7 @@ export class NativeEnemyProjectilePool<T>{
    throw Error('Native boss missile effect or item owners unavailable');
   if(!owner.model||!this.pool.lifecycle.owns(owner)||target&&(!target.model||!this.pool.lifecycle.owns(target)))
    throw Error('Native 00B620 boss missile actor unavailable');
-  const direction=missileUnit(difference(tip,base));
+  const direction=projectileUnit(difference(tip,base));
   if(!direction)throw Error('Native 030EF0 missile launcher axis is degenerate');
   const slot=this.freeSlot();
   if(slot<0)return null;
@@ -180,10 +187,44 @@ export class NativeEnemyProjectilePool<T>{
    throw error;
   }
  }
+ /** 00B8D0 → 006F50/031040. The receiver is the firing controller's
+  * mailbox, which is borrowed for as long as that actor lease survives. */
+ launchBossShell(owner:NativePoolActor,origin:WorldPoint,landing:WorldPoint,pattern:NativeBossShellPattern,attackType:number,damage:number,reflected:EnemyShell['reflected']){
+  if(!this.effects||!this.contactEffects||!this.projectileImpact||!this.random)throw Error('Native boss shell effect owners unavailable');
+  if(!owner.model||!this.pool.lifecycle.owns(owner))throw Error('Native 00B8D0 shell launcher unavailable');
+  const slot=this.freeSlot();
+  if(slot<0)return null;
+  const riseTicks=20+(pattern<4?this.random.inclusive(2,10):0);
+  const actor=this.pool.allocate(NATIVE_BOSS_SHELL_MODELS[0]);
+  if(!actor)return null;
+  let marker:NativePoolActor|null=null,launchEffect:NativeEmitterHandle|undefined;
+  try{
+   marker=this.pool.allocate(NATIVE_BOSS_SHELL_MODELS[1],8);
+   if(!marker){this.pool.lifecycle.release(actor);return null;}
+   const model=actor.model!,body=actor.physics!,child=marker.model!;
+   this.placement.place(actor,origin,0);
+   this.placement.heading(actor,owner.model.heading);
+   model.flags|=2;body.flags=0x2071;body.groundHeight=landing[2];
+   body.contactFlags=0;body.verticalVelocity=0;body.gravity=mul(body.gravity,.8);
+   child.parent=model;child.word(224,0);child.flags|=1;
+   child.float(120,mul(child.f32(120),1.01));child.scaleZ=mul(child.scaleZ,1.01);
+   launchEffect=this.contactEffects.start(72,origin,owner.model.heading);
+   this.entries[slot]={kind:'shell',body:actorRef(actor),holder:null,marker:actorRef(marker),source:actorRef(owner),damage,
+    pendingHit:null,riseTicks,landing:[...landing],left:attackType===14?360:280,scaleTicks:0,phase:'rise',bounce:mul(.2,14),
+    hasBounced:false,beeps:0,direction:[0,0,0],reflected,updates:0,trails:Array(32).fill(null),nextTrail:0};
+   this.next=(slot+1)%this.entries.length;
+   return actor;
+  }catch(error){
+   launchEffect?.cancelBeforeUpdate();
+   if(marker&&this.pool.lifecycle.owns(marker))this.pool.lifecycle.release(marker);
+   this.pool.lifecycle.release(actor);
+   throw error;
+  }
+ }
  /** 02DEA0 retains the latest kind even if a hit is already pending. */
  offerProjectileHit(actor:NativePoolActor,selection:number){
-  const entry=this.entries.find((item):item is EnemyMine|EnemyMissile=>
-   (item?.kind==='mine'||item?.kind==='missile')&&item.body.actor===actor&&this.live(item.body));
+  const entry=this.entries.find((item):item is EnemyMine|EnemyMissile|EnemyShell=>
+   (item?.kind==='mine'||item?.kind==='missile'||item?.kind==='shell')&&item.body.actor===actor&&this.live(item.body));
   if(!entry)return false;
   if(!Number.isInteger(selection)||selection<0||selection>=mineShotDamage.length)
    throw Error('Native 02DEA0 projectile impact kind outside table');
@@ -472,6 +513,11 @@ export class NativeEnemyProjectilePool<T>{
    }
    if(entry.kind==='contact'){this.advanceContactProjectile(entry,clock);continue;}
    if(entry.kind==='mine'){this.advanceBossMine(entry,clock);continue;}
+   if(entry.kind==='shell'){
+    if(!this.live(entry.marker)){this.release(entry);continue;}
+    this.advanceBossShell(entry,clock);
+    continue;
+   }
    const flight=entry.flight;
    if(flight)this.advanceMomentum(actor,flight,clock.normalizedDelta);
    if(entry.effect&&this.live(entry.effect))applyNativeActorSurface(entry.effect.actor,entry.holder?.actor??entry.effect.actor,this.globals,map,this.floor,clock.integerDelta);
@@ -488,15 +534,15 @@ export class NativeEnemyProjectilePool<T>{
   const target=entry.target&&this.live(entry.target)?entry.target.actor.model:null;
   if(target){
    pose.evaluate(target,clock);
-   const goal=missileUnit(difference(pose.bonePoint(target,8,[0,0,0]),origin));
+   const goal=projectileUnit(difference(pose.bonePoint(target,8,[0,0,0]),origin));
    if(goal){
     const turn:WorldPoint=[0,0,0];
     for(let i=0;i<3;i++)turn[i]=add(direction[i],mul(sub(goal[i],direction[i]),.05));
-    const next=missileUnit(turn);
+    const next=projectileUnit(turn);
     if(next){
      const step:WorldPoint=[0,0,0];
      for(let i=0;i<3;i++)step[i]=sub(add(origin[i],mul(next[i],entry.speed)),origin[i]);
-     const steered=missileUnit(step);
+     const steered=projectileUnit(step);
      if(steered){
       direction=steered;
       const {pitch,axisY}=missileAngles(direction);
@@ -512,20 +558,10 @@ export class NativeEnemyProjectilePool<T>{
   for(let i=0;i<3;i++)body.pendingMovement[i]=mul(direction[i],entry.speed);
 
   const delta=clock.normalizedDelta;
-  for(let i=0;i<entry.trails.length;i++){
-   const trail=entry.trails[i];
-   if(!trail)continue;
-   trail.left=sub(trail.left,delta);
-   if(trail.left<=0){trail.emitter.stop();entry.trails[i]=null;}
-  }
-  if(++entry.updates%2===0&&!(body.contactFlags&2)&&!entry.trails[entry.nextTrail]){
+  this.advanceTrails(entry,delta,2,4,!(body.contactFlags&2),model.heading,()=>{
    pose.evaluate(model,clock);
-   const trail=this.contactEffects!.start(71,pose.bonePoint(model,2,[0,0,0]),model.heading);
-   if(trail){
-    entry.trails[entry.nextTrail]={emitter:trail,left:4};
-    entry.nextTrail=(entry.nextTrail+1)%entry.trails.length;
-   }
-  }
+   return pose.bonePoint(model,2,[0,0,0]);
+  });
   if(entry.scaleTicks<entry.scaleDuration){
    const p=div(entry.scaleTicks,entry.scaleDuration),scale=add(mul(sub(1,p),.2),mul(p,entry.targetScale));
    entry.scaleTicks=add(entry.scaleTicks,delta);model.float(120,scale);model.scaleZ=scale;
@@ -547,7 +583,7 @@ export class NativeEnemyProjectilePool<T>{
   for(const {actor:hit,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,1,mask,0,0)){
    effect=150;
    if(hit.flags&2||hit.stageFlags&1)continue;
-   if(hit.flags&0x4000){this.postMissileHit(hit,impact,-32768,entry.body,false);break;}
+   if(hit.flags&0x4000){this.postBossProjectileHit(hit,impact,-32768,entry.body,false);break;}
    retire=blast=true;
   }
   if(body.contactFlags&(entry.tracking?15:11))retire=blast=true;
@@ -555,7 +591,7 @@ export class NativeEnemyProjectilePool<T>{
   if(blast){
    for(const {actor:hit,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,entry.blastRadius,mask,0,0)){
     if((hit.flags&3)!==1||hit.stageFlags&1)continue;
-    this.postMissileHit(hit,impact,entry.damage,entry.source,true);
+    this.postBossProjectileHit(hit,impact,entry.damage,entry.source,true);
     break;
    }
   }
@@ -563,11 +599,97 @@ export class NativeEnemyProjectilePool<T>{
   this.effects!.sound(NATIVE_BOSS_MISSILE_CUES[1],origin);
   this.release(entry);
  }
- private postMissileHit(hit:NativePoolActor,impact:WorldPoint,damage:number,source:ActorRef,command:boolean){
+ private advanceTrails(entry:ProjectileTrails,delta:number,cadence:number,life:number,enabled:boolean,heading:number,position:()=>WorldPoint){
+  for(let i=0;i<entry.trails.length;i++){
+   const trail=entry.trails[i];
+   if(!trail)continue;
+   trail.left=sub(trail.left,delta);
+   if(trail.left<=0){trail.emitter.stop();entry.trails[i]=null;}
+  }
+  if(++entry.updates%cadence||!enabled||entry.trails[entry.nextTrail])return;
+  const emitter=this.contactEffects!.start(71,position(),heading);
+  if(emitter){
+   entry.trails[entry.nextTrail]={emitter,left:life};
+   entry.nextTrail=(entry.nextTrail+1)%entry.trails.length;
+  }
+ }
+ private postBossProjectileHit(hit:NativePoolActor,impact:WorldPoint,damage:number,source:ActorRef,command:boolean){
   for(let i=0;i<3;i++)hit.float(40+4*i,impact[i]);
   hit.stageFlags|=8;hit.word(1368,damage);hit.word(1370,8);hit.bytes[1372]=0;
   hit.hitSource=this.live(source)?source:null;
   if(command){hit.word(38,hit.u16(36));hit.word(36,1);}
+ }
+ /** 02E160 → 02F160 uses the body result from the previous physics pass. */
+ private advanceBossShell(entry:EnemyShell,clock:NativeWorldClock){
+  const actor=entry.body.actor,model=actor.model!,body=actor.physics!,child=entry.marker.actor;
+  const sound=this.effects!.sound,start=this.contactEffects!.start,[bounceCue,warningCue,reflectCue,blastCue]=NATIVE_BOSS_SHELL_CUES;
+  if(entry.phase==='rise'){
+   if(entry.riseTicks>0){entry.riseTicks--;body.pendingMovement[2]=mul(14,.1);}
+   else{
+    body.flags&=~0x2011;body.contactFlags=0;body.pendingMovement[2]=0;
+    model.position[0]=entry.landing[0];model.position[1]=entry.landing[1];
+    model.position[2]=body.position[2]=10;
+    entry.phase='fall';
+   }
+  }
+  if(entry.phase!=='reflected'&&(body.contactFlags&2)&&entry.bounce>f(.01)){
+   entry.bounce=mul(entry.bounce,.2);
+   const height=mul(entry.bounce,model.scaleZ);
+   body.verticalVelocity=f(Math.sqrt(mul(mul(height,2),body.gravity)));
+   body.contactFlags&=~3;
+   if(!entry.hasBounced)sound(bounceCue,[...model.position]);
+   entry.hasBounced=true;
+  }
+  if(entry.phase!=='reflected'&&body.contactFlags&3)entry.phase='ground';
+  body.pendingMovement[0]=mul(entry.direction[0],.7);body.pendingMovement[1]=mul(entry.direction[1],.7);
+  model.float(128,mul(div(mul(entry.direction[0],-Math.PI),180),20));
+  model.float(132,mul(div(mul(entry.direction[1],-Math.PI),180),20));
+  const origin:WorldPoint=[...model.position];
+  let retire=false,blastMask=1;
+  if(entry.phase==='fall')retire=!!(body.contactFlags&0x40);
+  else if(entry.phase==='ground'){
+   retire=entry.left===0||!!(body.contactFlags&0x40);
+   if(entry.left===90){child.model!.flags&=~1;requestNativeActorMotion(child,0);}
+   if(!(child.model!.flags&1)&&entry.beeps++%20===0)sound(warningCue,origin);
+   if(entry.pendingHit!==null){
+    const selection=entry.pendingHit;entry.pendingHit=null;
+    if(selection===3){
+     const horizontal:WorldPoint=[sub(origin[0],this.globals.readFloat(0x802cc4)),sub(origin[1],this.globals.readFloat(0x802cc8)),0];
+     entry.direction=projectileUnit(horizontal)??[0,0,0];
+     requestNativeActorMotion(actor,0);
+     body.pendingMovement[0]=0;body.pendingMovement[1]=0;model.float(128,0);model.float(132,0);
+     body.verticalVelocity=f(Math.sqrt(mul(mul(mul(model.scaleZ,2),2),body.gravity)));
+     body.flags|=0x2000;entry.phase='reflected';sound(reflectCue,origin);
+    }else this.projectileImpact!(origin,selection,false,.3);
+   }
+  }else if(entry.phase==='reflected'){
+   retire=!!(body.contactFlags&0xc);
+   for(const {actor:target,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,f(1.2),8,0,0)){
+    retire=true;
+    if(target.stageFlags&1)continue;
+    for(let i=0;i<3;i++)target.float(40+i*4,impact[i]);
+    if(this.live(entry.source))entry.reflected(body.contactFlags&0xc?6:4);
+    blastMask=8;
+    break;
+   }
+  }
+  this.advanceTrails(entry,clock.normalizedDelta,1,3,!!(body.contactFlags&0x1800)&&!entry.hasBounced,model.heading,()=>origin);
+  if(entry.scaleTicks<30){
+   const p=div(entry.scaleTicks,30),scale=add(mul(sub(1,p),.5),mul(p,2));
+   entry.scaleTicks=add(entry.scaleTicks,clock.normalizedDelta);model.float(120,scale);model.scaleZ=scale;
+  }
+  if(retire){
+   for(const {actor:target,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,4,blastMask,0,0)){
+    if(target.stageFlags&1)continue;
+    if(target.flags&1)this.postBossProjectileHit(target,impact,entry.damage,entry.source,true);
+    else for(let i=0;i<3;i++)target.float(40+i*4,impact[i]);
+   }
+   start(151,origin,model.heading);sound(blastCue,origin);this.release(entry);
+   return;
+  }
+  if(body.contactFlags&1)entry.left--;
+  for(let i=0;i<3;i++)body.position[i]=model.position[i];
+  body.smoothedZ=model.groundHeight;
  }
  /** 02E3A0/02FE60 in registry order, before the player-shot pass. */
  private advanceBossMine(entry:EnemyMine,clock:NativeWorldClock){
@@ -681,8 +803,8 @@ export class NativeEnemyProjectilePool<T>{
   if(slot<0)return;
   if(entry.kind==='contact'){entry.charge?.effect?.stop();entry.trail?.stop();}
   else if(entry.kind==='grenade'&&entry.effect&&this.live(entry.effect))this.pool.lifecycle.release(entry.effect.actor);
-  else if(entry.kind==='mine'||entry.kind==='missile'){
-   if(entry.kind==='missile')for(const trail of entry.trails)trail?.emitter.stop();
+  else if(entry.kind==='mine'||entry.kind==='missile'||entry.kind==='shell'){
+   if(entry.kind!=='mine')for(const trail of entry.trails)trail?.emitter.stop();
    if(this.live(entry.marker))this.pool.lifecycle.release(entry.marker.actor);
   }
   if(this.live(entry.body))this.pool.lifecycle.release(entry.body.actor);

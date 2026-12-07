@@ -22,7 +22,8 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
-import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS} from './native-enemy-grenades.ts';
+import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
+ NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,type NativeBossShellPattern} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -3274,7 +3275,7 @@ type PlacedEnemyBindings={
  surfaceGlobals?:NativePlayerStartupGlobals;
  grenadeEffects?:NativeGrenadeEffects;
  contactProjectileSpread?:number;
- projectileImpact?:(position:WorldPoint,selection:number,damaging:boolean)=>void;
+ projectileImpact?:(position:WorldPoint,selection:number,damaging:boolean,cameraBias?:number)=>void;
  flyingWindupTicks?:number;
  flyingProjectileSpeeds?:readonly[number,number];
  flyingApproachSpeed?:number;
@@ -3406,6 +3407,24 @@ export class NativePlacedEnemies<T> {
   pose.evaluate(model,clock);
   return this.projectiles.launchBossMissile(actor,target,pose.bonePoint(model,muzzle,[0,0,0]),
    pose.bonePoint(model,base,[0,0,0]),pose.bonePoint(model,tip,[0,0,0]),damage);
+ }
+ async prepareBossShells(){
+  const {resources}=this.factory.pool;
+  for(const id of NATIVE_BOSS_SHELL_MODELS)await resources.ensureEventModel(id);
+  for(const id of NATIVE_BOSS_SHELL_EFFECTS)if(!resources.effects.has(id))await resources.effect(id);
+ }
+ /** 008D30 selects the pattern; 008A30 resolves its landing around the target. */
+ launchBossShell(actor:NativePoolActor,target:NativePoolActor,pattern:NativeBossShellPattern,attackType:number,damage:number,
+  reflected:(contactMask:number)=>void,pose:NativeModelPose,clock:NativeWorldClock){
+  const {model}=actor,to=target.model;
+  if(!this.projectiles||!model||!to||!this.factory.pool.lifecycle.owns(target))throw Error('Native 008A30 boss shell target unavailable');
+  const angle=f((pattern%2?-1:1)*f((pattern<4?30:60)*Math.PI/180)),radius=pattern<4?2:3;
+  const heading=nativeWrapAngle(f(f(nativeBearing([...to.position],[...model.position])+angle)-f(Math.PI/4)));
+  const x=f(f(Math.cos(heading))*radius),y=f(f(Math.sin(heading))*radius);
+  const landing:WorldPoint=[f(to.position[0]+f(x-y)),f(to.position[1]+f(x+y)),to.position[2]];
+  pose.evaluate(model,clock);
+  const muzzle=[72,68,72,68,72,68][pattern];
+  return this.projectiles.launchBossShell(actor,pose.bonePoint(model,muzzle,[0,0,0]),landing,pattern,attackType,damage,reflected);
  }
  offerDeathRescue(actor:NativePoolActor,ticks:number){
   const actors=this.factory.pool.lifecycle;

@@ -1996,7 +1996,7 @@ test('Steam boss mines from EVENT1126 use the shared projectile registry and rec
  }finally{await reader.close();}
 });
 
-test('Steam boss2 missiles use posed launchers, shared hit mailboxes and actual pickups',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam boss2 missiles and shells use posed launchers and the shared projectile registry',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
@@ -2020,7 +2020,7 @@ test('Steam boss2 missiles use posed launchers, shared hit mailboxes and actual 
   const seed=Array.from({length:4},(_,id)=>id).find(id=>NativeRandom.seeded(id).inclusive(0,3)!==3)!;
   const selectedDrop=NATIVE_BOSS_MISSILE_DROPS[NativeRandom.seeded(seed).inclusive(0,3)];
   const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
-  const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[];
+  const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
   const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:unexpected,
    roll:unexpected,ownsAmmo:unexpected,showPrompt:unexpected,grant:unexpected,showReward:unexpected,
    rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
@@ -2028,7 +2028,7 @@ test('Steam boss2 missiles use posed launchers, shared hit mailboxes and actual 
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
    enemyEffect:(id,position,heading)=>{effectIds.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
-   projectileImpact:(_position,selection)=>impacts.push(selection),
+   projectileImpact:(_position,selection,damaging,bias)=>{impacts.push(selection);if(!damaging&&bias!==undefined)guards.push(bias);},
    projectileDrops:{prepare:async ids=>{for(const id of ids)await prepareNativePickup(resources,particles,recipes.recipe(id));},
     drop:(actor,id)=>{drops.push(id);assert.ok(pickups.drop(recipes.recipe(id),actor,1,random));}}});
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
@@ -2062,7 +2062,7 @@ test('Steam boss2 missiles use posed launchers, shared hit mailboxes and actual 
    assert.equal(enemies.offerProjectileHit(missile,0),true);
    update();
    assert.equal(actors.owns(missile),false);assert.equal(actors.owns(child),false);
-   assert.deepEqual(cues,[...NATIVE_BOSS_MISSILE_CUES]);assert.deepEqual(effectIds,[72,71,150]);
+   assert.deepEqual(cues.slice(),[...NATIVE_BOSS_MISSILE_CUES]);assert.deepEqual(effectIds,[72,71,150]);
    assert.deepEqual(drops,[selectedDrop]);
    assert.ok([...actors.ordered()].some(actor=>actor.id===recipes.recipe(selectedDrop).modelId));
 
@@ -2077,6 +2077,40 @@ test('Steam boss2 missiles use posed launchers, shared hit mailboxes and actual 
    update();assert.equal(actors.owns(straight),false);
    assert.equal(effectIds.at(-1),39);
    assert.deepEqual(drops,[selectedDrop]);
+
+   await enemies.prepareBossShells();
+   let mailbox=0;
+   const shell=enemies.launchBossShell(source,target,4,15,43,bits=>{mailbox|=bits;},pose,clock)!;
+   const shellMarker=[...actors.ordered()].find(actor=>actor.id===270)!;
+   assert.equal(shellMarker.model!.parent,shell.model);assert.equal(shellMarker.model!.flags&1,1);
+   assert.equal(shell.flags&0x5000,0x5000);
+   assert.deepEqual([...shell.model!.position],pose.bonePoint(source.model!,72,[0,0,0]));
+   const step=()=>{
+    update();
+    if(!actors.owns(shell))return;
+    solver.advance(shell.physics!,[],clock);
+    for(let i=0;i<3;i++)shell.model!.position[i]=shell.physics!.position[i];
+   };
+   const rising=shell.model!.position[2];step();assert.ok(shell.model!.position[2]>rising);
+   for(let tick=1;tick<20;tick++)step();
+   step();assert.ok(Math.abs(Math.hypot(shell.model!.position[0]-target.model!.position[0],shell.model!.position[1]-target.model!.position[1])-3*Math.SQRT2)<.0001);
+   const grounded=()=>!!(shell.physics!.contactFlags&1);
+   for(let tick=0;tick<240&&actors.owns(shell)&&!grounded();tick++)step();
+   assert.ok(actors.owns(shell)&&grounded());
+   assert.equal(enemies.offerProjectileHit(shell,0),true);
+   step();
+   for(let tick=0;tick<240&&actors.owns(shell)&&guards.length===0;tick++)step();
+   assert.ok(cues.includes(348));assert.deepEqual(guards,[.3]);assert.equal(mailbox,0);
+   globals.float(0x802cc4,shell.model!.position[0]-4);globals.float(0x802cc8,shell.model!.position[1]);
+   assert.equal(enemies.offerProjectileHit(shell,3),true);
+   step();assert.equal(cues.at(-1),352);assert.equal(shell.physics!.flags&0x2000,0x2000);
+   const reflectedX=shell.model!.position[0];step();assert.ok(shell.model!.position[0]>reflectedX);
+   source.flags|=8;source.bytes[68]=1;source.float(72,.2);
+   const contact=[...shell.model!.position];
+   for(let i=0;i<3;i++){source.float(256+4*i,contact[i]);source.float(268+4*i,contact[i]);}
+   placement.place(source,[contact[0],contact[1],contact[2]],0);
+   step();assert.equal(mailbox,4);assert.equal(actors.owns(shell),false);assert.equal(actors.owns(shellMarker),false);
+   assert.equal(cues.at(-1),353);assert.equal(effectIds.at(-1),151);
   }finally{enemies.clearProjectiles();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
