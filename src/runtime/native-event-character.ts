@@ -50,9 +50,13 @@ function clearOverride(task:NativeEventTask,owner:NativeEventCharacterBindings,c
 }
 
 /** 0744E0 binds the authored joint; 070BE0 advances its current angles. */
-function updateOverride(task:NativeEventTask,model:NativeActorModel,owner:NativeEventCharacterBindings,index:number,elapsedTicks:number){
+function updateOverride(task:NativeEventTask,model:NativeActorModel,owner:NativeEventCharacterBindings,index:number,elapsedTicks:number,clock:{integerDelta:number;floatingDelta:number}){
  const override=task.boneOverride;
  if(!override)return;
+ if(index<override.index||index<0){
+  clearOverride(task,owner,clock);
+  return;
+ }
  const v=new DataView(override.record.buffer,override.record.byteOffset,override.record.length);
  const duration=v.getInt32(2668,true);
  const ratio=index===override.index&&duration?f(Math.trunc(elapsedTicks/32)/duration):1;
@@ -72,12 +76,11 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
  if(actor&&(task.modelActor!.generation!==actor.allocationGeneration||!owner.owns(actor)))throw Error('Native DSOCHR actor released during track');
  task.current=row;
  v.setUint32(40,sample.flags,true);
- if(actor&&!sample.setup)playNativeEventMotionSound(actor,flags,worldFlags,owner.motionSound);
- if(sample.flags&8){
-  if(sample.index===0)v.setInt32(212,-2,true);
+ if(sample.flags&9){
+  if((sample.flags&8)&&sample.index===0)v.setInt32(212,-2,true);
+  if(actor&&!sample.setup)playNativeEventMotionSound(actor,flags,worldFlags,owner.motionSound);
   return;
  }
- if(sample.flags&1)return;
  let changed=false;
  // 074A26 retains the index and elapsed time while CEvtHnd+8 is set.
  if(!sample.frozen){
@@ -125,7 +128,10 @@ export function sampleNativeEventCharacter(task:NativeEventTask,sample:NativeEve
    });
   }
  }
- if(actor.model)updateOverride(task,actor.model,owner,v.getInt32(136,true),v.getInt32(144,true));
+ // 04EE1F invokes the record callback first. 06FB90 reads markers from
+ // the resulting channel and only then enters its first-allocation path.
+ if(!born)playNativeEventMotionSound(actor,flags,worldFlags,owner.motionSound);
+ if(actor.model)updateOverride(task,actor.model,owner,v.getInt32(136,true),v.getInt32(144,true),clock);
  for(const model of characterModels(actor))if(model)model.flags=(model.flags&~1)|(flags&2?1:0);
  if(!sample.frozen)
   placeNativeEventActor(actor,row,sample,owner.placement,!!(row[2641]&2),row[2640],flags,[0,0,0]);

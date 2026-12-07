@@ -13,7 +13,9 @@ import {NativeEventScriptRegistry} from '../../src/runtime/native-event-tasks.ts
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BASE,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {NativeActorBody,NativeActorChannel,NativeActorModel,NativeActorPool,NativePoolActor} from '../../src/runtime/native-actor-pool.ts';
-import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
+import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
+import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
 import {NativeMapTable,nativeEventMapName} from '../../src/runtime/native-map-table.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {NativeBpeRuntime,nativeBpeSpriteTracks,type NativeEmitterHandle} from '../../src/runtime/native-bpe-runtime.ts';
@@ -359,5 +361,63 @@ test('Steam EVENT67 freezes EVTMDL and DSOCHR playback and preserves reused acto
    }
    await resource.dispose();
   }
+ }finally{await reader.close();}
+});
+
+test('Steam EVENT67 applies authored DSOCHR restart before sound and clears its timed joint when rewound',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),load=(path:string)=>reader.bytes(path);
+ try{
+  const [raw,maps,events,characters,models,particles]=await Promise.all([
+   'data/_evt/e00_005_000.ev8',...['maps','event','character','pchr','ptcl'].map(n=>'data/_dat/'+n+'64.bnd'),
+  ].map(load));
+  const tables=new NativeSceneTables(maps,events,characters,models),state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const collision=new NativeMapCollision(await load('data/_map/'+tables.map(102).file),1000);
+  const resources=new NativeCharacterResources(models,particles,state,load,async path=>decodeBtx(await load(path),path),
+   async path=>reader.index.assets.some(asset=>asset.path===path),()=>{});
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+  {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const preloader=new NativeCharacterPreloader(characters,resources,state),motion=new NativeModelMotion(),pose=new NativeModelPose(pool);
+  const placement=new NativeActorPlacement(()=>collision,()=>0,()=>0),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const unexpected=()=>assert.fail('Unexpected player-only update');
+  const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>0,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+   preload:id=>preloader.prepare(id),work22:()=>0,enterState1:unexpected,motionBanks:unexpected,update:unexpected,camera:unexpected});
+  const cues:number[]=[];
+  const owner={placement,motion,pose:()=>pose,owns:(actor:NativePoolActor)=>pool.lifecycle.owns(actor),
+   release:(actor:NativePoolActor)=>{factory.releaseAttachments(actor);pool.lifecycle.release(actor);},
+   preloadCharacter:(id:number)=>preloader.prepare(id),preloadMotionSet:(id:number)=>preloader.prepareMotionSet(id),
+   createCharacter:(id:number)=>factory.createResidentCharacter(id),
+   bindMotionSet:(actor:NativePoolActor,id:number)=>bindNativePlayerMotionBanks(pool,actor,characters,id),
+   motionSound:{collision:()=>collision,play:(id:number)=>cues.push(id)}};
+  try{
+   for(const source of [raw,prepareEventArtifact(raw)]){
+    const resource=new NativeEventDataResource(67,tables.event(67).flags,source,null,new NativeEventScriptRegistry());
+    await resource.prepare();
+    const task=resource.runtime.tasks.find(task=>task.type===23&&tables.eventCharacterId(task.records[0])===188)!;
+    resource.attachConsumer(()=>releaseNativeEventModel(task,owner));
+    try{
+     await owner.preloadCharacter(188);
+     for(const bank of tables.eventCharacterMotionSets(task.records))await owner.preloadMotionSet(bank);
+     new DataView(task.memory.buffer).setInt32(120,188,true);
+     const sample=(index:number)=>{
+      const row=new DataView(task.records[index].buffer,task.records[index].byteOffset);
+      const durationTicks=32*(row.getInt32(4,true)-row.getInt32(0,true));
+      sampleNativeEventCharacter(task,{index,flags:2,durationTicks,elapsedTicks:32,frozen:false,initial:false,setup:false},owner,tables,clock,0);
+     };
+     sample(0);
+     const model=task.modelActor!.actor.model!,channel=model.channels[0]!;
+     assert.equal(channel.clip,196);assert.equal(task.boneOverride?.index,0);
+     channel.flags=(channel.flags&~0x10)|4;
+     channel.commands=0x800; // An outgoing keyed sound left in clip 196.
+     cues.length=0;
+     sample(1);
+     assert.equal(channel.clip,197);
+     assert.ok(!(channel.commands&0x800));assert.ok(!cues.includes(743));
+     sample(4);assert.equal(task.boneOverride?.index,4);
+     sample(2);assert.equal(task.boneOverride,undefined);
+    }finally{await resource.dispose();}
+    assert.equal(pool.lifecycle.size,0);
+   }
+  }finally{resources.dispose();}
  }finally{await reader.close();}
 });
