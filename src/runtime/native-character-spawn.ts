@@ -21,6 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
+import type {NativeBoss2Combat} from './native-boss2-combat.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
  NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,type NativeBossShellPattern} from './native-enemy-grenades.ts';
@@ -3415,7 +3416,7 @@ export class NativePlacedEnemies<T> {
  }
  /** 008D30 selects the pattern; 008A30 resolves its landing around the target. */
  launchBossShell(actor:NativePoolActor,target:NativePoolActor,pattern:NativeBossShellPattern,attackType:number,damage:number,
-  reflected:(contactMask:number)=>void,pose:NativeModelPose,clock:NativeWorldClock){
+  combat:NativeBoss2Combat,pose:NativeModelPose,clock:NativeWorldClock){
   const {model}=actor,to=target.model;
   if(!this.projectiles||!model||!to||!this.factory.pool.lifecycle.owns(target))throw Error('Native 008A30 boss shell target unavailable');
   const angle=f((pattern%2?-1:1)*f((pattern<4?30:60)*Math.PI/180)),radius=pattern<4?2:3;
@@ -3424,6 +3425,7 @@ export class NativePlacedEnemies<T> {
   const landing:WorldPoint=[f(to.position[0]+f(x-y)),f(to.position[1]+f(x+y)),to.position[2]];
   pose.evaluate(model,clock);
   const muzzle=[72,68,72,68,72,68][pattern];
+  const reflected=combat.reflectionReceiver(actor);
   return this.projectiles.launchBossShell(actor,pose.bonePoint(model,muzzle,[0,0,0]),landing,pattern,attackType,damage,reflected);
  }
  offerDeathRescue(actor:NativePoolActor,ticks:number){

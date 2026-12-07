@@ -10,6 +10,7 @@ import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bind
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
+import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -2086,8 +2087,16 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.equal(effectIds.at(-1),39);
 
    await enemies.prepareBossShells();
-   let mailbox=0;
-   const shell=enemies.launchBossShell(source,target,4,15,43,bits=>{mailbox|=bits;},pose,clock)!;
+   const enemyRows=new DataView(tuning.buffer,tuning.byteOffset,tuning.byteLength);
+   const rowAt=Number(enemyRows.getBigUint64(24,true))+(tables.characterByName(boss.name).id-5)*232;
+   const enemy=new DataView(tuning.buffer,tuning.byteOffset+rowAt,232),work=source.workView;
+   for(const [out,input] of [[80,2],[84,6],[214,40]])work.setInt16(out,enemy.getInt16(input,true),true);
+   const actions:number[][]=[],armourImpacts:[number,boolean][]=[],reactions:number[]=[];
+   const combat=new NativeBoss2Combat(source,enemy,{clear:()=>{actions.length=0;},push:(command,arg)=>actions.push([command,arg]),
+    react:damage=>reactions.push(damage),impact:(damage,send)=>armourImpacts.push([damage,send])});
+   assert.throws(()=>combat.reflectionReceiver(target),/actor mismatch/);
+   assert.equal(combat.armourHealth,500);assert.equal(combat.guardHealth,1000);
+   const shell=enemies.launchBossShell(source,target,4,15,43,combat,pose,clock)!;
    const shellMarker=[...actors.ordered()].find(actor=>actor.id===270)!;
    assert.equal(shellMarker.model!.parent,shell.model);assert.equal(shellMarker.model!.flags&1,1);
    assert.equal(shell.flags&0x5000,0x5000);
@@ -2107,7 +2116,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.equal(enemies.offerProjectileHit(shell,0),true);
    step();
    for(let tick=0;tick<240&&actors.owns(shell)&&guards.length===0;tick++)step();
-   assert.ok(cues.includes(348));assert.deepEqual(guards,[.3]);assert.equal(mailbox,0);
+   assert.ok(cues.includes(348));assert.deepEqual(guards,[.3]);
+   combat.advance(false);assert.equal(combat.exposureTicks,0);
    globals.float(0x802cc4,shell.model!.position[0]-4);globals.float(0x802cc8,shell.model!.position[1]);
    assert.equal(enemies.offerProjectileHit(shell,3),true);
    step();assert.equal(cues.at(-1),352);assert.equal(shell.physics!.flags&0x2000,0x2000);
@@ -2116,8 +2126,22 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    const contact=[...shell.model!.position];
    for(let i=0;i<3;i++){source.float(256+4*i,contact[i]);source.float(268+4*i,contact[i]);}
    placement.place(source,[contact[0],contact[1],contact[2]],0);
-   step();assert.equal(mailbox,4);assert.equal(actors.owns(shell),false);assert.equal(actors.owns(shellMarker),false);
+   step();assert.equal(actors.owns(shell),false);assert.equal(actors.owns(shellMarker),false);
    assert.equal(cues.at(-1),353);assert.equal(effectIds.at(-1),151);
+   combat.advance(false);
+   assert.deepEqual(actions.slice(),[[25,139],[39,140]]);assert.equal(combat.exposureTicks,420);
+   work.setInt16(190,39,true);
+   const expectedDamage=Math.trunc(work.getInt16(214,true)**2/100);
+   combat.reflect(4);combat.advance(false);
+   assert.equal(combat.armourHealth,500);assert.equal(combat.exposureTicks,419);
+   combat.advance(false);
+   assert.equal(combat.armourHealth,500-expectedDamage);
+   assert.deepEqual(armourImpacts,[[expectedDamage,true]]);assert.deepEqual(reactions,[expectedDamage]);
+   combat.advance(false);
+   work.setInt16(190,83,true);combat.reflect(4);combat.advance(false);combat.advance(false);
+   assert.equal(combat.armourHealth,500-expectedDamage);
+   work.setInt16(190,26,true);combat.advance(false);
+   assert.equal(combat.armourHealth,300);assert.equal(combat.guardHealth,600);
   }finally{enemies.clearProjectiles();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
