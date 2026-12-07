@@ -21,7 +21,7 @@ import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,type NativeArchivePlaceme
 import {NATIVE_ACTOR_USE_INDICATOR} from './actor-use.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativePasswordPanel} from './native-password-panel.ts';
-type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
+type ObjectPlacementOwner={create:(placement:Placement,modelId:number,motionId:number|null)=>NativeWorldActor|null;createWcm?:(placement:Placement,modelId:number)=>NativeWorldActor|null;takeWcmWork?:(actor:NativeWorldActor)=>Uint8Array;release:(actor:NativeWorldActor)=>void;motion:(actor:NativeWorldActor,clip:number)=>void;sequence?:(actor:NativeWorldActor,clips:Int32Array)=>void;pressureGate?:(plate:NativeWorldActor,gate:NativeWorldActor,flag:number)=>void};
 type ObjectPlacementRecord={task:NativeEventTask;index:number;placement:Placement;modelId:number;motionId:number|null};
 type ParticlePlacement={row:Placement;task:NativeEventTask;emitters:(NativeEmitterHandle|null)[]};
 type WcmPlacement={row:Placement;task:NativeEventTask;modelId:number};
@@ -56,7 +56,7 @@ export class NativeContextCommands {
   startAutomaticPlacement?:(record:Uint8Array,current:()=>boolean)=>Promise<{actor:NativeWorldActor;rollback:()=>void}|undefined>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
- private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasArena'|'begin'|'beginSweep'|'beginBigBang'|'signal'|'startGuardian'>;
+ private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasEmptySignals'|'begin'|'beginSweep'|'beginBigBang'|'beginSideTraversal'|'signal'|'startGuardian'>;
   clock:()=>NativeWorldClock;bigBang?:(resource:NativeEventDataResource)=>Parameters<NativeTowerChallenge['beginBigBang']>[1]};
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
@@ -297,10 +297,13 @@ export class NativeContextCommands {
    if(!resources.models.has(modelId))throw Error('Native 06F1B0 WCM model is not resident: '+modelId);
   }
   // 06CCA0 and 070AF0's ordinary zero +128 branch leave actors in the world pool.
+  let candidate:NativeWorldActor|null=null;
   for(const {row,modelId} of records){
    const actor=owner.createWcm(row,modelId);
+   candidate=actor??candidate;
    if(actor&&undo)undo(()=>owner.release(actor));
   }
+  return candidate;
  }
  /** 06CB50 and 070A40 check name, group and native manager eligibility
   * before 0752D0 selects an ITEM64 recipe. An unmatched name returns null. */
@@ -857,8 +860,8 @@ export class NativeContextCommands {
   const p=c.operands,type=word(p,2),operation=word(p,4),eventId=word(p,6);
   const tower=this.tower;
   if(!tower)return;
-  // Class 7's +72/+80/+88 point to the original empty virtual.
-  if(tower.owner.hasArena&&(operation===2||operation===3||operation>=10&&operation<=18))return {yield:false};
+  // Classes 4 and 7 point their +72/+80/+88 slots to 09B7B0.
+  if(tower.owner.hasEmptySignals&&(operation===2||operation===3||operation>=10&&operation<=18))return {yield:false};
   if(operation>=10&&operation<=18&&!tower.owner.active)return {yield:false};
   if(operation===11){
    const binding=this.enemyGenerators,events=this.contexts.events;
@@ -866,7 +869,7 @@ export class NativeContextCommands {
    return this.waitForCommand(c,tower.owner.startGuardian(binding,()=>this.contexts.host.depth<8&&this.contexts.events===events));
   }
   if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
-  if(operation!==1||(type!==5&&type!==6&&type!==7))return;
+  if(operation!==1||(type!==4&&type!==5&&type!==6&&type!==7))return;
   if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
   const slot=this.contexts.events.find(event=>event.id===eventId);
   if(!(slot?.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native 093CE0 tower EV unavailable');
@@ -876,6 +879,11 @@ export class NativeContextCommands {
    return {yield:false};
   }
   const {jump,label}=readLinArgumentBlock(m.file,c);
+  if(type===4){
+   const resource=slot.resource,events=this.contexts.events,file=m.file;
+   const current=()=>resource.ready&&this.contexts.host.depth<8&&this.contexts.file===file&&this.contexts.events===events;
+   return this.waitForCommand(c,this.startSideTraversal(resource,file,jump.nextOffset,label.offset,current).then(()=>label.nextOffset));
+  }
   const fields=new Uint16Array(type===5?60:30);
   for(let pc=jump.nextOffset;pc<label.offset;){
    const row=nativeScanLin(m.file,0x7039,pc,this.scan,label.offset);
@@ -901,6 +909,26 @@ export class NativeContextCommands {
   const config:NativeTowerConfig={groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups:groupsAt(20),waveSlots};
   tower.owner.begin(slot.resource,config,actor,tower.clock());
   return {yield:false,nextOffset:label.nextOffset};
+ }
+ /** B1CA0/4 prepares the WCM, borrows its camera work, then disposes its actor. */
+ private async startSideTraversal(resource:NativeEventDataResource,file:LinFile,start:number,end:number,current:()=>boolean){
+  const owner=this.objectPlacement,tower=this.tower,groups:number[]=[];
+  if(!owner?.takeWcmWork||!tower)throw Error('Native B1CA0 side-view WCM owner unavailable');
+  for(let pc=start;pc<end;){
+   const row=nativeScanLin(file,0x7039,pc,this.scan,end);
+   if(!row)break;
+   if(word(row.operands)===0)groups.push(word(row.operands,2));
+   pc=row.nextOffset;
+  }
+  if(groups.length!==1)throw Error('Native B1CA0 expected one side-view WCM group');
+  const placements=[...this.wcmRecords(resource,groups[0])];
+  if(placements.length!==1)throw Error('Native B1CA0 expected one side-view WCM placement');
+  await this.prepareWcmRecords(placements,current);
+  if(!current())throw Error('Native B1CA0 side-view preparation cancelled');
+  const actor=this.startWcmRecords(placements);
+  if(!actor)throw Error('Native B1CA0 side-view WCM actor unavailable');
+  const work=owner.takeWcmWork(actor);
+  tower.owner.beginSideTraversal(resource,work);
  }
  execute(c:Parameters<LinHost['execute']>[0],m?:LinMachine){
   const selector=c.opcode===0x7030?word(c.operands):-1;

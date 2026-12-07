@@ -426,6 +426,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
     if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
    }
+   session.towerChallenge.updateSideCamera();
    phase4Count++;
    return;
   }
@@ -669,7 +670,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
     actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision,
     worldCameraRevision:session.worldCamera.cameraRevision,puzzleCameraRevision:session.puzzleCameraRevision,
-    hiddenKidCameraRevision:session.hiddenKidCameraRevision};
+    hiddenKidCameraRevision:session.hiddenKidCameraRevision,sideCameraRevision:session.towerChallenge.sideCameraRevision};
    pendingUi=[];
    pendingFinisherBackground=[];
    pendingBeam=undefined;
@@ -712,13 +713,14 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     for(const {instance} of mapInstances)instance.flags=mapFlags&1?0:2;
     for(const {object} of characterViews.values())for(const instance of object.instances)instance.flags=2;
     prepareCharacters(frame,sample.integerDelta,shadowTransforms);
+    session.towerChallenge.projectSidePlayer(pendingCamera);
    }else if(!map)releaseMapPresentation();
    session.fadeHost.advance(sample.integerDelta);
    if(drawWorld)modelWorld.prepareReusable();
    previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
     displayCamera.revision===pendingCamera.revision&&displayCamera.worldCameraRevision===pendingCamera.worldCameraRevision&&
     displayCamera.puzzleCameraRevision===pendingCamera.puzzleCameraRevision&&
-    displayCamera.hiddenKidCameraRevision===pendingCamera.hiddenKidCameraRevision&&
+    displayCamera.hiddenKidCameraRevision===pendingCamera.hiddenKidCameraRevision&&displayCamera.sideCameraRevision===pendingCamera.sideCameraRevision&&
     !sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);

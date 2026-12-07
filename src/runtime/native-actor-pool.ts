@@ -196,10 +196,11 @@ export class NativeActorPool<T> {
 
  /** B1CA0 snapshots work before BA850. A serial mismatch is the native
   * disposal error, even if the pool slot now owns another live actor. */
- releaseInteractionCandidateWork(){
+ releaseInteractionCandidateWork(expected?:NativeWorldActor){
   const slot=this.lifecycle.interactionCandidate();
   if(slot.kind!=='live'||!(slot.actor instanceof NativePoolActor))
    throw Error('NativeB1CA0 CAN NOT DISPOSE WCM: '+slot.kind);
+  if(expected&&slot.actor!==expected)throw Error('NativeB1CA0 WCM placement lost its candidate');
   const work=slot.actor.work.slice(0,24);
   this.lifecycle.release(slot.actor);
   return work;

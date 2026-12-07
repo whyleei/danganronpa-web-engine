@@ -4331,6 +4331,133 @@ test('Steam shock owns its visuals and conducts through ordinary and conductive 
  }finally{await reader.close();}
 });
 
+test('Steam type 4 borrows EVENT643 WCM and drives the shared side-view player and camera',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,chars,models,effects,params,lin]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','params'].map(name=>read(`data/_dat/${name}64.bnd`)),read('data/_scr/ha/e42_000_000.lin')]);
+  const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const eventPath='data/_evt/'+tables.event(643).file,raw=await read(eventPath);
+  const event=new NativeEventFile(raw),spawn=event.placements().find(row=>row.type==='player')!,wcm=event.placements().find(row=>row.type==='wcm')!;
+  assert.equal(wcm.group,11);assert.equal(tables.modelIdByName(wcm.name),389);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(100).file),1000);
+  for(const prepared of [false,true]){
+   const file=prepared?readPreparedLin(prepareLinArtifact(lin)):decodeLin(lin);
+   const command=decodeLinInstructionAt(file,257),{label}=readLinArgumentBlock(file,command);
+   const {b,g,h,contexts}=fixture(1,0);
+   await contexts.pop();h.commit([42,0,0],file);contexts.attachCurrent(file);
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>0};
+   const resources=new NativeCharacterResources(models,effects,state,read,
+    async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const preload=new NativeCharacterPreloader(chars,resources,state),unexpected=()=>assert.fail('Unexpected side-view owner');
+   const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+    controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+    {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:unexpected});
+   const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),actors=pool.lifecycle;
+   const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>spawn.position,modelVisibility:()=>0,
+    preload:id=>preload.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const motion=new NativeModelMotion(),random=NativeRandom.seeded(31),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+   const updater=new NativePlayerUpdate(globals,b.game,params,random,undefined,{actors,motion,collision:()=>map,playFootstep:()=>{}});
+   const challenge=new NativeTowerChallenge(pool,g,globals,b.game.flags,()=>map,()=>actors.players.player as NativePoolActor|null,
+    ()=>false,()=>false,undefined,(a,c)=>updater.updateSideTraversal(a,c));
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    path=>path===eventPath&&prepared?Promise.resolve(prepareEventArtifact(raw)):read(path),{create:unexpected,tag:unexpected},null);
+   let temporary:NativePoolActor|null=null;
+   commands.bindObjectResources(resources);
+   commands.bindObjectPlacement({create:unexpected,motion:unexpected,release:a=>actors.release(a),createWcm:(row,id)=>{
+    temporary=placement.createWcm(pool,row,id,()=>false);
+    assert.ok(temporary&&actors.owns(temporary));return temporary;
+   },takeWcmWork:a=>pool.releaseInteractionCandidateWork(a)});
+   commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
+   b.world.flags|=0x100000;
+   await commands.event(643);await preload.prepare(1);
+   b.world.flags&=~0x100000;
+   const player=factory.createResidentCharacter(1)!;
+   const model=player.model!,body=player.physics!,channel=model.channels[0]!;
+   try{
+    actors.players.player=player;
+    player.update=unexpected;
+    bindNativePlayerMotionBanks(pool,player,chars,1);
+    const characterRow=Number(chars.readBigUInt64LE(24))+72;
+    for(const [src,dst] of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])
+     player.workView.setFloat32(dst,chars.readFloatLE(characterRow+src),true);
+    body.flags|=0x1004;globals.float(0x802ca4,1);
+    globals.float(0x2e4408,Math.PI);globals.word(0x7b92cc,0x40);
+    const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+    vm.enterBorrowed(command.offset);
+    const priorSize=actors.size;
+    const starting=vm.step();assert.equal(starting.kind,'yield',JSON.stringify(starting));assert.equal(vm.pc,command.offset);
+    assert.equal(challenge.active,false);
+    await commands.settled();assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,label.nextOffset);
+    assert.ok(temporary&&!actors.owns(temporary));
+    assert.equal(actors.interactionCandidate().kind,'released');
+    assert.equal(actors.size,priorSize);
+    assert.equal(body.flags&0x1004,0);
+    assert.equal(b.world.flags&0x800,0x800);
+    assert.notEqual(player.update,unexpected);
+    const getView=()=>Array.from({length:6},(_,i)=>globals.readFloat(0x802cc4+4*i));
+    const data=new DataView(wcm.data.buffer,wcm.data.byteOffset,wcm.data.byteLength);
+    const initial=[100,104,108,120,124,128].map(at=>data.getFloat32(at,true));
+    assert.deepEqual(getView(),initial);
+    const project=()=>{
+     const [ex,ey,ez,tx,ty,tz]=getView();
+     const view={eye:[ex,ey,ez] as WorldPoint,target:[tx,ty,tz] as WorldPoint,yaw:globals.readFloat(0x802cdc),
+      pitch:globals.readFloat(0x802ce0),roll:0,zoom:1,near:.1,far:300,fov:Math.PI/3,logicalWidth:960,logicalHeight:544,specialUp:false,shakeTicks:0};
+     challenge.projectSidePlayer({...nativeCameraMatrices(view),logicalWidth:960,logicalHeight:544});
+    };
+    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+    const tick=()=>{
+     player.update!(player,clock);
+     motion.update(model,clock);
+     solver.advance(body,[body],clock);
+     body.position.forEach((value,i)=>{model.position[i]=value;});
+     challenge.updateSideCamera();
+     project();
+    };
+    globals.float(0x803520,128);globals.float(0x80351c,Math.PI/2);tick();
+    assert.equal(channel.clip,1);assert.deepEqual(getView(),initial);
+    const [x,y]=body.position;
+    globals.float(0x80351c,0);project();
+    let walked=false;
+    for(let i=0;i<20;i++){tick();walked||=channel.resolvedClip?.id===7;}
+    assert.ok(walked);assert.ok(body.position[1]>y);assert.ok(Math.abs(body.position[0]-x)<.001);
+    assert.ok(Number.isFinite(model.f32(24))&&model.f32(24)!==0);
+    assert.ok(globals.readFloat(0x802cc8)>initial[1]);assert.ok(globals.readFloat(0x802cd4)>initial[4]);
+    globals.word(0x80352c,0x40);tick();
+    assert.equal(channel.clip,15);assert.equal(player.workView.getInt16(274,true),480);
+    globals.word(0x80352c,0);tick();assert.equal(player.workView.getInt16(274,true),448);
+    const farSide=body.position[1],sideView=globals.readFloat(0x802cc8);
+    globals.float(0x80351c,Math.PI);
+    for(let i=0;i<50;i++)tick();
+    assert.ok(body.position[1]<farSide);
+    assert.ok(globals.readFloat(0x802cc8)<sideView);
+    globals.float(0x803520,0);tick();assert.equal(channel.clip,1);
+    assert.strictEqual(player.model,model);assert.strictEqual(player.physics,body);assert.strictEqual(model.channels[0],channel);
+    await contexts.pop();
+    assert.equal(challenge.active,false);assert.equal(b.world.flags&0x800,0);assert.equal(player.update,unexpected);
+    if(prepared){
+     h.commit([42,0,0],file);contexts.attachCurrent(file);
+     b.world.flags|=0x100000;await commands.event(643);b.world.flags&=~0x100000;
+     const canceled=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:commands});
+     canceled.enterBorrowed(command.offset);
+     assert.equal(canceled.step().kind,'yield');
+     const previous=temporary;
+     await contexts.pop();await commands.settled();
+     assert.equal(canceled.step().kind,'blocked');
+     assert.match(String(commands.preparationError),/disposed during preparation|preparation cancelled/);
+     assert.equal(challenge.active,false);assert.equal(temporary,previous);
+     assert.equal(actors.size,priorSize);
+    }
+   }finally{
+    challenge.clear();actors.players.player=null;
+    factory.releaseAttachments(player);actors.release(player);resources.dispose();
+   }
+   assert.equal(actors.size,0);
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam tower challenges use the installed sweep tables, PLIST beams and shared controllers',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  const read=(path:string)=>reader.bytes(path);

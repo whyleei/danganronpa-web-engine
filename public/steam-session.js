@@ -667,6 +667,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindAlternateChargeLock(enabled=>playerUpdate.setAlternateChargeLock(enabled));
   commands.bindObjectPlacement({create:(object,model,motion)=>placement.createObject(actorPool,object,model,motion),release:actor=>actors.release(actor),
    createWcm:(record,model)=>placement.createWcm(actorPool,record,model,()=>!!(binding.game.flags[17]&0x20000)),
+   takeWcmWork:actor=>actorPool.releaseInteractionCandidateWork(actor),
    motion:(actor,clip)=>{if(actors.owns(actor))requestNativeActorMotion(actor,clip);},
    pressureGate:(plate,gate,flag)=>bindNativePressureGate(plate,gate,flag,actors,(id,set)=>writeNativeScriptFlag(binding.game.flags,id,Number(set),globals),playEffect),
    sequence:(actor,clips)=>{
@@ -856,7 +857,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },()=>{
     if(playerStartup.readDword(0x317950)||playerStartup.readDword(0x317954))throw Error('Native 05E950 tower player task owner unavailable');
     return false;
-   },{mapId:()=>publisher.active?.id,bytes,pose:()=>eventPose});
+   },{mapId:()=>publisher.active?.id,bytes,pose:()=>eventPose},(actor,clock)=>playerUpdate.updateSideTraversal(actor,clock));
   commands.bindTowerChallenge({owner:towerChallenge,bigBang:resource=>placedEnemies.beginBigBangArena(resource),clock:()=>{
    const floatingDelta=playerStartup.readFloat(0x802ca0);
    return {integerDelta:playerStartup.readDword(0x802c9c),floatingDelta,normalizedDelta:Math.fround(floatingDelta/32)};

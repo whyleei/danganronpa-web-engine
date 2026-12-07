@@ -427,6 +427,43 @@ export class NativePlayerUpdate{
   this.trace.push('0590C0/023B10-model-flags');
   this.finishUpdate(actor,movementState,hero,owners,clock);
  }
+ /** 060BA0 installs 059E70 on the same actor for the side-view traversal. */
+ updateSideTraversal(actor:NativePoolActor,clock:NativeWorldClock){
+  const g=this.g,owners=this.owners,{model,physics:body,workView:work}=actor,channel=model?.channels[0];
+  if(!owners||!model||!body||!channel||owners.actors.players.player!==actor||!owners.actors.owns(actor))
+   throw Error('Native 059E70 common side-view player unavailable');
+  const rawAngle=g.readFloat(0x80351c),angle=rawAngle<0?f(rawAngle+f(2*Math.PI)):rawAngle;
+  const right=angle<=f(Math.PI/4)||angle>=f(7*Math.PI/4);
+  const left=angle>=f(3*Math.PI/4)&&angle<=f(5*Math.PI/4);
+  if(g.readDword(0x7ebba0)&0x18800000||g.readFloat(0x803520)<=0||(!right&&!left)){
+   if(channel.clip!==1){
+    const flags=work.getUint32(100,true),immediate=!!(flags&0x80000000);
+    requestNativePlayerMotion(actor,1,0,false,immediate,owners.motion);
+    if(immediate)work.setUint32(100,flags&0x7fffffff,true);
+   }
+  }else{
+   const direction=nativeWrapAngle(f(f(g.readFloat(0x2e4408)+(left?f(Math.PI):0))-f(Math.PI/2)));
+   const difference=nativeAngleDifference(model.heading,f(Math.atan2(f(Math.sin(direction))*10,0)));
+   if(Math.abs(difference)>f(Math.PI/1800)){
+    const maximum=f(g.readFloat(0x802ca4)*f(.34906587));
+    model.heading=nativeWrapAngle(f(model.heading+Math.max(-maximum,Math.min(maximum,difference))));
+    return;
+   }
+   const held=!!(g.readWord(0x80352c)&g.readWord(0x7b92cc)),timer=work.getInt16(274,true);
+   const running=held||timer!==0,clip=running?15:7;
+   work.setInt16(274,held?480:Math.max(0,(timer-clock.integerDelta)<<16>>16),true);
+   if(channel.clip!==clip)requestNativePlayerMotion(actor,clip,0,false,true,owners.motion);
+   const movement=readNativeActorMovement(work);
+   let vectors=this.movementViews.get(body);
+   if(!vectors){vectors=nativeBodyMovementView(body);this.movementViews.set(body,vectors);}
+   nativeAccelerate(movement,vectors,{running,movementAngle:model.heading,facingAngle:model.heading,
+    analogScale:1,speedMultiplier:1,normalizedDelta:clock.normalizedDelta});
+   writeNativeActorMovement(work,movement);
+   body.pendingMovement[0]=0;
+  }
+  this.postMotion(actor,clock,owners);
+  this.playMotionFootsteps(actor,owners);
+ }
  /** 05A120 is installed by 060BD0 on the existing state-1 player. */
  updateScriptedPursuit(actor:NativePoolActor,clock:NativeWorldClock){
   const owners=this.owners,{model,physics:body,workView:work}=actor,channel=model?.channels[0],g=this.g;

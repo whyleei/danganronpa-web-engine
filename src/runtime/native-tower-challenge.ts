@@ -14,6 +14,7 @@ import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import {NativeUnsupportedEnemyController} from './native-character-spawn.ts';
 import type {WorldTrigger} from './world-interaction.ts';
 import type {NativeBigBangArena,NativeSweepRibbon} from './native-big-bang-combat.ts';
+import {projectNativeScreenPoint,publishNativeCameraLook,type NativeScreenProjection} from './native-camera.ts';
 
 type TowerConfig={breachFlag:number;clearFlag:number;guardianGroup:number;waveSlots:number};
 export type NativeTowerConfig=TowerConfig&{groups:readonly [number,number];waveGroups:readonly number[]};
@@ -31,6 +32,7 @@ type WaveDeck={groups:NativePreparedEnemyGroup[];index:number};
 type WaveState={owner:NativeEnemyGenerators;retire:(actor:NativePoolActor)=>void;decks:WaveDeck[];slots:(Wave|undefined)[]};
 type SweepRect={minimum:readonly [number,number];maximum:readonly [number,number]};
 type Sweep={marker:ActorRef;ranges:Float32Array;rectangles:(SweepRect|undefined)[][];angles:[number,number];contact:number;mode:number;delay:number};
+type SideTraversal={view:number[];previous?:readonly[number,number];player?:ActorRef&{update:NativePoolActor['update']}};
 const actorRef=(actor:NativePoolActor):ActorRef=>({actor,serial:actor.serial,generation:actor.allocationGeneration});
 const f=Math.fround;
 const tau=f(Math.PI*2),step=f(.05),period=5760,halfSector=f(.02617994);
@@ -49,6 +51,9 @@ type TowerState={resource:NativeEventDataResource;map:NativeMapCollision;config:
 export class NativeTowerChallenge {
  private state?:TowerState;
  private arena?:NativeBigBangArena;
+ private side?:SideTraversal;
+ private sideRevision=0;
+ private readonly sideCallback:NativePoolActor['update'];
  private readonly pool:Pick<NativeActorPool<unknown>,'lifecycle'|'allocateBody'|'releaseBody'>;
  private readonly globals:NativeScriptGlobals;
  private readonly startup:NativePlayerStartupGlobals;
@@ -61,19 +66,98 @@ export class NativeTowerChallenge {
  private beams:NativeTowerBeam[]=[];
  private ribbons:readonly NativeSweepRibbon[]=[];
  constructor(pool:NativeTowerChallenge['pool'],globals:NativeScriptGlobals,startup:NativePlayerStartupGlobals,flags:Uint32Array,
-  collision:()=>NativeMapCollision|null,player:()=>NativePoolActor|null,hide:()=>boolean,playerTaskBusy:()=>boolean,sweepDependencies?:SweepDependencies){
+  collision:()=>NativeMapCollision|null,player:()=>NativePoolActor|null,hide:()=>boolean,playerTaskBusy:()=>boolean,sweepDependencies?:SweepDependencies,
+  sideUpdate?:(actor:NativePoolActor,clock:NativeWorldClock)=>void){
   this.pool=pool;this.globals=globals;this.startup=startup;this.flags=flags;this.collision=collision;
   this.player=player;this.hide=hide;this.playerTaskBusy=playerTaskBusy;
   this.sweepDependencies=sweepDependencies;
+  this.sideCallback=sideUpdate?(actor,clock)=>{
+   if(!(actor instanceof NativePoolActor))throw Error('Native 059E70 expected a pooled player');
+   sideUpdate(actor,clock);
+  }:null;
  }
- get active(){return !!this.state||this.hasArena;}
+ get active(){return !!this.state||this.hasArena||!!this.side;}
  get hasArena(){return !!this.arena?.live;}
+ get hasEmptySignals(){return this.hasArena||!!this.side;}
+ get sideCameraRevision(){return this.sideRevision;}
  get frameBeams():readonly NativeTowerBeam[]{return this.beams;}
  get frameRibbons():readonly NativeSweepRibbon[]{return this.ribbons;}
  beginBigBang(resource:NativeEventDataResource,arena:NativeBigBangArena){
   this.clear();
   this.arena=arena;
   resource.attachConsumer(()=>{if(this.arena===arena)this.clear();});
+ }
+ /** 08E420 and 093540 take the camera from the disposed WCM work block. */
+ beginSideTraversal(resource:NativeEventDataResource,work:Uint8Array){
+  if(!resource.ready||work.length!==24||!this.sideCallback)throw Error('Native 08E420 side-view owner unavailable');
+  const data=new DataView(work.buffer,work.byteOffset,work.byteLength);
+  const view=Array.from({length:6},(_,i)=>data.getFloat32(4*i,true));
+  if(!view.every(Number.isFinite))throw Error('Native 08E420 invalid side-view camera');
+  this.clear();
+  const side:SideTraversal={view};
+  this.bindSidePlayer(side,this.player());
+  this.side=side;
+  this.sideRevision++;
+  this.setSideView(view);
+  this.globals.world.flags|=0x800;
+  resource.attachConsumer(()=>{if(this.side===side)this.clear();});
+ }
+ private setSideView(view:readonly number[]){
+  view.forEach((value,i)=>this.startup.float(0x802cc4+4*i,value));
+  publishNativeCameraLook(this.startup);
+ }
+ private bindSidePlayer(side:SideTraversal,actor:NativePoolActor|null){
+  if(side.player&&this.live(side.player)&&side.player.actor.update===this.sideCallback)
+   side.player.actor.update=side.player.update;
+  side.player=undefined;side.previous=undefined;
+  if(!actor)return;
+  if(!actor.model||!actor.physics||!this.pool.lifecycle.owns(actor))
+   throw Error('Native 060BA0 live side-view player unavailable');
+  side.player={...actorRef(actor),update:actor.update};
+  side.previous=[actor.model.position[0],actor.model.position[1]];
+  actor.physics.flags&=~0x1004;
+  actor.update=this.sideCallback;
+ }
+ /** 086230 calls virtual +40 after ordinary phase 4. */
+ updateSideCamera(){
+  const side=this.side;
+  if(!side)return;
+  const actor=this.player();
+  if(actor!==side.player?.actor||side.player&&!this.live(side.player)){
+   if(!actor)return;
+   this.setSideView(side.view);
+   this.bindSidePlayer(side,actor);
+   return;
+  }
+  const model=actor?.model,previous=side.previous;
+  if(!model||!previous)return;
+  const g=this.startup,[x,y]=model.position,raw=g.readFloat(0x80351c);
+  const angle=raw<0?f(raw+tau):raw,screenX=model.f32(24);
+  if(g.readFloat(0x803520)>0){
+   const right=(angle<f(Math.PI/3)||angle>=f(5.2359881))&&screenX>=445;
+   const left=angle>=f(2*Math.PI/3)&&angle<f(4*Math.PI/3)&&screenX<415;
+   if(right||left){
+    const dx=f(x-previous[0]),dy=f(y-previous[1]),distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+    if(distance>0){
+     const heading=nativeWrapAngle(f(g.readFloat(0x802cdc)+(left?f(Math.PI/2):-f(Math.PI/2))));
+     const step=distance<f(.05)?f(g.readFloat(0x802ca4)*f(.05)):distance;
+     const offset=f(f(Math.sin(heading))*step);
+     for(const address of [0x802cc8,0x802cd4])g.float(address,f(g.readFloat(address)+offset));
+     publishNativeCameraLook(g);
+    }
+   }
+  }
+  side.previous=[x,y];
+ }
+ /** 119900 writes screen X into the same model consumed by the next tick. */
+ projectSidePlayer(camera:NativeScreenProjection){
+  const model=this.side&&this.player()?.model;
+  if(!model)return;
+  const g=this.startup,[x,y,z]=model.position,yaw=g.readFloat(0x802cdc);
+  const point:WorldPoint=[f(x+f(f(Math.cos(yaw))*model.f32(108))),f(y+f(f(Math.sin(yaw))*model.f32(108))),
+   f(z+f(f(model.f32(112)+model.f32(116))*.5))];
+  const [screenX,screenY]=projectNativeScreenPoint(point,camera);
+  model.float(24,screenX);model.float(28,screenY);
  }
  begin(resource:NativeEventDataResource,config:NativeTowerConfig,marker:NativePoolActor,clock:NativeWorldClock){
   const map=this.collision(),channel=marker.model?.channels[0];
@@ -364,7 +448,15 @@ export class NativeTowerChallenge {
   }
   state.phase=(state.phase+2*delta)%period;
  }
- clear(){this.arena?.dispose();this.arena=undefined;this.state=undefined;this.beams=[];this.ribbons=[];}
+ clear(){
+  if(this.side){
+   this.bindSidePlayer(this.side,null);
+   this.side=undefined;this.sideRevision++;
+   this.globals.world.flags&=~0x800;
+   this.startup.dword(0x7ebcc8,0);
+  }
+  this.arena?.dispose();this.arena=undefined;this.state=undefined;this.beams=[];this.ribbons=[];
+ }
  private checkMap(state:TowerState){
   if(!state.resource.ready||this.collision()!==state.map)throw Error('Native tower lost its EV or collision owner');
  }
