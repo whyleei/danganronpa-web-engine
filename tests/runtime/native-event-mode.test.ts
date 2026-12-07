@@ -1969,6 +1969,21 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(beams.length,2);
    assert.ok(beams.every(actor=>actor.model!.flags&1));
    assert.deepEqual(cues,[565,575]);
+   const glassesResource=glasses.resource!.model;
+   assert.ok('uvAnimation' in glassesResource&&glassesResource.uvAnimation);
+   const material=glassesResource.uvAnimation;
+   const oldU=material.offsets[2];
+   for(let i=0;i<7;i++)tick();
+   assert.equal(material.offsets[2],oldU);
+   assert.equal(work.getInt16(116,true),32);
+   tick();
+   assert.equal(work.getUint8(119),2);
+   assert.equal(glasses.bytes[217],10);
+   assert.equal(material.offsets[2],.75);
+   for(let i=0;i<8;i++){tick();material.advance(i,32);}
+   assert.equal(work.getInt16(116,true),0);
+   assert.equal(glasses.bytes[217],110);
+   assert.equal(material.offsets[2],.75,'native UV animation does not overwrite the held atlas selection');
    const placeInAttack=()=>{
     const model=boss.model!,arm=boss.attachments[2]!.model!;
     pose.evaluate(model,clock);pose.evaluate(arm,clock);
@@ -2009,6 +2024,9 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.ok(sawExposure);
    assert.equal(work.getUint16(144,true),1,'the authored end clip returns to the idle selector');
    assert.ok(beams.every(actor=>!actors.owns(actor)));
+   for(let i=0;i<8;i++)tick();
+   assert.equal(material.offsets[2],.625);
+   assert.equal(work.getUint8(119),0);
    enemies.discard(boss);
    assert.equal(actors.placedCount,0);assert.equal(actors.players.controllerCount,0);
    assert.ok([boss,marker,...beams].every(actor=>!actors.owns(actor)));

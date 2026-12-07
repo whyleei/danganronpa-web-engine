@@ -26,18 +26,28 @@ class NativeUvAnimation {
  private readonly tracks:Int16Array[];
  private readonly keys:Int8Array;
  private readonly timers:Int16Array;
+ private readonly held:Uint8Array;
  private frame=-1;
  constructor(tracks:Int16Array[]){
   this.tracks=tracks;
   this.keys=new Int8Array(tracks.length).fill(-1);
   this.timers=new Int16Array(tracks.length);
+  this.held=new Uint8Array(tracks.length);
   this.offsets=new Float32Array(2*(tracks.length+1));
+ }
+ /** 1020D0 writes signed 14-bit-fraction offsets and stops this track's keys. */
+ setTrackOffset(id:number,u:number,v:number){
+  if(!Number.isInteger(id)||id<=0||id>this.tracks.length)return false;
+  this.held[id-1]=1;
+  this.offsets[2*id]=(u<<16>>16)/16384;
+  this.offsets[2*id+1]=(v<<16>>16)/16384;
+  return true;
  }
  advance(frame:number,integerDelta:number){
   if(this.frame===frame)return;
   this.frame=frame;
   for(const [i,track] of this.tracks.entries()){
-   if(!track.length)continue;
+   if(!track.length||this.held[i])continue;
    if(this.timers[i]>0){this.timers[i]-=integerDelta;continue;}
    const key=this.keys[i]+1;
    this.keys[i]=key*3<track.length?key:0;

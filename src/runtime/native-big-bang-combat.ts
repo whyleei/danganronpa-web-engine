@@ -116,6 +116,7 @@ const earlyActions=[[3,3],[4,4],[10,10],[5,7],[4,4],[10,10],[3,3],[5,7]];
 const laterActions=[[4,4],[3,3],[10,10],[11,11],[5,7],[4,4],[11,11],[10,10],[5,7],[3,3]];
 const laserClips=[[109,110,111],[140,141,142],[144,145,146]] as const;
 const smokeIntervals=[[30,90],[15,90],[5,30],[0,30]] as const; // 2DE760, both endpoints halved
+const weakPointTextureOffsets=[160,0,64,128,192] as const; // 01DD70, units of 64 / 16384
 // 2DE8B0. Headings and positions are authored absolute world coordinates.
 const laserBeams=[
  [[5.183628082275391,-5.4,-14.3,61],[-1.5184365510940552,9,-11.8,200]],
@@ -207,6 +208,28 @@ export class NativeBigBangController<T=unknown>{
   if(work.getUint8(118)===point)return;
   work.setUint16(118,0x100|point,true);
   if(!work.getUint16(116,true))work.setUint16(116,256,true);
+ }
+ private advanceWeakPointDisplay(clock:NativeWorldClock){
+  const work=this.actor.workView,model=this.glasses;
+  model.dword(248,model.u32(248)|0x200000);
+  const timer=work.getInt16(116,true),phase=work.getUint8(119);
+  if(!timer||!phase)return;
+  const remaining=Math.max(0,timer-clock.integerDelta),fraction=f(remaining/256);
+  work.setInt16(116,remaining,true);
+  if(phase===1){
+   if(!remaining){
+    const point=work.getUint8(118),u=weakPointTextureOffsets[point];
+    const resource=model.resource?.model;
+    if(u===undefined||!resource||!('uvAnimation' in resource)||!resource.uvAnimation?.setTrackOffset(1,u*64,0))
+     throw Error('Native 01DD70 Big Bang weak-point material track unavailable');
+    work.setUint8(119,point?2:0);
+    work.setInt16(116,point?256:0,true);
+   }
+   model.bytes[217]=Math.trunc(f(f(fraction*100)+10));
+  }else if(phase===2){
+   if(!remaining){work.setUint8(119,0);model.bytes[217]=110;}
+   else model.bytes[217]=Math.trunc(f(f(f(1-fraction)*100)+10));
+  }
  }
  private idle(){
   const {workView:work,physics}=this.actor;
@@ -354,7 +377,7 @@ export class NativeBigBangController<T=unknown>{
     work.setUint8(176,work.getUint8(176)|1);this.bindings.flag(1481);
    }
   }
-  this.glasses.dword(248,this.glasses.u32(248)|0x200000);
+  this.advanceWeakPointDisplay(clock);
   if(this.windup?.alive())this.windup.move(this.bone(this.model,8,[0,-.25,0],clock));
   physics!.float(1404,this.originalRadius);
   const smoke=work.getUint8(114);
