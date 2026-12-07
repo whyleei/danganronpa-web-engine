@@ -426,7 +426,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
     if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
    }
-   session.towerChallenge.updateSideCamera();
+   session.towerChallenge.updateChallengeCamera();
    phase4Count++;
    return;
   }
@@ -670,7 +670,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     nativeViewProjection:matrices.nativeViewProjection,logicalWidth:input.logicalWidth,logicalHeight:input.logicalHeight,
     actor:g.cameraActor,generation:g.cameraActor?.allocationGeneration,revision:g.cameraActor?.model?.placementRevision,
     worldCameraRevision:session.worldCamera.cameraRevision,puzzleCameraRevision:session.puzzleCameraRevision,
-    hiddenKidCameraRevision:session.hiddenKidCameraRevision,sideCameraRevision:session.towerChallenge.sideCameraRevision};
+    hiddenKidCameraRevision:session.hiddenKidCameraRevision,challengeCameraRevision:session.towerChallenge.cameraRevision};
    pendingUi=[];
    pendingFinisherBackground=[];
    pendingBeam=undefined;
@@ -720,7 +720,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    previousCamera=continuous&&displayCamera.actor===pendingCamera.actor&&displayCamera.generation===pendingCamera.generation&&
     displayCamera.revision===pendingCamera.revision&&displayCamera.worldCameraRevision===pendingCamera.worldCameraRevision&&
     displayCamera.puzzleCameraRevision===pendingCamera.puzzleCameraRevision&&
-    displayCamera.hiddenKidCameraRevision===pendingCamera.hiddenKidCameraRevision&&displayCamera.sideCameraRevision===pendingCamera.sideCameraRevision&&
+    displayCamera.hiddenKidCameraRevision===pendingCamera.hiddenKidCameraRevision&&displayCamera.challengeCameraRevision===pendingCamera.challengeCameraRevision&&
     !sameVector(displayCamera.matrix,pendingCamera.matrix)?displayCamera:null;
    displayCamera=pendingCamera;
    const clear=g.readDword(0x802d44);

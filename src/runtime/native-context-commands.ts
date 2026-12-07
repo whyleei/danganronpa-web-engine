@@ -56,7 +56,7 @@ export class NativeContextCommands {
   startAutomaticPlacement?:(record:Uint8Array,current:()=>boolean)=>Promise<{actor:NativeWorldActor;rollback:()=>void}|undefined>};
  private resumeInlineEvent?:()=>void;
  private inlineEvent?:Pick<NativeInlineEvent,'begin'|'advanceParent'>;
- private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasEmptySignals'|'begin'|'beginSweep'|'beginBigBang'|'beginSideTraversal'|'signal'|'startGuardian'>;
+ private tower?:{owner:Pick<NativeTowerChallenge,'active'|'hasEmptySignals'|'hasCrossingCamera'|'begin'|'beginSweep'|'beginBigBang'|'beginSideTraversal'|'beginCrossingCamera'|'crossingSignal'|'signal'|'startGuardian'>;
   clock:()=>NativeWorldClock;bigBang?:(resource:NativeEventDataResource)=>Parameters<NativeTowerChallenge['beginBigBang']>[1]};
  private alternateChargeLock?:(enabled:boolean)=>void;
  private objectResources?:Pick<NativeCharacterResources<unknown>,'models'|'motions'|'model'|'motion'>;
@@ -862,6 +862,10 @@ export class NativeContextCommands {
   if(!tower)return;
   // Classes 4 and 7 point their +72/+80/+88 slots to 09B7B0.
   if(tower.owner.hasEmptySignals&&(operation===2||operation===3||operation>=10&&operation<=18))return {yield:false};
+  if(tower.owner.hasCrossingCamera&&(operation===2||operation===3)){
+   tower.owner.crossingSignal(operation===3,tower.clock());return {yield:false};
+  }
+  if(tower.owner.hasCrossingCamera&&operation>=10&&operation<=18)return {yield:false}; // +88 → 09B7B0.
   if(operation>=10&&operation<=18&&!tower.owner.active)return {yield:false};
   if(operation===11){
    const binding=this.enemyGenerators,events=this.contexts.events;
@@ -869,7 +873,7 @@ export class NativeContextCommands {
    return this.waitForCommand(c,tower.owner.startGuardian(binding,()=>this.contexts.host.depth<8&&this.contexts.events===events));
   }
   if(operation>=10&&operation<=18){tower.owner.signal(operation-9);return {yield:false};}
-  if(operation!==1||(type!==4&&type!==5&&type!==6&&type!==7))return;
+  if(operation!==1||(type!==4&&type!==5&&type!==6&&type!==7&&type!==8))return;
   if(!m||m.file!==this.contexts.file)throw Error('Native B1CA0 tower LIN owner unavailable');
   const slot=this.contexts.events.find(event=>event.id===eventId);
   if(!(slot?.resource instanceof NativeEventDataResource)||slot.flags&255)throw Error('Native 093CE0 tower EV unavailable');
@@ -879,10 +883,12 @@ export class NativeContextCommands {
    return {yield:false};
   }
   const {jump,label}=readLinArgumentBlock(m.file,c);
-  if(type===4){
+  if(type===4||type===8){
    const resource=slot.resource,events=this.contexts.events,file=m.file;
    const current=()=>resource.ready&&this.contexts.host.depth<8&&this.contexts.file===file&&this.contexts.events===events;
-   return this.waitForCommand(c,this.startSideTraversal(resource,file,jump.nextOffset,label.offset,current).then(()=>label.nextOffset));
+   const begin=type===4?this.startSideTraversal(resource,file,jump.nextOffset,label.offset,current):
+    tower.owner.beginCrossingCamera(resource,this.crossingArguments(file,jump.nextOffset,label.offset),current);
+   return this.waitForCommand(c,begin.then(()=>label.nextOffset));
   }
   const fields=new Uint16Array(type===5?60:30);
   for(let pc=jump.nextOffset;pc<label.offset;){
@@ -909,6 +915,17 @@ export class NativeContextCommands {
   const config:NativeTowerConfig={groups:[fields[2],fields[3]],clearFlag:fields[4],breachFlag:fields[5],guardianGroup:fields[10],waveGroups:groupsAt(20),waveSlots};
   tower.owner.begin(slot.resource,config,actor,tower.clock());
   return {yield:false,nextOffset:label.nextOffset};
+ }
+ private crossingArguments(file:LinFile,start:number,end:number){
+  const args=new Uint16Array(4);
+  for(let pc=start;pc<end;){
+   const row=nativeScanLin(file,0x7039,pc,this.scan,end);
+   if(!row)break;
+   const key=word(row.operands);
+   if(key<args.length)args[key]=word(row.operands,2);
+   pc=row.nextOffset;
+  }
+  return args;
  }
  /** B1CA0/4 prepares the WCM, borrows its camera work, then disposes its actor. */
  private async startSideTraversal(resource:NativeEventDataResource,file:LinFile,start:number,end:number,current:()=>boolean){

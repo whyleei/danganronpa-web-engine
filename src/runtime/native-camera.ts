@@ -118,13 +118,27 @@ export function nativeCameraResetInputs(parameters:NativeCameraParameters,player
 }
 /** 020E10 global publication; 021C40 is debug target drawing only. */
 export function publishNativeCameraFrame(p:NativeCameraFrame){
- frame(p);const horizontal=mul(cos(p[7]),p[9]),vertical=mul(sin(p[7]),p[9]);
- const raw:NativeVector=[mul(cos(p[6]),horizontal),mul(sin(p[6]),horizontal),vertical];
+ frame(p);const {horizontal,vertical,direction}=nativeCameraOrbitVector(p[6],p[7],p[9]);
+ return {eye:[p[0],p[1],p[2]] as NativeVector,target:[p[3],p[4],p[5]] as NativeVector,yaw:p[6],pitch:p[7],zoom:p[8],distance:p[9],horizontalDistance:horizontal,verticalDistance:vertical,direction};
+}
+function nativeCameraOrbitVector(yaw:number,pitch:number,distance:number){
+ const horizontal=mul(cos(pitch),distance),vertical=mul(sin(pitch),distance);
+ const raw:NativeVector=[mul(cos(yaw),horizontal),mul(sin(yaw),horizontal),vertical];
  const length=f(Math.sqrt(add(add(mul(raw[0],raw[0]),mul(raw[1],raw[1])),mul(raw[2],raw[2]))));
  // 10E6F0 uses one reciprocal followed by multiplication; unlike the view
  // matrix normalizer it has an epsilon branch and a +Z fallback.
  const inverse=div(1,length),direction:NativeVector=Math.abs(length)>=f(.000001)?[mul(raw[0],inverse),mul(raw[1],inverse),mul(raw[2],inverse)]:[0,0,1];
- return {eye:[p[0],p[1],p[2]] as NativeVector,target:[p[3],p[4],p[5]] as NativeVector,yaw:p[6],pitch:p[7],zoom:p[8],distance:p[9],horizontalDistance:horizontal,verticalDistance:vertical,direction};
+ return {raw,horizontal,vertical,direction};
+}
+/** 103E50 puts the eye at the supplied distance and bearing from the target. */
+export function publishNativeCameraOrbit(g:NativePlayerStartupGlobals,target:NativeVector,yaw:number,pitch:number,distance:number){
+ const {raw,horizontal,vertical,direction}=nativeCameraOrbitVector(yaw,pitch,distance);
+ target.forEach((value,i)=>{
+  g.float(0x802cc4+4*i,sub(value,raw[i]));
+  g.float(0x802cd0+4*i,value);
+  g.float(0x802cf4+4*i,direction[i]);
+ });
+ [yaw,pitch,distance,horizontal,vertical].forEach((value,i)=>g.float(0x802cdc+4*i,value));
 }
 export type NativeCameraMatrixInput={eye:NativeVector;target:NativeVector;yaw:number;pitch:number;roll:number;zoom:number;near:number;far:number;fov:number;logicalWidth:number;logicalHeight:number;specialUp:boolean;shakeTicks:number;shakeZ?:number;backgroundShakeZ?:number};
 /** 124B80 samples from accumulated native seconds, then ages the timer.

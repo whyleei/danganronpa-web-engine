@@ -14,7 +14,8 @@ import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import {NativeUnsupportedEnemyController} from './native-character-spawn.ts';
 import type {WorldTrigger} from './world-interaction.ts';
 import type {NativeBigBangArena,NativeSweepRibbon} from './native-big-bang-combat.ts';
-import {projectNativeScreenPoint,publishNativeCameraLook,type NativeScreenProjection} from './native-camera.ts';
+import {nativeDegreesToRadians,projectNativeScreenPoint,publishNativeCameraLook,publishNativeCameraOrbit,type NativeScreenProjection} from './native-camera.ts';
+import type {NativePlayerFormChange} from './native-player-form-change.ts';
 
 type TowerConfig={breachFlag:number;clearFlag:number;guardianGroup:number;waveSlots:number};
 export type NativeTowerConfig=TowerConfig&{groups:readonly [number,number];waveGroups:readonly number[]};
@@ -33,6 +34,7 @@ type WaveState={owner:NativeEnemyGenerators;retire:(actor:NativePoolActor)=>void
 type SweepRect={minimum:readonly [number,number];maximum:readonly [number,number]};
 type Sweep={marker:ActorRef;ranges:Float32Array;rectangles:(SweepRect|undefined)[][];angles:[number,number];contact:number;mode:number;delay:number};
 type SideTraversal={view:number[];previous?:readonly[number,number];player?:ActorRef&{update:NativePoolActor['update']}};
+type CrossingCamera={height:number;distance:number;yaw:number;pitch:number};
 const actorRef=(actor:NativePoolActor):ActorRef=>({actor,serial:actor.serial,generation:actor.allocationGeneration});
 const f=Math.fround;
 const tau=f(Math.PI*2),step=f(.05),period=5760,halfSector=f(.02617994);
@@ -52,7 +54,9 @@ export class NativeTowerChallenge {
  private state?:TowerState;
  private arena?:NativeBigBangArena;
  private side?:SideTraversal;
- private sideRevision=0;
+ private crossing?:CrossingCamera;
+ private crossingForm?:Pick<NativePlayerFormChange<unknown>,'prepareDirectReturn'|'returnToPrimary'>;
+ private revision=0;
  private readonly sideCallback:NativePoolActor['update'];
  private readonly pool:Pick<NativeActorPool<unknown>,'lifecycle'|'allocateBody'|'releaseBody'>;
  private readonly globals:NativeScriptGlobals;
@@ -76,16 +80,57 @@ export class NativeTowerChallenge {
    sideUpdate(actor,clock);
   }:null;
  }
- get active(){return !!this.state||this.hasArena||!!this.side;}
+ get active(){return !!this.state||this.hasArena||!!this.side||this.hasCrossingCamera;}
  get hasArena(){return !!this.arena?.live;}
  get hasEmptySignals(){return this.hasArena||!!this.side;}
- get sideCameraRevision(){return this.sideRevision;}
+ get hasCrossingCamera(){return !!this.crossing;}
+ get cameraRevision(){return this.revision;}
  get frameBeams():readonly NativeTowerBeam[]{return this.beams;}
  get frameRibbons():readonly NativeSweepRibbon[]{return this.ribbons;}
  beginBigBang(resource:NativeEventDataResource,arena:NativeBigBangArena){
   this.clear();
   this.arena=arena;
   resource.attachConsumer(()=>{if(this.arena===arena)this.clear();});
+ }
+ bindCrossingForm(owner:NonNullable<NativeTowerChallenge['crossingForm']>){
+  if(this.crossingForm)throw Error('Native 058690 crossing form owner already bound');
+  this.crossingForm=owner;
+ }
+ /** 08CDE0 publishes the traversal callback after LIN's 7039 parameters. */
+ async beginCrossingCamera(resource:NativeEventDataResource,args:Uint16Array,current:()=>boolean){
+  if(!resource.ready||args.length!==4||!this.crossingForm)
+   throw Error('Native 08CDE0 crossing owner unavailable');
+  const [height,distance,yaw,pitch]=args;
+  const camera={height:f(height/1000),distance:f(distance/1000),
+   yaw:nativeDegreesToRadians(f(yaw/100)),pitch:-nativeDegreesToRadians(f(pitch/100))};
+  await this.crossingForm.prepareDirectReturn();
+  if(!resource.ready||!current())throw Error('Native 08CDE0 crossing preparation cancelled');
+  this.clear();
+  this.crossing=camera;
+  this.globals.world.flags|=0x1000;
+  resource.attachConsumer(()=>{if(this.crossing===camera)this.clear();});
+ }
+ /** 092EF0 and 092D00 correspond to the two crossing-completion signals. */
+ crossingSignal(over:boolean,clock:NativeWorldClock,source?:NativePoolActor){
+  const actor=this.player(),world=this.globals.world;
+  if(!this.crossing||!this.crossingForm||!(world.flags&0x1000)||!actor||!this.pool.lifecycle.owns(actor)||(source&&actor!==source))
+   throw Error('Native 08F890 crossing player or owner unavailable');
+  if(over){
+   const locked=world.flags&0x800;
+   world.flags|=0x800;
+   try{this.crossingForm.returnToPrimary(actor,clock);}
+   catch(error){world.flags=(world.flags&~0x800)|locked;throw error;}
+  }else world.flags&=~0x800;
+  this.revision++;
+  return !over;
+ }
+ updateChallengeCamera(){
+  if(!this.crossing){this.updateSideCamera();return;}
+  const {height,distance,yaw,pitch}=this.crossing,body=this.player()?.physics;
+  if(body&&(this.globals.world.flags&0x800)){
+   const [x,y,z]=body.position;
+   publishNativeCameraOrbit(this.startup,[x,y,f(z+height)],yaw,pitch,distance);
+  }
  }
  /** 08E420 and 093540 take the camera from the disposed WCM work block. */
  beginSideTraversal(resource:NativeEventDataResource,work:Uint8Array){
@@ -97,7 +142,7 @@ export class NativeTowerChallenge {
   const side:SideTraversal={view};
   this.bindSidePlayer(side,this.player());
   this.side=side;
-  this.sideRevision++;
+  this.revision++;
   this.setSideView(view);
   this.globals.world.flags|=0x800;
   resource.attachConsumer(()=>{if(this.side===side)this.clear();});
@@ -119,7 +164,7 @@ export class NativeTowerChallenge {
   actor.update=this.sideCallback;
  }
  /** 086230 calls virtual +40 after ordinary phase 4. */
- updateSideCamera(){
+ private updateSideCamera(){
   const side=this.side;
   if(!side)return;
   const actor=this.player();
@@ -451,9 +496,13 @@ export class NativeTowerChallenge {
  clear(){
   if(this.side){
    this.bindSidePlayer(this.side,null);
-   this.side=undefined;this.sideRevision++;
+   this.side=undefined;this.revision++;
    this.globals.world.flags&=~0x800;
    this.startup.dword(0x7ebcc8,0);
+  }
+  if(this.crossing){
+   this.crossing=undefined;this.revision++;
+   this.globals.world.flags&=~0x1800;
   }
   this.arena?.dispose();this.arena=undefined;this.state=undefined;this.beams=[];this.ribbons=[];
  }

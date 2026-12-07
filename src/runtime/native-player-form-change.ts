@@ -60,7 +60,7 @@ const TRANSFORM=19;
 type FormId=1|5;
 type Bindings<T>={
  globals:NativePlayerStartupGlobals;ui:NativeUiResources<T>;random:NativeRandom;
- prepare:(target:FormId)=>Promise<void>;
+ prepare:(target:FormId,includeCompanion?:boolean)=>Promise<void>;
  swap:(actor:NativePoolActor,target:FormId,clock:NativeWorldClock)=>void;
  play:(id:number)=>void;changeMusic:(target:FormId)=>void;
  setOverlayVisible:(visible:boolean)=>void;updateCamera:()=>void;
@@ -77,6 +77,25 @@ export class NativePlayerFormChange<T>{
  private change?:Active<T>;
  private readonly bindings:Bindings<T>;
  constructor(bindings:Bindings<T>){this.bindings=bindings;}
+
+ /** 058690 may run before the normal form HUD/cut-in task starts. */
+ prepareDirectReturn(){return this.bindings.prepare(1,true);}
+ returnToPrimary(actor:NativePoolActor,clock:NativeWorldClock){
+  const b=this.bindings,g=b.globals,work=actor.workView;
+  // 058070 uses the saved form together with the published player's state.
+  if(actor.stateId===1&&((g.readWord(0x7b9364)-1)&0xffff)<=2)return;
+  if(this.change||g.readWord(0x317d90)||g.readWord(0x802be8)&2||actor.stateId!==1||!actor.model)
+   throw Error('Native 058690 direct form change owner unavailable');
+  b.changeMusic(1);
+  g.word(0x317d90,1);
+  try{
+   // 057880(0) consumes the request immediately, including model, companion,
+   // motion, HUD and aura updates handled by the existing swap binding.
+   work.setUint32(100,work.getUint32(100,true)&~2,true);
+   b.swap(actor,1,clock);
+   work.setInt32(92,0,true);
+  }finally{g.word(0x317d90,0);}
+ }
 
  /** 04FF6B–050003. The caller has consumed the configured input edge. */
  request(actor:NativePoolActor){

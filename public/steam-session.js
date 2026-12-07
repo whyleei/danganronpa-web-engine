@@ -545,9 +545,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    setOverlayVisible:visible=>gameUi.showGameplayOverlay(visible),play:playEffect,
    changeMusic:()=>requestPlayerMusic(false),
    updateCamera:()=>camera.update(),
-   async prepare(form){
+   async prepare(form,includeCompanion=false){
     await characterPreloader.prepare(form);
-    if(players.chasers[0]){
+    if(includeCompanion||players.chasers[0]){
      await characterPreloader.prepare(form===5?1:4);
      if(form===5)await characterPreloader.prepareMotionSet(binding.game.work[22]&1?7:6);
     }
@@ -659,6 +659,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
   }));
   playerUpdate.bindTraversal({placement,moveChasers:(active,door)=>chasers.moveForTraversal(active,door),restoreCamera:(actor,heading)=>camera.restoreTraversal(actor,heading),
+   crossingChallenge:(actor,over,clock)=>towerChallenge.crossingSignal(over,clock,actor),
    crossingChasers:{pause:()=>chasers.pauseForCrossing(),follow:(position,heading)=>chasers.followCrossing(position,heading),finish:over=>chasers.finishCrossing(over)},
    chaserDoor:(target,heading)=>chasers.enterDoor(target,heading),doorCutIn:{prepare:()=>linFlash.prepareDoorCutIn(),pending:()=>linFlash.doorCutInPending}});
   camera.bindTraversalTuning(params);
@@ -862,6 +863,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    const floatingDelta=playerStartup.readFloat(0x802ca0);
    return {integerDelta:playerStartup.readDword(0x802c9c),floatingDelta,normalizedDelta:Math.fround(floatingDelta/32)};
   }});
+  towerChallenge.bindCrossingForm(playerForm);
   const oldModePhase6=[],modeStages=[];
   if(!diagnostic){
    // Steam .data initializers for the BE790 HUD label selection.

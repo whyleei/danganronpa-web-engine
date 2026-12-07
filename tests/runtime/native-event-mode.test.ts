@@ -24,7 +24,7 @@ import {NativePlayerAiming,publishNativeShotRanges} from '../../src/runtime/nati
 import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
 import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES,NATIVE_BOSS_MISSILE_CUES,NATIVE_BOSS_MISSILE_DROPS} from '../../src/runtime/native-enemy-grenades.ts';
-import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
+import {bindNativePlayerMotionBanks,requestNativePlayerMotion} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
@@ -4412,7 +4412,7 @@ test('Steam type 4 borrows EVENT643 WCM and drives the shared side-view player a
      motion.update(model,clock);
      solver.advance(body,[body],clock);
      body.position.forEach((value,i)=>{model.position[i]=value;});
-     challenge.updateSideCamera();
+     challenge.updateChallengeCamera();
      project();
     };
     globals.float(0x803520,128);globals.float(0x80351c,Math.PI/2);tick();
@@ -4452,6 +4452,136 @@ test('Steam type 4 borrows EVENT643 WCM and drives the shared side-view player a
    }finally{
     challenge.clear();actors.players.player=null;
     factory.releaseAttachments(player);actors.release(player);resources.dispose();
+   }
+   assert.equal(actors.size,0);
+  }
+ }finally{await reader.close();}
+});
+
+test('Steam EVENT1117 crossing signals return the same player to normal form and release the fixed camera',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [maps,events,chars,models,effects,params,flash,raw]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','params','FlashTexUV'].map(name=>read(`data/_dat/${name}64.bnd`)),read('data/_scr/ha/e83_000_005.lin')]);
+  const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(175).file),1000);
+  for(const prepared of [false,true]){
+   const file=prepared?readPreparedLin(prepareLinArtifact(raw)):decodeLin(raw);
+   const {b,g,h,contexts}=fixture(1,0x100000);await contexts.pop();h.commit([83,0,5],file);contexts.attachCurrent(file);
+   const state={settingsByte:3,get worldFlags(){return b.world.flags;},flag:()=>0,work22:()=>b.game.work[22]};
+   const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+   const preload=new NativeCharacterPreloader(chars,resources,state),unexpected=()=>assert.fail('Unexpected crossing dependency');
+   const owner={player:null as NativePoolActor|null,chasers:[null,null] as [NativePoolActor|null,NativePoolActor|null],
+    attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+   const pool=new NativeActorPool(resources,owner,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),
+    releasePlayerAttachments:a=>factory.releaseAttachments(a as NativePoolActor)});
+   const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},motion=new NativeModelMotion(),pose=new NativeModelPose(pool),random=NativeRandom.seeded(1);
+   initializeNativeCameraStaticState(globals);initializeNativeUiStaticState(globals);
+   const input=new NativeCameraInput(globals,()=>2,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
+   const camera=new NativePlayerCamera(globals,owner,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>2,input);
+   const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[-15.75,301.77,87.627],
+    modelVisibility:()=>0,preload:id=>preload.prepare(id),enterState1:unexpected,motionBanks:(actor,bank)=>bindNativePlayerMotionBanks(pool,actor,chars,bank),camera:unexpected,update:unexpected});
+   const chasers=new NativePlayerChasers(factory,b.game,chars,params,placement,{globals,motion,random,collision:()=>map,cue:()=>{}});
+   const ui=new NativeUiResources({textureLifetime:'managed',allocationPolicy:()=>({heapTag:29,forcePool:false}),worldFlags:()=>b.world.flags,
+    resolve:(name,kind)=>nativeUiResourcePath(name,kind,3),load:path=>reader.bytes(path,{maxBytes:64*1024*1024}),
+    texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {...t,resource:t};},
+    releaseTexture:()=>{},occupied:()=>false});
+   const hud=new NativeGameUi(ui,b.game,globals,new NativeFlashTable(flash),()=>2),swaps:number[]=[],cues:number[]=[],restores:number[]=[];
+   const audio=new GameplayHost({nativeBgm:{memory:b.memory,playing:()=>true,start:async id=>{cues.push(id);},stop:unexpected}});
+   let music:Promise<void>|undefined;
+   const form=new NativePlayerFormChange({globals,ui,random,prepare:async (id,companion)=>{
+    assert.equal(companion,true);await preload.prepare(id);await preload.prepare(4);
+   },changeMusic:()=>{music=audio.changePlayerBgm(()=>true);},clearAimUi:unexpected,setOverlayVisible:unexpected,play:unexpected,updateCamera:unexpected,
+   swap(actor,id,c){
+    swaps.push(id);factory.replacePlayerForm(actor,id,[actor.physics!]);b.game.nativeBoot.playerModelId=id;
+    factory.replaceChaserForm(owner.chasers[0]!,4);b.game.chaserSlots[0]=4;
+    requestNativePlayerMotion(actor,1,0,false,true,motion);motion.update(actor.model!,c);hud.setSmallHud(false);
+   }});
+   const challenge=new NativeTowerChallenge(pool,g,globals,b.game.flags,()=>map,()=>owner.player,()=>false,()=>false);
+   challenge.bindCrossingForm(form);
+   const update=new NativePlayerUpdate(globals,b.game,params,random,undefined,{actors,motion,collision:()=>map,playerForm:form,
+    updateAlternateAura:()=>{},updateWeaponCounter:()=>{},playFootstep:()=>{},playWeaponSelectionCue:()=>{},interactionPrompt:()=>{},traversal:{placement,
+     moveChasers:unexpected,crossingChasers:{pause:()=>chasers.pauseForCrossing(),follow:(p,d)=>chasers.followCrossing(p,d),finish:over=>chasers.finishCrossing(over)},
+     restoreCamera:(actor,heading)=>{restores.push(heading);camera.restoreTraversal(actor,heading);},
+     crossingChallenge:(actor,over,c)=>challenge.crossingSignal(over,c,actor)}});
+   update.bindPose(pose);camera.bindTraversalTuning(params);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+    async path=>{const bytes=await read(path);return prepared?prepareEventArtifact(bytes):bytes;},{create:unexpected,tag:unexpected},null);
+   commands.bindTowerChallenge({owner:challenge,clock:()=>clock});
+   commands.bindRectCrossing((heading,variant)=>update.offerRectCrossing(heading,variant));
+   try{
+    await commands.event(1117);await commands.event(1116);await preload.prepare(5);await preload.prepare(1);await preload.prepareMotionSet(6);
+    b.world.flags=0;b.game.work[22]=2;b.game.nativeBoot.playerModelId=5;b.game.gameFlags.flags|=4;
+    await hud.prepare();hud.initializeKotodama(0);hud.health.initializePlayerHealth(params,false);hud.setSmallHud(true);
+    const player=owner.player=factory.createResidentCharacter(5)!;
+    player.stateId=1;player.workView.setInt32(248,-1,true);player.workView.setInt16(120,130,true);
+    bindNativePlayerMotionBanks(pool,player,chars,3);
+    const row=Number(chars.readBigUInt64LE(24))+72*5;
+    for(const [src,dst] of [[40,52],[44,48],[48,60],[52,56],[56,64],[60,76]])player.workView.setFloat32(dst,chars.readFloatLE(row+src),true);
+    globals.cameraActor=player;globals.cameraBody=pool.allocateBody()!;
+    globals.word(0x7b92d0,32);globals.float(0x802ca4,1);globals.float(0x7ebbd4,4);globals.float(0x7ebbec,1);globals.float(0x2e44f8,1);
+    globals.dword(0x7ebcd0,6);
+    b.game.chaserSlots[0]=1;await chasers.create();
+    const partner=owner.chasers[0]!,serial=player.serial,generation=player.allocationGeneration;
+    const oldModel=player.model,oldBody=player.physics,textures=ui.textures.size;
+    const triggerRows=contexts.callbacks.filter(t=>t.eventId===1116&&t.group===2);
+    const {machine:vm}=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,host:commands},h,async()=>raw);
+    vm.enterBorrowed(69);const begin=vm.step();assert.equal(begin.kind,'yield',JSON.stringify(begin));
+    assert.equal(b.world.flags&0x1800,0);
+    await commands.settled();assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,111);
+    assert.equal(b.world.flags&0x1800,0x1000);
+    const terminal=decodeLinInstructions(file).findLast(c=>c.opcode===0x7025)!;
+    vm.enterBorrowed(terminal.offset);assert.equal(vm.step().kind,'boundary');
+    contexts.installCallbacks(triggerRows);
+    b.game.work[7]=5;b.game.work[8]=56; // Prerequisites of the first authored RECT handler.
+    const tick=()=>{
+     update.update(player,clock);
+     for(const a of [player,...player.attachments])if(a?.model){motion.update(a.model,clock);a.model.flags&=~0x1000;}
+     partner.update!(partner,clock);motion.update(partner.model!,clock);
+     pose.evaluate(player.model!,clock);camera.update(undefined,pose);
+     challenge.updateChallengeCamera();
+    };
+    for(const [id,pc,expected] of [[1,880,9],[2,912,10]] as const){
+     const trigger=triggerRows.find(t=>t.id===id);
+     assert.ok(trigger);
+     placement.place(player,[(trigger.minimum[0]+trigger.maximum[0])/2,(trigger.minimum[1]+trigger.maximum[1])/2,trigger.centerZ],0);
+     placement.heading(player,(trigger.action+180)*Math.PI/180);
+     player.workView.setUint32(100,0x100,true);
+     contexts.callWorldCallback(trigger);
+     while(vm.pc<pc)assert.equal(vm.step().kind,'continue');
+     assert.equal(vm.pc,pc);assert.equal(vm.step().kind,'continue');
+     const completed=vm.run(16).event;
+     assert.equal(completed.kind,'yield');assert.equal(completed.reason,'context-return');
+     assert.equal(vm.step().kind,'boundary');
+     globals.word(0x80352e,32);tick();globals.word(0x80352e,0);
+     assert.equal(player.u16(36),expected);tick();
+     player.physics!.contactFlags=4;
+     for(let i=0;i<480&&player.u16(36)!==0;i++)tick();
+     assert.equal(player.u16(36),0);
+     assert.equal(b.world.flags&0x1800,id===1?0x1800:0x1000);
+     assert.equal(restores.length,id-1);
+     if(id===1){
+      assert.equal(player.characterId,1);assert.equal(partner.characterId,4);
+      assert.notEqual(player.model,oldModel);assert.notEqual(player.physics,oldBody);
+      assert.equal(globals.readByte(0x786609),0);assert.equal(globals.readWord(0x317d90),0);
+      assert.deepEqual(swaps,[1]);await music;assert.deepEqual(cues,[6]);
+      assert.equal(ui.textures.size,textures);
+      assert.equal(globals.readFloat(0x802cd8),Math.fround(player.physics!.position[2]+25));
+      assert.ok(Math.abs(globals.readFloat(0x802ce4)-.8)<1e-6);
+      assert.ok(Math.abs(globals.readFloat(0x802ce0)+Math.PI/18)<1e-6);
+     }
+    }
+    assert.strictEqual(owner.player,player);assert.strictEqual(owner.chasers[0],partner);
+    assert.equal(player.serial,serial);assert.equal(player.allocationGeneration,generation);
+    while(h.depth<8)await contexts.pop();
+    assert.equal(challenge.active,false);assert.equal(b.world.flags&0x1800,0);
+   }finally{
+    challenge.clear();while(h.depth<8)await contexts.pop();
+    for(const actor of [owner.player,owner.chasers[0]])if(actor){factory.releaseAttachments(actor);actors.release(actor);}
+    if(globals.cameraBody)pool.releaseBody(globals.cameraBody);
+    hud.dispose();ui.dispose();resources.dispose();
    }
    assert.equal(actors.size,0);
   }

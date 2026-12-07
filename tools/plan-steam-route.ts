@@ -699,6 +699,9 @@ try{
     for(const id of NATIVE_PASSWORD_CUES)await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x14&&word(p,2))await event(word(p,4));
+   if(opcode===0x7030&&word(p)===0x1a&&word(p,2)===8&&word(p,4)===1){
+    await Promise.all([event(word(p,6)),typedResources.prepare(1),typedResources.prepare(4)]);
+   }
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x703e||opcode===0x7030&&word(p)===0x48){

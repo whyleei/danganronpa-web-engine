@@ -87,6 +87,7 @@ export type NativePlayerUpdateOwners={
    finish:(firstChaserCrossed:boolean)=>void;
   };
   restoreCamera:(actor:NativePoolActor,heading:number)=>void;
+  crossingChallenge?:(actor:NativePoolActor,over:boolean,clock:NativeWorldClock)=>boolean;
   doorCutIn?:{prepare:()=>void;pending:()=>boolean};
  };
  activateWorldCamera?:(actor:NativePoolActor,shortcut:boolean)=>void;
@@ -425,7 +426,8 @@ export class NativePlayerUpdate{
    part.model.flags=layer?part.model.flags|0x40:part.model.flags&~0x40;
   }
   this.trace.push('0590C0/023B10-model-flags');
-  this.finishUpdate(actor,movementState,hero,owners,clock);
+  const form=this.game.nativeBoot.playerModelId;
+  this.finishUpdate(actor,movementState,form>=1&&form<=3,owners,clock);
  }
  /** 060BA0 installs 059E70 on the same actor for the side-view traversal. */
  updateSideTraversal(actor:NativePoolActor,clock:NativeWorldClock){
@@ -662,7 +664,8 @@ export class NativePlayerUpdate{
   const crossingClip=over?55:36;
   if(phase===0&&!owners.motion.findClip(model,crossingClip))throw Error('Native RECT00 crossing clip unavailable: '+crossingClip);
   const finish=phase===(over?3:2)&&channel.clip===crossingClip&&!!(channel.flags&1);
-  if(finish&&(g.readDword(0x7ebba0)&0x1000))throw Error('Native 08F890 challenge crossing callback unavailable');
+  const challenge=!!(g.readDword(0x7ebba0)&0x1000);
+  if(finish&&challenge&&!traversal.crossingChallenge)throw Error('Native 08F890 challenge crossing callback unavailable');
   actor.stageFlags|=1;body.flags|=0x2000;
   for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor&&chaser.physics)chaser.physics.flags|=0x2000;
   g.dword(0x2e4504,1);
@@ -706,14 +709,17 @@ export class NativePlayerUpdate{
    for(const chaser of owners.actors.players.chasers)if(chaser instanceof NativePoolActor&&chaser.physics)chaser.physics.flags&=~0x2000;
    actor.stageFlags&=~0x41;actor.word(38,state);actor.word(36,0);
    requestNativePlayerMotion(actor,1,0,false,true,owners.motion);
-   traversal.restoreCamera(actor,model.heading);chasers.finish(over);
+   if(!challenge||traversal.crossingChallenge!(actor,over,clock))traversal.restoreCamera(actor,actor.model!.heading);
+   chasers.finish(over);
   }else if(over?work.getInt16(112,true)===3:work.getInt16(112,true)===2)g.dword(0x2e4504,over?8:9);
   work.setUint32(100,work.getUint32(100,true)|0x400,true);
   this.postWalk(actor,owners);
-  if(channel.flags&4){
-   const first=over?(hero?794:881):(hero?812:879);
-   if(channel.commands&0x1000)owners.playWeaponSelectionCue?.(first);
-   if(over&&(channel.commands&0x2000))owners.playWeaponSelectionCue?.(hero?795:879);
+  const markers=actor.model?.channels[0];
+  if(markers&&(markers.flags&4)){
+   const primary=((g.readWord(0x7b9364)-1)&65535)<=2;
+   const first=over?(primary?794:881):(primary?812:879);
+   if(markers.commands&0x1000)owners.playWeaponSelectionCue?.(first);
+   if(over&&(markers.commands&0x2000))owners.playWeaponSelectionCue?.(primary?795:879);
   }
  }
 
