@@ -287,6 +287,8 @@ export class NativePlayerShots<T>{
  clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);this.bigBangImpact.clear();}
  advanceRadialEffects(amount:number,pose:NativeModelPose,clock:NativeWorldClock){this.bigBangImpact.advance(amount,pose,clock);}
  radialSurface(model:NativeActorModel){return this.bigBangImpact.forModel(model);}
+ startBigBangArmSurface(actor:NativePoolActor){this.bigBangImpact.startArm(actor);}
+ clearBigBangArmSurface(actor:NativePoolActor){this.bigBangImpact.clearArm(actor);}
  /** 0321E0/032140: bias the impact particle .3 toward the camera. */
  private spawnImpact(effect:number,origin:readonly [number,number,number],bias=.3){
   const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;

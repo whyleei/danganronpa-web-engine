@@ -11,7 +11,7 @@ import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts'
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
-import {applyNativeBigBangWeakPoint,nativeBigBangTuning} from '../../src/runtime/native-big-bang-combat.ts';
+import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} from '../../src/runtime/native-big-bang-combat.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
@@ -1919,9 +1919,10 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const random=NativeRandom.seeded(9),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
   const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const parameters=new DataView(params.buffer,params.byteOffset,params.byteLength),cues:number[]=[],flags:number[]=[];
+  const armSurface=new NativeBigBangImpact();
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
-    enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),
+    enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
   const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
   const eventPath='data/_evt/'+tables.event(1128).file;
@@ -1935,6 +1936,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   b.world.flags=0x100000;await commands.event(1128);b.world.flags=0;
   await resources.model(1);
   const player=pool.allocate(1)!;
+  player.characterId=1;globals.word(0x7b9364,1);
   actors.players.player=player;
   placement.place(player,[0,-29,-45],0);
   try{
@@ -1972,6 +1974,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      motion.update(actor.model,clock);
     }
     challenge.stage(clock.integerDelta);
+    armSurface.advance(.5,pose,clock);
    };
    tick();
    assert.equal(work.getUint16(144,true),1);
@@ -2006,11 +2009,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(work.getInt16(116,true),0);
    assert.equal(glasses.bytes[217],110);
    assert.equal(material.offsets[2],.75,'native UV animation does not overwrite the held atlas selection');
-   const placeInAttack=()=>{
-    const model=boss.model!,arm=boss.attachments[2]!.model!;
-    pose.evaluate(model,clock);pose.evaluate(arm,clock);
-    const from=pose.bonePoint(model,0,[0,3.6,0]),to=pose.bonePoint(arm,0,[0,-1.75,0]);
-    placement.place(player,[(from[0]+to[0])*.5,(from[1]+to[1])*.5,(from[2]+to[2])*.5],0);
+   const publishPlayerBounds=()=>{
     player.flags|=1;
     const body=player.physics!;
     const shapes=Array.from({length:body.view.getInt32(1584,true)},(_,i)=>({
@@ -2023,6 +2022,13 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      evaluatePose:()=>pose.evaluate(player.model!,clock),
      bonePosition:(_model,bone,out,at)=>pose.bonePosition(player.model!,bone,out,at)})!;
     player.bytes[68]=bounds.count;
+   };
+   const placeInAttack=()=>{
+    const model=boss.model!,arm=boss.attachments[2]!.model!;
+    pose.evaluate(model,clock);pose.evaluate(arm,clock);
+    const from=pose.bonePoint(model,0,[0,3.6,0]),to=pose.bonePoint(arm,0,[0,-1.75,0]);
+    placement.place(player,[(from[0]+to[0])*.5,(from[1]+to[1])*.5,(from[2]+to[2])*.5],0);
+    publishPlayerBounds();
    };
    let steps=0;
    while(!cues.includes(576)&&steps++<300){placeInAttack();tick();}
@@ -2162,6 +2168,35 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    for(const clip of [127,128,129])assert.ok(staggerClips.has(clip));
    assert.ok(cues.includes(1175));
    assert.equal(staggered.stageFlags&1,0);assert.ok(indicator.flags&1);
+   let counterTicks=0;
+   while(state.getUint16(144,true)!==11&&counterTicks++<70)tick();
+   assert.equal(state.getUint16(144,true),11);
+   assert.equal(channel.clip,120);
+   const arm=staggered.attachments[2]!.model!;
+   assert.ok(arm.u32(248)&0x40000);
+   counterTicks=0;
+   while(channel.clip===120&&counterTicks++<240)tick();
+   assert.equal(channel.clip,121);
+   assert.ok(cues.includes(581));assert.ok(particles.uses(resources.effects.get(161)!));
+   const pulse=armSurface.forModel(arm);
+   assert.deepEqual(pulse?.bands,[.5,5.5]);
+   assert.equal(pulse?.color[3],.25);
+   assert.equal(armSurface.forModel(staggered.model!),undefined);
+   placement.place(player,[0,-20,-6],0);
+   player.word(1370,0);
+   counterTicks=0;
+   const clipsBeforeStrike=new Set<number>();
+   while(!cues.includes(583)&&counterTicks++<520){clipsBeforeStrike.add(channel.clip);publishPlayerBounds();tick();}
+   assert.ok(clipsBeforeStrike.has(121)&&clipsBeforeStrike.has(122));
+   assert.ok(cues.includes(582)&&cues.includes(583));
+   assert.ok(particles.uses(resources.effects.get(162)!));
+   assert.equal(player.u16(1370),8);
+   assert.equal(player.hitSource?.actor,staggered);
+   while(state.getUint16(144,true)===11&&counterTicks++<820)tick();
+   assert.equal(state.getUint16(144,true),1);
+   assert.equal(channel.clip,100);
+   assert.equal(arm.u32(248)&0x40000,0);
+   assert.equal(globals.readWord(0x802bea),128);
    enemies.discard(staggered);
   }finally{challenge.clear();actors.clearPlayers();actors.releaseAll();await contexts.pop();}
  }finally{await reader.close();}

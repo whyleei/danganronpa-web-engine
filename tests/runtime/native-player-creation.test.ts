@@ -94,9 +94,14 @@ test('Steam 119900 shadow geometry reuses the committed player and attachment jo
    calls.length=0;
    renderer.drawRadialSurface(radialMesh,matrix,{center:[1,2,3],offset:20,color:[1,0,0,.5]},skin);
    assert.deepEqual(calls.find(op=>op[0]==='uniform4f'&&op[1]==='radialSurface')?.slice(2),[1,2,3,20]);
+   assert.deepEqual(calls.find(op=>op[0]==='uniform2f'&&op[1]==='radialBands')?.slice(2),[540,160]);
    assert.deepEqual(calls.find(op=>op[0]==='blendFuncSeparate')?.slice(1),['SRC_ALPHA','ONE_MINUS_SRC_ALPHA','ONE','ZERO']);
    assert.deepEqual(calls.filter(op=>op[0]==='depthMask').map(op=>op[1]),[false,true]);
    assert.deepEqual(calls.filter(op=>op[0]==='uniform1i'&&op[1]==='radialEnabled').map(op=>op[2]),[1,0]);
+   assert.equal(calls.filter(op=>op[0]==='drawElements').length,1);
+   calls.length=0;
+   renderer.drawRadialSurface(radialMesh,matrix,{center:[1,2,3],offset:-.3,color:[1,1,1,.5],bands:[.5,5.5]},skin);
+   assert.deepEqual(calls.find(op=>op[0]==='uniform2f'&&op[1]==='radialBands')?.slice(2),[.5,5.5]);
    assert.equal(calls.filter(op=>op[0]==='drawElements').length,1);
    renderer.release(radialMesh);calls.length=0;
    renderer.dispose();

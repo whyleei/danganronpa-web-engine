@@ -682,6 +682,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    bigBang:{globals:playerStartup,motion:motionOwner,pose:()=>eventPose,params:combatParams,paramBase:combatParamBase,
     random:globals.random,enableRanges:()=>publishNativeShotRanges(playerStartup,kotodamaData,1),
     flag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),cue:playEffect,
+    armSurface:shots?{startArm:actor=>shots.startBigBangArmSurface(actor),clearArm:actor=>shots.clearBigBangArmSurface(actor)}:undefined,
     effect:(id,position,size)=>{
      const effect=characterResources.effects.get(id);
      if(!effect)throw Error('Native Big Bang effect resource unavailable: '+id);
