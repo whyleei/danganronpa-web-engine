@@ -12,6 +12,7 @@ import type {WorldPoint} from './native-world-state.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import type {NativeRadialSurface} from './renderer3d.ts';
 import {nativeAngleDifference,nativeWrapAngle} from './player-controller.ts';
+import {publishNativeCameraLook} from './native-camera.ts';
 
 export type NativeBigBangTuning={
  readonly reactionThresholds:readonly number[];
@@ -135,8 +136,8 @@ export class NativeBigBangImpact {
 }
 
 export const NATIVE_BIG_BANG_MODELS=[84,270,309,317,318,319,320,322] as const;
-export const NATIVE_BIG_BANG_EFFECTS=[152,153,154,155,156,157,158,159,160,161,162,177,178] as const;
-export const NATIVE_BIG_BANG_CUES=[565,567,568,569,570,571,572,573,574,575,576,578,579,580,581,582,583,586,1174,1175] as const;
+export const NATIVE_BIG_BANG_EFFECTS=[152,153,154,155,156,157,158,159,160,161,162,164,177,178] as const;
+export const NATIVE_BIG_BANG_CUES=[565,567,568,569,570,571,572,573,574,575,576,578,579,580,581,582,583,584,586,1174,1175] as const;
 
 export type NativeBigBangBindings={
  globals:NativePlayerStartupGlobals; motion:NativeModelMotion; pose:()=>NativeModelPose|undefined;
@@ -148,7 +149,7 @@ export type NativeBigBangBindings={
  retreatSurface?:(actor:NativePoolActor)=>void;
  bombLoop?:(volume:()=>number)=>{stop:()=>void};
  bombEnabled?:()=>boolean;
- landingDistortion:(kind:'retreat'|'defeat')=>void;
+ landingDistortion:(kind:'retreat'|'defeat'|'counter')=>void;
 };
 
 // 2DE7F0 / 2DE840. The two columns select the damage phase.
@@ -193,6 +194,7 @@ export class NativeBigBangArena {
  private readonly points:WorldPoint[]=Array(64);
  private writes=0;
  private remaining=0;
+ private counterView=false;
  private closed=false;
  constructor(pool:Pick<NativeActorPool<unknown>,'lifecycle'|'allocate'>,placement:NativeActorPlacement,bindings:NativeBigBangBindings,boss:NativePoolActor,resource:NativeEventDataResource){
   this.actors=pool.lifecycle;this.placement=placement;this.bindings=bindings;this.boss=boss;
@@ -219,6 +221,20 @@ export class NativeBigBangArena {
   }
  }
  get live(){return !this.closed;}
+ /** 0182F0(5) publishes the 090740 view through the existing camera registers. */
+ setCounterView(active:boolean){this.counterView=active;}
+ publishCounterView(){
+  if(!this.counterView||this.closed)return false;
+  const player=this.actors.players.player,heading=this.boss.model?.heading;
+  if(!(player instanceof NativePoolActor)||!player.physics||heading===undefined)
+   throw Error('Native 090740 counter camera actor unavailable');
+  const [x,y]=player.physics.position,g=this.bindings.globals;
+  const angle=f(f(f(heading+f(Math.PI))+f(Math.PI/6))+(heading>f(1.8325958)?-f(Math.PI/3):f(Math.PI/6)));
+  const camera=[f(x-f(f(Math.cos(angle))*4)),f(y-f(f(Math.sin(angle))*4)),-7,x,y,-6];
+  camera.forEach((value,index)=>g.float(0x802cc4+4*index,value));
+  publishNativeCameraLook(g);
+  return true;
+ }
  private cameraPoint():WorldPoint{
   const {globals}=this.bindings;
   return [0,1,2].map(i=>f(globals.readFloat(0x802cc4+4*i)+globals.readFloat(0x802cf4+4*i))) as WorldPoint;
@@ -983,14 +999,32 @@ export class NativeBigBangController<T=unknown>{
    if(elapsed>=9600){this.request(122);cue(582);work.setUint8(173,1);work.setInt16(148,0,true);}
    return;
   }
+  // 019B73 ages both timers after the early windup branches.
+  for(const at of [148,150]){
+   const timer=work.getInt16(at,true);
+   if(timer<=0)continue;
+   const remaining=Math.max(0,timer-clock.integerDelta);
+   work.setInt16(at,remaining,true);
+   if(!remaining){
+    if(at===148)this.arena?.setCounterView(false);
+    globals.word(0x802bea,128);
+   }
+  }
   if(!player.model||!player.physics)throw Error('Native 019C68 Big Bang counter target unavailable');
   if(channel.clip===122&&(channel.flags&4)){
    const commands=channel.commands,form=globals.readWord(0x7b9364),hero=form>=1&&form<=3;
+   const isPrimaryPlayer=player.characterId===1&&hero; // 058070 reads actor+64 and the saved form.
    if(commands&0x1000000){
-    if(!hero||player.characterId!==1)throw Error('Native 019C96 Big Bang alternate counter camera unavailable');
     work.setUint8(173,0);
     globals.dword(0x7ebba0,globals.readDword(0x7ebba0)|0x8000000);
-    if(player.u16(36)===19){player.word(38,19);player.word(36,0);}
+    if(!hero||player.u16(36)===19){
+     player.word(38,player.u16(36));player.word(36,0);
+     if(!hero)player.workView.setUint32(100,player.workView.getUint32(100,true)|0x80000000,true);
+    }
+    if(!isPrimaryPlayer){
+     if(!this.arena?.live)throw Error('Native 019C96 Big Bang counter arena unavailable');
+     this.arena.setCounterView(true);work.setInt16(148,2400,true);
+    }
    }
    if(commands&0x2000000){
     const heading=f(f(this.model.heading+f(Math.PI))+f(Math.PI/6));
@@ -1000,17 +1034,26 @@ export class NativeBigBangController<T=unknown>{
     player.model.heading=f(heading+f(turn*f(Math.PI/2)));
     globals.dword(0x7ebba0,globals.readDword(0x7ebba0)&~0x8000000);
     if(!hero){player.word(38,player.u16(36));player.word(36,25);}
+    if(!isPrimaryPlayer)this.bindings.landingDistortion('counter');
    }
    if(commands&0x200000){
-    if(!hero||player.characterId!==1)throw Error('Native 019F4E Big Bang alternate counter recovery unavailable');
     cue(583);work.setUint16(152,1,true);this.shake(.05,45);
+    if(!isPrimaryPlayer){
+     work.setInt16(150,160,true);
+     globals.word(0x802bea,32);
+     this.armCharge?.stop();this.armCharge=undefined;
+     cue(584);this.request(125,true);
+     const [x,y,z]=player.model.position;
+     effect(164,[x,y,f(z+1.5)],5);
+     return;
+    }
     const to=this.bone(armModel,0,[0,-1.75,0],clock);
     to[2]=-6;
     this.hitCapsules([...player.model.position],to,3);
     effect(162,[...player.model.position],2);
    }
   }
-  if(channel.clip===122&&(channel.flags&1)){
+  if((channel.clip===122||channel.clip===125)&&(channel.flags&1)){
    work.setUint8(173,0);
    this.request(100);
   }
@@ -1032,6 +1075,7 @@ export class NativeBigBangController<T=unknown>{
   this.armCharge?.stop();this.armCharge=undefined;
   arm.model!.dword(248,arm.model!.u32(248)&~0x40000);
   this.bindings.armSurface?.clearArm(arm);
+  this.arena?.setCounterView(false);
   this.bindings.globals.word(0x802bea,128);
  }
  /** 01B670 and 0184D0 branch only after the shared landing clip. */

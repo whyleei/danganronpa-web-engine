@@ -706,7 +706,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    bigBang:{globals:playerStartup,motion:motionOwner,pose:()=>eventPose,params:combatParams,paramBase:combatParamBase,
     random:globals.random,enableRanges:()=>publishNativeShotRanges(playerStartup,kotodamaData,1),
     flag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),cue:playEffect,
-    landingDistortion:kind=>screenEffects.distortion.start([.5,.5],[32/960,32/544],2,kind==='retreat'?12:1,kind==='retreat'?8:90,18,235),
+    landingDistortion:kind=>screenEffects.distortion.start([.5,.5],[32/960,32/544],2,kind==='defeat'?1:12,kind==='defeat'?90:8,18,235),
     armSurface:shots?{startArm:actor=>shots.startBigBangArmSurface(actor),clearArm:actor=>shots.clearBigBangArmSurface(actor)}:undefined,
     weakPointSurface:shots?actor=>shots.startBigBangWeakPointSurface(actor):undefined,
     retreatSurface:shots?actor=>shots.startBigBangRetreatSurface(actor):undefined,

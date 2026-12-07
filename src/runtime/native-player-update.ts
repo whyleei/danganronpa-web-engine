@@ -413,6 +413,7 @@ export class NativePlayerUpdate{
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else if(state===22)this.updateEnemyControl(actor,clock);
   else if(state===24)this.updateBigBangEnding(actor);
+  else if(state===25)this.updateBigBangCounterRecovery(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
   const owners=this.owners;
   if(!owners)throw Error('Native024DA0 common motion/surface owner unavailable');
@@ -596,6 +597,20 @@ export class NativePlayerUpdate{
    if(!owners?.startBigBangEnding)throw Error('Native 04B7D0 EVENT1164 ending task unavailable');
    owners.startBigBangEnding();
   }
+ }
+
+ /** 057170 holds the player through the counter's one-cycle recovery clip. */
+ private updateBigBangCounterRecovery(actor:NativePoolActor){
+  const channel=actor.model!.channels[0],owners=this.owners;
+  if(!channel||!owners)throw Error('Native 057170 counter recovery motion owner unavailable');
+  actor.stageFlags=(actor.stageFlags&0xfff6)|1;
+  this.g.dword(0x2e4504,14);
+  if(channel.clip!==112){
+   if(!owners.motion.findClip(actor.model!,112))throw Error('Native 057170 counter recovery clip unavailable');
+   requestNativePlayerMotion(actor,112,0,true,false,owners.motion);
+   actor.workView.setInt32(128,0,true);
+  }
+  if(channel.flags&1){actor.word(38,25);actor.word(36,0);}
  }
 
  /** 0526C0 / 052AD0 and 052EE0 / 053180 use the existing pose and body. */

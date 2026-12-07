@@ -2210,7 +2210,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
     weakPointSurface:actor=>armSurface.start(actor),bombLoop:volume=>{bombVolume=volume;return {stop:()=>bombLoopStops++};},
     retreatSurface:actor=>armSurface.startRetreat(actor),
-    landingDistortion:kind=>distortion.start([.5,.5],[32/960,32/544],2,kind==='retreat'?12:1,kind==='retreat'?8:90,18,235),
+    landingDistortion:kind=>distortion.start([.5,.5],[32/960,32/544],2,kind==='defeat'?1:12,kind==='defeat'?90:8,18,235),
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
   const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
   const eventPath='data/_evt/'+tables.event(1128).file;
@@ -2704,6 +2704,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(arm.u32(248)&0x40000,0);
    assert.equal(globals.readWord(0x802bea),128);
    enemies.discard(staggered);
+
    const defeated=await enemies.create(record.data,record.index);
    assert.ok(defeated instanceof NativePoolActor);
    const defeatedWork=defeated.workView,defeatedChannel=defeated.model!.channels[0]!;
@@ -2860,6 +2861,75 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    }finally{distortionRenderer.dispose();}
    for(let i=0;i<210;i++)distortion.advance(.5);
    assert.equal(distortion.work,undefined);
+
+   {
+    defeatBody=undefined;
+    while(contexts.host.depth<8)await contexts.pop();
+    h.commit([84,203,5],preparedLin);contexts.attachCurrent(preparedLin);
+    b.world.flags=0x100000;await commands.event(1128);b.world.flags=0;
+    resetNativeParticlePools(particles.pools);
+    await preloader.prepare(5);
+    const alternate=factory.createResidentCharacter(5)!;
+    assert.ok(alternate.model?.channels[0]);
+    const bank=characters.readInt16LE(Number(characters.readBigUInt64LE(24))+72*5+26);
+    bindNativePlayerMotionBanks(pool,alternate,characters,bank);
+    alternate.workView.setInt32(248,-1,true);
+    const aura=new NativePlayerAura(resources,particles);
+    await aura.prepare();
+    const command=new NativePlayerUpdate(globals,b.game,params,random,undefined,{
+     actors,motion,collision:()=>map,updateWeaponCounter:()=>{},
+     updateAlternateAura:(actor,id,replace)=>aura.update(actor,id,replace),
+     playFootstep:id=>cues.push(id),
+    });
+    command.bindPose(pose);
+    const followUp=await enemies.create(record.data,record.index);
+    assert.ok(followUp instanceof NativePoolActor);
+    const followUpState=followUp.workView,counterClip=()=>followUp.model!.channels[0]!.clip;
+    try{
+     // Use the same LIN activation with the new boss lease so the actual arena owns the view.
+     preparedVm.enterBorrowed(1219);
+     assert.equal(preparedVm.step().kind,'continue');
+     actors.players.player=alternate;b.game.nativeBoot.playerModelId=5;globals.word(0x7b9364,5);
+     globals.word(0x7b93d0,2);
+     placement.place(alternate,[0,-29,-6],0);
+     const cameraRevision=challenge.cameraRevision;
+     for(let i=0;i<720&&counterClip()!==110;i++)tick();
+     assert.equal(counterClip(),110);
+     tick();
+     assert.equal(applyNativeBigBangWeakPoint(followUp,0,threshold,damage,id=>flags.push(id)),true);
+     for(let i=0;i<1500&&counterClip()!==125;i++){
+      tick();
+      challenge.updateChallengeCamera(clock);
+      if(alternate.u16(36)===25)command.update(alternate,clock);
+     }
+     assert.equal(counterClip(),125);
+     assert.equal(globals.readWord(0x802bea),32);
+     assert.ok(cues.includes(584));assert.ok(particles.uses(resources.effects.get(164)!));
+     assert.equal(alternate.model!.channels[0]!.clip,112);
+     assert.equal(alternate.u16(1370),0);
+     assert.ok(challenge.cameraRevision>cameraRevision);
+     const viewed=challenge.cameraRevision;
+     // 090740 looks at the canonical player's body with the fixed vertical anchors.
+     assert.equal(globals.readFloat(0x802ccc),-7);
+     assert.equal(globals.readFloat(0x802cd8),-6);
+     assert.equal(globals.readFloat(0x802cd0),alternate.physics!.position[0]);
+     assert.equal(globals.readFloat(0x802cd4),alternate.physics!.position[1]);
+     for(let i=0;i<600&&(followUpState.getUint16(144,true)===11||alternate.u16(36)===25);i++){
+      tick();
+      challenge.updateChallengeCamera(clock);
+      if(alternate.u16(36)===25)command.update(alternate,clock);
+     }
+     assert.notEqual(followUpState.getUint16(144,true),11);
+     assert.equal(alternate.u16(36),0);
+     assert.ok(challenge.cameraRevision>viewed);
+     assert.equal(globals.readWord(0x802bea),128);
+    }finally{
+     challenge.clear();enemies.discard(followUp);
+     aura.update(alternate,0);
+     actors.players.player=null;
+     factory.releaseAttachments(alternate);actors.release(alternate);
+    }
+   }
   }finally{challenge.clear();actors.clearPlayers();actors.releaseAll();await contexts.pop();}
  }finally{await reader.close();}
 });
