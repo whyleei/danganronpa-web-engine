@@ -63,22 +63,18 @@ export class AcbWaveResolver {
  }
  /** 1930F0 publishes elapsed sequence time as control 2000+row. A47DC
   * decodes GraphTable types 1/2 as linear amplitude and signed pitch cents. */
- private sequenceAutomation(sequence:UtfRow,startMs:number,inherited:readonly AcbGraph[],controlMap:boolean):readonly AcbGraph[]{
-  const ids=sequence.LocalAisacs;
-  if(!Buffer.isBuffer(ids)||!ids.length){
-   if(controlMap)throw new Error('ACB cue control map has no local graph');
-   return inherited;
-  }
+ private localAutomation(row:UtfRow,startMs:number,inherited:readonly AcbGraph[],controlMap:boolean,allowElapsed:boolean):readonly AcbGraph[]{
+  const ids=row.LocalAisacs;
+  if(!Buffer.isBuffer(ids)||!ids.length)return inherited;
   if(ids.length%2||ids.length>16)throw new Error('ACB local AISAC references outside supported layout');
   const automation=[...inherited];
-  let namedControl=false;
   for(let at=0;at<ids.length;at+=2){
    const index=ids.readUInt16BE(at),aisac=this.row('AisacTable',index);
    const mode=number(aisac,'Type'),control=number(aisac,'ControlId');
    const external=mode===0&&controlMap?this.table('AisacControlNameTable').find(row=>number(row,'AisacControlId')===control):undefined;
    const name=external?.AisacControlName;
    if(external&&(typeof name!=='string'||!name||name.length>128))throw new Error('Invalid ACB AISAC control name');
-   if((!external&&(mode!==1||control!==2000+index))||aisac.RandomRange!==0||
+   if((!external&&(!allowElapsed||mode!==1||control!==2000+index))||aisac.RandomRange!==0||
     number(aisac,'AutoModulationIndex')!==65535||number(aisac,'DefaultControlFlag')!==0)
     throw new Error('ACB AISAC control mode not supported');
    const graphs=binary(aisac,'GraphIndexes');
@@ -101,11 +97,10 @@ export class AcbWaveResolver {
     }
     // 1AD960 registers the type 0 graph. 18C47C bypasses it until
     // an external value is installed when DefaultControlFlag is clear.
-    if(typeof name==='string'){automation.push({kind,name,points});namedControl=true;}
+    if(typeof name==='string')automation.push({kind,name,points});
     else automation.push({kind,startMs,points});
    }
   }
-  if(controlMap&&!namedControl)throw new Error('ACB cue control map has no external graph');
   return automation;
  }
  private walk(cueId:number,previous:AcbSelection,random:()=>number,allTracks:boolean):AcbPlayback{
@@ -122,10 +117,9 @@ export class AcbWaveResolver {
     const data=binary(this.row(table,i),'Command');
     if(data.length)commands.push({table,index:i,hex:data.toString('hex')});
    }
-   if(table!=='SeqCommandTable'){
-    checkAisac(row);
-    if(number(row,'NumActionTracks',0))throw new Error('ACB action owner not supported');
-   }else if(number(row,'GlobalAisacNumRefs',0))throw new Error('ACB global AISAC graph not supported');
+   if(number(row,'GlobalAisacNumRefs',0))throw new Error('ACB global AISAC graph not supported');
+   if(table==='SynthCommandTable')checkAisac(row);
+   if(table!=='SeqCommandTable'&&number(row,'NumActionTracks',0))throw new Error('ACB action owner not supported');
   };
   function* eventCommands(data:Buffer){
    for(let at=0;at<data.length;){
@@ -242,12 +236,14 @@ export class AcbWaveResolver {
        const data=binary(this.row(param.table,param.index),'Command');
        for(const {code,length,at} of eventCommands(data))if(code===65&&length===4&&data.readUInt16BE(at)===0)categoryId=data.readUInt16BE(at+2);
       }
-      const curves=this.sequenceAutomation(sequence,startMs,automation,Boolean(controlMaps)&&index===number(cue,'ReferenceIndex'));
+      const curves=this.localAutomation(sequence,startMs,automation,!!controlMaps,true);
       sequenceActions(sequence,startMs,actions);
       if(!count&&!number(sequence,'NumActionTracks',0))throw new Error('ACB sequence has no tracks');
       for(const i of count?choices(sequence,key,count):[]){
        const track=this.row('TrackTable',ids.readUInt16BE(2*i)),trackCommands=[...next];
        parameters(track,'TrackCommandTable',trackCommands);
+       // Cue control maps cover the whole cue. Each track supplies its own local bindings.
+       const trackCurves=this.localAutomation(track,startMs,curves,!!controlMaps,false);
        if((typeof track.TargetAcbName==='string'&&track.TargetAcbName)||number(track,'TargetType',0))
         throw new Error('ACB external track target not supported');
        const event=this.row(Buffer.isBuffer(this.header.TrackEventTable)?'TrackEventTable':'TrackCommandTable',number(track,'EventIndex'));
@@ -261,7 +257,7 @@ export class AcbWaveResolver {
          trackMs=integer(trackMs+delay,'ACB track time');
          waiting||=delay>0;
         }else if(code===2000){
-         reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands,trackMs,curves,categoryId);
+         reference(data.readUInt16BE(at),data.readUInt16BE(at+2),trackCommands,trackMs,trackCurves,categoryId);
          notes++;
          waiting=false;
         }else throw new Error('ACB timed/unknown event command not supported');

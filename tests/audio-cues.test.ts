@@ -132,3 +132,19 @@ test('Steam cut-in effects resolve action-only categories and delayed subcues',{
   assert.deepEqual(resolver.candidateWaves(open.cueId).map(w=>w.waveId),[446]);
  }finally{await cpk.close();}
 });
+
+test('Steam Big Bang bomb resolves its track-local AISAC and loop wave',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const sound=await reader.bytes('data/_dat/sound64.bnd'),cue=resolveNativeSe(sound,572);
+  const acb=await reader.bytes(cue.acbPath),resolver=new AcbWaveResolver(acb);
+  const wave=resolver.resolve(cue.cueId);
+  assert.deepEqual([wave.waveId,wave.sampleRate,wave.loop,wave.loopStartSample,wave.loopEndSample],[11,44100,true,24108,72324]);
+  assert.deepEqual(wave.namedControls,[{kind:'detune',name:'BigBang_bomDistance',points:[[0,-533],[Math.fround(.8),152],[1,818]]}]);
+  assert.equal(wave.automation,undefined);
+  assert.deepEqual(resolver.candidateWaves(cue.cueId).map(w=>w.waveId),[11]);
+  const bank=parseUtf(acb).rows[0].AwbFile;
+  assert.ok(Buffer.isBuffer(bank));
+  assert.ok(readAwb(bank).waves.some((member:{id:number;size:number})=>member.id===wave.waveId&&member.size>0));
+ }finally{await reader.close();}
+});

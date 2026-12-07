@@ -1924,10 +1924,12 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const parameters=new DataView(params.buffer,params.byteOffset,params.byteLength),cues:number[]=[],flags:number[]=[];
   const armSurface=new NativeBigBangImpact();
+  let bombVolume:(()=>number)|undefined,bombLoopStops=0;
   const distortion=new NativeScreenDistortion();
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
+    weakPointSurface:actor=>armSurface.start(actor),bombLoop:volume=>{bombVolume=volume;return {stop:()=>bombLoopStops++};},
     defeatDistortion:()=>distortion.start([.5,.5],[32/960,32/544],2,1,90,18,235),
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
   const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
@@ -1972,7 +1974,19 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(glasses.parent,head);assert.equal(glasses.u16(224),1);
    assert.ok(boss.model!.motionSet);assert.ok(boss.model!.channels[1]);
    let defeatBody:NativePoolActor|undefined;
+   let bombPhysics=false;
    const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   const publishBounds=(actor:NativePoolActor)=>{
+    const model=actor.model!,body=actor.physics!;
+    const shapes=Array.from({length:body.view.getInt32(1584,true)},(_,i)=>({
+     boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
+     localA:body.point(296+24*i),localB:body.point(308+24*i),
+    }));
+    const bounds=refreshNativeActorBounds(actor,{shapes:()=>shapes,volumes:()=>({
+     count:0,ends:new Float32Array(actor.bytes.buffer,256,46*6),radii:new Float32Array(actor.bytes.buffer,72,46)}),
+     evaluatePose:()=>pose.evaluate(model,clock),bonePosition:(_model,bone,out,at)=>pose.bonePosition(model,bone,out,at)})!;
+    actor.bytes[68]=bounds.count;return bounds;
+   };
    const tick=()=>{
     for(const actor of pool.actors)if(actor.serial&&!(actor.stageFlags&0x10))actor.update?.(actor,clock);
     challenge.update(clock.integerDelta);
@@ -1983,8 +1997,13 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      for(let i=0;i<3;i++)defeatBody.model!.position[i]=body.position[i];
     }
     for(const actor of pool.actors)if(actor.serial&&actor.model){
+     if(bombPhysics&&actor.id===84&&actor.physics){
+      solver.advance(actor.physics,[],clock);
+      for(let i=0;i<3;i++)actor.model.position[i]=actor.physics.position[i];
+     }
      actor.model.flags&=~0x1000;
      motion.update(actor.model,clock);
+     if(bombPhysics&&actor.physics&&[1,84,118,119,121,122].includes(actor.id))publishBounds(actor);
     }
     challenge.stage(clock.integerDelta);
     armSurface.advance(.5,pose,clock);
@@ -2124,11 +2143,68 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.ok([...clips].some(clip=>clip===136||clip===137));
    assert.ok([...clips].some(clip=>clip===138||clip===139));
    assert.ok(hazards.every(a=>a.model!.flags&1));
+   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id),id=>flags.push(id),random,
+    nativeBigBangTuning(parameters,Number(parameters.getBigUint64(24,true))));
+   await Promise.all([resources.model(4),resources.model(256),shots.prepare()]);
+   const weapon=pool.allocate(4,1)!;
+   const probe=pool.allocateBody()!;probe.halfX=.2;globals.aimingBody=probe;
+   globals.byte(0x317360,1);globals.float(0x317398,4);globals.float(0x31739c,4);globals.float(0x317378,40);globals.float(0x31737c,40);
+   const hpBeforeBomb=work.getInt16(96,true);
+   try{
+    placement.place(player,[0,-21,-7.5],0);
+    for(let i=0;i<85&&work.getUint16(144,true)!==10;i++)tick();
+    assert.equal(work.getUint16(144,true),10);
+    const bomb=[...actors.ordered()].find(a=>a.id===84);
+    assert.ok(bomb instanceof NativePoolActor);
+    const decoration=[...actors.ordered()].find(a=>a.id===270)!;
+    assert.ok(bomb.model!.parent===boss.attachments[2]!.model);
+    assert.ok(decoration.model!.parent===bomb.model);assert.equal(bomb.physics!.flags&0x80,0x80);
+    for(let i=0;i<900&&bomb.model!.parent;i++)tick();
+    assert.equal(bomb.model!.parent===null,true,JSON.stringify({clip:boss.model!.channels[0]!.clip,stage:work.getUint16(152,true)}));
+    assert.equal(bomb.flags&0x4400,0x4400);
+    assert.ok(flags.includes(1483));assert.ok(cues.includes(570)&&cues.includes(571));
+    assert.ok(bombVolume&&bombVolume()>=5&&bombVolume()<=100);
+    bombPhysics=true;
+    for(let i=0;i<20&&actors.owns(bomb);i++)tick();
+    assert.ok(actors.owns(bomb));
+    const shellBounds=publishBounds(bomb);
+    const target=[shellBounds.ends[0],shellBounds.ends[1],(shellBounds.ends[2]+shellBounds.ends[5])/2];
+    for(let i=0;i<3;i++){globals.float(0x317340+4*i,target[i]-(i===0?.15:0));globals.float(0x317350+4*i,target[i]+(i===0?2:0));}
+    for(const selection of [2,3]){
+     weapon.word(1370,selection);shots.fire(weapon,false,pose,clock);
+     for(const projectile of pool.actors)if(projectile.serial&&projectile.id===256)projectile.update!(projectile,clock);
+     shots.collide(solver,[],clock,{game:b.game,enemies});
+     assert.equal(bomb.u16(1370),selection);assert.equal(bomb.u16(36),1);
+     shots.clear();
+     if(selection===2)tick();
+    }
+    for(let i=0;i<300&&actors.owns(bomb);i++)tick();
+    assert.equal(actors.owns(bomb),false);assert.equal(actors.owns(decoration),false);
+    assert.equal(work.getInt16(96,true),hpBeforeBomb-1000);
+    assert.ok(cues.filter(id=>id===574).length>=2&&cues.includes(573));
+    assert.equal(bombLoopStops,1);assert.ok(particles.uses(resources.effects.get(159)!));
+    const bombClips=new Set<number>();
+    for(let i=0;i<460&&work.getUint16(144,true)===10;i++){bombClips.add(boss.model!.channels[0]!.clip);tick();}
+    assert.ok(bombClips.has(107));assert.equal(work.getUint16(144,true),1);
+    // Select the authored bomb turn again to isolate the unreflected collision path.
+    work.setUint16(122,2,true);
+    for(let i=0;i<85&&work.getUint16(144,true)!==10;i++)tick();
+    const unreflected=[...actors.ordered()].find(a=>a.id===84);
+    assert.ok(unreflected instanceof NativePoolActor);
+    for(let i=0;i<900&&unreflected.model!.parent;i++)tick();
+    assert.equal(unreflected.model?.parent,null);
+    player.word(36,0);player.word(1368,0);player.stageFlags&=~9;
+    placement.place(player,[...unreflected.model!.position],0);publishPlayerBounds();
+    tick();
+    assert.equal(player.u16(36),1);assert.equal(player.u16(1368),1);assert.equal(player.u16(1370),8);
+    assert.ok(player.hitSource?.actor===unreflected);
+    assert.equal(actors.owns(unreflected),false);assert.equal(bombLoopStops,2);
+   }finally{bombPhysics=false;shots.clear();pool.releaseBody(probe);globals.aimingBody=null;actors.release(weapon);}
    enemies.discard(boss);
    assert.equal(actors.placedCount,0);assert.equal(actors.players.controllerCount,0);
    assert.ok([boss,marker,sweep,...beams].every(actor=>!actors.owns(actor)));
    assert.ok(hazards.every(actor=>!actors.owns(actor)));
-   assert.equal(flags.length,0);
+   assert.deepEqual(flags,[1483]);
    usePrepared=true;
    const preparedLin=readPreparedLin(prepareLinArtifact(lin.data));
    await contexts.pop();h.commit([84,203,5],preparedLin);contexts.attachCurrent(preparedLin);

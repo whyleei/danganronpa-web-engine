@@ -704,6 +704,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     flag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),cue:playEffect,
     defeatDistortion:()=>screenEffects.distortion.start([.5,.5],[32/960,32/544],2,1,90,18,235),
     armSurface:shots?{startArm:actor=>shots.startBigBangArmSurface(actor),clearArm:actor=>shots.clearBigBangArmSurface(actor)}:undefined,
+    weakPointSurface:shots?actor=>shots.startBigBangWeakPointSurface(actor):undefined,
+    bombEnabled:()=>!!playerStartup.readByte(0x3173d0),
+    bombLoop:input?volume=>{
+     const handle=sound.startEffect(572,1,{mix:()=>({volume:volume(),pan:0})});
+     void handle.done.catch(error=>{if(!controller.signal.aborted)onProgress(error.message);});
+     return handle;
+    }:undefined,
     effect:(id,position,size)=>{
      const effect=characterResources.effects.get(id);
      if(!effect)throw Error('Native Big Bang effect resource unavailable: '+id);

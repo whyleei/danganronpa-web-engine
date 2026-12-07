@@ -115,9 +115,9 @@ export class NativeBigBangImpact {
  clear(){this.head=undefined;this.body=undefined;this.surface=undefined;this.alpha=0;this.phase=0;this.arm=false;}
 }
 
-export const NATIVE_BIG_BANG_MODELS=[309,317,318,319,320,322] as const;
-export const NATIVE_BIG_BANG_EFFECTS=[152,153,155,157,160,161,162,177,178] as const;
-export const NATIVE_BIG_BANG_CUES=[565,567,568,569,575,576,578,579,580,581,582,583,586,1174,1175] as const;
+export const NATIVE_BIG_BANG_MODELS=[84,270,309,317,318,319,320,322] as const;
+export const NATIVE_BIG_BANG_EFFECTS=[152,153,154,155,157,158,159,160,161,162,177,178] as const;
+export const NATIVE_BIG_BANG_CUES=[565,567,568,569,570,571,572,573,574,575,576,578,579,580,581,582,583,586,1174,1175] as const;
 
 export type NativeBigBangBindings={
  globals:NativePlayerStartupGlobals; motion:NativeModelMotion; pose:()=>NativeModelPose|undefined;
@@ -125,6 +125,9 @@ export type NativeBigBangBindings={
  enableRanges:()=>void; flag:(id:number)=>void; cue:(id:number,volume?:number)=>void;
  effect:(id:number,position:WorldPoint,size:number)=>NativeEmitterHandle|undefined;
  armSurface?:{startArm:(actor:NativePoolActor)=>void;clearArm:(actor:NativePoolActor)=>void};
+ weakPointSurface?:(actor:NativePoolActor)=>void;
+ bombLoop?:(volume:()=>number)=>{stop:()=>void};
+ bombEnabled?:()=>boolean;
  defeatDistortion:()=>void;
 };
 
@@ -142,6 +145,18 @@ const laserBeams=[
  [[-1.2740904092788696,-.2,-14.3,61],[-1.4486232995986938,11,-9.1,200],[-1.1519173383712769,-7.6,-13.4,260]],
 ] as const;
 const f=Math.fround;
+type BigBangBomb={
+ actor:NativePoolActor;generation:number;marker:NativePoolActor;markerGeneration:number;
+ phase:'carried'|'homing'|'returned';charge:number;ticks:number;speed:number;hits:number;cooldown:number;
+ cloud?:NativeEmitterHandle;loop?:{stop:()=>void};
+};
+
+function bombVector(to:WorldPoint,from:WorldPoint):WorldPoint{return [f(to[0]-from[0]),f(to[1]-from[1]),f(to[2]-from[2])];}
+function bombDistance([x,y,z]:WorldPoint){return f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));}
+function bombFacing(angle:number,target:number,limit:number){
+ const delta=nativeAngleDifference(angle,target);
+ return f(angle+(Math.abs(delta)<=f(Math.PI/1800)?0:Math.max(-limit,Math.min(limit,delta))));
+}
 
 export type NativeSweepRibbon={positions:readonly number[];alpha:number;endAlpha:number};
 /** 08CD30/093400 installs this arena for the live boss selected by 040190. */
@@ -270,6 +285,8 @@ export class NativeBigBangController<T=unknown>{
  private windup?:NativeEmitterHandle;
  private armCharge?:NativeEmitterHandle;
  private sweep?:{actor:NativePoolActor;emitter?:NativeEmitterHandle;elapsed?:number;direction?:number};
+ private heldBomb?:BigBangBomb;
+ private readonly bombs=new Set<BigBangBomb>();
  private arena?:NativeBigBangArena;
  readonly actor:NativePoolActor;
  private readonly pool:NativeActorPool<T>;
@@ -403,7 +420,7 @@ export class NativeBigBangController<T=unknown>{
   const reacted=work.getInt8(113)<0;
   const damaged=work.getInt16(98,true)-hp>this.parameter(5484);
   const action=reacted&&hits===1?11:plan[slot][Number(damaged)];
-  if(action!==3&&action!==4&&action!==11)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
+  if(action!==3&&action!==4&&action!==10&&action!==11)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
   work.setUint8(125,hits);
   if(reacted)work.setUint8(113,0);
   if(action===11&&reacted&&hits===1){
@@ -413,6 +430,7 @@ export class NativeBigBangController<T=unknown>{
   }
   work.setUint16(122,slot+1,true);
   if(action===11){this.startArmCounter();return;}
+  if(action===10){this.startBombAttack(clock);return;}
   work.setUint16(144,action,true);work.setInt16(148,1920,true);work.setUint16(152,1,true);
   if(this.model.channels[0]!.clip!==100)this.request(100);
   const position=this.bone(this.model,8,[0,-.25,0],clock);
@@ -462,17 +480,19 @@ export class NativeBigBangController<T=unknown>{
   const position:WorldPoint=[f(from[0]+f(f(to[0]-from[0])*f(.8))),f(from[1]+f(f(to[1]-from[1])*f(.8))),-5.5];
   this.bindings.effect(160,position,3);
  }
- private hitCapsules(from:WorldPoint,to:WorldPoint,radius:number){
-  const {actor}=this,hit=new Set<NativePoolActor>();
-  for(const {actor:target,impact} of nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,1,0,0)){
+ private hitCapsules(from:WorldPoint,to:WorldPoint,radius:number,source=this.actor){
+  const hit=new Set<NativePoolActor>();
+  for(const {actor:target,impact} of nativeCapsuleContacts(this.pool.actors,source,from,to,radius,1,0,0)){
    if(target.stageFlags&1||!(target.flags&1)||hit.has(target))continue;
    hit.add(target);
    target.word(1368,1);target.word(1370,8);target.bytes[1372]=1;
-   target.hitSource={actor,generation:actor.allocationGeneration};
+   target.hitSource={actor:source,generation:source.allocationGeneration};
    target.stageFlags|=8;
    impact.forEach((n,i)=>target.float(40+4*i,n));
    target.word(38,target.u16(36));target.word(36,1);
   }
+  const player=this.pool.lifecycle.players.player;
+  return player instanceof NativePoolActor&&hit.has(player);
  }
  private shake(strength:number,ticks:number,frequency=.7){
   const {globals}=this.bindings,amplitude=f(strength);
@@ -519,6 +539,7 @@ export class NativeBigBangController<T=unknown>{
   const {actor}=this,work=actor.workView;
   this.releaseBeams();
   this.releaseSweep();
+  if(this.heldBomb)this.releaseBomb(this.heldBomb);
   work.setInt8(113,-reaction);
   work.setUint16(144,action,true);work.setUint8(125,work.getUint8(125)+1);
   const flags=work.getUint8(176);
@@ -636,6 +657,205 @@ export class NativeBigBangController<T=unknown>{
   }else if(channel.clip===end&&(channel.flags&1)){
    this.idle();
   }
+ }
+ /** 01B9F0/01D990. The bomb uses the ordinary shootable-object mailbox
+  * when released. PCHR84's other launcher does not own this lease. */
+ private startBombAttack(clock:NativeWorldClock){
+  const b=this.bindings,work=this.actor.workView;
+  work.setUint16(144,10,true);work.setUint16(152,1,true);
+  work.setInt16(148,1920,true);work.setUint8(172,0);
+  if(this.model.channels[0]!.clip!==100)this.request(100);
+  const warning=this.bone(this.model,8,[0,-.25,0],clock);
+  b.cue(565);
+  const before=b.effect(153,warning,1);
+  if(this.heldBomb)this.releaseBomb(this.heldBomb);
+  try{this.heldBomb=this.createBomb(clock);}
+  finally{before?.cancelBeforeUpdate();}
+  b.cue(565);this.windup=b.effect(154,warning,1);
+ }
+ private createBomb(clock:NativeWorldClock){
+  const {pool,bindings:b}=this;
+  b.cue(570);
+  const actor=pool.allocate(84,0);
+  if(!actor?.model||!actor.physics)throw Error('Native 01D990 Big Bang bomb allocation failed');
+  let marker:NativePoolActor|null=null,bomb:BigBangBomb|undefined;
+  try{
+   marker=pool.allocate(270,1);
+   if(!marker?.model)throw Error('Native 01D9EF Big Bang bomb marker allocation failed');
+   const {model,physics:body}=actor;
+   body.flags|=0x93;
+   this.placement.place(actor,[0,-2.75,0],0);
+   model.parent=this.actor.attachments[2]?.model??null;
+   if(!model.parent)throw Error('Native 01DA5D Big Bang bomb arm unavailable');
+   model.word(224,-1);model.heading=f(Math.PI);model.float(128,f(-Math.PI/2));
+   marker.model.parent=model;
+   for(let i=0;i<body.view.getInt32(1584,true);i++)body.float(1400+4*i,f(body.f32(1400+4*i)*f(7.5)));
+   const speed=f(this.parameter(5540)/1000);
+   bomb={actor,generation:actor.allocationGeneration,marker,markerGeneration:marker.allocationGeneration,
+    phase:'carried',speed:speed>0?speed:1,charge:0,ticks:0,hits:0,cooldown:0};
+   this.bombs.add(bomb);
+   actor.update=(_actor,sample)=>this.advanceBomb(bomb!,sample);
+   this.growBomb(bomb,clock);
+   bomb.cloud=b.effect(158,this.bombEffectPoint(actor,clock),7.5);
+   return bomb;
+  }catch(error){
+   if(bomb)this.releaseBomb(bomb);
+   else{if(marker)pool.lifecycle.release(marker);pool.lifecycle.release(actor);}
+   throw error;
+  }
+ }
+ private growBomb(bomb:BigBangBomb,clock:NativeWorldClock){
+  if(bomb.charge>=60)return;
+  const model=bomb.actor.model!,part=f((bomb.charge=Math.min(60,f(bomb.charge+clock.normalizedDelta)))/60);
+  const scale=f(f(part*part)*f(model.i16(224)<0?7.5:1));
+  model.float(120,scale);model.scaleZ=scale;model.flags&=~0x1000;
+ }
+ private bombEffectPoint(actor:NativePoolActor,clock:NativeWorldClock):WorldPoint{
+  const p=this.bone(actor.model!,0,[0,0,0],clock);
+  p[2]=f(p[2]-3);
+  return p;
+ }
+ private advanceBombAttack(clock:NativeWorldClock,player:NativePoolActor){
+  const work=this.actor.workView,channel=this.model.channels[0]!,b=this.bindings,bomb=this.heldBomb;
+  if(bomb){
+   const carried=bomb.actor.model!,target=player.physics?.position;
+   if(!carried.parent||!target)throw Error('Native 01A167 Big Bang bomb aiming owner unavailable');
+   const position=this.bone(carried.parent,-1,[...bomb.actor.physics!.position],clock);
+   carried.heading=f(Math.atan2(f(target[1]-position[1]),f(target[0]-position[0])));
+   carried.float(128,0);carried.float(132,0);carried.flags&=~0x1000;
+  }
+  const stage=work.getUint16(152,true);
+  if(stage===1){
+   const remaining=Math.max(0,work.getInt16(148,true)-clock.integerDelta);
+   work.setInt16(148,remaining,true);
+   if(!remaining){work.setUint16(152,0,true);this.setWeakPoint(3);this.windup?.stop();this.windup=undefined;this.request(105,true);}
+   return;
+  }
+  if(stage===10){
+   work.setUint8(120,4);
+   const reaction=work.getInt8(113);
+   if(reaction>0){this.enterStagger(13,reaction);return;}
+  }
+  if(channel.clip===105){
+   work.setUint16(152,10,true);
+   if(channel.flags&1)this.request(106,true);
+  }else if(channel.clip===106){
+   work.setUint16(152,10,true);
+   if(channel.flags&4){
+    if(channel.commands&0x1000000)b.cue(571);
+    if(channel.commands&0x200000){
+     const flags=work.getUint8(176);
+     if(!(flags&4)){work.setUint8(176,flags|4);b.flag(1483);}
+     if(!bomb)throw Error('Native 01A38E Big Bang bomb no longer held');
+     this.launchBomb(bomb,clock);
+    }
+   }
+   if(channel.flags&1){this.request(0);work.setInt16(148,1920,true);}
+  }else if(channel.clip===0){
+   work.setUint8(120,4);
+   if(!work.getUint8(172)){
+    const remaining=Math.max(0,work.getInt16(148,true)-clock.integerDelta);
+    work.setInt16(148,remaining,true);
+    if(!remaining)this.request(107,true);
+   }
+   work.setUint8(172,0);
+  }else if(channel.clip===107){
+   work.setUint16(152,0,true);
+   if(channel.flags&1)this.idle();
+  }
+ }
+ private launchBomb(bomb:BigBangBomb,clock:NativeWorldClock){
+  const {actor}=bomb,model=actor.model!,body=actor.physics!;
+  const position=this.bone(model.parent!,Math.abs(model.i16(224)),[...body.position],clock);
+  actor.flags|=0x4400;model.parent=null;model.word(224,Math.abs(model.i16(224)));
+  this.placement.place(actor,position,0);
+  body.flags&=~0x80;model.flags=(model.flags|0x40)&~0x1000;
+  model.float(120,7.5);model.scaleZ=7.5;model.float(128,0);
+  bomb.phase='homing';this.heldBomb=undefined;
+  const actors=this.pool.lifecycle;
+  bomb.loop=this.bindings.bombLoop?.(()=>{
+   const player=actors.players.player;
+   if(!(player instanceof NativePoolActor)||!player.physics||!actors.owns(actor)||actor.allocationGeneration!==bomb.generation||!actor.physics)return 5;
+   const distance=bombDistance(bombVector(player.physics.position,actor.physics.position));
+   const fraction=distance<20?1:distance>200?0:f(1-f(f(distance-20)/180));
+   return Math.trunc(f(fraction*fraction)*95+5);
+  });
+ }
+ private releaseBomb(bomb:BigBangBomb){
+  if(this.heldBomb===bomb)this.heldBomb=undefined;
+  this.bombs.delete(bomb);bomb.cloud?.stop();bomb.loop?.stop();
+  const {actor,marker}=bomb,actors=this.pool.lifecycle;
+  if(actors.owns(marker)&&marker.allocationGeneration===bomb.markerGeneration)actors.release(marker);
+  if(actors.owns(actor)&&actor.allocationGeneration===bomb.generation)actors.release(actor);
+ }
+ private bombVolume(from:WorldPoint,to:WorldPoint){
+  const dx=f(to[0]-from[0]),dy=f(to[1]-from[1]);
+  const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+  const fraction=distance<10?1:f(1-Math.max(f(.05),Math.min(f(.95),f(f(distance-10)/200))));
+  return Math.trunc(f(f(fraction*fraction)*100));
+ }
+ private advanceBomb(bomb:BigBangBomb,clock:NativeWorldClock){
+  const b=this.bindings,{actor}=bomb,body=actor.physics!,model=actor.model!,actors=this.pool.lifecycle;
+  if((b.bombEnabled&&!b.bombEnabled())||!actors.owns(bomb.marker)||bomb.marker.allocationGeneration!==bomb.markerGeneration){this.releaseBomb(bomb);return;}
+  const player=actors.players.player;
+  if(!(player instanceof NativePoolActor)||!player.physics)throw Error('Native 01CEF0 Big Bang bomb player unavailable');
+  bomb.cooldown=Math.max(0,bomb.cooldown-clock.integerDelta);
+  if(bomb.cloud?.alive())bomb.cloud.move(this.bombEffectPoint(actor,clock));
+  if(bomb.phase==='carried'){this.growBomb(bomb,clock);return;}
+  const work=this.actor.workView;
+  work.setUint8(172,work.getUint8(172)+1);
+  if(actor.u16(36)===1){
+   const selection=actor.u16(1370);
+   actor.stageFlags&=~8;actor.word(38,1);actor.word(36,0);
+   if(!bomb.cooldown&&bomb.phase!=='returned'){
+    b.cue(574,this.bombVolume(body.position,player.physics.position));
+    if(selection===3){
+     bomb.hits++;bomb.cooldown=1920;
+     if(bomb.hits>=this.parameter(5488)){bomb.phase='returned';bomb.ticks=28800;}
+    }
+   }
+  }
+  if(bomb.phase==='returned'){this.returnBomb(bomb,clock,player.physics.position);return;}
+  bomb.ticks+=clock.integerDelta;
+  const [x,y,z]=model.position;
+  if(bomb.ticks>=19200){b.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;}
+  const hit=this.hitCapsules([x,y,z],[x,y,z],2.5,actor);
+  if(hit||body.contactFlags&4){
+   if(hit)b.cue(573,this.bombVolume(body.position,player.physics.position));
+   b.effect(159,[x,y,f(z-2.5)],1);this.releaseBomb(bomb);return;
+  }
+  const [px,py,pz]=player.physics.position,delta=bombVector([px,py,f(f(pz+2.5)+1)],body.position);
+  if(bombDistance(bombVector(player.physics.position,body.position))<1){b.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;}
+  model.heading=f(Math.atan2(delta[1],delta[0]));
+  const step=f(f(bomb.speed*f(.12))*clock.normalizedDelta);
+  body.pendingMovement[0]=f(f(Math.cos(model.heading))*step);
+  body.pendingMovement[1]=f(f(Math.sin(model.heading))*step);
+  if(body.position[2]>-6){
+   const length=bombDistance(delta),pitch=bombFacing(model.f32(128),length?f(-delta[2]/length):0,f(f(clock.normalizedDelta*f(Math.PI/180))*f(.6)));
+   model.float(128,pitch);
+   body.pendingMovement[2]=f(f(step*pitch)*f(-4.2));
+  }
+ }
+ /** 01C530 borrows the same weak-point test that handles player rounds. */
+ private returnBomb(bomb:BigBangBomb,clock:NativeWorldClock,player:WorldPoint){
+  const {actor}=bomb,b=this.bindings,body=actor.physics!,model=actor.model!;
+  const point:WorldPoint=[...model.position];
+  const contacts=nativeCapsuleContacts(this.pool.actors,actor,point,point,2.5,12,0,0);
+  for(const contact of contacts){
+   if(contact.actor.id!==121&&(contact.actor.id!==118||contact.region!==1))continue;
+   const damage=this.parameter(5480),tuning=nativeBigBangTuning(b.params,b.paramBase);
+   const damaged=applyNativeBigBangWeakPoint(this.actor,3,damage,tuning,b.flag);
+   if(damaged)b.weakPointSurface?.(this.actor);
+   // The PCHR84 receiver emits its own burst before the returning shell's impact.
+   b.effect(159,point,damaged?4:.5);
+   b.cue(573,this.bombVolume(body.position,player));b.effect(159,point,2);
+   this.releaseBomb(bomb);return;
+  }
+  const delta=bombVector(this.bone(this.model,8,[0,0,0],clock),body.position),length=bombDistance(delta);
+  if(!length)return;
+  model.float(128,f(-delta[2]/length));
+  const step=f(f(.4)*clock.normalizedDelta);
+  for(let i=0;i<3;i++)body.pendingMovement[i]=f(f(delta[i]/length)*step);
  }
  private advanceStagger(clock:NativeWorldClock,player:NativePoolActor){
   const work=this.actor.workView,channel=this.model.channels[0]!,stage=work.getUint16(152,true);
@@ -852,9 +1072,10 @@ export class NativeBigBangController<T=unknown>{
    work.setInt16(148,elapsed,true);
    if(elapsed>=1920)this.selectAttack(clock);
   }else if(action===3)this.advanceLaser(clock);
-  else if(action===4||action===11||action===13||action===14||action===15||action===16){
+  else if(action===4||action===10||action===11||action===13||action===14||action===15||action===16){
    if(!(player instanceof NativePoolActor))throw Error('Native 0195A0 Big Bang player owner unavailable');
    if(action===4)this.advanceSweep(clock,player);
+   else if(action===10)this.advanceBombAttack(clock,player);
    else if(action===11)this.advanceArmCounter(clock,player);
    else if(action===15||action===16)this.advanceDefeat(clock,player);
    else this.advanceStagger(clock,player);
@@ -877,6 +1098,7 @@ export class NativeBigBangController<T=unknown>{
   this.windup?.stop();this.windup=undefined;
   this.releaseBeams();
   this.releaseSweep();
+  for(const bomb of this.bombs)this.releaseBomb(bomb);
   if(this.actor.workView.getUint16(144,true)===11)this.releaseArmCounter();
   this.arena?.dispose();
   this.pool.lifecycle.release(this.marker);
