@@ -558,8 +558,8 @@ class PlacedEnemyController {
   }
   if(hit.selection===10){this.applyBallFallImpact(frame,hit);return;}
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
-  if(this.kind===5&&(hit.selection===4||hit.selection===8)){this.applyBallHeavyHit(frame,hit);return;}
-  if(this.kind===5&&hit.priority&&hit.selection!==5&&hit.selection!==6)
+  if(this.kind===5&&hit.selection===8){this.applyBallHeavyHit(frame,hit);return;}
+  if(this.kind===5&&hit.priority&&![4,5,6,15,16].includes(hit.selection))
    throw Error('Native0371A0 class5 hit reaction unavailable: '+hit.selection);
   if(this.rampage){
    // 067A60 turns an ordinary contact into the wake action outside these
@@ -603,7 +603,8 @@ class PlacedEnemyController {
    return;
   }
   if(hit.selection===15||hit.selection===16){
-   this.applyScissorHit(frame,hit);
+   if(this.kind===5)this.applyBallScissorHit(frame,hit);
+   else this.applyScissorHit(frame,hit);
    return;
   }
   if(hit.selection===4){
@@ -739,10 +740,10 @@ class PlacedEnemyController {
    this.restoreDefaultTarget(frame.player);
   }
  }
- /** 066710 and the +288/+336 thunks queue an ordinary 029500 flinch before the roll. */
+ /** 066710 and the +288/+336/+392 thunks queue a 029500 flinch before the roll. */
  private applyBallHit(frame:ClassZeroFrame,hit:StandardHit){
   const {actor,attack,aiOwner}=this,work=actor.workView,command=work.getInt16(190,true);
-  if(!hit.priority||command===47||command===55||command===56){this.pendingHit=null;return;}
+  if(!hit.priority||command===47||command===55||command===56){this.pendingHit=null;return false;}
   const weak=hit.selection===0&&hit.priority===2;
   if(!attack||!aiOwner||weak&&!frame.weakShot)throw Error('Native066710 ball hit owner unavailable');
   const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
@@ -758,18 +759,35 @@ class PlacedEnemyController {
   this.startFlinch();
   this.ballRollQueued=true;
   this.pendingHit=null;
-  const damage=weak?this.weakPointDamage:Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
+  let damage=hit.damage;
+  if(weak)damage=this.weakPointDamage;
+  else if(hit.selection<=10)damage=Math.trunc(Math.imul(damage,work.getInt16(210+2*hit.selection,true))/100);
   this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
   // 03F870 notifies the nearby controllers before 036230 on the hit actor.
   frame.notifyHit(actor,hit.bearing,this.noticeRadius);
   if(weak){attack.playCue(101);frame.weakShot!.charge();}
   else if(hit.selection===7)this.emitMeleeImpact(frame,hit);
-  else if(!this.hitEffectCooldown){
+  else if(hit.selection!==15&&!this.hitEffectCooldown){
    if(!frame.impact)throw Error('Native0321E0 ball shot impact owner unavailable');
    frame.impact(hit.origin,hit.selection);this.hitEffectCooldown=4;
   }
+  return true;
  }
- /** 066600 handles Dance/Blast, selecting retreat or 0664F0 from the hit direction and action. */
+ /** +392 → 066710 for normal scissors, +384 → 038720 → 0664F0 for the charged hit. */
+ private applyBallScissorHit(frame:ClassZeroFrame,hit:StandardHit){
+  if(hit.selection===15){
+   this.emitScissorImpact(frame,hit,this.applyBallHit(frame,hit));
+   return;
+  }
+  if(!this.attack)throw Error('Native038720 ball hit cue owner unavailable');
+  this.pendingHit=null;
+  this.hitFromBehind=Math.abs(nativeAngleDifference(this.actor.model!.heading,hit.bearing))>=f(Math.PI/2);
+  this.hitSelection=16;this.weakDefeat=false;this.cautiousSight=false;
+  this.attack.playCue(50024);
+  this.startBallForcedFall(hit.bearing);
+  this.emitScissorImpact(frame,hit,true);
+ }
+ /** 066600 handles Blast, selecting retreat or 0664F0 from the hit direction and action. */
  private applyBallHeavyHit(frame:ClassZeroFrame,hit:StandardHit){
   const {actor,attack}=this,work=actor.workView,command=work.getInt16(190,true);
   this.pendingHit=null;
@@ -835,10 +853,11 @@ class PlacedEnemyController {
   const {actor,attack}=this,model=actor.model!,work=actor.workView;
   if(this.rescue)throw Error('Native0371A0 rescue dance reaction unavailable');
   const guarded=this.kind===4&&hit.priority===3;
+  const rolling=this.kind===5&&work.getInt16(190,true)===55; // 040020 → 037C30 only when not rolling.
   if(!this.hitEffectCooldown&&!frame.impact)throw Error('Native0379A0 dance impact owner unavailable');
   if(guarded){
    if(work.getInt16(190,true)!==27)this.beginShieldGuard(); // 040070
-  }else{
+  }else if(!rolling){
    const player=frame.player?.model;
    if(!player||!attack)throw Error('Native039AC0 dance player or cue owner unavailable');
    const scout=this.kind===1;
@@ -861,7 +880,7 @@ class PlacedEnemyController {
    this.startSequence(danceReaction);
    attack.playCue(50030);
   }
-  if(!this.hitEffectCooldown){frame.impact!(hit.origin,4,!guarded);this.hitEffectCooldown=4;}
+  if(!this.hitEffectCooldown){frame.impact!(hit.origin,4,!guarded&&!rolling);this.hitEffectCooldown=4;}
   this.pendingHit=null;
  }
  /** 0371A0 dispatches 15 via virtual 392 → 272, and 16 via 384. */
@@ -897,8 +916,13 @@ class PlacedEnemyController {
   }
   this.pendingHit=null;
   this.pendingDamage=Math.min(999999,this.pendingDamage+hit.damage);
+  this.emitScissorImpact(frame,hit,true);
+ }
+ /** 0379A0 emits the contact on a rejected hit as well, but only a live reaction recharges. */
+ private emitScissorImpact(frame:ClassZeroFrame,hit:StandardHit,reacted:boolean){
+  if(!frame.enemyEffect||(reacted&&!frame.scissorCharge))throw Error('Native0379A0 scissor impact owner unavailable');
   frame.enemyEffect(122,[...hit.origin],0);
-  frame.scissorCharge();
+  if(reacted)frame.scissorCharge!();
  }
  /** 069830 uses +40(2) for layered recoil and +256/037630 for a full flinch. */
  private applyClassThreeBullet(frame:ClassZeroFrame,hit:StandardHit,damage:number,weak:boolean){

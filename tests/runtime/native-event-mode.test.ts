@@ -5025,8 +5025,10 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
     releaseTexture:id=>residueReleased.push(id),occupied:()=>false});
    const aiming=new NativePlayerAiming(pool,startup,residueUi);
    let aiChoice:number|undefined,aiArgument=0,scoutAlarms=0;
+   let ballScissorCharges=0;
    const enemies=new NativePlacedEnemies(factory,{placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true,
     surfaceGlobals:startup,beginControl:style=>controlStyles.push(style),
+    scissorCharge:()=>{ballScissorCharges++;},
     projectileRandom:g.random,
     contactProjectileSpread:Math.fround(params.readInt32LE(Number(params.readBigUInt64LE(24))+1296)/100),
     flyingWindupTicks:params.readInt16LE(Number(params.readBigUInt64LE(24))+1308),
@@ -5451,6 +5453,45 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         for(let n=0;n<100&&pool.lifecycle.owns(falling);n++)fallFrame();
         assert.ok(!pool.lifecycle.owns(falling));assert.equal(recordedDefeats.at(-1),38);
        }finally{enemies.discard(falling);}
+       await resources.effect(NATIVE_SCISSOR_EFFECT);
+       const scissorTarget=spawnFall();
+       assert.ok(scissorTarget instanceof NativePoolActor);
+       try{
+        const action=()=>scissorTarget.workView.getInt16(190,true),hp=()=>scissorTarget.workView.getInt16(80,true);
+        const [x,y,z]=scissorTarget.model!.position,halfWidth=scissorTarget.physics!.halfX,initialHp=hp();
+        const effectsBefore=explosions.filter(id=>id===NATIVE_SCISSOR_EFFECT).length;
+        const cut=(kind:15|16)=>{
+         assert.ok(enemies.offerScissorHit(scissorTarget,[x+2,y,z],[x+.2,y,z],40,kind));
+         enemies.updateControllers(2,clock,sweepPose,motion);
+        };
+        cut(15);
+        assert.equal(action(),23);assert.equal(ballScissorCharges,1);
+        for(let n=0;n<180&&action()!==55;n++)tick(()=>{
+         scissorTarget.model!.flags&=~0x1000;motion.update(scissorTarget.model!,clock);
+        });
+        assert.equal(action(),55);assert.equal(hp(),initialHp-40);
+        cut(15);
+        assert.equal(action(),55);assert.equal(ballScissorCharges,1);assert.equal(hp(),initialHp-40);
+        assert.ok(enemies.offerStandardHit(scissorTarget,[x+2,y,z],[x+.2,y,z],0,320,false,4));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(action(),55);assert.equal(hp(),initialHp-40);
+        cut(16);
+        assert.equal(action(),47);assert.equal(ballScissorCharges,2);assert.equal(hp(),initialHp-40);
+        assert.equal(scissorTarget.physics!.halfX,Math.fround(halfWidth*.5));
+        assert.equal(explosions.filter(id=>id===NATIVE_SCISSOR_EFFECT).length,effectsBefore+3);
+       }finally{enemies.discard(scissorTarget);}
+       const dancer=spawnFall();
+       assert.ok(dancer instanceof NativePoolActor);
+       try{
+        const [x,y,z]=dancer.model!.position,hp=dancer.workView.getInt16(80,true);
+        assert.ok(enemies.offerStandardHit(dancer,[x+2,y,z],[x+.2,y,z],0,320,false,4));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(dancer.workView.getInt16(190,true),27);
+        for(let n=0;n<4;n++)tick(()=>{
+         dancer.model!.flags&=~0x1000;motion.update(dancer.model!,clock);
+        });
+        assert.equal(dancer.workView.getInt16(80,true),hp);
+       }finally{enemies.discard(dancer);}
        const safeMap=map;
        const advanceHazardControllers=(afterMotion?:()=>void)=>{
         enemies.updateControllers(0,clock,sweepPose,motion);
