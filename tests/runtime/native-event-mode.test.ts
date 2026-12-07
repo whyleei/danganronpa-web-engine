@@ -11,7 +11,7 @@ import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts'
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
-import {nativeBigBangTuning} from '../../src/runtime/native-big-bang-combat.ts';
+import {applyNativeBigBangWeakPoint,nativeBigBangTuning} from '../../src/runtime/native-big-bang-combat.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -2030,12 +2030,41 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    enemies.discard(boss);
    assert.equal(actors.placedCount,0);assert.equal(actors.players.controllerCount,0);
    assert.ok([boss,marker,...beams].every(actor=>!actors.owns(actor)));
-   assert.deepEqual(flags,[]);
+   assert.equal(flags.length,0);
    globals.byte(0x7eaac4,0);
    const easy=await enemies.create(record.data,record.index);
    assert.ok(easy instanceof NativePoolActor);
    assert.equal(easy.workView.getInt16(96,true),15000);
    enemies.discard(easy);
+   globals.byte(0x7eaac4,1);
+   const staggered=await enemies.create(record.data,record.index);
+   assert.ok(staggered instanceof NativePoolActor);
+   const state=staggered.workView,model=staggered.model!,channel=model.channels[0]!;
+   const indicator=[...actors.ordered()].find(actor=>actor.id===320)!.model!;
+   let ticks=0;
+   while(channel.clip!==110&&ticks++<720)tick();
+   assert.equal(channel.clip,110);
+   tick();
+   const parametersBase=Number(parameters.getBigUint64(24,true));
+   const damage=nativeBigBangTuning(parameters,parametersBase);
+   const threshold=damage.reactionThresholds.find(value=>value>0&&value<30000);
+   assert.ok(threshold);
+   assert.equal(applyNativeBigBangWeakPoint(staggered,0,threshold,damage,id=>flags.push(id)),true);
+   assert.ok(state.getInt8(113)>0);
+   tick();
+   assert.equal(state.getUint16(144,true),14);
+   assert.equal(state.getUint8(125),1);
+   assert.ok(state.getInt8(113)<0);
+   assert.equal(flags.filter(id=>id===1482).length,1);
+   assert.ok(staggered.stageFlags&1);assert.equal(indicator.flags&1,0);
+   const staggerClips=new Set<number>();
+   ticks=0;
+   while(state.getUint16(144,true)===14&&ticks++<840){staggerClips.add(channel.clip);tick();}
+   assert.equal(state.getUint16(144,true),1);
+   for(const clip of [127,128,129])assert.ok(staggerClips.has(clip));
+   assert.ok(cues.includes(1175));
+   assert.equal(staggered.stageFlags&1,0);assert.ok(indicator.flags&1);
+   enemies.discard(staggered);
   }finally{actors.clearPlayers();actors.releaseAll();}
  }finally{await reader.close();}
 });

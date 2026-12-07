@@ -102,7 +102,7 @@ export class NativeBigBangImpact {
 
 export const NATIVE_BIG_BANG_MODELS=[320,322] as const;
 export const NATIVE_BIG_BANG_EFFECTS=[153,160,177] as const;
-export const NATIVE_BIG_BANG_CUES=[565,575,576,1174] as const;
+export const NATIVE_BIG_BANG_CUES=[565,575,576,1174,1175] as const;
 
 export type NativeBigBangBindings={
  globals:NativePlayerStartupGlobals; motion:NativeModelMotion; pose:()=>NativeModelPose|undefined;
@@ -234,6 +234,10 @@ export class NativeBigBangController<T=unknown>{
  private idle(){
   const {workView:work,physics}=this.actor;
   this.releaseBeams();
+  if(work.getUint16(144,true)===14){
+   this.actor.stageFlags&=~1;
+   this.marker.model!.flags|=1;
+  }
   work.setUint16(144,1,true);
   physics!.position.forEach((n,i)=>work.setFloat32(48+4*i,n,true));
   work.setInt16(148,0,true);
@@ -324,7 +328,12 @@ export class NativeBigBangController<T=unknown>{
   }
   if((channel.flags&4)&&(channel.commands&0x200000))this.strike(pattern,clock);
   if(channel.clip===108&&(channel.flags&1))this.request(start,true);
-  if(work.getInt8(113)>0)throw Error('Native 01DE10 Big Bang stagger action 14 unavailable');
+  const reaction=work.getInt8(113);
+  if(reaction>0){
+   work.setInt8(113,-reaction);
+   this.enterLaserStagger();
+   return;
+  }
   if(channel.clip===start&&(channel.flags&1)){
    this.request(loop);
    work.setInt16(148,0,true);
@@ -336,6 +345,49 @@ export class NativeBigBangController<T=unknown>{
   }else if(channel.clip===end){
    work.setUint8(120,4);
    work.setInt16(148,Math.max(0,work.getInt16(148,true)-clock.integerDelta),true);
+   if(channel.flags&1)this.idle();
+  }
+ }
+ /** 01B870 posts the first stagger flag and retains the weak-point marker
+  * until the common 01E7A0 exit. The variant comes from channel history. */
+ private enterLaserStagger(){
+  const {actor}=this,work=actor.workView;
+  this.releaseBeams();
+  work.setUint16(144,14,true);work.setUint8(125,work.getUint8(125)+1);
+  const flags=work.getUint8(176);
+  if(!(flags&2)){work.setUint8(176,flags|2);this.bindings.flag(1482);}
+  actor.stageFlags|=1;
+  const previous=this.model.channels[0]!.previousClip;
+  this.request(previous===110?135:previous===141?143:previous===145?147:126);
+  this.marker.model!.flags&=~1;
+  work.setUint16(152,100,true);work.setInt16(148,0,true);
+ }
+ private advanceStagger(clock:NativeWorldClock,player:NativePoolActor){
+  const work=this.actor.workView,channel=this.model.channels[0]!,stage=work.getUint16(152,true);
+  if(stage===100){
+   if(channel.flags&1){this.bindings.cue(1175);this.request(127,true);work.setUint16(152,0,true);}
+   return;
+  }
+  if(channel.clip===127&&(channel.flags&1)){
+   this.request(128,true);
+   work.setUint16(152,1,true);
+   return;
+  }
+  if(stage===1){
+   const position=player.physics?.position;
+   if(!position)throw Error('Native 019751 Big Bang player body unavailable');
+   const [x,y]=this.bone(this.model,10,[0,0,0],clock);
+   const dx=f(position[0]-x),dy=f(position[1]-y);
+   const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+   // 058900 rejects Komaru (PCHR 1–3) and these busy player actions.
+   if(distance<14&&(player.id<1||player.id>3)&&[0,2,15,18].includes(player.u16(36)))
+    throw Error('Native 01979A Big Bang close-range finisher target unavailable');
+   work.setUint8(120,4);
+   const elapsed=work.getInt16(148,true)+clock.integerDelta;
+   work.setInt16(148,elapsed,true);
+   if(elapsed>=9600){work.setUint16(152,2,true);this.request(129);}
+  }else if(stage===2){
+   work.setUint8(120,4);
    if(channel.flags&1)this.idle();
   }
  }
@@ -398,6 +450,10 @@ export class NativeBigBangController<T=unknown>{
    work.setInt16(148,elapsed,true);
    if(elapsed>=1920)this.selectAttack(clock);
   }else if(action===3)this.advanceLaser(clock);
+  else if(action===14){
+   if(!(player instanceof NativePoolActor))throw Error('Native 0195A0 Big Bang player owner unavailable');
+   this.advanceStagger(clock,player);
+  }
   else throw Error('Native 01D080 Big Bang action '+action+' unavailable');
  }
  private releaseBeams(){
