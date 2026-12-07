@@ -288,6 +288,7 @@ export class NativePlayerShots<T>{
  advanceRadialEffects(amount:number,pose:NativeModelPose,clock:NativeWorldClock){this.bigBangImpact.advance(amount,pose,clock);}
  radialSurface(model:NativeActorModel){return this.bigBangImpact.forModel(model);}
  startBigBangWeakPointSurface(actor:NativePoolActor){this.bigBangImpact.start(actor);}
+ startBigBangRetreatSurface(actor:NativePoolActor){this.bigBangImpact.startRetreat(actor);}
  startBigBangArmSurface(actor:NativePoolActor){this.bigBangImpact.startArm(actor);}
  clearBigBangArmSurface(actor:NativePoolActor){this.bigBangImpact.clearArm(actor);}
  /** 0321E0/032140: bias the impact particle .3 toward the camera. */

@@ -59,6 +59,11 @@ const impactColors=[[0,0,0],[1,0,21/255],[1,1,2/255],[2/255,254/255,1],[1/255,12
 type Lease={actor:NativePoolActor;generation:number;model:NativeActorModel;modelGeneration:number};
 const borrow=(actor:NativePoolActor,model:NativeActorModel):Lease=>
  ({actor,generation:actor.allocationGeneration,model,modelGeneration:model.allocationGeneration});
+const radialProfiles={
+ impact:{bone:8,attack:1,hold:4,release:2,peak:1,shift:20,bands:[540,160]},
+ arm:{bone:0,attack:2,hold:120,release:2,peak:.5,shift:-.3,bands:[.5,5.5]},
+ retreat:{bone:8,attack:10,hold:30,release:10,peak:1,shift:.575,bands:[54,21.5]},
+} as const;
 
 /** 018060 -> 12A990. One render slot is shared by the head and body, with
  * its centre sampled once from the head's canonical bone 8 after phase 4. */
@@ -70,7 +75,8 @@ export class NativeBigBangImpact {
  private offset=0;
  private elapsed=0;
  private phase:0|1|2|3=0;
- private arm=false;
+ private profile:keyof typeof radialProfiles='impact';
+ private attackStep=0;
  private surface?:NativeRadialSurface;
  private live(lease:Lease){
   const {actor,model}=lease;
@@ -80,43 +86,56 @@ export class NativeBigBangImpact {
   const head=body.attachments[0];
   const color=impactColors[body.workView.getUint8(118)];
   if(!head?.model||!body.model||!color)throw Error('Native 018060 Big Bang radial surface unavailable');
-  this.head=borrow(head,head.model);this.body=borrow(body,body.model);
-  this.arm=false;this.rgb=color;this.offset=0;this.elapsed=0;this.phase=1;
+  this.begin('impact',borrow(head,head.model),borrow(body,body.model),color);
  }
  /** 019A23 uses the same native slot, a white ring and two alpha steps. */
  startArm(actor:NativePoolActor){
   if(!actor.model)throw Error('Native 019A26 Big Bang arm model unavailable');
-  this.head=borrow(actor,actor.model);this.body=this.head;
-  this.arm=true;this.rgb=[1,1,1];this.offset=0;this.elapsed=0;this.phase=1;
+  const arm=borrow(actor,actor.model);
+  this.begin('arm',arm,arm,[1,1,1]);
  }
- clearArm(actor:NativePoolActor){if(this.arm&&this.head?.actor===actor)this.clear();}
+ /** 01E5F0 uses the boss's bone 8 as the origin for both meshes. */
+ startRetreat(body:NativePoolActor){
+  const head=body.attachments[0];
+  if(!body.model||!head?.model)throw Error('Native 01E5F0 Big Bang retreat surface unavailable');
+  this.begin('retreat',borrow(head,head.model),borrow(body,body.model),[1,0,0]);
+ }
+ private begin(profile:keyof typeof radialProfiles,head:Lease,body:Lease,color:typeof this.rgb){
+  this.head=head;this.body=body;this.profile=profile;this.rgb=color;
+  const {peak,attack}=radialProfiles[profile];
+  this.attackStep=f(f(peak-this.alpha)/attack);
+  this.offset=0;this.elapsed=0;this.phase=1;
+ }
+ clearArm(actor:NativePoolActor){if(this.profile==='arm'&&this.head?.actor===actor)this.clear();}
  advance(amount:number,pose:NativeModelPose,clock:NativeWorldClock){
   if(!this.head||!this.body)return;
-  const head=this.live(this.head);
-  if(!head||!this.live(this.body)){this.clear();return;}
-  const target=this.arm ? .5 : 1;
+  const head=this.live(this.head),body=this.live(this.body);
+  if(!head||!body){this.clear();return;}
+  const {peak,hold,release,shift,bands,bone}=radialProfiles[this.profile];
   if(this.phase===1){
-   this.alpha=Math.min(target,this.alpha+(this.arm ? .25 : 1));
-   if(this.alpha===target)this.phase=2;
-  }else if(this.phase===2){this.elapsed+=amount;if(this.elapsed>=(this.arm?120:4))this.phase=3;}
-  else this.alpha=Math.max(0,this.alpha-target*.5);
+   this.alpha=Math.min(peak,f(this.alpha+this.attackStep));
+   if(this.alpha===peak)this.phase=2;
+  }else if(this.phase===2){this.elapsed=f(this.elapsed+amount);if(this.elapsed>=hold)this.phase=3;}
+  else this.alpha=Math.max(0,f(this.alpha-f(peak/release)));
   if(!this.alpha){this.clear();return;}
-  pose.evaluate(head,clock);
-  const center=pose.bonePoint(head,this.arm?0:8,[0,0,0]);
+  const origin=this.profile==='retreat'?body:head;
+  pose.evaluate(origin,clock);
+  const center=pose.bonePoint(origin,bone,[0,0,0]);
   // 12AB85 wraps only when the next shift strictly exceeds the period.
-  if(this.arm){
-   this.offset=f(this.offset-f(.3));if(this.offset< -6)this.offset=f(this.offset+6);
-  }else{this.offset+=20;if(this.offset>700)this.offset-=700;}
-  this.surface={center,offset:this.offset,color:[...this.rgb,this.alpha],...(this.arm?{bands:[.5,5.5]}:{})};
+  const period=f(bands[0]+bands[1]);
+  this.offset=f(this.offset+f(shift));
+  if(this.offset>period)this.offset=f(this.offset-period);
+  else if(this.offset< -period)this.offset=f(this.offset+period);
+  this.surface={center,offset:this.offset,color:[...this.rgb,this.alpha],...(this.profile==='impact'?{}:{bands})};
  }
  forModel(model:NativeActorModel){
   if((this.head&&this.live(this.head)===model)||(this.body&&this.live(this.body)===model))return this.surface;
  }
- clear(){this.head=undefined;this.body=undefined;this.surface=undefined;this.alpha=0;this.phase=0;this.arm=false;}
+ clear(){this.head=undefined;this.body=undefined;this.surface=undefined;this.alpha=0;this.phase=0;}
 }
 
 export const NATIVE_BIG_BANG_MODELS=[84,270,309,317,318,319,320,322] as const;
-export const NATIVE_BIG_BANG_EFFECTS=[152,153,154,155,157,158,159,160,161,162,177,178] as const;
+export const NATIVE_BIG_BANG_EFFECTS=[152,153,154,155,156,157,158,159,160,161,162,177,178] as const;
 export const NATIVE_BIG_BANG_CUES=[565,567,568,569,570,571,572,573,574,575,576,578,579,580,581,582,583,586,1174,1175] as const;
 
 export type NativeBigBangBindings={
@@ -126,9 +145,10 @@ export type NativeBigBangBindings={
  effect:(id:number,position:WorldPoint,size:number)=>NativeEmitterHandle|undefined;
  armSurface?:{startArm:(actor:NativePoolActor)=>void;clearArm:(actor:NativePoolActor)=>void};
  weakPointSurface?:(actor:NativePoolActor)=>void;
+ retreatSurface?:(actor:NativePoolActor)=>void;
  bombLoop?:(volume:()=>number)=>{stop:()=>void};
  bombEnabled?:()=>boolean;
- defeatDistortion:()=>void;
+ landingDistortion:(kind:'retreat'|'defeat')=>void;
 };
 
 // 2DE7F0 / 2DE840. The two columns select the damage phase.
@@ -147,6 +167,7 @@ const laserBeams=[
 const f=Math.fround;
 type BigBangBomb={
  actor:NativePoolActor;generation:number;marker:NativePoolActor;markerGeneration:number;
+ side:0|1|2;wavePhase:number;waveAmplitude:number;
  phase:'carried'|'homing'|'returned';charge:number;ticks:number;speed:number;hits:number;cooldown:number;
  cloud?:NativeEmitterHandle;loop?:{stop:()=>void};
 };
@@ -285,7 +306,6 @@ export class NativeBigBangController<T=unknown>{
  private windup?:NativeEmitterHandle;
  private armCharge?:NativeEmitterHandle;
  private sweep?:{actor:NativePoolActor;emitter?:NativeEmitterHandle;elapsed?:number;direction?:number};
- private heldBomb?:BigBangBomb;
  private readonly bombs=new Set<BigBangBomb>();
  private arena?:NativeBigBangArena;
  readonly actor:NativePoolActor;
@@ -420,7 +440,6 @@ export class NativeBigBangController<T=unknown>{
   const reacted=work.getInt8(113)<0;
   const damaged=work.getInt16(98,true)-hp>this.parameter(5484);
   const action=reacted&&hits===1?11:plan[slot][Number(damaged)];
-  if(action!==3&&action!==4&&action!==10&&action!==11)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
   work.setUint8(125,hits);
   if(reacted)work.setUint8(113,0);
   if(action===11&&reacted&&hits===1){
@@ -431,6 +450,8 @@ export class NativeBigBangController<T=unknown>{
   work.setUint16(122,slot+1,true);
   if(action===11){this.startArmCounter();return;}
   if(action===10){this.startBombAttack(clock);return;}
+  if(action===5||action===7){this.startRetreat(action,clock);return;}
+  if(action!==3&&action!==4)throw Error('Native 01DE10 Big Bang action '+action+' unavailable');
   work.setUint16(144,action,true);work.setInt16(148,1920,true);work.setUint16(152,1,true);
   if(this.model.channels[0]!.clip!==100)this.request(100);
   const position=this.bone(this.model,8,[0,-.25,0],clock);
@@ -539,7 +560,7 @@ export class NativeBigBangController<T=unknown>{
   const {actor}=this,work=actor.workView;
   this.releaseBeams();
   this.releaseSweep();
-  if(this.heldBomb)this.releaseBomb(this.heldBomb);
+  this.releaseHeldBombs();
   work.setInt8(113,-reaction);
   work.setUint16(144,action,true);work.setUint8(125,work.getUint8(125)+1);
   const flags=work.getUint8(176);
@@ -668,14 +689,14 @@ export class NativeBigBangController<T=unknown>{
   const warning=this.bone(this.model,8,[0,-.25,0],clock);
   b.cue(565);
   const before=b.effect(153,warning,1);
-  if(this.heldBomb)this.releaseBomb(this.heldBomb);
-  try{this.heldBomb=this.createBomb(clock);}
+  this.releaseHeldBombs();
+  try{this.createBomb(clock,0);}
   finally{before?.cancelBeforeUpdate();}
   b.cue(565);this.windup=b.effect(154,warning,1);
  }
- private createBomb(clock:NativeWorldClock){
+ private createBomb(clock:NativeWorldClock,side:0|1|2){
   const {pool,bindings:b}=this;
-  b.cue(570);
+  b.cue(570,side?20:100);
   const actor=pool.allocate(84,0);
   if(!actor?.model||!actor.physics)throw Error('Native 01D990 Big Bang bomb allocation failed');
   let marker:NativePoolActor|null=null,bomb:BigBangBomb|undefined;
@@ -684,14 +705,15 @@ export class NativeBigBangController<T=unknown>{
    if(!marker?.model)throw Error('Native 01D9EF Big Bang bomb marker allocation failed');
    const {model,physics:body}=actor;
    body.flags|=0x93;
-   this.placement.place(actor,[0,-2.75,0],0);
+   this.placement.place(actor,[side===1?-.5:side===2?.5:0,side?-3.5:-2.75,0],0);
    model.parent=this.actor.attachments[2]?.model??null;
    if(!model.parent)throw Error('Native 01DA5D Big Bang bomb arm unavailable');
-   model.word(224,-1);model.heading=f(Math.PI);model.float(128,f(-Math.PI/2));
+   model.word(224,side?0:-1);model.heading=f(Math.PI);model.float(128,f(-Math.PI/2));
+   if(side)model.float(132,f((side===1?-1:1)*Math.PI*5/9));
    marker.model.parent=model;
    for(let i=0;i<body.view.getInt32(1584,true);i++)body.float(1400+4*i,f(body.f32(1400+4*i)*f(7.5)));
-   const speed=f(this.parameter(5540)/1000);
-   bomb={actor,generation:actor.allocationGeneration,marker,markerGeneration:marker.allocationGeneration,
+   const speed=f(this.parameter(side?5548:5540)/1000);
+   bomb={actor,generation:actor.allocationGeneration,marker,markerGeneration:marker.allocationGeneration,side,wavePhase:0,waveAmplitude:1,
     phase:'carried',speed:speed>0?speed:1,charge:0,ticks:0,hits:0,cooldown:0};
    this.bombs.add(bomb);
    actor.update=(_actor,sample)=>this.advanceBomb(bomb!,sample);
@@ -716,7 +738,9 @@ export class NativeBigBangController<T=unknown>{
   return p;
  }
  private advanceBombAttack(clock:NativeWorldClock,player:NativePoolActor){
-  const work=this.actor.workView,channel=this.model.channels[0]!,b=this.bindings,bomb=this.heldBomb;
+  const work=this.actor.workView,channel=this.model.channels[0]!,b=this.bindings;
+  let bomb:BigBangBomb|undefined;
+  for(const candidate of this.bombs)if(candidate.phase==='carried'&&!candidate.side){bomb=candidate;break;}
   if(bomb){
    const carried=bomb.actor.model!,target=player.physics?.position;
    if(!carried.parent||!target)throw Error('Native 01A167 Big Bang bomb aiming owner unavailable');
@@ -744,8 +768,7 @@ export class NativeBigBangController<T=unknown>{
    if(channel.flags&4){
     if(channel.commands&0x1000000)b.cue(571);
     if(channel.commands&0x200000){
-     const flags=work.getUint8(176);
-     if(!(flags&4)){work.setUint8(176,flags|4);b.flag(1483);}
+     this.publishBombLaunch();
      if(!bomb)throw Error('Native 01A38E Big Bang bomb no longer held');
      this.launchBomb(bomb,clock);
     }
@@ -764,14 +787,21 @@ export class NativeBigBangController<T=unknown>{
    if(channel.flags&1)this.idle();
   }
  }
+ private publishBombLaunch(){
+  const work=this.actor.workView,flags=work.getUint8(176);
+  if(!(flags&4)){work.setUint8(176,flags|4);this.bindings.flag(1483);}
+ }
  private launchBomb(bomb:BigBangBomb,clock:NativeWorldClock){
   const {actor}=bomb,model=actor.model!,body=actor.physics!;
   const position=this.bone(model.parent!,Math.abs(model.i16(224)),[...body.position],clock);
   actor.flags|=0x4400;model.parent=null;model.word(224,Math.abs(model.i16(224)));
-  this.placement.place(actor,position,0);
+  // 01BDAC–01BDC2 updates body XYZ. The world step publishes the model
+  // position and samples ground from the existing body state.
+  for(let axis=0;axis<3;axis++)body.position[axis]=position[axis];
   body.flags&=~0x80;model.flags=(model.flags|0x40)&~0x1000;
-  model.float(120,7.5);model.scaleZ=7.5;model.float(128,0);
-  bomb.phase='homing';this.heldBomb=undefined;
+  model.float(120,7.5);model.scaleZ=7.5;model.float(128,bomb.side?f(-Math.PI/3):0);
+  if(bomb.side){model.heading=this.model.heading;model.float(132,0);}
+  bomb.phase='homing';
   const actors=this.pool.lifecycle;
   bomb.loop=this.bindings.bombLoop?.(()=>{
    const player=actors.players.player;
@@ -781,8 +811,10 @@ export class NativeBigBangController<T=unknown>{
    return Math.trunc(f(fraction*fraction)*95+5);
   });
  }
+ private releaseHeldBombs(){
+  for(const bomb of this.bombs)if(bomb.phase==='carried')this.releaseBomb(bomb);
+ }
  private releaseBomb(bomb:BigBangBomb){
-  if(this.heldBomb===bomb)this.heldBomb=undefined;
   this.bombs.delete(bomb);bomb.cloud?.stop();bomb.loop?.stop();
   const {actor,marker}=bomb,actors=this.pool.lifecycle;
   if(actors.owns(marker)&&marker.allocationGeneration===bomb.markerGeneration)actors.release(marker);
@@ -818,12 +850,18 @@ export class NativeBigBangController<T=unknown>{
   if(bomb.phase==='returned'){this.returnBomb(bomb,clock,player.physics.position);return;}
   bomb.ticks+=clock.integerDelta;
   const [x,y,z]=model.position;
-  if(bomb.ticks>=19200){b.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;}
+  if(bomb.ticks>=(bomb.side?24960:19200)){
+   b.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;
+  }
+  if(bomb.side&&body.contactFlags&12){
+   b.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;
+  }
   const hit=this.hitCapsules([x,y,z],[x,y,z],2.5,actor);
   if(hit||body.contactFlags&4){
    if(hit)b.cue(573,this.bombVolume(body.position,player.physics.position));
    b.effect(159,[x,y,f(z-2.5)],1);this.releaseBomb(bomb);return;
   }
+  if(bomb.side){this.moveSideBomb(bomb,player.physics.position,clock);return;}
   const [px,py,pz]=player.physics.position,delta=bombVector([px,py,f(f(pz+2.5)+1)],body.position);
   if(bombDistance(bombVector(player.physics.position,body.position))<1){b.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;}
   model.heading=f(Math.atan2(delta[1],delta[0]));
@@ -835,6 +873,31 @@ export class NativeBigBangController<T=unknown>{
    model.float(128,pitch);
    body.pendingMovement[2]=f(f(step*pitch)*f(-4.2));
   }
+ }
+ /** 01C9E0 uses the shorter horizontal bearing distance for its authored
+  * spread and an independent cycle for the vertical offset. */
+ private moveSideBomb(bomb:BigBangBomb,player:WorldPoint,clock:NativeWorldClock){
+  const body=bomb.actor.physics!,model=bomb.actor.model!;
+  const target:WorldPoint=[player[0],player[1],f(player[2]+1.5)];
+  const delta=bombVector(target,body.position),dx=delta[0],dy=delta[1];
+  const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+  if(distance<1.5){
+   const [x,y,z]=model.position;
+   this.bindings.effect(159,[x,y,f(z+1.5)],.5);this.releaseBomb(bomb);return;
+  }
+  const bias=f(Math.min(1,Math.max(0,f(f(distance-30)/200)))),direction=bomb.side===1?-1:1;
+  model.heading=f(f(Math.atan2(dy,dx))+f(direction*f(bias*f(Math.PI/15))));
+  const vertical=f(delta[2]/bombDistance(delta));
+  model.float(128,-vertical);
+  const step=f(f(bomb.speed*f(bomb.side===1?.45:.5))*clock.normalizedDelta);
+  body.pendingMovement[0]=f(f(Math.cos(model.heading))*step);
+  body.pendingMovement[1]=f(f(Math.sin(model.heading))*step);
+  const oldPhase=bomb.wavePhase,interval=f(1-bias);
+  bomb.wavePhase=f(oldPhase+f(clock.normalizedDelta+f(f(interval*clock.normalizedDelta)*interval)));
+  if(bomb.wavePhase>120){bomb.wavePhase=0;bomb.waveAmplitude=f(f(bias*f(.9))+f(.1));}
+  const wave=(phase:number)=>f(Math.sin(f(f(phase/120)*f(2*Math.PI))));
+  const shift=f(f(wave(bomb.wavePhase)-wave(oldPhase))*f(bomb.waveAmplitude*-10));
+  body.pendingMovement[2]=f(f(vertical*step)+f(direction*shift));
  }
  /** 01C530 borrows the same weak-point test that handles player rounds. */
  private returnBomb(bomb:BigBangBomb,clock:NativeWorldClock,player:WorldPoint){
@@ -971,34 +1034,152 @@ export class NativeBigBangController<T=unknown>{
   this.bindings.armSurface?.clearArm(arm);
   this.bindings.globals.word(0x802bea,128);
  }
+ /** 01B670 and 0184D0 branch only after the shared landing clip. */
+ private startRetreat(action:5|7,clock:NativeWorldClock){
+  const {actor,model,head,bindings}=this;
+  actor.workView.setUint16(144,action,true);
+  model.dword(248,model.u32(248)|0x40000);
+  head.dword(248,head.u32(248)|0x1040000);
+  actor.physics!.maxDrop=100;
+  this.request(112,true);
+  this.windup?.stop();
+  bindings.cue(565);
+  this.windup=bindings.effect(156,this.bone(model,8,[0,-.25,0],clock),4);
+  bindings.retreatSurface?.(actor);
+ }
+ private advanceRetreat(clock:NativeWorldClock){
+  const {actor}=this,work=actor.workView,channel=this.model.channels[0]!;
+  if(channel.clip===112&&(channel.flags&1)){
+   this.request(113,true);
+   this.windup?.stop();this.windup=undefined;
+   this.setWeakPoint(1);
+  }else if(channel.clip===113&&(channel.flags&1)){
+   this.bindings.cue(578);
+   this.beginRetreatJump(200);
+  }else if(channel.clip===114){
+   this.setHorizontalMovement(-work.getFloat32(168,true),clock);
+   if(actor.physics!.contactFlags&3){
+    this.bindings.cue(579);this.shake(.01,45,.8);
+    this.request(115,true);
+    this.bindings.landingDistortion('retreat');
+   }
+  }else if(channel.clip===115&&(channel.flags&1)){
+   if(work.getUint16(144,true)===5)this.startReturn(6);
+   else this.startSideBombAttack(clock);
+  }
+ }
+ private beginRetreatJump(distance:number){
+  const body=this.actor.physics!;
+  this.request(114);
+  const velocity=body.verticalVelocity=f(Math.sqrt(f(f(60*2)*body.gravity)));
+  const airTime=f(f(f(2*velocity)/body.gravity)*f(.004166667));
+  this.actor.workView.setFloat32(168,f(distance/f(airTime*60)),true);
+ }
+ /** 01BAC0 creates both 01D990 variants. 01A470 releases them on the same
+  * motion marker and leaves the in-flight actor leases intact. */
+ private startSideBombAttack(clock:NativeWorldClock){
+  const work=this.actor.workView;
+  work.setUint16(144,8,true);work.setUint16(152,0,true);work.setUint8(112,0);
+  this.request(118,true);
+  this.releaseHeldBombs();
+  try{this.createBomb(clock,1);this.createBomb(clock,2);}
+  catch(error){this.releaseHeldBombs();throw error;}
+ }
+ private advanceSideBombAttack(clock:NativeWorldClock){
+  const work=this.actor.workView,channel=this.model.channels[0]!;
+  work.setUint8(120,4);
+  if(!work.getUint16(152,true)&&work.getUint8(112)){
+   work.setUint16(152,1,true);this.setWeakPoint(3);work.setUint8(112,0);
+  }
+  if(channel.clip===118&&(channel.flags&1)){
+   this.request(119,true);work.setUint16(148,1920,true);this.bindings.cue(571,20);
+  }else if(channel.clip===119){
+   if((channel.flags&4)&&(channel.commands&0x200000)){
+    this.publishBombLaunch();
+    for(const bomb of this.bombs)if(bomb.phase==='carried'&&bomb.side)this.launchBomb(bomb,clock);
+   }
+   if(channel.flags&1)this.startReturn(9);
+  }else if(channel.clip===107&&(channel.flags&1))this.startReturn(9);
+ }
+ private startReturn(action:6|9){
+  const work=this.actor.workView;
+  work.setUint16(144,action,true);work.setInt16(148,0,true);work.setUint8(112,0);
+  if(action===9)work.setUint16(152,Number(work.getUint8(118)===3),true);
+  this.request(116);
+ }
+ /** 0190E0 and 018D40 share the return and the exposed 132–134 sequence.
+  * Their speed, hit thresholds and stagger conditions are authored separately. */
+ private advanceReturn(clock:NativeWorldClock,player:NativePoolActor){
+  const {actor,model}=this,body=actor.physics!,work=actor.workView,channel=model.channels[0]!;
+  const sideAttack=work.getUint16(144,true)===9;
+  if(sideAttack&&!work.getUint16(152,true)&&work.getUint8(112)>=this.parameter(5492)){
+   work.setUint16(152,1,true);this.setWeakPoint(3);work.setUint8(112,0);
+  }
+  if(channel.clip===116){
+   work.setUint8(120,4);
+   const x=work.getFloat32(48,true),y=work.getFloat32(52,true);
+   const dx=f(body.position[0]-x),dy=f(body.position[1]-y),distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
+   const fraction=f(distance/200),hits=work.getUint8(112);
+   body.float(1404,f(this.originalRadius+f(f(this.originalRadius*2)*fraction)));
+   this.emitReturnFootstep(distance);
+   if(distance>=f(clock.normalizedDelta*f(sideAttack?.57:.6))&&!(body.contactFlags&0x404)){
+    const speed=sideAttack?f(f(.38)*f(this.parameter(5544)/1000)):
+     f(f(.4)+f(f(f(fraction*f(.4))/(hits+1))*f(this.parameter(5536)/1000)));
+    this.setHorizontalMovement(speed,clock);return;
+   }
+   body.position[0]=x;body.position[1]=y;
+   const reaction=work.getInt8(113);
+   if(reaction>0){this.enterStagger(13,reaction);return;}
+   const expose=sideAttack?work.getUint16(152,true)===1&&!!hits:hits>=this.parameter(5476);
+   if(expose){this.request(132,true);return;}
+   this.bindings.effect(152,[f(2.62),f(-27.606),-5.5],5);
+   this.bindings.cue(580);this.request(117,true);this.shake(.08,120);
+   const center=player.model?.position;
+   if(!center)throw Error('Native 0192CA Big Bang return player model unavailable');
+   this.hitCapsules(center,center,3);
+   return;
+  }
+  if(channel.clip===117&&(channel.flags&1))this.idle();
+  const reaction=work.getInt8(113);
+  if(reaction>0){this.enterStagger(13,reaction);return;}
+  if(channel.clip===132){
+   work.setUint8(120,4);
+   if(channel.flags&1){this.request(133);work.setInt16(148,3840,true);}
+  }else if(channel.clip===133){
+   work.setUint8(120,4);
+   const remaining=Math.max(0,work.getInt16(148,true)-clock.integerDelta);
+   work.setInt16(148,remaining,true);
+   if(!remaining)this.request(134,true);
+  }else if(channel.clip===134&&(channel.flags&1))this.idle();
+ }
+ private emitReturnFootstep(distance:number){
+  const channel=this.model.channels[0]!;
+  if(!(channel.flags&4)||!(channel.commands&0x100))return;
+  const v=f(1-Math.min(1,f(distance/400))),bias=f(v*f(v*v));
+  this.bindings.cue(586,Math.trunc(f(Math.min(1,f(f(f(bias*f(.95))+f(.05))*f(1.2)))*100)));
+  this.shake(f(f(bias*f(.04))+f(.002)),3-Math.trunc(f(bias*-21)));
+ }
  /** 018770 holds the landing clip until the common body solver reports
   * contact; the end animation then starts the scripted return movement. */
  private advanceDefeat(clock:NativeWorldClock,player:NativePoolActor){
   const {actor}=this,body=actor.physics!,work=actor.workView,channel=this.model.channels[0]!;
-  const {cue,effect,defeatDistortion}=this.bindings;
+  const {cue,effect,landingDistortion}=this.bindings;
   if(channel.clip===112&&(channel.flags&1))this.request(113,true);
   else if(channel.clip===113&&(channel.flags&1)){
-   this.request(114);cue(578);
-   const velocity=body.verticalVelocity=f(Math.sqrt(f(f(60*2)*body.gravity)));
-   const airTime=f(f(f(2*velocity)/body.gravity)*f(.004166667));
-   work.setFloat32(168,f(100/f(airTime*60)),true);
+   this.beginRetreatJump(100);cue(578);
   }else if(channel.clip===114){
-   this.setDefeatMovement(-work.getFloat32(168,true),clock);
+   this.setHorizontalMovement(-work.getFloat32(168,true),clock);
    if(body.contactFlags&3){cue(579);this.shake(.01,45,.8);this.request(115,true);}
   }else if(channel.clip===115&&(channel.flags&1)){
    work.setUint16(144,16,true);
    this.request(116);this.head.channels[0]!.clip=35;
-   defeatDistortion();
+   landingDistortion('defeat');
   }else if(channel.clip===116){
    const x=work.getFloat32(48,true),y=work.getFloat32(52,true);
    const dx=f(body.position[0]-x),dy=f(body.position[1]-y),distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
-   if((channel.flags&4)&&(channel.commands&0x100)){
-    const v=f(1-Math.min(1,f(distance/400))),bias=f(v*f(v*v));
-    cue(586,Math.trunc(f(Math.min(1,f(f(f(bias*f(.95))+f(.05))*f(1.2)))*100)));
-    this.shake(f(f(bias*f(.04))+f(.002)),3-Math.trunc(f(bias*-21)));
-   }
+   this.emitReturnFootstep(distance);
    if(distance>=f(clock.normalizedDelta*f(.6))&&!(body.contactFlags&0x404)){
-    this.setDefeatMovement(f(.4),clock);return;
+    this.setHorizontalMovement(f(.4),clock);return;
    }
    body.position[0]=x;body.position[1]=y;
    effect(152,[f(2.62),f(-27.606),-5.5],5);
@@ -1008,7 +1189,7 @@ export class NativeBigBangController<T=unknown>{
    if(chaser instanceof NativePoolActor){chaser.word(38,chaser.u16(36));chaser.word(36,11);}
   }
  }
- private setDefeatMovement(speed:number,clock:NativeWorldClock){
+ private setHorizontalMovement(speed:number,clock:NativeWorldClock){
   const {heading}=this.model,move=this.actor.physics!.pendingMovement;
   move[0]=f(f(f(Math.cos(heading))*speed)*clock.normalizedDelta);
   move[1]=f(f(f(Math.sin(heading))*speed)*clock.normalizedDelta);
@@ -1072,9 +1253,12 @@ export class NativeBigBangController<T=unknown>{
    work.setInt16(148,elapsed,true);
    if(elapsed>=1920)this.selectAttack(clock);
   }else if(action===3)this.advanceLaser(clock);
-  else if(action===4||action===10||action===11||action===13||action===14||action===15||action===16){
+  else if(action===5||action===7)this.advanceRetreat(clock);
+  else if(action===8)this.advanceSideBombAttack(clock);
+  else if(action===4||action===6||action===9||action===10||action===11||action===13||action===14||action===15||action===16){
    if(!(player instanceof NativePoolActor))throw Error('Native 0195A0 Big Bang player owner unavailable');
    if(action===4)this.advanceSweep(clock,player);
+   else if(action===6||action===9)this.advanceReturn(clock,player);
    else if(action===10)this.advanceBombAttack(clock,player);
    else if(action===11)this.advanceArmCounter(clock,player);
    else if(action===15||action===16)this.advanceDefeat(clock,player);

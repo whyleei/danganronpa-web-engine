@@ -1930,7 +1930,8 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
     weakPointSurface:actor=>armSurface.start(actor),bombLoop:volume=>{bombVolume=volume;return {stop:()=>bombLoopStops++};},
-    defeatDistortion:()=>distortion.start([.5,.5],[32/960,32/544],2,1,90,18,235),
+    retreatSurface:actor=>armSurface.startRetreat(actor),
+    landingDistortion:kind=>distortion.start([.5,.5],[32/960,32/544],2,kind==='retreat'?12:1,kind==='retreat'?8:90,18,235),
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
   const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
   const eventPath='data/_evt/'+tables.event(1128).file;
@@ -2199,7 +2200,88 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
     assert.equal(player.u16(36),1);assert.equal(player.u16(1368),1);assert.equal(player.u16(1370),8);
     assert.ok(player.hitSource?.actor===unreflected);
     assert.equal(actors.owns(unreflected),false);assert.equal(bombLoopStops,2);
+
+    defeatBody=boss;
+    placement.place(player,[0,-21,-7.5],0);
+    const retreats=new Set<number>(),retreatClips=new Set<number>();
+    const basePosition=[...boss.physics!.position];
+    let maximumHeight=basePosition[2],retreatDistortion=0,sawWarning=false;
+    for(let i=0;i<1800;i++){
+     tick();
+     const action=work.getUint16(144,true);
+     if(action===5||action===6){
+      retreats.add(action);retreatClips.add(boss.model!.channels[0]!.clip);
+      maximumHeight=Math.max(maximumHeight,boss.physics!.position[2]);
+      retreatDistortion=Math.max(retreatDistortion,distortion.work?.opacity??0);
+      sawWarning||=armSurface.forModel(boss.model!)?.bands?.[0]===54;
+     }
+     if(retreats.has(6)&&action===1)break;
+    }
+    assert.deepEqual([...retreats],[5,6]);
+    assert.deepEqual([...retreatClips],[112,113,114,115,116,117]);
+    assert.ok(maximumHeight>basePosition[2]+1&&sawWarning);
+    assert.equal(retreatDistortion,235/255);assert.ok(particles.uses(resources.effects.get(156)!));
+    assert.deepEqual([...boss.physics!.position].slice(0,2),basePosition.slice(0,2));
+
+    // Select the low-health column of the same authored attack row.
+    const parameterBase=Number(parameters.getBigUint64(24,true));
+    work.setInt16(96,work.getInt16(98,true)-parameters.getInt32(parameterBase+5484,true)-1,true);
+    work.setUint16(122,3,true);
+    const sideActions=new Set<number>();
+    let sideBombs:NativePoolActor[]=[];
+    for(let i=0;i<1800;i++){
+     tick();
+     const action=work.getUint16(144,true);
+     if(action>=7&&action<=9)sideActions.add(action);
+     if(action===8){
+      sideBombs=[...actors.ordered()].filter((a):a is NativePoolActor=>a instanceof NativePoolActor&&a.id===84);
+      sideBombs.sort((a,b)=>a.physics!.position[0]-b.physics!.position[0]);
+      break;
+     }
+    }
+    assert.deepEqual([...sideActions],[7,8]);assert.equal(sideBombs.length,2);
+    assert.deepEqual(sideBombs.map(shell=>shell.physics!.position[0]),[-.5,.5]);
+    assert.ok(sideBombs.every(shell=>shell.model?.parent===boss.attachments[2]!.model));
+    // Keep the two free-flight samples clear of the actual arena's lower floor.
+    // The boss still releases both actors with its own original clip 119 marker.
+    const launchReturnPosition:[number,number,number]=[...boss.physics!.position];
+    defeatBody=undefined;
+    placement.place(boss,[basePosition[0],basePosition[1],30],0);
+    for(let i=0;i<900&&sideBombs.some(shell=>shell.model?.parent);i++)tick();
+    assert.ok(sideBombs.every(shell=>shell.model?.parent===null&&(shell.flags&0x4400)===0x4400));
+    const launchZ=sideBombs.map(shell=>shell.physics!.position[2]);
+    tick();
+    assert.ok(sideBombs.every(shell=>actors.owns(shell)));
+    assert.notEqual(sideBombs[0].physics!.position[2]-launchZ[0],sideBombs[1].physics!.position[2]-launchZ[1]);
+    placement.place(boss,launchReturnPosition,0);
+    defeatBody=boss;
+    const exposeClips=new Set<number>(),returnTuning=nativeBigBangTuning(parameters,parameterBase);
+    let weakPointChanged=false,secondWeakPointHit=false,exposedWait=0;
+    for(let i=0;i<1500;i++){
+     tick();const action=work.getUint16(144,true);
+     if(action===9){
+      sideActions.add(action);exposeClips.add(boss.model!.channels[0]!.clip);
+      if(!weakPointChanged&&work.getUint8(120)&&work.getUint8(118)===1){
+       const needed=parameters.getInt32(parameterBase+5492,true);
+       for(let hit=0;hit<needed;hit++)assert.equal(applyNativeBigBangWeakPoint(boss,1,1,returnTuning,id=>flags.push(id)),true);
+       weakPointChanged=true;
+      }else if(!secondWeakPointHit&&work.getUint8(120)&&work.getUint8(118)===3){
+       assert.equal(applyNativeBigBangWeakPoint(boss,3,1,returnTuning,id=>flags.push(id)),true);
+       secondWeakPointHit=true;
+      }
+      if(boss.model!.channels[0]!.clip===133)exposedWait=Math.max(exposedWait,work.getInt16(148,true));
+     }
+     if(sideActions.has(9)&&action===1)break;
+    }
+    assert.deepEqual([...sideActions],[7,8,9]);assert.equal(work.getUint16(144,true),1);
+    assert.ok(weakPointChanged&&secondWeakPointHit);
+    assert.deepEqual([...exposeClips],[116,132,133,134]);assert.equal(exposedWait,3840);
+    for(let i=0;i<780&&sideBombs.some(shell=>actors.owns(shell));i++){
+     for(const shell of sideBombs)if(actors.owns(shell))shell.update?.(shell,clock);
+    }
+    assert.ok(sideBombs.every(shell=>!actors.owns(shell)));assert.equal(bombLoopStops,4);
    }finally{bombPhysics=false;shots.clear();pool.releaseBody(probe);globals.aimingBody=null;actors.release(weapon);}
+   defeatBody=undefined;
    enemies.discard(boss);
    assert.equal(actors.placedCount,0);assert.equal(actors.players.controllerCount,0);
    assert.ok([boss,marker,sweep,...beams].every(actor=>!actors.owns(actor)));
@@ -2310,7 +2392,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    assert.equal(defeatedChannel.clip,117,JSON.stringify({clip:defeatedChannel.clip,position:[...body.position],contacts:body.contactFlags,base:[defeatedWork.getFloat32(48,true),defeatedWork.getFloat32(52,true)]}));
    assert.deepEqual([...clipsOnDefeat],[112,113,114,115,116]);
    assert.ok(maxHeight>0);assert.equal(distortionWork?.opacity,235/255);
-   assert.deepEqual(cues.filter(id=>id>=578&&id<=580),[578,579,580]);
+   assert.deepEqual(cues.filter(id=>id>=578&&id<=580).slice(-3),[578,579,580]);
    assert.ok(cues.includes(586));
    assert.equal(player.u16(36),24);
    assert.ok(particles.uses(resources.effects.get(152)!));
