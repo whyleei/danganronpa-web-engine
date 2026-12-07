@@ -1,6 +1,6 @@
 import { ModelPipeline, type ModelPass } from './model-pipeline.ts';
 import { identityMatrix, multiplyAffine, requireMatrix } from './model-transform.ts';
-import type { Geometry3D, MapDrawState, MapFog, NativeModelDrawStyle, NativeModelLight, NativeSceneLight, Renderer3D, SkinPose } from './renderer3d.ts';
+import type { Geometry3D, MapDrawState, MapFog, NativeModelDrawStyle, NativeModelLight, NativeRadialSurface, NativeSceneLight, Renderer3D, SkinPose } from './renderer3d.ts';
 export type ModelInstance3D = {
   id:number; geometry:number; flags:number; parent?:number;
   local:Float32Array; world:Float32Array; tint:readonly number[];
@@ -10,6 +10,7 @@ export type ModelInstance3D = {
   mapDraw?:MapDrawState;
   style?:NativeModelDrawStyle;
   lighting?:NativeModelLight;
+  radialSurface?:NativeRadialSurface;
   materialUvOffsets?:Float32Array;
 };
 /** Common runtime model ownership and render submission. Transforms are supplied
@@ -62,6 +63,10 @@ export class World3D {
           if(style){this.blended.push(instance);continue;}
           this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin,undefined,false,instance.lighting,0,0,instance.materialUvOffsets);
           if(skin)skinnedDraws++;
+          if(instance.radialSurface){
+            this.renderer.drawRadialSurface(geometry,instance.presentationTransform??world,instance.radialSurface,skin);
+            if(skin)skinnedDraws++;
+          }
           continue;
         }
         if(texture===undefined)throw Error('Native map draw lost its texture');

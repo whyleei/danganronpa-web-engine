@@ -89,6 +89,16 @@ test('Steam 119900 shadow geometry reuses the committed player and attachment jo
    calls.length=0;
    assert.equal(renderer.drawShadowMap(matrix,casters,()=>matrix),13);
    assert.equal(calls.some(op=>op[0]==='bufferData'||op[0]==='texStorage2D'),false);
+   const {primitive,skin}=casters[0].draws[0];
+   const radialMesh=renderer.upload({positions:primitive.positions,indices:primitive.indices,colors:primitive.colors,skin:primitive.skin});
+   calls.length=0;
+   renderer.drawRadialSurface(radialMesh,matrix,{center:[1,2,3],offset:20,color:[1,0,0,.5]},skin);
+   assert.deepEqual(calls.find(op=>op[0]==='uniform4f'&&op[1]==='radialSurface')?.slice(2),[1,2,3,20]);
+   assert.deepEqual(calls.find(op=>op[0]==='blendFuncSeparate')?.slice(1),['SRC_ALPHA','ONE_MINUS_SRC_ALPHA','ONE','ZERO']);
+   assert.deepEqual(calls.filter(op=>op[0]==='depthMask').map(op=>op[1]),[false,true]);
+   assert.deepEqual(calls.filter(op=>op[0]==='uniform1i'&&op[1]==='radialEnabled').map(op=>op[2]),[1,0]);
+   assert.equal(calls.filter(op=>op[0]==='drawElements').length,1);
+   renderer.release(radialMesh);calls.length=0;
    renderer.dispose();
    assert.equal(calls.filter(op=>op[0]==='deleteVertexArray').length,13);
    for(const name of ['deleteFramebuffer','deleteRenderbuffer','deleteTexture'])

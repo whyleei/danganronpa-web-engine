@@ -191,11 +191,13 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
      !(sameVector(old.position,display.position)&&sameVector(old.rotation,display.rotation))?{position:old.position,rotation:old.rotation}:null;
     displayRoots.set(rootModel,display);
    }
+   const radialSurface=aimPointer?undefined:session.shots?.radialSurface(model);
    for(const [index,instance] of view.object.instances.entries()){
     instance.flags=0;
     instance.presentationTransform=display.matrix;
     const part=resource.model.primitives[index];
     instance.lighting=aimPointer?undefined:nativeModelLight(model,part);
+    instance.radialSurface=radialSurface;
     if(aimPointer){
      if(part.uvGroup!==1||part.materialFlags!==2)unavailable('119900 alternate aiming model material');
      instance.style={uvOffset:pendingBeam.uvOffset,blend:'one-one'};
@@ -332,7 +334,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    g.word(0x7ecbb0,particles.particleCount);
    g.dword(0x7ecbb8,particleRuntime.remainingTrailTicks);
   },
-  postEffects(){
+  postEffects(amount,sample){
+   session.shots?.advanceRadialEffects(amount,poses,sample);
    screenEffects.advance([0x802cc4,0x802cc8,0x802ccc].map(a=>g.readFloat(a)),g.readFloat(0x802cdc),particleWorld.floor);
    const [a,b,c]=screenEffects.levels;
    g.word(0x802bd8,a|(b<<8));g.byte(0x802bda,c);

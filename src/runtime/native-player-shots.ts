@@ -1,4 +1,4 @@
-import type {NativeActorPool,NativePoolActor} from './native-actor-pool.ts';
+import {NativePoolActor,type NativeActorModel,type NativeActorPool} from './native-actor-pool.ts';
 import type {NativeActorPlacement} from './native-actor-placement.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import type {NativeBody,NativeBodySolver} from './native-body-solver.ts';
@@ -13,6 +13,8 @@ import type {WorldPoint} from './native-world-state.ts';
 import {nativeLength3} from './player-controller.ts';
 import {nativeDegreesToRadians} from './native-camera.ts';
 import type {NativeRandom} from './native-random.ts';
+import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
+import {applyNativeBigBangWeakPoint,NativeBigBangImpact,type NativeBigBangTuning} from './native-big-bang-combat.ts';
 
 export const NATIVE_STANDARD_SHOT_EFFECTS=[10,11,12,85,21,13] as const;
 const [flashId,trailId,impactId,weakId,defeatId,objectImpactId]=NATIVE_STANDARD_SHOT_EFFECTS;
@@ -85,11 +87,14 @@ export class NativePlayerShots<T>{
  private readonly playPositionedCue?: (id:number,position:WorldPoint)=>void;
  private readonly setScriptFlag?: (flag:number)=>void;
  private readonly random?:NativeRandom;
+ private readonly bigBangTuning?:NativeBigBangTuning;
+ private readonly bigBangImpact=new NativeBigBangImpact();
  private readonly trailBone=new Float32Array(3);
  private trailChoices=[0,1,2];
  constructor(pool:NativeActorPool<T>,globals:NativePlayerStartupGlobals,data:NativeKotodamaReset,
-  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void,setScriptFlag?: (flag:number)=>void,random?:NativeRandom){
+  effects:NativeBpeRuntime<T>,placement:NativeActorPlacement,playCue:(id:number)=>void,playPositionedCue?: (id:number,position:WorldPoint)=>void,setScriptFlag?: (flag:number)=>void,random?:NativeRandom,bigBangTuning?:NativeBigBangTuning){
   this.pool=pool;this.g=globals;this.data=data;this.effects=effects;this.placement=placement;this.playCue=playCue;this.playPositionedCue=playPositionedCue;this.setScriptFlag=setScriptFlag;this.random=random;
+  this.bigBangTuning=bigBangTuning;
  }
  get active(){return this.liveCount>0;}
  async prepare(){
@@ -279,7 +284,9 @@ export class NativePlayerShots<T>{
   new Uint8Array(this.g.external.buffer,this.g.external.byteOffset+start,128).fill(0);
   this.g.dword(address,0);this.g.dword(address+136,-1);
  }
- clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);}
+ clear(){for(const [index,shot]of this.slots.entries())if(shot)this.release(index,shot);this.bigBangImpact.clear();}
+ advanceRadialEffects(amount:number,pose:NativeModelPose,clock:NativeWorldClock){this.bigBangImpact.advance(amount,pose,clock);}
+ radialSurface(model:NativeActorModel){return this.bigBangImpact.forModel(model);}
  /** 0321E0/032140: bias the impact particle .3 toward the camera. */
  private spawnImpact(effect:number,origin:readonly [number,number,number],bias=.3){
   const toward:WorldPoint=origin.map((n,i)=>f(this.g.readFloat(0x802cc4+4*i)-n)) as WorldPoint;
@@ -301,7 +308,7 @@ export class NativePlayerShots<T>{
  /** 017C10 examines the full contact sample before the generic enemy pass.
   * The head and weapon guard. Body region 1 and the glasses can expose a
   * weapon-specific weak point owned by the multipart boss. */
- private armouredBossContact(contacts:readonly ShotContact[],selection:number){
+ private armouredBossContact(contacts:readonly ShotContact[],selection:number,game:NativeGameState){
   let last:ShotContact|undefined,weakPoint=false;
   for(const contact of contacts){
    const id=contact.actor.id;
@@ -310,8 +317,16 @@ export class NativePlayerShots<T>{
    if(id===121||(id===118&&contact.region===1))weakPoint=true;
   }
   if(!last)return false;
-  if(weakPoint&&selection<=3)throw Error('Native 017C10 multipart boss weak point owner unavailable');
-  this.contactImpact(last.impact,selection,false,.5);
+  if(!this.playPositionedCue)throw Error('Native 017C10 boss impact sound owner unavailable');
+  let damaged=false;
+  if(weakPoint&&selection<=3){
+   const actors=this.pool.lifecycle,boss=nativeControllerCameraActor(actors.players);
+   if(!(boss instanceof NativePoolActor)||boss.id!==118||!actors.owns(boss)||!this.bigBangTuning)
+    throw Error('Native 017C10 multipart boss weak point owner unavailable');
+   damaged=applyNativeBigBangWeakPoint(boss,selection,this.data.damage(game,selection),this.bigBangTuning,this.setScriptFlag);
+   if(damaged)this.bigBangImpact.start(boss);
+  }
+  this.contactImpact(last.impact,selection,damaged,.5);
   return true;
  }
  /** 02FE60 first positions both the particle and sound one unit toward the
@@ -376,8 +391,8 @@ export class NativePlayerShots<T>{
      if(contacts.length){
       if(!owners)throw Error('Native 0323E0 projectile hit owner unavailable');
       const selection=actor.u16(1370),powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
-      const bossGuard=this.armouredBossContact(contacts,selection);
-      if(bossGuard&&selection===3&&actor.id===256){body.contactFlags|=4;body.flags|=0x80;}
+      const bossContact=this.armouredBossContact(contacts,selection,owners.game);
+      if(bossContact&&selection===3&&actor.id===256)body.contactFlags|=4;
       for(const {actor:target} of contacts){
        if(!(target.flags&0x400)&&(target.flags&0x4000)){
         if(!owners.enemies.offerProjectileHit)throw Error('Native 02DEA0 enemy projectile owner unavailable');
@@ -388,7 +403,7 @@ export class NativePlayerShots<T>{
         throw Error('Native 0321E0 positional sound owner unavailable');
       }
       let accepted=false;
-      if(!bossGuard)for(const {actor:target,region} of contacts){
+      if(!bossContact)for(const {actor:target,region} of contacts){
        if(target.flags&4&&!(target.stageFlags&1)&&owners.enemies.offerStandardHit(target,[...model.position],from,region,damage,powered,selection))accepted=true;
       }
       // 03FC20 records one accepted contact list for weapon kinds 0–3 only.

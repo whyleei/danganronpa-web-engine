@@ -18,7 +18,10 @@ test('unchanged attachment updates skip palette writes and detect direct parent 
 test('World3D submits depth-tested additive models after opaque geometry with their own UV offset',()=>{
  let next=0;
  const calls:unknown[][]=[];
- const renderer={upload:()=>++next,begin:()=>{},draw:(...args:unknown[])=>calls.push(args)} as unknown as Renderer3D;
+ const radial:unknown[][]=[];
+ const renderer={upload:()=>++next,begin:()=>{},draw:(...args:unknown[])=>calls.push(args),drawRadialSurface:(...args:unknown[])=>{
+  radial.push(args);calls.push(['radial']);
+ }} as unknown as Renderer3D;
  const world=new World3D(renderer),matrix=identityMatrix();
  const geometry=world.upload({positions:new Float32Array(9),indices:Uint16Array.of(0,1,2)});
  const beam=world.add(0,geometry,matrix);
@@ -26,6 +29,12 @@ test('World3D submits depth-tested additive models after opaque geometry with th
  const wall=world.add(1,geometry,matrix);wall.texture=6;
  world.prepare();world.render(matrix);
  assert.deepEqual(calls.map(a=>[a[3],a[5]]),[[6,undefined],[5,beam.style]]);
+ calls.length=0;
+ wall.radialSurface={center:[10,20,30],offset:20,color:[1,1,0,1]};
+ world.render(matrix);
+ assert.deepEqual(calls.map(a=>a[0]),[geometry,'radial',geometry]);
+ assert.equal(radial[0][2],wall.radialSurface);
+ wall.radialSurface=undefined;
  calls.length=0;beam.flags=2;
  world.prepare();world.render(matrix);
  assert.deepEqual(calls.map(a=>a[3]),[6]);

@@ -53,6 +53,7 @@ import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayer
 import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
 import {NativePlayerAiming} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
+import {nativeBigBangTuning} from './runtime/native-big-bang-combat.js';
 import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,nativePickupSupported,prepareNativePickup,rollNativeEnemyDrops} from './runtime/native-world-pickups.js';
 import {NativePointDrops} from './runtime/native-point-drops.js';
 import {NativeWorldCamera} from './runtime/native-world-camera.js';
@@ -418,7 +419,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    collectFlag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals)
   });
   const shots=input?new NativePlayerShots(actorPool,playerStartup,kotodamaData,particleRuntime,placement,playEffect,playPositionedEffect,
-   flag=>writeNativeScriptFlag(binding.game.flags,flag,1,globals),globals.random):null;
+   flag=>writeNativeScriptFlag(binding.game.flags,flag,1,globals),globals.random,nativeBigBangTuning(combatParams,combatParamBase)):null;
   const activateWorldCamera=(actor,shortcut)=>{
    if(shortcut)shots?.clearWorldCameraShots();
    actorPool.requestWorldCamera(actor);

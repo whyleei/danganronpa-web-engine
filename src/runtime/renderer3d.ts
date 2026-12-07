@@ -17,6 +17,7 @@ export type NativeSceneLight={direction:LightRgb;main:LightBank;alternate:LightB
 export type NativeModelLight={bank:1|2;extra:LightRgb;fogged:boolean};
 const nativeMapLight:NativeModelLight={bank:1,extra:[0,0,0],fogged:false};
 export type NativeModelDrawStyle={uvOffset:readonly [number,number];blend:'one-one'};
+export type NativeRadialSurface={center:readonly [number,number,number];offset:number;color:readonly [number,number,number,number]};
 type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
 type ShadowTarget={framebuffer:WebGLFramebuffer;color:WebGLTexture;depth:WebGLRenderbuffer};
 const shadowSize=1024;
@@ -54,6 +55,8 @@ export class Renderer3D {
   private readonly viewProjection=identityMatrix();
   private readonly shadowStage:WebGLUniformLocation;private readonly shadowProjection:WebGLUniformLocation;
   private readonly shadowSampler:WebGLUniformLocation;
+  private readonly radialSurface:WebGLUniformLocation;
+  private readonly radialEnabled:WebGLUniformLocation;
   private shadowTarget?:ShadowTarget;
   private shadowReady=false;
   private readonly shadowMeshes=new Map<ModelPrimitive,number>();
@@ -69,6 +72,7 @@ export class Renderer3D {
       uniform mat4 model;uniform mat4 viewProjection;uniform vec2 uvOffset;uniform vec2 modelUvOffsets[8];uniform vec2 mapFogDepth;
       uniform highp int modelLightBank;
       uniform highp int shadowStage;uniform mat4 shadowProjection;
+      uniform bool radialEnabled;uniform vec4 radialSurface;
       void main(){
         vec4 p=vec4(position,1.0);vec3 n=normal;
         if(skinned){
@@ -97,6 +101,11 @@ export class Renderer3D {
         gl_Position=viewProjection*world;texcoord=uv+uvOffset;
         if(uvTrack!=0.0)texcoord+=modelUvOffsets[int(uvTrack)];
         vcolor=vertexColor;
+        if(radialEnabled){
+          float cycle=fract((distance(world.xyz,radialSurface.xyz)-radialSurface.w)/700.0);
+          float crest=clamp((cycle-540.0/700.0)/(160.0/700.0),0.0,1.0);
+          vcolor*=1.0-abs(2.0*crest-1.0);
+        }
         fogDepth=mapFogDepth.x+mapFogDepth.y*gl_Position.w;
       }`);
     let fs:WebGLShader|undefined;const p=gl.createProgram();
@@ -139,6 +148,7 @@ export class Renderer3D {
     this.modelUvOffsets=uniform('modelUvOffsets[0]');
     this.skinned=uniform('skinned');this.bones=uniform('bones[0]');this.offsets=uniform('offsets[0]');
     this.shadowStage=uniform('shadowStage');this.shadowProjection=uniform('shadowProjection');this.shadowSampler=uniform('shadowTex');
+    this.radialEnabled=uniform('radialEnabled');this.radialSurface=uniform('radialSurface');
   }
   upload(data:Geometry3D):number{
     const {positions,indices}=data;
@@ -477,6 +487,20 @@ export class Renderer3D {
       finally{gl.disable(gl.BLEND);gl.depthMask(true);}
     }else gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
     this.submittedDraws++;
+  }
+  /** 117A40 draws DXBC 64/65 immediately after the same model packet. */
+  drawRadialSurface(id:number,model:Float32Array,surface:NativeRadialSurface,skin?:SkinPose):void{
+    const gl=this.gl;
+    gl.useProgram(this.program);
+    gl.uniform1i(this.radialEnabled,1);gl.uniform4f(this.radialSurface,...surface.center,surface.offset);
+    gl.uniform1i(this.preserveZeroAlpha,1);
+    gl.enable(gl.BLEND);gl.depthMask(false);gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ZERO);
+    try{this.draw(id,model,surface.color,undefined,skin);}
+    finally{
+      gl.uniform1i(this.radialEnabled,0);gl.uniform1i(this.preserveZeroAlpha,0);
+      gl.disable(gl.BLEND);gl.depthMask(true);
+    }
   }
   /** 11BE90/126BF0 bind backface culling and the descriptor's depth/blend
    * state. Match D3D's render-target winding in WebGL's y-up window space. */

@@ -11,6 +11,7 @@ import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts'
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
+import {nativeBigBangTuning} from '../../src/runtime/native-big-bang-combat.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
@@ -1888,12 +1889,12 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
  }finally{await reader.close();}
 });
 
-test('Steam boss mines from EVENT1126 use the shared projectile registry and receive real weapon rounds',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam boss mines and Big Bang armour and weak points receive real weapon rounds',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,kotodama]=await Promise.all(
-   ['maps','event','character','pchr','ptcl','enemy','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const [maps,events,characters,models,effects,tuning,kotodama,params]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(108).file),1000);
   const event=new NativeEventFile(await read('data/_evt/'+tables.event(1126).file));
@@ -1910,8 +1911,10 @@ test('Steam boss mines from EVENT1126 use the shared projectile registry and rec
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const random=NativeRandom.seeded(9),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
   const data=new NativeKotodamaReset(kotodama);data.reset(game);
-  const cues:number[]=[],hitKinds:(number|boolean)[][]=[];
-  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
+  const cues:number[]=[],hitKinds:(number|boolean)[][]=[],publishedFlags:number[]=[];
+  const paramView=new DataView(params.buffer,params.byteOffset,params.byteLength);
+  const bigBangTuning=nativeBigBangTuning(paramView,Number(paramView.getBigUint64(24,true)));
+  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id),id=>publishedFlags.push(id),random,bigBangTuning);
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
@@ -2019,6 +2022,74 @@ test('Steam boss mines from EVENT1126 use the shared projectile registry and rec
    shots.collide(solver,[head.physics!],clock,{game,enemies});
    assert.equal(cues.at(-1),105);
    assert.ok(pellets.every(pellet=>actors.owns(pellet)&&!pellet.physics));
+   shots.clear();
+
+   // 040190 returns the live multipart actor through the canonical controller registry.
+   const multipart=tables.character(81);
+   await new NativeCharacterPreloader(characters,resources,state).prepare(multipart.id);
+   const bigBang=(await factory.createCharacter(multipart.id))!;
+   const characterRows=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
+   const motionSet=characterRows.getInt16(Number(characterRows.getBigUint64(24,true))+72*multipart.id+26,true);
+   bindNativePlayerMotionBanks(pool,bigBang,characters,motionSet);motion.update(bigBang.model!,clock);
+   const ownedHead=bigBang.attachments[0]!,glasses=bigBang.attachments.find(part=>part?.id===121)!;
+   assert.equal(ownedHead.id,119);assert.ok(glasses);
+   placement.place(bigBang,[landing[0]+7,landing[1]+3,0],2);
+   const rows=new DataView(tuning.buffer,tuning.byteOffset,tuning.byteLength);
+   const rowAt=Number(rows.getBigUint64(24,true))+(multipart.id-5)*232;
+   const max=rows.getInt16(rowAt+4,true);
+   const work=bigBang.workView;
+   work.setInt16(96,Math.trunc(max/2),true);work.setInt16(98,max,true);
+   const controllers:typeof pool.lifecycle.players.controllers=owners.controllers;
+   controllers[0]={actor:bigBang,cameraEnabled:true,cameraActor:()=>bigBang,dispose:()=>{},releaseActor:actor=>{
+    assert.equal(actor,bigBang);factory.releaseAttachments(bigBang);actors.release(bigBang);
+   }};
+   owners.controllerCount=1;assert.ok(bigBang.flags&8);
+   const weakBounds=publishBounds(bigBang);
+   assert.ok(weakBounds.count>1);
+   const weakOrigin=Array.from({length:3},(_,i)=>(weakBounds.ends[6+i]+weakBounds.ends[9+i])/2);
+   weakOrigin.forEach((n,i)=>{globals.float(0x317340+4*i,n);globals.float(0x317350+4*i,n+(i===0?2:0));});
+   const fireAtWeakPoint=()=>{
+    weapon.word(1370,2);shots.fire(weapon,false,pose,clock);
+    const bullet=[...actors.ordered()].find((actor):actor is NativePoolActor=>actor instanceof NativePoolActor&&actor.id===256)!;
+    bullet.update!(bullet,clock);shots.collide(solver,[],clock,{game,enemies});
+   };
+   work.setUint8(120,1);work.setUint8(118,1);fireAtWeakPoint();
+   assert.equal(work.getInt16(96,true),Math.trunc(max/2));assert.equal(cues.at(-1),104);
+   work.setUint8(118,2);fireAtWeakPoint();
+   assert.equal(work.getInt16(96,true),Math.trunc(max/2)-data.damage(game,2));assert.equal(cues.at(-1),96);
+   assert.equal(work.getUint8(112),1);assert.deepEqual(publishedFlags.slice(),[1484]);
+   assert.equal(bigBang.model!.u32(248)&0x40000,0x40000);assert.equal(ownedHead.model!.u32(248)&0x40000,0x40000);
+   shots.advanceRadialEffects(.5,pose,clock);
+   const surface=shots.radialSurface(bigBang.model!)!;
+   assert.equal(shots.radialSurface(ownedHead.model!),surface);
+   assert.deepEqual(surface.center,pose.bonePoint(ownedHead.model!,8,[0,0,0]));
+   assert.equal(surface.offset,20);assert.equal(surface.color[3],1);
+   for(let i=0;i<8;i++)shots.advanceRadialEffects(.5,pose,clock);
+   assert.equal(shots.radialSurface(bigBang.model!)?.color[3],1);
+   shots.advanceRadialEffects(.5,pose,clock);
+   assert.equal(shots.radialSurface(bigBang.model!)?.color[3],.5);
+   shots.advanceRadialEffects(.5,pose,clock);
+   assert.equal(shots.radialSurface(bigBang.model!),undefined);
+   work.setUint16(144,13,true);
+   const hpBefore=work.getInt16(96,true);
+   fireAtWeakPoint();assert.deepEqual(publishedFlags,[1484]);
+   assert.equal(work.getInt16(96,true),hpBefore-Math.trunc(data.damage(game,2)*bigBangTuning.scriptedDamageScale/1000));
+   work.setUint16(144,0,true);
+   const firstReaction=bigBangTuning.reactionThresholds.find(threshold=>threshold>0&&threshold<max)!;
+   assert.ok(firstReaction>0);
+   work.setInt16(96,max-firstReaction+1,true);work.setUint8(113,0);work.setUint8(112,127);
+   fireAtWeakPoint();
+   const damageTotal=max-work.getInt16(96,true);
+   const lastReaction=bigBangTuning.reactionThresholds.findLastIndex(threshold=>threshold>=firstReaction&&threshold<=damageTotal);
+   assert.ok(lastReaction>=0);
+   assert.equal(work.getUint8(113),lastReaction+1);assert.equal(work.getUint8(112),127);
+   let smokeTier=0;
+   for(const threshold of bigBangTuning.smokeThresholds){if(threshold<=0||threshold>damageTotal)break;smokeTier++;}
+   assert.ok(work.getUint8(114)>=smokeTier);
+   shots.advanceRadialEffects(.5,pose,clock);
+   const retiredModel=bigBang.model!;
+   actors.releaseController(0);
+   shots.advanceRadialEffects(.5,pose,clock);assert.equal(shots.radialSurface(retiredModel),undefined);
   }finally{enemies.clearProjectiles();shots.clear();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
