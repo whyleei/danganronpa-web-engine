@@ -177,6 +177,59 @@ test('Steam EVENT594 advances an empty EVTMDL track alongside an allocated model
  }finally{await reader.close();}
 });
 
+test('Steam EVENT649 restores a published POST_PTC handle after cancelling a new placement',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [events,ptcl]=await Promise.all(['event','ptcl'].map(n=>read('data/_dat/'+n+'64.bnd')));
+  const tables=new NativeSceneTables(events,events,events,events),authored=tables.event(649);
+  const raw=await read('data/_evt/'+authored.file);
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(ptcl,ptcl,state,read,async path=>decodeBtx(await read(path),path),async()=>true,()=>{});
+  const {b,g,contexts}=fixture();
+  const never=()=>assert.fail('POST_PTC regression entered an unrelated subsystem');
+  try{
+   for(const source of [raw,prepareEventArtifact(raw)]){
+    const resource=new NativeEventDataResource(authored.id,authored.flags,source,null,new NativeEventScriptRegistry());
+    const runtime=new NativeBpeRuntime(NativeRandom.seeded(2));
+    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,{create:never,tag:never},null);
+    commands.bindParticleResources(resources);
+    commands.bindParticleWorld({runtime,collision:never});
+    try{
+     await resource.prepare();
+     const task=resource.runtime.tasks.find(t=>t.type===39)!;
+     assert.ok(task);
+     for(const other of resource.runtime.tasks)if(other!==task)other.active=false;
+     const handles=task.particleEmitters!;
+     assert.equal(handles.length,1);
+     await commands.prepareEventPlacements(resource,task,()=>resource.ready);
+     await commands.startEventPlacements(resource);
+     const first=handles[0]!;
+     runtime.advanceEmitters(32);runtime.advanceParticles(32,1);
+     assert.equal(runtime.pools.particleCount,1);
+     assert.throws(()=>commands.startEventPlacements(resource,()=>runtime.pools.emitterCount<2),/placement cancelled/);
+     assert.strictEqual(handles[0],first);
+     assert.equal(runtime.pools.emitterCount,1);
+
+     const effect=resources.effects.get(45)!;
+     const fillers=Array.from({length:255},()=>runtime.start(effect,[0,0,0])!);
+     assert.ok(fillers.every(Boolean));
+     const undo=await commands.startEventPlacements(resource);
+     assert.equal(handles[0],null);
+     undo();
+     assert.strictEqual(handles[0],first);
+     for(const handle of fillers)handle.cancelBeforeUpdate();
+     assert.equal(runtime.pools.emitterCount,1);
+     assert.equal(first.alive(),true);
+     runtime.retire(effect);
+     assert.equal(runtime.pools.emitterCount,0);
+     assert.equal(runtime.pools.particleCount,0);
+    }finally{await resource.dispose();}
+   }
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
 test('Steam movie LIN 7005 modes share saved voice, task and phase 5 state',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

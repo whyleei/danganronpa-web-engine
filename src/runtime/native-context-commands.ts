@@ -243,9 +243,13 @@ export class NativeContextCommands {
    rows.push({emitters,index:row.index,asset,position,heading,size});
   }
   for(const row of rows){
+   const previous=row.emitters[row.index];
    const emitter=world.runtime.start(row.asset,row.position,row.heading,row.size)??null;
    row.emitters[row.index]=emitter;
-   if(emitter&&undo)undo(()=>{emitter.cancelBeforeUpdate();row.emitters[row.index]=null;});
+   undo?.(()=>{
+    emitter?.cancelBeforeUpdate();
+    if(row.emitters[row.index]===emitter)row.emitters[row.index]=previous;
+   });
   }
  }
  /** 09EF60 → 06CCA0 visits type 34 records in the selected group.
