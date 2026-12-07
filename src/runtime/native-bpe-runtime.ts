@@ -325,7 +325,8 @@ export class NativeBpeRuntime<T>{
      p.origin[axis]=origin;
     }
     if(track.followHeading)p.heading=heading;
-    if(trailDue&&track.trail&&this.copyTrail(p,Math.max(i>>>5,firstHole)))firstHole=-1;
+    // FD920 starts at the earliest remembered vacancy, even behind this particle.
+    if(trailDue&&track.trail&&this.copyTrail(p,Math.max(0,firstHole)))firstHole=-1;
     if(p.travel)p.travel.previous=presentationPoint(p.position,p.origin,p.heading);
    }
    for(let axis=0;p.remaining>0&&moving&&axis<3;axis++){

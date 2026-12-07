@@ -409,6 +409,23 @@ test('Steam BPE trail copies use the common cadence and freeze movement and SPA'
    runtime.retire(trail);
    assert.equal(runtime.pools.particleCount,0);assert.equal(runtime.pools.emitterCount,0);
    assert.ok(runtime.pools.particleBits.every(word=>word===0));
+
+   // FD920 can place a new trail in a vacancy that the current scan passed.
+   // It enters the render list on the next update, when that slot is visited.
+   const dense=new NativeBpeRuntime(NativeRandom.seeded(4));
+   const single=Buffer.from(track);single[158]=1;single[172]=0;single.writeUInt32LE(single.readUInt32LE(176)&~0x80,176);
+   const plain={...original,effect:{...original.effect,emitters:[single]}};
+   const removed={...plain};
+   const singleTrail=Buffer.from(single);singleTrail.writeUInt32LE(singleTrail.readUInt32LE(176)|0x80,176);
+   const trailing={...plain,effect:{...plain.effect,emitters:[singleTrail]}};
+   for(let i=0;i<65;i++)dense.start(i===1?removed:i===64?trailing:plain,origin);
+   dense.advanceEmitters(32);dense.retire(removed);
+   dense.advanceParticles(32,1);
+   assert.equal(dense.pools.particleBits[0],0xffffffff);
+   assert.equal(dense.pools.particleCount,64);
+   dense.advanceParticles(32,1);
+   assert.equal(dense.pools.particleWords[1],1);
+   assert.equal(dense.pools.particleCount,65);
   }finally{resources.dispose();}
  }finally{await reader.close();}
 });
