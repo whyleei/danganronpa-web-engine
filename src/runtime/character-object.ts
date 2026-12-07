@@ -6,19 +6,39 @@ import type {NativeModelDrawStyle} from './renderer3d.ts';
 
 const white=[1,1,1,1] as const;
 const additive:NativeModelDrawStyle={blend:'source-alpha-additive',depthWrite:true};
+const opacity:NativeModelDrawStyle={blend:'alpha',depthWrite:true};
+const f=Math.fround;
 
-/** 119900 stages the model alpha byte for 117A40's unlit additive packets.
- * The 128 sentinel selects zero for this override and retains the depth draw. */
-export function prepareNativeUnlitModelMaterial(instance:ModelInstance3D,model:NativeActorModel,part:ModelPrimitive){
+/** 119900/10EAC0 sort transparent packets on clip W. Attached models
+ * inherit their parent's projection point but retain their own bias. */
+export function nativeModelDrawBucket(model:NativeActorModel,root:NativeActorModel,matrix:Float32Array,
+ yaw:number,near:number,far:number){
+ const explicit=model.i16(136);
+ if(explicit)return explicit;
+ const x=f(root.position[0]+f(f(Math.cos(yaw))*root.f32(108)));
+ const y=f(root.position[1]+f(f(Math.sin(yaw))*root.f32(108)));
+ const z=f(root.position[2]+f(f(root.f32(112)+root.f32(116))*.5));
+ const clipW=f(f(f(f(x*matrix[3])+f(y*matrix[7]))+f(z*matrix[11]))+matrix[15]);
+ const biased=f(clipW+f(model.view.getInt8(216)*f(.08)));
+ if(biased<=0)return 4095;
+ const base=100; // 085350 seeds 802E0C for the ordinary world view.
+ const bucket=base-Math.trunc(f(f(f(biased-far)*-4086)/f(near-far)));
+ return Math.min(4094,Math.max(base+2,bucket));
+}
+
+/** 119900 stages the model alpha byte for 117A40's explicit blend overrides.
+ * The 128 sentinel selects zero for the override and retains the depth draw. */
+export function prepareNativeModelMaterial(instance:ModelInstance3D,model:NativeActorModel,part:ModelPrimitive){
  const flags=model.u32(248);
  instance.style=undefined;
  instance.tint=white;
- // Other model overrides and auxiliary material shaders select separate state.
- if(!(flags&0x200000)||(flags&0x10800000)||!(part.flags&2)||
-    part.materialFlags!==2||part.textureSlots?.some((slot,index)=>index>0&&slot>0))return;
+ if((flags&0x800000)||(part.materialFlags&0x60))return; // Separate depth modes.
+ if(flags&0x10000000)instance.style=opacity; // 118079 forces SRC_ALPHA/INV_SRC_ALPHA with depth writes.
+ else if((flags&0x200000)&&(part.flags&2)&&part.materialFlags===2&&
+         !part.textureSlots?.some((slot,index)=>index>0&&slot>0))instance.style=additive;
+ else return;
  const alpha=model.bytes[217],packed=flags&0x400000?model.u32(140):0x80808080;
  instance.tint=[(packed>>>16&255)/128,(packed>>>8&255)/128,(packed&255)/128,alpha<128?alpha/128:0];
- instance.style=additive;
 }
 /** Runtime object owns model instances, motion state, transform and GPU lifetime.
  * Native actor AI/collision/LIN spawn adapters are separate consumers.

@@ -5,7 +5,7 @@ import {NativeBodyFloorProbe} from './runtime/native-body-floor.js';
 import {refreshNativeActorBounds} from './runtime/native-actor-bounds.js';
 import {NativeModelPose,prepareNativeCameraFacing} from './runtime/native-model-pose.js';
 import {World3D} from './runtime/world3d.js';
-import {CharacterObject,prepareNativeUnlitModelMaterial} from './runtime/character-object.js';
+import {CharacterObject,nativeModelDrawBucket,prepareNativeModelMaterial} from './runtime/character-object.js';
 import {identityMatrix} from './runtime/model-transform.js';
 import {writeBnbTransform} from './runtime/bnb-map.js';
 import {scriptName} from './runtime/script-host.js';
@@ -137,6 +137,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
  }
  function prepareCharacters(frame,integerDelta,shadowTransforms){
   const paused=(binding.world.flags&3)===1;
+  const {input,nativeViewProjection}=pendingCamera;
+  let modelSequence=0;
   for(const actor of actors.ordered()){
    const {model,stageFlags}=actor;
    if(!model||(stageFlags&6)||paused&&!(stageFlags&0x8000))continue;
@@ -193,17 +195,22 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
     displayRoots.set(rootModel,display);
    }
    const radialSurface=aimPointer?undefined:session.shots?.radialSurface(model);
+   let blendedOrder;
    for(const [index,instance] of view.object.instances.entries()){
     instance.flags=0;
     instance.presentationTransform=display.matrix;
     const part=resource.model.primitives[index];
     instance.lighting=aimPointer?undefined:nativeModelLight(model,part);
     instance.radialSurface=radialSurface;
-    prepareNativeUnlitModelMaterial(instance,model,part);
+    prepareNativeModelMaterial(instance,model,part);
     if(aimPointer){
      if(part.uvGroup!==1||part.materialFlags!==2)unavailable('119900 alternate aiming model material');
      instance.style={uvOffset:pendingBeam.uvOffset,blend:'one-one'};
     }
+    instance.blendedOrder=instance.style?(blendedOrder??={
+     bucket:nativeModelDrawBucket(model,rootModel,nativeViewProjection,input.yaw,input.near,input.far),
+     sequence:++modelSequence
+    }):undefined;
    }
    poses.counts.renderModels++;
    model.flags|=0x2000;

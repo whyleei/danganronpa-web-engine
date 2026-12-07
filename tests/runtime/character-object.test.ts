@@ -1,6 +1,7 @@
-import test from'node:test';import assert from'node:assert/strict';import{CharacterObject}from'../../src/runtime/character-object.ts';import{World3D}from'../../src/runtime/world3d.ts';import{identityMatrix}from'../../src/runtime/model-transform.ts';import type{Geometry3D,Renderer3D}from'../../src/runtime/renderer3d.ts';import{decodeNativeBnc}from'../../src/runtime/bnc-model.ts';
+import test from'node:test';import assert from'node:assert/strict';import{CharacterObject,nativeModelDrawBucket,prepareNativeModelMaterial}from'../../src/runtime/character-object.ts';import{World3D}from'../../src/runtime/world3d.ts';import{identityMatrix}from'../../src/runtime/model-transform.ts';import type{Geometry3D,Renderer3D}from'../../src/runtime/renderer3d.ts';import{decodeNativeBnc}from'../../src/runtime/bnc-model.ts';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {NativeActorModel} from '../../src/runtime/native-actor-pool.ts';
 test('character attachment follows the parent bone and cascades GPU owner destruction',()=>{
  let next=0;const freed:number[]=[];const renderer={upload:()=>++next,release:(id:number)=>freed.push(id)}as unknown as Renderer3D;
  const world=new World3D(renderer),matrix=identityMatrix();matrix[12]=3;
@@ -38,6 +39,51 @@ test('World3D submits depth-tested additive models after opaque geometry with th
  calls.length=0;beam.flags=2;
  world.prepare();world.render(matrix);
  assert.deepEqual(calls.map(a=>a[3]),[6]);
+});
+
+test('Steam translucent model packets follow clip-W buckets and head insertion on ties',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [lens,warning]=await Promise.all(['enb06_eyeglass','enb06_danger'].map(async name=>
+   decodeNativeBnc(await reader.bytes('data/_chr/'+name+'.bnc'))));
+  const submitted:number[]=[];
+  let geometry=0;
+  const renderer={upload:()=>++geometry,release:()=>{},begin:()=>{},draw:(id:number)=>submitted.push(id)} as unknown as Renderer3D;
+  const world=new World3D(renderer),projection=identityMatrix();
+  // A fixed view aimed along world X makes clip W directly observable.
+  projection[3]=1;projection[15]=0;
+  const near=.125,far=100;
+  const parent=new NativeActorModel(0),child=new NativeActorModel(1),equal=new NativeActorModel(2),distant=new NativeActorModel(3);
+  parent.position[0]=47;parent.float(108,3);
+  child.parent=parent;child.position[0]=-300; // The local attachment is never projected independently.
+  equal.position[0]=50;distant.position[0]=90;
+  const make=(asset:typeof lens,model:NativeActorModel,root:NativeActorModel,sequence:number)=>{
+   model.dword(248,0x200000);model.bytes[217]=96;
+   const drawable=new CharacterObject(world,asset,sequence,new Map([[0,1]]),true);
+   const packet=drawable.instances[0];
+   prepareNativeModelMaterial(packet,model,asset.primitives[0]);
+   assert.equal(packet.style?.blend,'source-alpha-additive');
+   packet.blendedOrder={bucket:nativeModelDrawBucket(model,root,projection,0,near,far),sequence};
+   return packet;
+  };
+  const attached=make(lens,child,parent,1),farPacket=make(warning,distant,distant,2),tied=make(warning,equal,equal,3);
+  assert.deepEqual([attached.blendedOrder?.bucket,farPacket.blendedOrder?.bucket,tied.blendedOrder?.bucket],[2145,509,2145]);
+  child.view.setInt8(216,-10);
+  assert.equal(nativeModelDrawBucket(child,parent,projection,0,near,far),2178);
+  child.word(136,2047);
+  assert.equal(nativeModelDrawBucket(child,parent,projection,0,near,far),2047);
+  distant.position[0]=-1;
+  assert.equal(nativeModelDrawBucket(distant,distant,projection,0,near,far),4095);
+  world.prepareReusable();
+  world.render(projection);world.render(projection);
+  const expected=[farPacket.geometry,tied.geometry,attached.geometry];
+  assert.deepEqual(submitted,[...expected,...expected]);
+  world.remove(tied.id);world.releaseGeometry(tied.geometry);
+  submitted.length=0;
+  world.prepareReusable();world.render(projection);
+  assert.deepEqual(submitted,[farPacket.geometry,attached.geometry]);
+  world.dispose();
+ }finally{await reader.close();}
 });
 
 test('Steam PSCa UV clocks are shared by the source and captured for each model at render preparation',{skip:!existsSync('dataset.local.json')},async()=>{

@@ -15,8 +15,8 @@ import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} fro
 import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from '../../src/runtime/native-big-bang-ending.ts';
 import {NativeScreenDistortion} from '../../src/runtime/native-screen-effects.ts';
 import {Renderer3D} from '../../src/runtime/renderer3d.ts';
-import {CharacterObject,prepareNativeUnlitModelMaterial} from '../../src/runtime/character-object.ts';
-import {World3D} from '../../src/runtime/world3d.ts';
+import {CharacterObject,nativeModelDrawBucket,prepareNativeModelMaterial} from '../../src/runtime/character-object.ts';
+import {World3D,type ModelInstance3D} from '../../src/runtime/world3d.ts';
 import {identityMatrix} from '../../src/runtime/model-transform.ts';
 import {NativeEnemyGenerators} from '../../src/runtime/native-enemy-generators.ts';
 import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts';
@@ -2210,7 +2210,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
    const matrix=identityMatrix();
    const drawGlasses=(frame:number,alpha:number)=>{
     const instance=glassesView.instances[0];
-    prepareNativeUnlitModelMaterial(instance,glasses,part);
+    prepareNativeModelMaterial(instance,glasses,part);
     assert.ok(instance.style,JSON.stringify([glasses.u32(248).toString(16),part.flags,part.uvGroup,part.materialFlags,part.textureSlots]));
     pose.evaluate(glasses,clock);
     glassesView.prepareWorldPose((palette,output)=>pose.renderPalette(glasses,palette,output));
@@ -2287,7 +2287,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      const mesh=beam.resource!.model;
      assert.ok('primitives' in mesh);
      assert.equal(mesh.primitives[0].uvGroup,0);
-     prepareNativeUnlitModelMaterial(beamSubmission,beam,mesh.primitives[0]);
+     prepareNativeModelMaterial(beamSubmission,beam,mesh.primitives[0]);
      assert.equal(beamSubmission.style?.blend,'source-alpha-additive');
      assert.equal(beamSubmission.tint[3],beam.bytes[217]/128);
      sawBeamFade=true;
@@ -6304,8 +6304,47 @@ test('Steam EVENT746 shield enemy blocks a shot, attacks and drops its original 
     const detachedBasis=new Float32Array(16);
     pose.evaluate(shield.model!,clock);pose.renderPalette(shield.model!,[0],detachedBasis);
     assert.deepEqual(detachedBasis,attachmentBasis);
+    const detached=shield.model!,shieldMesh=detached.resource!.model;
+    assert.ok('primitives' in shieldMesh);
+    const shieldPart=shieldMesh.primitives[0];
+    const alphaSamples=new Set<number>();
+    let submittedShield=false;
     nextAttack=15;
-    for(let i=0;i<520&&command()!==12;i++)tick();
+    for(let i=0;i<520&&command()!==12;i++){
+     tick();
+     const sample=detached.bytes[217];
+     alphaSamples.add(sample);
+     if(submittedShield||!sample||sample>=128||!pool.lifecycle.owns(shield))continue;
+     const calls:string[][]=[],gl=new Proxy({},{get(_target,key:string){
+      if(key===key.toUpperCase())return key;
+      if(key.startsWith('create'))return ()=>({key});
+      if(key==='getShaderParameter'||key==='getProgramParameter')return ()=>true;
+      if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+      return (...args:unknown[])=>{if(key==='blendFuncSeparate'||key==='uniform4f'||key==='depthMask'||key==='drawElements')calls.push([key,...args.map(String)]);};
+     }}) as WebGL2RenderingContext;
+     const renderer=new Renderer3D(gl),world=new World3D(renderer);
+     const texture=renderer.uploadTexture(detached.resource!.textures[shieldPart.textureSlot].resource as unknown as TexImageSource);
+     const view:CharacterObject=new CharacterObject(world,shieldMesh,1,new Map([[shieldPart.textureSlot,texture]]),true);
+     const matrix=identityMatrix();
+     try{
+      const instance:ModelInstance3D=view.instances[0];
+      prepareNativeModelMaterial(instance,detached,shieldPart);
+      assert.equal(instance.style?.blend,'alpha');
+      instance.blendedOrder={bucket:nativeModelDrawBucket(detached,detached,matrix,0,.1,100),sequence:1};
+      assert.equal(instance.blendedOrder.bucket,2047);
+      view.prepareWorldPose((palette,out)=>pose.renderPalette(detached,palette,out));
+      world.prepareReusable();
+      assert.equal(world.render(matrix).skinnedDraws,1);
+      assert.ok(calls.some(call=>call.join(' ')==='blendFuncSeparate SRC_ALPHA ONE_MINUS_SRC_ALPHA ONE ZERO'));
+      assert.ok(calls.some(call=>call.join(' ')===`uniform4f tint 1 1 1 ${sample/128}`));
+      assert.equal(calls.filter(([name])=>name==='drawElements').length,1);
+      assert.deepEqual(calls.slice(0,calls.findIndex(([name])=>name==='drawElements')).findLast(([name])=>name==='depthMask'),['depthMask','true']);
+      submittedShield=true;
+     }finally{
+      view.destroy();renderer.releaseTexture(texture);world.dispose();renderer.dispose();
+     }
+    }
+    assert.ok(submittedShield,JSON.stringify([...alphaSamples]));
     assert.ok(hp()<health);
     assert.equal(command(),12);
     for(let i=0;i<150&&!pool.actors.some(a=>a.id===303&&a.model?.parent===model);i++)tick();
