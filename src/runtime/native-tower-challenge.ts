@@ -106,7 +106,10 @@ export class NativeTowerChallenge {
   if(!current())throw Error('Native 0928F0 target installation cancelled');
   this.clear();
   this.targets=targets;
-  resource.attachConsumer(()=>{if(this.targets===targets)this.clear();});
+  resource.attachConsumer(()=>{
+   if(this.targets===targets)this.clear();
+   targets.releaseDetachedBombs();
+  });
  }
  /** 08CDE0 publishes the traversal callback after LIN's 7039 parameters. */
  async beginCrossingCamera(resource:NativeEventDataResource,args:Uint16Array,current:()=>boolean){

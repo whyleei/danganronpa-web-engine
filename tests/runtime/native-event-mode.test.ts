@@ -7,6 +7,7 @@ import {NativeKotodamaReset,NativeSkillValues} from '../../src/runtime/native-ga
 import {nativeMaximumBattery,nativeMaximumHealth} from '../../src/runtime/native-health-hud.ts';
 import {NativeActorPool} from '../../src/runtime/native-actor-pool.ts';
 import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm} from '../../src/runtime/native-actor-placement.ts';
+import {applyNativeActorSurface} from '../../src/runtime/native-player-post-motion.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
@@ -4540,6 +4541,7 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
    const startup=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},random=NativeRandom.seeded(8),motion=new NativeModelMotion();
    const particle=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cueIds:number[]=[];
+   const floor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
    const pose=new NativeModelPose(pool),data=new NativeKotodamaReset(kotodama);
    data.reset(b.game);
    const shots=new NativePlayerShots(pool,startup,data,particle,placement,()=>{},()=>{});
@@ -4558,7 +4560,7 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
      for(const id of [6,11])await factory.prepareCharacter(id,current);
      for(const id of [42,44])if(!resources.motions.has(id))await resources.motion(id);
      for(const id of [43,258])await resources.ensureEventModel(id);
-     for(const id of [29,31]){await resources.effect(id);particle.prepare(resources.effects.get(id)!);}
+     for(const id of [29,31,150]){await resources.effect(id);particle.prepare(resources.effects.get(id)!);}
      return hp;
     },
     create(kind,position,heading){
@@ -4567,7 +4569,9 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
     },
     release,effect:(id,position)=>particle.start(resources.effects.get(id)!,position),cue:id=>cueIds.push(id),
     camera:(actor,point,initial)=>camera.focusTargetChallenge(actor,point,initial),
-    arm:actor=>attachNativeTargetArms(actor,pool,a=>factory.releaseAttachments(a)),disarm:a=>factory.releaseAttachments(a),detach:unexpected,
+    arm:actor=>attachNativeTargetArms(actor,pool,a=>factory.releaseAttachments(a)),disarm:a=>factory.releaseAttachments(a),
+    bone:(actor,index,clock)=>{pose.evaluate(actor.model!,clock);return pose.bonePoint(actor.model!,index,[0,0,0]);},
+    surface:(actor,clock)=>applyNativeActorSurface(actor,actor,startup,map,floor,clock.integerDelta),
    });
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async()=>prepared?prepareEventArtifact(eventData):eventData,{create:unexpected,tag:unexpected},null);
@@ -4662,6 +4666,23 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
     assert.equal(struck.model!.channels[0]!.clip,55);
     assert.deepEqual(cueIds,[]);
     if(type===1){
+     const bomb=struck.attachments[0]!,tail=struck.attachments[1]!;
+     for(let i=0;i<210&&struck.attachments[0];i++)tick();
+     assert.equal(struck.attachments[0],null);assert.equal(struck.attachments[1],null);
+     assert.strictEqual(tail.model!.parent,bomb.model);assert.equal(tail.model!.i16(224),1);
+     const launch=[...bomb.model!.position];
+     for(let i=0;i<260&&!cueIds.length;i++)tick();
+     assert.notDeepEqual([...bomb.model!.position],launch);
+     assert.deepEqual(cueIds,[180]);
+     const blast=[...bomb.model!.position] as WorldPoint;
+     // Isolate the original blast shape from player movement and invulnerability.
+     player.flags|=1;player.bytes[68]=1;player.float(72,.3);
+     for(let i=0;i<3;i++){player.float(256+4*i,blast[i]);player.float(268+4*i,blast[i]);}
+     tick();assert.equal(player.u16(36),1);assert.equal(player.u16(1368),1);assert.equal(player.u16(1370),8);
+     assert.equal(player.hitSource,null);
+     player.flags&=~1;player.bytes[68]=0;
+     for(let i=0;i<32&&actors.owns(bomb);i++)tick();
+     assert.equal(actors.owns(bomb),false);assert.equal(actors.owns(tail),false);
      const placed=(group:number,id:number)=>{
       const task=resource.runtime.tasks.find(t=>t.type===38&&t.group===group)!;
       const index=task.records.findIndex(row=>(row[10]|row[11]<<8)===id);
@@ -4674,7 +4695,7 @@ test('Steam EVENT727 target challenges use the authored volumes and pooled targe
      // Supply a lethal mailbox after the real projectile case to isolate recovery.
      struck.word(1368,hp);struck.word(36,1);tick();
      assert.equal(struck.model!.channels[0]!.clip,55);
-     assert.deepEqual(cueIds,[180]);
+     assert.deepEqual(cueIds,[180,180]);
      for(let i=1;i<60;i++)tick();
      assert.equal(challenge.active,true);assert.equal(actors.owns(anchor),true);
      tick();

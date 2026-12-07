@@ -1,4 +1,5 @@
 import type {NativeActorPlacement} from './native-actor-placement.ts';
+import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import {nativeDegreesToRadians} from './native-camera.ts';
 import type {NativeActorLifecycle} from './native-scene-lifecycle.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
@@ -13,20 +14,24 @@ type ActorLease={actor:NativePoolActor;generation:number};
 type Phase='lowered'|'rising'|'exposed'|'armed'|'struck'|'sinking'|'defeated'|'lethal'|'retiring';
 type TargetEffect={stop():void;update?(clock:NativeWorldClock):void};
 type Target=ActorLease&{lane:number;column:number;baseZ:number;phase:Phase;timer:number;brief:boolean;effect?:TargetEffect};
+type TargetBomb={body:ActorLease;tail:ActorLease};
 export type NativeTargetChallengeBindings={
  globals:NativePlayerStartupGlobals;actors:NativeActorLifecycle;random:NativeRandom;
  placement:Pick<NativeActorPlacement,'place'>;
  prepare:(current:()=>boolean)=>Promise<number>;
  create:(kind:0|1,position:WorldPoint,heading:number)=>NativePoolActor;
  release:(actor:NativePoolActor)=>void;
- effect:(id:29|31,position:WorldPoint,clock:NativeWorldClock,model?:NativePoolActor)=>TargetEffect|undefined;
+ effect:(id:29|31|150,position:WorldPoint,clock:NativeWorldClock,model?:NativePoolActor,heading?:number)=>TargetEffect|undefined;
  cue:(id:number,position:WorldPoint)=>void;
  camera:(actor:NativeWorldActor,point:WorldPoint,initial:boolean)=>number;
  arm:(actor:NativePoolActor)=>void;
  disarm:(actor:NativePoolActor)=>void;
- detach:(actor:NativePoolActor,clip:number)=>void;
+ bone:(actor:NativePoolActor,index:number,clock:NativeWorldClock)=>WorldPoint;
+ surface:(actor:NativePoolActor,clock:NativeWorldClock)=>void;
 };
 const f=Math.fround;
+const verticalSpeed=(height:number,gravity:number)=>f(Math.sqrt(f(f(height*2)*gravity)));
+const flightSeconds=(velocity:number,gravity:number)=>f(f(f(velocity*2)/gravity)*f(1/240));
 const options={
  1:{base:1,volume:2,targets:3,props:[2,1,3],extraProps:300},
  2:{base:2,volume:2,targets:4,props:[5,4,6],extraProps:301},
@@ -54,6 +59,7 @@ export class NativeTargetChallenge{
  private readonly config:typeof options[1]|typeof options[2];
  private readonly bounds:readonly[number,number,number,number];
  private readonly owned:Target[]=[];
+ private readonly bombs=new Set<TargetBomb>();
  private readonly bindings:NativeTargetChallengeBindings;
  private readonly resource:NativeEventDataResource;
  private readonly object:(group:number,id:number)=>NativePoolActor|undefined;
@@ -245,7 +251,7 @@ export class NativeTargetChallenge{
     break;
    case 'armed':
     hittable();target.timer-=delta;
-    if((channel.flags&4)&&(channel.commands&0x1000000))this.bindings.detach(actor,channel.clip);
+    if((channel.flags&4)&&(channel.commands&0x1000000))this.detachBombs(actor,channel.clip,clock);
     if(channel.flags&1)this.expose(target);
     break;
    case 'struck':
@@ -295,6 +301,99 @@ export class NativeTargetChallenge{
   this.stopEffect(target);
   if(this.live(target))this.bindings.release(target.actor);
  }
+ /** 0940B0 transfers the motion-marked pair from its launcher to the
+  * regular actor list. 08C880 preserves the launch pose before reparenting. */
+ private detachBombs(actor:NativePoolActor,clip:number,clock:NativeWorldClock){
+  const mask=clip===18?1:clip===21?2:clip===26?3:0;
+  if(!mask)return;
+  const player=this.bindings.actors.players.player;
+  if(!player?.physics)throw Error('Native 0940B0 target player body unavailable');
+  for(const i of [0,2]){
+   const body=actor.attachments[i],tail=actor.attachments[i+1];
+   if(!(mask&(1<<(i/2)))||!body)continue;
+   if(!tail?.model||!tail.physics||!body.model||!body.physics||!this.bindings.actors.owns(body)||!this.bindings.actors.owns(tail))
+    throw Error('Native 0940B0 bomb attachment pair unavailable');
+   const origin=this.bindings.bone(actor,body.model.i16(224),clock);
+   const point:WorldPoint=[...player.physics.position];
+   const b=body.physics,m=body.model,gravity=f(b.gravity*.5);
+   if(gravity<=0)throw Error('Native 08C880 bomb gravity unavailable');
+   const rise=this.bindings.random.float(2,4);
+   const toPeak=f(rise+f(origin[2]-point[2]));
+   if(toPeak<0)throw Error('Native 08C880 bomb flight height out of range');
+   const lift=verticalSpeed(rise,gravity),drop=verticalSpeed(toPeak,gravity);
+   const time=f(f(f(flightSeconds(lift,gravity)*.5)+f(flightSeconds(drop,gravity)*.5))*60);
+   const x=f(point[0]-origin[0]),y=f(point[1]-origin[1]);
+   let distance=f(f(f(Math.sqrt(f(f(x*x)+f(y*y))))-f(1.6))-1);
+   let speed=f(f(distance*f(.899))/time),bounce=f(lift*f(.4));
+   actor.attachments[i]=actor.attachments[i+1]=null;
+   body.update=tail.update=null;
+   m.parent=null;m.word(224,0);
+   tail.model.parent=m;tail.model.word(224,1);
+   tail.physics.position.fill(0);tail.model.position.fill(0);
+   this.bindings.placement.place(body,origin,0);b.groundHeight=-100;
+   m.heading=f(Math.atan2(y,x));m.float(120,f(m.f32(120)*2));m.float(124,f(m.f32(124)*2));
+   b.flags=18;b.contactFlags=0;b.gravity=gravity;b.verticalVelocity=lift;
+   const bomb:TargetBomb={body:{actor:body,generation:body.allocationGeneration},tail:{actor:tail,generation:tail.allocationGeneration}};
+   this.bombs.add(bomb);
+   let fuse=0,timer=256,phase=0;
+   const advance=(_actor:NativeWorldActor,sample:NativeWorldClock)=>{
+    if(!this.live(bomb.body)||!this.live(bomb.tail)){this.releaseBomb(bomb);return;}
+    this.bindings.surface(body,sample);
+    const delta=sample.integerDelta;
+    if(phase===0){
+     b.below=f(-.2);
+     if(b.contactFlags&2){
+      timer-=delta;speed=f(speed*f(.4));bounce=f(bounce*f(.4));
+      b.verticalVelocity=bounce;
+      if(distance>.5&&speed<f(.02))speed=f(.02);
+     }
+     const step=f(speed*sample.normalizedDelta);
+     b.pendingMovement[0]=f(f(Math.cos(m.heading))*step);
+     b.pendingMovement[1]=f(f(Math.sin(m.heading))*step);
+     m.float(128,f(m.f32(128)+f(sample.normalizedDelta*f(.3490658700466156))));
+     distance=f(distance-step);
+     if(distance<=f(.3)){
+      timer=1920;fuse=3840;phase=1;
+      requestNativeActorMotion(tail,2);
+     }else if(timer<=0)timer=96;
+    }else if(phase===1){
+     if(timer>0)timer-=delta;
+     fuse-=delta;
+     if(fuse<=0){
+      const position:WorldPoint=[...m.position];
+      this.bindings.effect(150,position,sample,undefined,m.heading);this.bindings.cue(180,position);
+      phase=2;timer=0;
+     }
+    }else{
+     timer+=delta;
+     if(timer>960)this.releaseBomb(bomb);
+     else this.bombContact(body,f(timer/960));
+    }
+   };
+   body.update=advance;advance(body,clock);
+  }
+ }
+ /** 08C470 queries the common posed capsule list and publishes the normal
+  * attack mailbox with the original null attacker. */
+ private bombContact(actor:NativePoolActor,progress:number){
+  const from:WorldPoint=[...actor.model!.position],radius=f(f(progress*2)+.5);
+  const to:WorldPoint=[from[0],from[1],f(f(from[2]+.5)+f(progress*2))];
+  const candidates=[...this.bindings.actors.ordered()].filter((a):a is NativePoolActor=>a instanceof NativePoolActor);
+  for(const {actor:target,impact} of nativeCapsuleContacts(candidates,actor,from,to,radius,1,0,0)){
+   if(target.stageFlags&1)continue;
+   target.word(1368,1);target.word(1370,8);target.bytes[1372]=1;target.hitSource=null;
+   target.stageFlags|=8;impact.forEach((n,i)=>target.float(40+4*i,n));
+   target.word(38,target.u16(36));target.word(36,1);
+  }
+ }
+ private releaseBomb(bomb:TargetBomb){
+  this.bombs.delete(bomb);
+  if(this.live(bomb.tail))this.bindings.release(bomb.tail.actor);
+  if(this.live(bomb.body))this.bindings.release(bomb.body.actor);
+ }
+ releaseDetachedBombs(){
+  for(const bomb of this.bombs)this.releaseBomb(bomb);
+ }
  /** 091FD0 releases the camera anchor before 0931A0 hands the POST_OBJ
   * actors to 08C370. Their motion continues in the regular world list. */
  private finishChallenge(){
@@ -310,7 +409,7 @@ export class NativeTargetChallenge{
    body.flags=18;body.contactFlags=0;body.ignoreMask=0;body.supportMask=0;
    body.below=body.height=f(.01);
    const height=f(random.float(1,4)*4);
-   body.verticalVelocity=f(Math.sqrt(f(f(height*2)*body.gravity)));
+   body.verticalVelocity=verticalSpeed(height,body.gravity);
    model.float(132,nativeDegreesToRadians(random.inclusive(-60,60)));
    model.float(128,nativeDegreesToRadians(random.inclusive(-60,60)));
    model.heading=nativeDegreesToRadians(random.float(-60,60));
@@ -318,7 +417,7 @@ export class NativeTargetChallenge{
    const heading=nativeDegreesToRadians(random.inclusive(-180,180));
    const spin=f(nativeDegreesToRadians(random.inclusive(-18,18))*.5);
    const speed=f(random.float(180,240)/1000);
-   const flight=f(f(f(body.verticalVelocity*2)/body.gravity)*f(1/240));
+   const flight=flightSeconds(body.verticalVelocity,body.gravity);
    const duration=f(f(flight*f(.9))*1920);
    let remaining=duration;
    actor.update=(_actor,clock)=>{

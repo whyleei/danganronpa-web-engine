@@ -707,7 +707,7 @@ try{
     for(const id of [6,11])await typedResources.prepare(id);
     for(const id of [42,44])await typedResources.prepareDependency(id,4);
     for(const id of [43,258])model(id);
-    for(const id of [29,31])effect(id);
+    for(const id of [29,31,150])effect(id);
     await cue(resolveNativeSe(sound,180),true);
    }
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;

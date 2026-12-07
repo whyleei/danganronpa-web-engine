@@ -19,6 +19,7 @@ import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
 import {NativeScriptCountdown,NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_LAYOUT} from './runtime/native-script-countdown.js';
 import {NativeBpeRuntime} from './runtime/native-bpe-runtime.js';
+import {applyNativeActorSurface} from './runtime/native-player-post-motion.js';
 import {NativeScreenEffects,advanceNativeScriptShake,executeNativeScriptShake} from './runtime/native-screen-effects.js';
 import {startFadeFromColor,startFadeToColor} from './runtime/fade.js';
 import {NativeModeQueue} from './runtime/native-mode-queue.js';
@@ -866,13 +867,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   }});
   towerChallenge.bindCrossingForm(playerForm);
   const releaseChallengeActor=actor=>{playerCreation.releaseAttachments(actor);actors.release(actor);};
+  const challengeFloor={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
   towerChallenge.bindTargetChallenge({
    globals:playerStartup,actors,random:globals.random,placement,
    async prepare(current){
     for(const id of [6,11])await playerCreation.prepareCharacter(id,current);
     for(const id of [42,44])if(!characterResources.motions.has(id))await characterResources.motion(id);
     for(const id of [43,258])await characterResources.ensureEventModel(id);
-    for(const id of [29,31]){
+    for(const id of [29,31,150]){
      if(!characterResources.effects.has(id))await characterResources.effect(id);
      particleRuntime.prepare(characterResources.effects.get(id));
     }
@@ -890,10 +892,10 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    release:releaseChallengeActor,cue:playPositionedEffect,
    camera:(actor,point,initial)=>camera.focusTargetChallenge(actor,point,initial),
-   effect(id,position,clock,actor){
+   effect(id,position,clock,actor,heading){
     const effect=characterResources.effects.get(id);
     if(!effect)throw Error('Native 091BC0 target effect unavailable');
-    if(!actor)return particleRuntime.start(effect,position);
+    if(!actor)return particleRuntime.start(effect,position,heading);
     if(!eventPose)throw Error('Native 08E7E0 target effect pose owner unavailable');
     const model=actor.model,point=sample=>{
      eventPose.evaluate(model,sample);
@@ -904,7 +906,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    },
    arm:actor=>attachNativeTargetArms(actor,actorPool,a=>playerCreation.releaseAttachments(a)),
    disarm:actor=>playerCreation.releaseAttachments(actor),
-   detach(){throw Error('Native 0940B0 target bomb flight and contact owner unavailable');},
+   bone(actor,index,clock){
+    if(!eventPose)throw Error('Native 0940B0 target bomb pose owner unavailable');
+    eventPose.evaluate(actor.model,clock);return eventPose.bonePoint(actor.model,index,[0,0,0]);
+   },
+   surface:(actor,clock)=>applyNativeActorSurface(actor,actor,playerStartup,publisher.active?.collision??null,challengeFloor,clock.integerDelta),
   });
   const oldModePhase6=[],modeStages=[];
   if(!diagnostic){
