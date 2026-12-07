@@ -57,6 +57,11 @@ function normalize(v:WorldPoint,n:number):WorldPoint{
  if(n<f(.000001))return [0,0,1];
  const inv=f(1/n);return [f(v[0]*inv),f(v[1]*inv),f(v[2]*inv)];
 }
+/** 034110 changes the shared eight ranges for both the pointer and firing. */
+export function publishNativeShotRanges(g:NativePlayerStartupGlobals,data:NativeKotodamaReset,profile:0|1){
+ const base=profile===1?96:64;
+ for(let i=0;i<8;i++)g.float(0x317370+i*4,f(f(data.value(base+i*4))*f(.01)));
+}
 /** 035010. Already resident models, canonical actors/models, shared global
  * UV state. This does not replace subsequent033D40/032350/motion setup. */
 export class NativePlayerAiming<T,U=unknown>{
@@ -73,7 +78,7 @@ export class NativePlayerAiming<T,U=unknown>{
  /** Cancellation of the incomplete state prefix, not native full state exit. */
  initializePointer(data:NativeKotodamaReset){if(this.pointerFailed)return Promise.reject(Error('Native033D40 failed prefix requires cleanup'));return this.pointerPending??=this.preparePointer(data).catch(error=>{this.pointerFailed=true;throw error;}).finally(()=>{this.pointerPending=null;});}
  private async preparePointer(data:NativeKotodamaReset){const g=this.globals,epoch=this.epoch;if(!g.aimingPointer){const a=this.pool.allocate(273,1);if(!a?.model)throw Error('Native033D40 pointer actor allocation unavailable');g.aimingPointer=a;this.leases.push({actor:a,generation:a.allocationGeneration});a.model.word(2,a.model.u16(2)|1);a.model.dword(248,a.model.u32(248)|0x80000000);if(!this.ui)throw Error('Native033D40 named texture owner unavailable');for(const [i,file]of ['pl00_pointer.btx','aim_fktb.btx'].entries()){const slot=await this.ui.loadTexture(file,22);if(epoch!==this.epoch){this.ui.releaseTexture(slot);throw Error('Native aiming initialization cancelled');}this.textures.push(slot);g.aimingTextures[i]=slot;}}
-  for(let i=0;i<96;i++){g.qwordZero(0x313d40+i*144);new Uint8Array(g.external.buffer,g.external.byteOffset+0x313d48-NATIVE_PLAYER_STARTUP_BASE+i*144,128).fill(0);g.dword(0x313dc8+i*144,-1);}if(!g.aimingBody)g.aimingBody=this.pool.allocateBody();const b=g.aimingBody;if(!b)throw Error('Native033D40 aiming body allocation unavailable');const temporary=this.pool.allocate(256);if(!temporary?.physics)throw Error('Native033D40 temporary body allocation unavailable');try{for(const offset of [44,48,52,56])b.dword(offset,temporary.physics.u32(offset));b.flags|=0x21;b.word(4,b.u16(4)|0x8000);}finally{this.pool.lifecycle.release(temporary);}for(let i=0;i<8;i++)g.float(0x317370+i*4,Math.fround(Math.fround(data.value(64+i*4))*Math.fround(.01)));for(let i=0;i<8;i++)g.float(0x317390+i*4,Math.fround(Math.fround(data.value(128+i*4))*Math.fround(.001)));if(!g.readDword(0x313cf0))g.dword(0x313cf0,data.value(384));g.float(0x317368,Math.fround(data.value(400)));g.float(0x31736c,Math.fround(Math.fround(data.value(404))*Math.fround(.01)));this.kotodama=data;this.trace.push('033D40-pointer-body-registry');
+  for(let i=0;i<96;i++){g.qwordZero(0x313d40+i*144);new Uint8Array(g.external.buffer,g.external.byteOffset+0x313d48-NATIVE_PLAYER_STARTUP_BASE+i*144,128).fill(0);g.dword(0x313dc8+i*144,-1);}if(!g.aimingBody)g.aimingBody=this.pool.allocateBody();const b=g.aimingBody;if(!b)throw Error('Native033D40 aiming body allocation unavailable');const temporary=this.pool.allocate(256);if(!temporary?.physics)throw Error('Native033D40 temporary body allocation unavailable');try{for(const offset of [44,48,52,56])b.dword(offset,temporary.physics.u32(offset));b.flags|=0x21;b.word(4,b.u16(4)|0x8000);}finally{this.pool.lifecycle.release(temporary);}publishNativeShotRanges(g,data,0);for(let i=0;i<8;i++)g.float(0x317390+i*4,Math.fround(Math.fround(data.value(128+i*4))*Math.fround(.001)));if(!g.readDword(0x313cf0))g.dword(0x313cf0,data.value(384));g.float(0x317368,Math.fround(data.value(400)));g.float(0x31736c,Math.fround(Math.fround(data.value(404))*Math.fround(.01)));this.kotodama=data;this.trace.push('033D40-pointer-body-registry');
  }
  initializeBoneLink(){if(this.globals.readByte(0x313d28))throw Error('Native032350/CEB00 weapon bone actor owner unavailable');this.trace.push('032350-native-disabled');}
  prepareBallResidue():Promise<void>{

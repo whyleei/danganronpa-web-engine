@@ -48,6 +48,7 @@ import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nat
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {NATIVE_BALL_RESIDUE_TEXTURE} from '../src/runtime/native-player-aiming.ts';
+import {NATIVE_BIG_BANG_CUES,NATIVE_BIG_BANG_EFFECTS,NATIVE_BIG_BANG_MODELS} from '../src/runtime/native-big-bang-combat.ts';
 import {AcbWaveResolver,resolveNativeBgm,resolveNativeSe,resolveNativeVoice,type NativeSoundCue} from '../src/server/sound-cues.ts';
 import {decodeNativeMapMetadata,nativeMapSoundMarkers} from '../src/runtime/native-map-publish.ts';
 import {nativeTowerSweepPath} from '../src/runtime/native-tower-challenge.ts';
@@ -332,6 +333,11 @@ try{
     const character=tables.characterByName(placement.name);
     for(const id of [character.body,character.face.model,character.hair.model,...character.accessories.map(x=>x.model)])model(id);
     motionFiles(tables.motions(character.id));
+    if(placement.type==='character'&&character.body===118){
+     for(const id of NATIVE_BIG_BANG_MODELS)model(id);
+     for(const id of NATIVE_BIG_BANG_EFFECTS)effect(id);
+     for(const id of NATIVE_BIG_BANG_CUES)await cue(resolveNativeSe(sound,id),true);
+    }
     if(placement.type==='character'&&character.body===81){
      for(const id of [...NATIVE_BOSS_MISSILE_MODELS,...NATIVE_BOSS_SHELL_MODELS])model(id);
      for(const id of new Set([...NATIVE_BOSS_MISSILE_EFFECTS,...NATIVE_BOSS_SHELL_EFFECTS]))effect(id);

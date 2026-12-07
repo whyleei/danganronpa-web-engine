@@ -17,7 +17,7 @@ import {NativePlayerCreation} from '../../src/runtime/native-player-creation.ts'
 import {NativePlayerCommand,NativeSavePositions} from '../../src/runtime/native-player-command.ts';
 import {NativeSaveSlots,type NativeSaveRecord} from '../../src/runtime/native-save-slots.ts';
 import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
-import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
+import {NativePlayerAiming,publishNativeShotRanges} from '../../src/runtime/native-player-aiming.ts';
 import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
 import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES,NATIVE_BOSS_MISSILE_CUES,NATIVE_BOSS_MISSILE_DROPS} from '../../src/runtime/native-enemy-grenades.ts';
@@ -1886,6 +1886,139 @@ test('Steam class2 runs EVENT732/765 projectile, damage and defeat paths after r
     assert.equal(pool.lifecycle.size,0);
    }finally{generators.clear();enemies.clearProjectiles();for(const c of owners.controllers)if(c)enemies.discard(c.actor);await contexts.pop();}
   }
+ }finally{await reader.close();}
+});
+
+test('Steam EVENT1128 places the Big Bang controller and runs the authored first attack',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [maps,events,characters,models,effects,tuning,kotodama,params]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0);
+  const event=new NativeEventFile(await read('data/_evt/'+tables.event(1128).file));
+  const mapTrack=event.animationTracks().find(track=>track[0]?.type==='OBJTYP_DSOMAP')!;
+  const mapId=new NativeMapTable(maps).eventMapId(nativeEventMapName(mapTrack[0].data));
+  assert.equal(mapId,107);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+  const record=event.placements().find(row=>row.type==='character'&&tables.characterByName(row.name).id===81)!;
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const owners={player:null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0);
+  const unexpected=()=>assert.fail('Unexpected player boot callback');
+  const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>0,initialPosition:()=>record.position,
+   modelVisibility:()=>0,preload:id=>new NativeCharacterPreloader(characters,resources,state).prepare(id),work22:()=>0,
+   update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  globals.byte(0x7eaac4,1);
+  const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
+  const random=NativeRandom.seeded(9),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
+  const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const parameters=new DataView(params.buffer,params.byteOffset,params.byteLength),cues:number[]=[],flags:number[]=[];
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
+    enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),
+    effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
+  await resources.model(1);
+  const player=pool.allocate(1)!;
+  actors.players.player=player;
+  placement.place(player,[0,-29,-45],0);
+  try{
+   await factory.prepareCharacter(81);
+   const boss=await enemies.create(record.data,record.index);
+   assert.ok(boss instanceof NativePoolActor);
+   const work=boss.workView,head=boss.attachments[0]!.model!,glasses=boss.attachments[1]!.model!;
+   const marker=[...actors.ordered()].find(actor=>actor.id===320)!;
+   assert.equal(actors.players.controllers[0]?.actor,boss);
+   assert.equal(actors.players.controllers[0]?.cameraActor?.(),boss);
+   assert.equal(actors.placedCount,1);
+   assert.equal(boss.eventPlacement,record.data);
+   assert.equal(boss.stateId,0);
+   assert.equal(work.getInt16(96,true),30000);assert.equal(work.getInt16(98,true),30000);
+   assert.equal(globals.readDword(0x7ebbc4)&5,5);
+   for(let i=0;i<8;i++)assert.equal(globals.readFloat(0x317370+4*i),Math.fround(data.value(96+4*i)*Math.fround(.01)));
+   assert.equal(marker.model!.parent,head);assert.ok(marker.model!.flags&1);
+   assert.equal(glasses.parent,head);assert.equal(glasses.u16(224),1);
+   assert.ok(boss.model!.motionSet);assert.ok(boss.model!.channels[1]);
+   const tick=()=>{
+    for(const actor of pool.actors)if(actor.serial)actor.update?.(actor,clock);
+    enemies.updateControllers(0,clock,pose,motion);
+    for(const actor of pool.actors)if(actor.serial&&actor.model){
+     actor.model.flags&=~0x1000;
+     motion.update(actor.model,clock);
+    }
+   };
+   tick();
+   assert.equal(work.getUint16(144,true),1);
+   assert.equal(boss.model!.channels[0]!.clip,100);
+   for(let i=0;i<59;i++)tick();
+   assert.equal(work.getInt16(148,true),1888);
+   assert.equal(cues.length,0);
+   tick();
+   assert.equal(work.getUint16(144,true),3);assert.equal(work.getUint8(154),0);
+   assert.deepEqual(cues,[565]);
+   assert.ok(particles.uses(resources.effects.get(153)!));
+   for(let i=0;i<59;i++)tick();
+   assert.equal(work.getUint8(118),0);
+   tick();
+   assert.equal(boss.model!.channels[0]!.clip,108);assert.equal(work.getUint8(118),4);
+   const beams=[...actors.ordered()].filter(actor=>actor.id===322);
+   assert.equal(beams.length,2);
+   assert.ok(beams.every(actor=>actor.model!.flags&1));
+   assert.deepEqual(cues,[565,575]);
+   const placeInAttack=()=>{
+    const model=boss.model!,arm=boss.attachments[2]!.model!;
+    pose.evaluate(model,clock);pose.evaluate(arm,clock);
+    const from=pose.bonePoint(model,0,[0,3.6,0]),to=pose.bonePoint(arm,0,[0,-1.75,0]);
+    placement.place(player,[(from[0]+to[0])*.5,(from[1]+to[1])*.5,(from[2]+to[2])*.5],0);
+    player.flags|=1;
+    const body=player.physics!;
+    const shapes=Array.from({length:body.view.getInt32(1584,true)},(_,i)=>({
+     boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
+     localA:body.point(296+24*i),localB:body.point(308+24*i),
+    }));
+    player.model!.flags&=~0x1000;
+    const bounds=refreshNativeActorBounds(player,{shapes:()=>shapes,volumes:()=>({
+     count:0,ends:new Float32Array(player.bytes.buffer,256,46*6),radii:new Float32Array(player.bytes.buffer,72,46)}),
+     evaluatePose:()=>pose.evaluate(player.model!,clock),
+     bonePosition:(_model,bone,out,at)=>pose.bonePosition(player.model!,bone,out,at)})!;
+    player.bytes[68]=bounds.count;
+   };
+   let steps=0;
+   while(!cues.includes(576)&&steps++<300){placeInAttack();tick();}
+   assert.ok(cues.includes(576),'the real motion bank emits the attack marker');
+   assert.ok(particles.uses(resources.effects.get(160)!));
+   assert.ok(globals.readDword(0x802d24)>0);
+   assert.equal(player.u16(36),1);
+   assert.equal(player.u16(1368),1);assert.equal(player.u16(1370),8);
+   assert.equal(player.hitSource?.actor,boss);
+   work.setUint8(114,1); // Isolate the first damage-smoke cadence with the actual PTCL177.
+   tick();
+   assert.ok(cues.includes(1174));assert.ok(particles.uses(resources.effects.get(177)!));
+   assert.ok(work.getInt16(184,true)>0);assert.ok(work.getInt16(186,true)>0);
+   tick();
+   assert.equal(cues.filter(id=>id===1174).length,1);
+   let laserTicks=0,sawExposure=false;
+   while(work.getUint16(144,true)===3&&laserTicks++<720){
+    tick();
+    sawExposure||=work.getUint8(120)===4;
+   }
+   assert.ok(sawExposure);
+   assert.equal(work.getUint16(144,true),1,'the authored end clip returns to the idle selector');
+   assert.ok(beams.every(actor=>!actors.owns(actor)));
+   enemies.discard(boss);
+   assert.equal(actors.placedCount,0);assert.equal(actors.players.controllerCount,0);
+   assert.ok([boss,marker,...beams].every(actor=>!actors.owns(actor)));
+   assert.deepEqual(flags,[]);
+   globals.byte(0x7eaac4,0);
+   const easy=await enemies.create(record.data,record.index);
+   assert.ok(easy instanceof NativePoolActor);
+   assert.equal(easy.workView.getInt16(96,true),15000);
+   enemies.discard(easy);
+  }finally{actors.clearPlayers();actors.releaseAll();}
  }finally{await reader.close();}
 });
 

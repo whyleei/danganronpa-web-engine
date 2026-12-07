@@ -22,6 +22,7 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
 import type {NativeBoss2Combat} from './native-boss2-combat.ts';
+import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
  NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,type NativeBossShellPattern} from './native-enemy-grenades.ts';
@@ -3274,6 +3275,7 @@ type PlacedEnemyBindings={
  loadTuning:()=>Promise<Uint8Array>; collision:()=>NativeMapCollision|null; current:()=>boolean;
  callbacksEnabled?:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
+ bigBang?:NativeBigBangBindings;
  grenadeEffects?:NativeGrenadeEffects;
  contactProjectileSpread?:number;
  projectileImpact?:(position:WorldPoint,selection:number,damaging:boolean,cameraBias?:number)=>void;
@@ -3474,8 +3476,13 @@ export class NativePlacedEnemies<T> {
   let turning=0,targeting=0,active=0;
   for(const controller of actors.players.controllers){
    if(!controller)continue;
-   if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor))
+   if(!actors.owns(controller.actor))
     throw Error('Native A3DB0 controller count owner unavailable');
+   if(controller instanceof NativeBigBangController){
+    if((controller.actor.flags&4)&&(!(controller.actor.flags&0x810)||(controller.actor.flags&8)))active++;
+    continue;
+   }
+   if(!(controller instanceof PlacedEnemyController))throw Error('Native A3DB0 controller count type unavailable');
    const {actor}=controller,action=actor.workView.getInt16(190,true);
    if(action===73||action===6)turning++;
    if(controller.targetingPlayer)targeting++;
@@ -3554,6 +3561,7 @@ export class NativePlacedEnemies<T> {
  private initialize(actor:NativePoolActor,row:number,tuning:DataView,position:Position,heading:number,ai?:ClassZeroAi){
   const {pool}=this.factory,actors=pool.lifecycle,owners=actors.players,body=actor.physics,model=actor.model;
   if(!body||!model)throw Error('Native03E160 actor body/model unavailable');
+  if(actor.characterId===81){this.initializeBigBang(actor,row,tuning);return;}
   if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
@@ -3636,6 +3644,18 @@ export class NativePlacedEnemies<T> {
   bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
   actors.registerPlacedActor(actor);
  }
+ private initializeBigBang(actor:NativePoolActor,row:number,tuning:DataView){
+  const {pool}=this.factory,{placement,characters,bigBang}=this.bindings;
+  const actors=pool.lifecycle,owners=actors.players,slot=owners.controllers.indexOf(null);
+  if(!bigBang||slot===-1)throw Error('Native 03F350 Big Bang controller owner unavailable');
+  const stock=tuning.getInt16(4,true),difficulty=bigBang.globals.readByte(0x7eaac4);
+  const maxHp=difficulty===0?(stock+1)>>1:stock;
+  bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
+  const controller=new NativeBigBangController(actor,pool,placement,bigBang,maxHp,()=>this.release(actor));
+  owners.controllers[slot]=controller;
+  owners.controllerCount++;
+  actors.registerPlacedActor(actor);
+ }
  observeDecoy(decoy:NativePoolActor,radius:number){
   const actors=this.factory.pool.lifecycle,collision=this.bindings.collision();
   if(!collision||!actors.owns(decoy))throw Error('Native 03FA10 decoy world owner unavailable');
@@ -3671,6 +3691,10 @@ export class NativePlacedEnemies<T> {
   };
   for(const [slot,controller] of controllers.entries()){
    if(!controller)continue;
+   if(controller instanceof NativeBigBangController){
+    if(!actors.owns(controller.actor))throw Error('Native 041150 Big Bang controller actor released');
+    continue;
+   }
    if(!(controller instanceof PlacedEnemyController)||!actors.owns(controller.actor)||!collision)
     throw Error('Native086100 class0 controller owner unavailable');
    const frame={clock,pose,motion,collision,player:player instanceof NativePoolActor?player:null,chasers,actors:()=>actors.ordered(),pool:this.factory.pool.actors,
@@ -3818,6 +3842,14 @@ export class NativePlacedEnemies<T> {
  }
  private async prepareController(record:Uint8Array,id:number){
   const row=Number(this.chars.getBigUint64(24,true))+72*id;
+  if(id===81){
+   if(!this.bindings.bigBang)throw Error('Native 01DBF0 Big Bang owner unavailable');
+   const {resources}=this.factory.pool;
+   const [tuning]=await Promise.all([this.enemyRow(id),
+    ...NATIVE_BIG_BANG_MODELS.map(model=>resources.ensureEventModel(model)),
+    ...NATIVE_BIG_BANG_EFFECTS.map(effect=>resources.effects.has(effect)?undefined:resources.effect(effect))]);
+   return {row,tuning,ai:undefined};
+  }
   const type=this.chars.getInt16(row+2,true),ordinary=nativeOrdinaryEnemy(type),scout=nativeScoutEnemy(type),grenade=nativeGrenadeEnemy(type),jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,ball=nativeBallEnemy(type),flying=nativeFlyingEnemy(type),passiveNpc=nativePassiveNpc(type);
   if(!ordinary&&!scout&&!grenade&&!jump&&!shield&&!rescue&&!rampage&&!ball&&!flying&&!passiveNpc)throw new NativeUnsupportedEnemyController(id);
@@ -3865,6 +3897,8 @@ export class NativePlacedEnemies<T> {
     if(actor.flags8&0x211f||actor.flags&0x100||!(actor.flags&0x804))
      throw Error('Native0482D0 enemy placement flags unavailable');
     (actor as NativePoolActor).workView.setBigUint64(272,0n,true);
+    const controller=this.factory.pool.lifecycle.players.controllers.find(candidate=>candidate?.actor===actor);
+    if(controller instanceof NativeBigBangController)controller.publishFight();
    },
   };
  }

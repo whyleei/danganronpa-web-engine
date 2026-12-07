@@ -51,7 +51,7 @@ import {NativeModelMotion} from './runtime/native-model-motion.js';
 import {NativeAiSelection} from './runtime/ai-selection.js';
 import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayerMotion} from './runtime/native-player-motion-request.js';
 import {continueNativePlayerState} from './runtime/native-player-state-continuation.js';
-import {NativePlayerAiming} from './runtime/native-player-aiming.js';
+import {NativePlayerAiming,publishNativeShotRanges} from './runtime/native-player-aiming.js';
 import {NativePlayerShots} from './runtime/native-player-shots.js';
 import {nativeBigBangTuning} from './runtime/native-big-bang-combat.js';
 import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,nativePickupSupported,prepareNativePickup,rollNativeEnemyDrops} from './runtime/native-world-pickups.js';
@@ -679,6 +679,14 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    callbacksEnabled:()=>!!playerStartup.readByte(0x3173d0),
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),surfaceGlobals:playerStartup,
+   bigBang:{globals:playerStartup,motion:motionOwner,pose:()=>eventPose,params:combatParams,paramBase:combatParamBase,
+    random:globals.random,enableRanges:()=>publishNativeShotRanges(playerStartup,kotodamaData,1),
+    flag:id=>writeNativeScriptFlag(binding.game.flags,id,1,globals),cue:playEffect,
+    effect:(id,position,size)=>{
+     const effect=characterResources.effects.get(id);
+     if(!effect)throw Error('Native Big Bang effect resource unavailable: '+id);
+     return particleRuntime.start(effect,position,0,size);
+    }},
    beginControl:input?style=>playerUpdate.beginEnemyControl(style):undefined,
    scissorCharge:()=>playerUpdate.rechargeAlternateGauge(),
    projectileRandom:globals.random,
