@@ -2,6 +2,8 @@ import { identityMatrix,requireMatrix } from './model-transform.ts';
 import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
 import type {NativeParticleSprite} from './native-bpe-runtime.ts';
 import type {NativeTowerBeam} from './native-tower-challenge.ts';
+import type {NativeShadowCaster} from './native-model-pose.ts';
+import type {ModelPrimitive} from './bnc-model.ts';
 export type SkinPose={matrices:Float32Array;offsets:Float32Array};
 export type Geometry3D={positions:Float32Array;indices:Uint16Array|Uint32Array;uvs?:Float32Array;uvTracks?:Float32Array;colors?:Float32Array;normals?:Float32Array;skin?:{positions:Float32Array;normals?:Float32Array;boneIndices:Float32Array;weights:Float32Array}};
 export type MapDrawState={
@@ -16,6 +18,10 @@ export type NativeModelLight={bank:1|2;extra:LightRgb;fogged:boolean};
 const nativeMapLight:NativeModelLight={bank:1,extra:[0,0,0],fogged:false};
 export type NativeModelDrawStyle={uvOffset:readonly [number,number];blend:'one-one'};
 type GpuMesh={vao:WebGLVertexArrayObject;vertices:WebGLBuffer;elements:WebGLBuffer;count:number;type:number};
+type ShadowTarget={framebuffer:WebGLFramebuffer;color:WebGLTexture;depth:WebGLRenderbuffer};
+const shadowSize=1024;
+// Native R16_FLOAT clears to 10000 (half-float 0x70E2).
+const shadowClear=new Float32Array([0xe2/255,0x70/255,0,1]);
 type RendererUiQuad=Pick<NativeUiQuadWork<unknown>,'positions'|'uvs'|'color'|'blend'>&{texture?:number;bucket?:number};
 /** Browser backend. Native D3D calls are replaced here; original material shaders
  * are partially reconstructed with base texture/color, fog and weighted skin lighting.
@@ -46,24 +52,30 @@ export class Renderer3D {
   private uiMesh?:number;
   private uiVertices?:Float32Array;
   private readonly viewProjection=identityMatrix();
+  private readonly shadowStage:WebGLUniformLocation;private readonly shadowProjection:WebGLUniformLocation;
+  private readonly shadowSampler:WebGLUniformLocation;
+  private shadowTarget?:ShadowTarget;
+  private shadowReady=false;
+  private readonly shadowMeshes=new Map<ModelPrimitive,number>();
   constructor(gl:WebGL2RenderingContext){
     this.gl=gl;
     const compile=(kind:number,source:string)=>{const s=gl.createShader(kind);if(!s)throw new Error('Shader allocation failed');gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const e=gl.getShaderInfoLog(s);gl.deleteShader(s);throw new Error(e??'Shader compilation failed');}return s;};
     const vs=compile(gl.VERTEX_SHADER,`#version 300 es
       layout(location=0) in vec3 position;layout(location=1) in vec2 uv;layout(location=2) in vec4 vertexColor;
-      out vec2 texcoord;out vec4 vcolor;out float fogDepth;out vec3 lightNormal;
+      out vec2 texcoord;out vec4 vcolor;out float fogDepth;out vec3 lightNormal;out vec3 shadowPoint;
       layout(location=3) in vec4 boneIndex;layout(location=4) in vec4 weight;layout(location=5) in vec3 normal;
       layout(location=6) in float uvTrack;
       uniform bool skinned;uniform mat4 bones[16];uniform vec3 offsets[16];
       uniform mat4 model;uniform mat4 viewProjection;uniform vec2 uvOffset;uniform vec2 modelUvOffsets[8];uniform vec2 mapFogDepth;
       uniform highp int modelLightBank;
+      uniform highp int shadowStage;uniform mat4 shadowProjection;
       void main(){
         vec4 p=vec4(position,1.0);vec3 n=normal;
         if(skinned){
           ivec4 bi=ivec4(boneIndex);p=vec4(0.0);n=vec3(0.0);
           for(int j=0;j<4;j++)if(weight[j]>0.0){
             vec3 local=position;
-            if(j>0)local+=offsets[bi.x]-offsets[bi[j]];
+            if(j>0)local=(position+offsets[bi.x])-offsets[bi[j]];
             p+=weight[j]*(bones[bi[j]]*vec4(local,1.0));
             if(modelLightBank!=0)n+=weight[j]*(mat3(bones[bi[j]])*normal);
           }
@@ -73,7 +85,16 @@ export class Renderer3D {
           n=mat3(model)*n;
           if(dot(n,n)>0.0)lightNormal=normalize(n);
         }
-        gl_Position=viewProjection*model*p;texcoord=uv+uvOffset;
+        vec4 world=model*p;
+        if(shadowStage!=0){
+          vec4 lightClip=shadowProjection*world;
+          shadowPoint=lightClip.xyz;
+          if(shadowStage==1){
+            gl_Position=vec4(lightClip.xy,2.0*lightClip.z-lightClip.w,lightClip.w);
+            return;
+          }
+        }
+        gl_Position=viewProjection*world;texcoord=uv+uvOffset;
         if(uvTrack!=0.0)texcoord+=modelUvOffsets[int(uvTrack)];
         vcolor=vertexColor;
         fogDepth=mapFogDepth.x+mapFogDepth.y*gl_Position.w;
@@ -82,11 +103,27 @@ export class Renderer3D {
     if(!p){gl.deleteShader(vs);throw new Error('Program allocation failed');}
     try{fs=compile(gl.FRAGMENT_SHADER,`#version 300 es
       precision highp float;uniform vec4 tint;uniform bool textured;uniform bool preserveZeroAlpha;uniform bool mapFogEnabled;uniform vec4 mapFogColor;uniform sampler2D baseTexture;in vec2 texcoord;in vec4 vcolor;in float fogDepth;in vec3 lightNormal;out vec4 color;
-      uniform highp int modelLightBank;
+      precision highp int;
+      uniform highp int modelLightBank;uniform highp int shadowStage;
+      uniform highp sampler2D shadowTex;in vec3 shadowPoint;
       uniform vec3 lightDirection,mainDiffuse,mainAmbient,alternateDiffuse,alternateAmbient,extraAmbient;
-      void main(){color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(!preserveZeroAlpha&&color.a<0.0039)discard;
+      void main(){
+        if(shadowStage==1){
+          uint bits=packHalf2x16(vec2(shadowPoint.z,0.0));
+          color=vec4(float(bits&255u),float((bits>>8u)&255u),0.0,255.0)/255.0;
+          return;
+        }
+        color=tint*vcolor*(textured?texture(baseTexture,texcoord):vec4(1.0));if(!preserveZeroAlpha&&color.a<0.0039)discard;
         if(modelLightBank!=0){
           float incidence=max(dot(lightNormal,lightDirection),0.0);
+          if(shadowStage==2){
+            vec2 coord=shadowPoint.xy*0.5+0.5;
+            if(all(greaterThanEqual(coord,vec2(0.0)))&&all(lessThan(coord,vec2(1.0)))){
+              uvec2 sampleBytes=uvec2(round(texture(shadowTex,coord).rg*255.0));
+              float depth=unpackHalf2x16(sampleBytes.x|(sampleBytes.y<<8u)).x;
+              incidence*=step(shadowPoint.z,depth);
+            }
+          }
           color.rgb*=extraAmbient+(modelLightBank==1?mainAmbient+incidence*mainDiffuse:alternateAmbient+incidence*alternateDiffuse);
         }
         if(mapFogEnabled)color.rgb=mix(color.rgb,mapFogColor.rgb,(1.0-clamp(fogDepth,0.0,1.0))*mapFogColor.a);}`);gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p)??'Program link failed');}
@@ -101,6 +138,7 @@ export class Renderer3D {
     this.uvOffset=uniform('uvOffset');
     this.modelUvOffsets=uniform('modelUvOffsets[0]');
     this.skinned=uniform('skinned');this.bones=uniform('bones[0]');this.offsets=uniform('offsets[0]');
+    this.shadowStage=uniform('shadowStage');this.shadowProjection=uniform('shadowProjection');this.shadowSampler=uniform('shadowTex');
   }
   upload(data:Geometry3D):number{
     const {positions,indices}=data;
@@ -149,6 +187,83 @@ export class Renderer3D {
       gl.uniform3f(this.lighting.mainAmbient,...lighting.main.ambient);
       gl.uniform3f(this.lighting.alternateDiffuse,...lighting.alternate.diffuse);
       gl.uniform3f(this.lighting.alternateAmbient,...lighting.alternate.ambient);
+    }
+  }
+  private allocateShadowTarget():ShadowTarget{
+    const gl=this.gl,framebuffer=gl.createFramebuffer(),color=gl.createTexture(),depth=gl.createRenderbuffer();
+    try{
+      if(!framebuffer||!color||!depth)throw Error('Shadow target allocation failed');
+      // Encoding the R16F bits in RGBA8 keeps WebGL2 and Safari independent
+      // of renderable float-format extensions and preserves the native compare.
+      gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,color);
+      gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,shadowSize,shadowSize);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,shadowSize,shadowSize);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,color,0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+      if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Shadow framebuffer incomplete');
+      return {framebuffer,color,depth};
+    }catch(error){
+      if(depth)gl.deleteRenderbuffer(depth);
+      if(color)gl.deleteTexture(color);
+      if(framebuffer)gl.deleteFramebuffer(framebuffer);
+      throw error;
+    }finally{
+      gl.bindRenderbuffer(gl.RENDERBUFFER,null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,null);gl.activeTexture(gl.TEXTURE0);
+    }
+  }
+  /** 124990 → 11A580. Called before begin() binds the main view. */
+  drawShadowMap(projection:Float32Array|undefined,casters:readonly NativeShadowCaster[],transform:(model:NativeShadowCaster['model'])=>Float32Array){
+    this.shadowReady=false;
+    const used=new Set<ModelPrimitive>();
+    if(projection)for(const {draws} of casters)for(const {primitive} of draws)used.add(primitive);
+    for(const [primitive,id] of this.shadowMeshes)if(!used.has(primitive)){
+      this.release(id);this.shadowMeshes.delete(primitive);
+    }
+    if(!projection||!used.size)return 0;
+    requireMatrix(projection);
+    const gl=this.gl,target=this.shadowTarget??=this.allocateShadowTarget();
+    const wasDithered=gl.isEnabled(gl.DITHER);
+    gl.useProgram(this.program);
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,null);gl.uniform1i(this.shadowSampler,1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,target.framebuffer);
+    gl.viewport(0,0,shadowSize,shadowSize);
+    gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);gl.disable(gl.DITHER);
+    gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.depthFunc(gl.LEQUAL);gl.clearDepth(1);
+    gl.colorMask(true,true,true,true);gl.clearBufferfv(gl.COLOR,0,shadowClear);gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.uniform1i(this.shadowStage,1);gl.uniformMatrix4fv(this.shadowProjection,false,projection);
+    gl.uniform1i(this.skinned,1);
+    let count=0;
+    try{
+      for(const {model,draws} of casters){
+        const matrix=transform(model);requireMatrix(matrix);gl.uniformMatrix4fv(this.model,false,matrix);
+        for(const {primitive,skin} of draws){
+          let id=this.shadowMeshes.get(primitive);
+          if(id===undefined){
+            id=this.upload({positions:primitive.positions,indices:primitive.indices,skin:primitive.skin});
+            this.shadowMeshes.set(primitive,id);
+          }
+          const mesh=this.meshes.get(id)!;
+          gl.bindVertexArray(mesh.vao);
+          gl.uniformMatrix4fv(this.bones,false,skin.matrices);gl.uniform3fv(this.offsets,skin.offsets);
+          gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
+          count++;this.submittedDraws++;
+        }
+      }
+      this.shadowReady=true;
+      return count;
+    }finally{
+      gl.uniform1i(this.shadowStage,0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.bindTexture(gl.TEXTURE_2D,this.shadowReady?target.color:null);gl.activeTexture(gl.TEXTURE0);
+      if(wasDithered)gl.enable(gl.DITHER);
     }
   }
   /** Resolve the existing texture lease before entering the overlay draw pass. */
@@ -375,8 +490,11 @@ export class Renderer3D {
       gl.blendFuncSeparate(gl.SRC_ALPHA,state.blend==='alpha'?gl.ONE_MINUS_SRC_ALPHA:gl.ONE,gl.ONE,gl.ZERO);
     }
     const uv=2*state.track;
+    const receivesShadow=state.lit&&this.shadowReady;
+    if(receivesShadow)gl.uniform1i(this.shadowStage,2);
     try{this.draw(id,model,tint,texture,undefined,undefined,state.fogged,state.lit?nativeMapLight:undefined,offsets?.[uv],offsets?.[uv+1]);}
     finally{
+      if(receivesShadow)gl.uniform1i(this.shadowStage,0);
       gl.uniform1i(this.preserveZeroAlpha,0);
       if(state.blend!=='replace')gl.disable(gl.BLEND);
       if(!state.twoSided){gl.disable(gl.CULL_FACE);gl.frontFace(gl.CCW);}
@@ -413,6 +531,15 @@ export class Renderer3D {
     if(this.texturePins.has(id)){this.retiredTextures.add(id);return;}
     this.gl.deleteTexture(t);this.textures.delete(id);
   }
-  dispose():void{for(const id of this.meshes.keys())this.release(id);this.texturePins.clear();this.retiredTextures.clear();for(const id of this.textures.keys())this.releaseTexture(id);this.gl.deleteProgram(this.program);}
+  releaseShadowMap(){
+    this.shadowReady=false;
+    for(const id of this.shadowMeshes.values())this.release(id);
+    this.shadowMeshes.clear();
+    if(this.shadowTarget){
+      const {framebuffer,color,depth}=this.shadowTarget;this.shadowTarget=undefined;
+      this.gl.deleteFramebuffer(framebuffer);this.gl.deleteTexture(color);this.gl.deleteRenderbuffer(depth);
+    }
+  }
+  dispose():void{this.releaseShadowMap();for(const id of this.meshes.keys())this.release(id);this.texturePins.clear();this.retiredTextures.clear();for(const id of this.textures.keys())this.releaseTexture(id);this.gl.deleteProgram(this.program);}
 }
 

@@ -271,13 +271,14 @@ test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:
   const gl={
    CULL_FACE:'cull',BACK:'back',CW:'cw',CCW:'ccw',BLEND:'blend',
    FUNC_ADD:'add',SRC_ALPHA:'src',ONE_MINUS_SRC_ALPHA:'invsrc',ONE:1,ZERO:0,
-   useProgram:()=>{},uniform1i:(_uniform:unknown,value:number)=>log.push(['zeroAlpha',value]),
+   useProgram:()=>{},uniform1i:(uniform:unknown,value:number)=>log.push([uniform,value]),
    cullFace:()=>{},frontFace:()=>{},enable:(flag:string)=>log.push(['enable',flag]),
    disable:(flag:string)=>log.push(['disable',flag]),depthMask:(write:boolean)=>log.push(['depthMask',write]),
    blendEquation:()=>{},blendFuncSeparate:(...factors:unknown[])=>log.push(['blend',...factors]),
   };
   let handle=0;
   const renderer={gl,upload:()=>++handle,begin:()=>{},drawMap:Renderer3D.prototype.drawMap,
+   shadowStage:'shadowStage',preserveZeroAlpha:'zeroAlpha',shadowReady:true,
    draw:(...args:unknown[])=>{log.push(['draw',args[0],...args.slice(8)]);log.push(['lighting',args[7]]);}} as unknown as Renderer3D;
   const world=new World3D(renderer),matrix=identityMatrix();
   for(const [i,packet] of [opaque,translucent,additive,scroll].entries()){
@@ -294,6 +295,7 @@ test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:
    ...(scroll.depthWrite?[]:[['depthMask',true]]),
   ]);
   assert.deepEqual(log.filter(op=>op[0]==='zeroAlpha').map(op=>op[1]),[1,0,1,0,1,0,1,0]);
+  assert.deepEqual(log.filter(op=>op[0]==='shadowStage').map(op=>op[1]),[2,0,2,0,2,0]);
   assert.deepEqual(log.filter(op=>op[0]==='lighting').map(op=>op[1]),
    [undefined,...Array(3).fill({bank:1,extra:[0,0,0],fogged:false})]);
  }finally{await reader.close();}

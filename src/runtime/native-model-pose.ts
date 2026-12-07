@@ -10,8 +10,6 @@ const f=Math.fround;
 const valid=0x1000;
 const blend=(a:number,b:number,t:number)=>t===1?b:t===0?a:f(a+f(f(b-a)*t));
 const shadowCastersPerView=64;
-// Steam shaders 66/67 use the authored local position for every influence.
-const shadowSkinOffsets=new Float32Array(16*3);
 
 /** 002D77/002DCD apply the committed view before the model is evaluated. */
 export function prepareNativeCameraFacing(actor:NativePoolActor,yaw:number,pitch:number){
@@ -311,7 +309,9 @@ export class NativeModelPose {
    const draws=shape.primitives.map(primitive=>{
     const matrices=new Float32Array(16*16);
     this.renderPalette(model,primitive.palette,matrices);
-    return {primitive,skin:{matrices,offsets:shadowSkinOffsets}};
+    // Shader 67 uses the same first-influence offset as ordinary skinning.
+    // Shader 66 has one influence, so no offset enters its vertex position.
+    return {primitive,skin:{matrices,offsets:primitive.skin.offsets}};
    });
    casters.push({model,draws});
   }

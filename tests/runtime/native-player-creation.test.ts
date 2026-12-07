@@ -11,6 +11,8 @@ import {createNativePlayerFixture as fixture} from '../fixtures/native-player.ts
 import {NativePlacedEnemies,tagNativePlacedActor} from '../../src/runtime/native-character-spawn.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
+import {Renderer3D} from '../../src/runtime/renderer3d.ts';
+import {identityMatrix} from '../../src/runtime/model-transform.ts';
 
 test('Steam 119900 shadow geometry reuses the committed player and attachment joint palettes',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader(),{players,placement}=fixture();
@@ -55,10 +57,50 @@ test('Steam 119900 shadow geometry reuses the committed player and attachment jo
      const expected=new Float32Array(16*16);
      pose.renderPalette(model,draw.primitive.palette,expected);
      assert.deepEqual(draw.skin.matrices,expected);
-     assert.ok(draw.skin.offsets.every(value=>value===0));
+     assert.equal(draw.skin.offsets,draw.primitive.skin.offsets);
     }
     assert.equal(model.shadow!.flags&0x1000,0);
    }
+   assert.ok(casters.some(caster=>caster.draws.some(draw=>draw.primitive.flags&0x200&&draw.skin.offsets.some(Boolean))));
+   // Record WebGL API submissions for the actual Steam meshes, without
+   // starting a browser or substituting synthetic caster geometry.
+   const calls:unknown[][]=[];
+   let framebufferComplete=true;
+   const gl=new Proxy({},{
+    get(_target,key:string){
+     if(key==='drawingBufferWidth'||key==='drawingBufferHeight')return 960;
+     if(key===key.toUpperCase())return key;
+     if(key.startsWith('create'))return ()=>({key});
+     if(key==='getShaderParameter'||key==='getProgramParameter'||key==='isEnabled')return ()=>true;
+     if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+     if(key==='checkFramebufferStatus')return ()=>framebufferComplete?'FRAMEBUFFER_COMPLETE':'FRAMEBUFFER_INCOMPLETE_ATTACHMENT';
+     return (...args:unknown[])=>calls.push([key,...args]);
+    }
+   }) as WebGL2RenderingContext;
+   const renderer=new Renderer3D(gl),matrix=identityMatrix();
+   assert.equal(renderer.drawShadowMap(matrix,casters,()=>matrix),13);
+   assert.equal(renderer.drawCount,13);
+   assert.equal(calls.filter(op=>op[0]==='drawElements').length,13);
+   assert.deepEqual(calls.filter(op=>op[0]==='uniform1i'&&op[1]==='shadowStage').map(op=>op[2]),[1,0]);
+   assert.deepEqual(calls.find(op=>op[0]==='viewport')?.slice(1),[0,0,1024,1024]);
+   const offsetUploads=calls.filter(op=>op[0]==='uniform3fv'&&op[1]==='offsets[0]').map(op=>op[2]);
+   assert.deepEqual(offsetUploads,casters.flatMap(caster=>caster.draws.map(draw=>draw.skin.offsets)));
+   assert.equal(calls.filter(op=>op[0]==='bindFramebuffer').at(-1)?.[2],null);
+   calls.length=0;
+   assert.equal(renderer.drawShadowMap(matrix,casters,()=>matrix),13);
+   assert.equal(calls.some(op=>op[0]==='bufferData'||op[0]==='texStorage2D'),false);
+   renderer.dispose();
+   assert.equal(calls.filter(op=>op[0]==='deleteVertexArray').length,13);
+   for(const name of ['deleteFramebuffer','deleteRenderbuffer','deleteTexture'])
+    assert.equal(calls.filter(op=>op[0]===name).length,1);
+   calls.length=0;framebufferComplete=false;
+   const failed=new Renderer3D(gl);
+   assert.throws(()=>failed.drawShadowMap(matrix,casters,()=>matrix),/Shadow framebuffer incomplete/);
+   assert.equal(failed.drawCount,0);
+   for(const name of ['deleteFramebuffer','deleteRenderbuffer','deleteTexture'])
+    assert.equal(calls.filter(op=>op[0]===name).length,1);
+   assert.equal(calls.filter(op=>op[0]==='bindFramebuffer').at(-1)?.[2],null);
+   failed.dispose();
    assert.deepEqual(pose.prepareShadowCasters(models,[focus[0]+25,focus[1]],5).map(caster=>caster.model),[face,hair]);
    face.flags|=1;hair.flags&=~2;
    assert.deepEqual(pose.prepareShadowCasters(models,focus,5).map(caster=>caster.model),[body]);

@@ -141,6 +141,29 @@ function dot(a:NativeVector,b:NativeVector){return add(add(mul(a[0],b[0]),mul(a[
 function cross(a:NativeVector,b:NativeVector):NativeVector{return [sub(mul(a[1],b[2]),mul(a[2],b[1])),sub(mul(a[2],b[0]),mul(a[0],b[2])),sub(mul(a[0],b[1]),mul(a[1],b[0]))];}
 function normalized(v:NativeVector):NativeVector{const length=f(Math.sqrt(dot(v,v)));if(!(length>0)||!Number.isFinite(length))throw new Error('Unrecovered singular native camera matrix input');return [div(v[0],length),div(v[1],length),div(v[2],length)];}
 function product(a:Float32Array,b:Float32Array){const out=new Float32Array(16);for(let r=0;r<4;r++)for(let c=0;c<4;c++)out[r*4+c]=add(add(mul(a[r*4+3],b[12+c]),mul(a[r*4+1],b[4+c])),add(mul(a[r*4+2],b[8+c]),mul(a[r*4],b[c])));return out;}
+const cameraUp=(i:NativeCameraMatrixInput):NativeVector=>i.specialUp
+ ?normalized([-mul(cos(i.yaw),sin(i.pitch)),cos(i.pitch),-mul(sin(i.yaw),sin(i.pitch))]):[0,1,0];
+
+/** 085C70 → 126AC0 sets the ordinary shadow volume. 125920 uses the
+ * unshaken camera target for both the light origin and the caster search. */
+export function nativeShadowView(camera:NativeCameraMatrixInput,direction:NativeVector){
+ const halfWidth=5,sweep=mul(add(mul(sin(camera.pitch),f(.4)),f(.3)),halfWidth);
+ const target=camera.target;
+ const focus:[number,number]=[add(target[0],mul(cos(camera.yaw),sweep)),add(target[1],mul(sin(camera.yaw),sweep))];
+ const origin:NativeVector=[-add(target[0],mul(direction[0],50)),add(target[2],mul(direction[2],50)),add(target[1],mul(direction[1],50))];
+ const forwardRaw:NativeVector=[sub(-focus[0],origin[0]),sub(target[2],origin[1]),sub(focus[1],origin[2])];
+ if(!dot(forwardRaw,forwardRaw))return null;
+ const forward=normalized(forwardRaw),rightRaw=cross(cameraUp(camera),forward);
+ if(!dot(rightRaw,rightRaw))return null;
+ const right=normalized(rightRaw),up=cross(forward,right);
+ // Native world → (-X,Z,Y) → light view → D3D orthographic clip coordinates.
+ const worldToLight=new Float32Array([-right[0],-up[0],-forward[0],0,
+  right[2],up[2],forward[2],0,right[1],up[1],forward[1],0,
+  -dot(origin,right),-dot(origin,up),-dot(origin,forward),1]);
+ const near=-40,invDepth=div(1,100-near),scale=div(1,halfWidth);
+ const ortho=new Float32Array([scale,0,0,0,0,scale,0,0,0,0,invDepth,0,0,0,mul(-near,invDepth),1]);
+ return {focus,halfWidth,projection:product(worldToLight,ortho)};
+}
 /** 124B80 + 1209F0, finite/non-singular inputs. Matrices use
  * native row-vector row-major storage. nativeView already accepts native
  * Z-up model coordinates: do not perform another Y/Z conversion upstream.
@@ -157,7 +180,7 @@ export function nativeCameraMatrices(input:NativeCameraMatrixInput){
  const packed=new Float32Array([...eye,...at]),bits=new Uint32Array(packed.buffer);
  if(bits[0]===bits[3]&&bits[1]===bits[4]&&bits[2]===bits[5])eye[1]=add(eye[1],3);
  if(shake){eye[1]=add(eye[1],shake);at[1]=add(at[1],shake);}
- const up:NativeVector=i.specialUp?normalized([-mul(cos(i.yaw),sin(i.pitch)),cos(i.pitch),-mul(sin(i.yaw),sin(i.pitch))]):[0,1,0];
+ const up=cameraUp(i);
  const forward=normalized([sub(at[0],eye[0]),sub(at[1],eye[1]),sub(at[2],eye[2])]),right=normalized(cross(up,forward)),vertical=cross(forward,right);
  const look=new Float32Array([right[0],vertical[0],forward[0],0,right[1],vertical[1],forward[1],0,right[2],vertical[2],forward[2],0,-dot(eye,right),-dot(eye,vertical),-dot(eye,forward),1]);
  const c=cos(-i.roll),s=sin(-i.roll),roll=new Float32Array([c,s,0,0,-s,c,0,0,0,0,1,0,0,0,0,1]),renderView=product(look,roll),nativeView=new Float32Array(16);

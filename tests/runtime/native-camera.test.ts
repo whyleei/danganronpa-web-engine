@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {decodeLin,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';
-import {advanceNativeCamera,decodeNativeCameraParameters,interpolateNativeCamera,nativeCameraMatrices,nativeCameraParameterIndex,nativeCameraResetInputs,nativeDegreesToRadians,nativeViewShake,publishNativeCameraFrame,type NativeCameraState,type NativeCameraMatrixInput} from '../../src/runtime/native-camera.ts';
+import {advanceNativeCamera,decodeNativeCameraParameters,interpolateNativeCamera,nativeCameraMatrices,nativeCameraParameterIndex,nativeCameraResetInputs,nativeDegreesToRadians,nativeShadowView,nativeViewShake,publishNativeCameraFrame,type NativeCameraState,type NativeCameraMatrixInput} from '../../src/runtime/native-camera.ts';
 import {advanceNativeScriptShake,executeNativeScriptShake,NativeScreenEffects} from '../../src/runtime/native-screen-effects.ts';
 import {NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
@@ -47,6 +47,23 @@ test('020E10 publishes a normalized direction and native zero-length +Z fallback
 });
 const matrixInput=():NativeCameraMatrixInput=>({eye:[0,-4,2],target:[0,0,2],yaw:Math.PI/2,pitch:0,roll:0,zoom:1,near:.05,far:64,fov:nativeDegreesToRadians(40),logicalWidth:960,logicalHeight:544,specialUp:false,shakeTicks:0});
 function transform(p:readonly number[],m:Float32Array){return Array.from({length:4},(_,c)=>p.reduce((sum,n,r)=>sum+n*m[r*4+c],0));}
+test('125920 shadow volume uses the unshaken target and native clip depth',()=>{
+ const i={...matrixInput(),yaw:0,target:[10,4,2] as const};
+ const direction=[0,-1,0] as const;
+ const view=nativeShadowView(i,direction)!;
+ assert.deepEqual(view.focus,[11.5,4]);assert.equal(view.halfWidth,5);
+ assert.deepEqual(view,nativeShadowView({...i,shakeTicks:96,shakeZ:2},direction));
+ const origin=[10,-46,2],focus=[...view.focus,2];
+ const forward=focus.map((x,n)=>(x-origin[n])/Math.hypot(1.5,50));
+ const center=transform([...focus,1],view.projection);
+ close(center[0],0);close(center[1],0);close(center[2],(Math.hypot(1.5,50)+40)/140);
+ for(const [distance,depth] of [[-40,0],[100,1]]){
+  const clip=transform([...origin.map((n,j)=>n+forward[j]*distance),1],view.projection);
+  close(clip[0],0);close(clip[1],0);close(clip[2],depth);close(clip[3],1);
+ }
+ const top=transform([...focus.slice(0,2),7,1],view.projection);
+ close(top[1],1);
+});
 test('native Z-up view transforms the eye to zero and original target onto positive LH Z',()=>{
  const input=matrixInput(),m=nativeCameraMatrices(input);const eye=transform([...input.eye,1],m.nativeView),at=transform([...input.target,1],m.nativeView);
  eye.slice(0,3).forEach(n=>close(n,0));close(at[0],0);close(at[1],0);close(at[2],4);
