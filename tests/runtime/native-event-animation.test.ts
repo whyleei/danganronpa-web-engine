@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
-import {bindNativeEventModelAttachment,endNativeEventModel,eventModelName,releaseNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
+import {bindNativeEventModelAttachment,endNativeEventModel,releaseNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
 import {endNativeEventCharacter,sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle} from '../../src/runtime/native-event-particle.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
@@ -107,7 +107,7 @@ test('Steam e04_174 EVTPTC and EVTMDL borrow only the live event model pose',{sk
     const placement=new NativeActorPlacement(()=>collision,()=>0,()=>0),motion=new NativeModelMotion();
     const preload=(id:number)=>resources.ensureEventModel(id);
     const modelOwner={preload,allocate:(id:number)=>actors.allocate(id),owns:(actor:NativePoolActor)=>actors.lifecycle.owns(actor),release:(actor:NativePoolActor)=>actors.lifecycle.release(actor),placement,motion};
-    const modelId=tables.modelByName(eventModelName(parent.records[0])).id;
+    const modelId=tables.modelIdFromEventRecord(parent.records[0]);
     await preload(modelId);new DataView(parent.memory.buffer).setInt32(104,modelId,true);
     const effects=new NativeBpeRuntime(NativeRandom.seeded(1));
     const row=particle.records[0],effect=resources.effectId(nativeEventParticleName(row))!;

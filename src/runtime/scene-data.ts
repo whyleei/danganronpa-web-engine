@@ -47,10 +47,15 @@ export class NativeSceneTables {
   * unknown model returns null; an unknown optional bank leaves the model's default. */
  objectModel(p:Placement){
   if(p.type!=='object')throw Error('Object model requires POST_OBJ');
-  const name=new Bytes(p.data).nameBytes(2560,32),b=this.models;
-  if(!name.length)return null;
-  for(let id=1;id<b.u32(32);id++)if(b.matchesName(b.ptr(this.record(b,id,224)+152),name))return this.model(id);
-  return null;
+  const id=this.modelIdFromEventRecord(p.data);
+  return id?this.model(id):null;
+ }
+ /** 0751D0 compares the raw name fields of POST_OBJ and EVTMDL records. */
+ modelIdFromEventRecord(record:Uint8Array){
+  const name=new Bytes(record).nameBytes(2560,32),b=this.models;
+  if(!name.length)return 0;
+  for(let id=1;id<b.u32(32);id++)if(b.matchesName(b.ptr(this.record(b,id,224)+152),name))return id;
+  return 0;
  }
  objectMotion(p:Placement){
   if(p.type!=='object')throw Error('Object motion requires POST_OBJ');

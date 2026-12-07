@@ -4,7 +4,7 @@ import type {NativeScriptContexts} from './native-script-context.ts';
 import type {NativeSceneTables,SceneAnimationRecord} from './scene-data.ts';
 import type {NativeGameState} from './native-game-state.ts';
 import type {NativeEventSample} from './event-timeline.ts';
-import {endNativeEventModel,eventModelName,releaseNativeEventModel,sampleNativeEventModel,type NativeEventModelBindings} from './native-event-model.ts';
+import {endNativeEventModel,releaseNativeEventModel,sampleNativeEventModel,type NativeEventModelBindings} from './native-event-model.ts';
 import {endNativeEventCharacter,eventCharacterName,sampleNativeEventCharacter,type NativeEventCharacterBindings} from './native-event-character.ts';
 import {endNativeEventSound,sampleNativeEventSound,type EventSoundBindings} from './native-event-sound.ts';
 import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
@@ -103,9 +103,10 @@ export class NativeEventPlayback {
      if(!current())throw Error('Native DSOCHR motion preparation cancelled');
     }
    }else if(task.type===24){
+    const id=this.tables.modelIdFromEventRecord(task.records[0]);
+    if(id===0)continue;
     const owner=this.bindings.eventModels;
     if(!owner)throw Error('Native 0736D0 EVTMDL model owner unavailable');
-    const id=this.tables.modelByName(eventModelName(task.records[0])).id;
     new DataView(task.memory.buffer).setInt32(104,id,true);
     resource.attachConsumer(()=>releaseNativeEventModel(task,owner));
     await owner.preload(id);
@@ -158,7 +159,7 @@ export class NativeEventPlayback {
   }
   if(record.type==='OBJTYP_EVTMDL'){
    const task=resource.runtime.tasks[record.chunk];
-   if(!this.bindings.eventModels||!task?.active||task.type!==24||task.records[sample.index]!==record.data)
+   if(!task?.active||task.type!==24||task.records[sample.index]!==record.data)
     throw Error('Native 074B30 EVTMDL task/record mismatch');
    sampleNativeEventModel(task,resource.runtime.tasks,sample,this.bindings.eventModels,clock);
    return;

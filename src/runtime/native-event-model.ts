@@ -18,12 +18,6 @@ export type NativeEventModelBindings={
  motion:NativeModelMotion;
 };
 
-export function eventModelName(record:Uint8Array){
- const field=record.subarray(2560,2592),end=field.indexOf(0);
- if(end<=0)throw Error('Native 0751D0 EVTMDL model name unavailable');
- return new TextDecoder('shift_jis',{fatal:true}).decode(field.subarray(0,end));
-}
-
 /** 06DFA0 finds the first initialized task of the authored group and asks
  * its virtual+88 for the primary model. The result is a borrowed pool slot. */
 export function bindNativeEventModelAttachment(task:NativeEventTask,tasks:readonly NativeEventTask[],model:NativeActorModel,data:Uint8Array){
@@ -91,10 +85,10 @@ export function placeNativeEventActor(actor:NativePoolActor,data:Uint8Array,samp
 
 /** 074B30/074800 → 06FDD0/070280. The task borrows a live pool slot.
  * A delayed track keeps its model resident until the first active sample. */
-export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly NativeEventTask[],sample:NativeEventSample,owner:NativeEventModelBindings,clock:{integerDelta:number;floatingDelta:number}){
+export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly NativeEventTask[],sample:NativeEventSample,owner:NativeEventModelBindings|undefined,clock:{integerDelta:number;floatingDelta:number}){
  const data=task.records[sample.index],source=new DataView(data.buffer,data.byteOffset,data.length),v=new DataView(task.memory.buffer);
  let actor=task.modelActor?.actor;
- if(actor&&(task.modelActor!.generation!==actor.allocationGeneration||!owner.owns(actor)))throw Error('Native EVTMDL actor slot was released during its task');
+ if(actor&&(task.modelActor!.generation!==actor.allocationGeneration||!owner?.owns(actor)))throw Error('Native EVTMDL actor slot was released during its task');
  const terminal=sample.elapsedTicks>sample.durationTicks,mask=source.getUint32(2604,true);
  task.current=data;
  task.memory[160]=Number(terminal);
@@ -116,6 +110,9 @@ export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly Nativ
   v.setInt32(156,Math.min(sample.elapsedTicks+8,sample.durationTicks),true);
  }
  if(sample.setup)return;
+ const modelId=v.getInt32(104,true);
+ if(!actor&&modelId<=0)return; // 070280 leaves an unresolved track without a model.
+ if(!owner)throw Error('Native 070280 EVTMDL model owner unavailable');
  const relative=!!(data[2601]&2);
  const clip=source.getInt16(2596,true);
  if(clip<0)throw Error('Native EVTMDL negative motion ID');
@@ -123,7 +120,7 @@ export function sampleNativeEventModel(task:NativeEventTask,tasks:readonly Nativ
  const offset=[2624,2628,2632].map(at=>source.getFloat32(at,true));
  const created=!actor;
  if(!actor){
-  actor=owner.allocate(v.getInt32(104,true))??undefined;
+  actor=owner.allocate(modelId)??undefined;
   if(!actor)return; // BA520 full pool leaves the task eligible to retry next sample.
   task.modelActor={actor,generation:actor.allocationGeneration};
   actor.flags|=0x8000;

@@ -10,7 +10,6 @@ import {NATIVE_SCISSOR_CUES,NATIVE_SCISSOR_EFFECT,NATIVE_CHARGED_SCISSOR_EFFECT,
 import {NATIVE_FINISHER_DOOR_UV,NATIVE_FINISHER_EYE_TEXTURES,NativeFinisherTable} from '../src/runtime/native-finisher-presentation.ts';
 import {NATIVE_FINISHER_MODELS,NATIVE_FINISHER_MODEL_TEXTURES,NATIVE_FINISHER_MOTIONS} from '../src/runtime/native-finisher-models.ts';
 import {NATIVE_PLAYER_FINISHER_CUES} from '../src/runtime/native-player-finisher.ts';
-import {eventModelName} from '../src/runtime/native-event-model.ts';
 import {eventCharacterName} from '../src/runtime/native-event-character.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
@@ -478,7 +477,7 @@ try{
   const motionSounds=new Set<number>();
   for(const track of ev.animationTracks()){
    const first=track[0];
-   if(first?.type==='OBJTYP_EVTMDL')model(tables.modelByName(eventModelName(first.data)).id);
+   if(first?.type==='OBJTYP_EVTMDL')model(tables.modelIdFromEventRecord(first.data));
    else if(first?.type==='OBJTYP_DSOMAP'){
     const id=mapTable.eventMapId(nativeEventMapName(first.data));
     if(id!==null)await map(id);

@@ -74,6 +74,8 @@ import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeEventPlayback} from '../../src/runtime/native-event-playback.ts';
+import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
+import {endNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
 import {NativeInlineEvent} from '../../src/runtime/native-inline-event.ts';
 import {NativeTowerChallenge,nativeTowerSweepPath} from '../../src/runtime/native-tower-challenge.ts';
 import {attachNativeTargetArms} from '../../src/runtime/native-target-challenge.ts';
@@ -118,6 +120,62 @@ function fixture(mode=1,deltaFlags=0x800000,overrides:Partial<NativeModeBindings
  const queue=new NativeModeQueue(b.memory,b.modeState,g,phase=>{calls.push('old:'+phase);},true,bindings),palette=new Uint32Array(256);palette[0]=0x123456;const command=new NativeEventModeCommand(contexts,queue,b.memory,()=>actors,b.fade,palette,()=>{calls.push('savedDialogue');}),vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared',host:command});
  return {b,g,h,contexts,queue,command,vm,calls,actors,v:new DataView(b.memory.buffer),at:(a:number)=>a-0x760750};
 }
+
+test('Steam EVENT594 advances an empty EVTMDL track alongside an allocated model',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [raw,preview,maps,events,characters,pchr,ptcl]=await Promise.all([
+   'data/_evt/e17_010_000.ev8','data/_evt/prev00.ev8',...['maps','event','character','pchr','ptcl'].map(n=>'data/_dat/'+n+'64.bnd'),
+  ].map(read));
+  const tables=new NativeSceneTables(maps,events,characters,pchr);
+  assert.equal(tables.event(594).file,'e17_010_000.ev8');
+  const previewRow=new NativeEventFile(preview).animationTracks().find(rows=>rows[0]?.chunk===4)![0];
+  assert.equal(previewRow.type,'OBJTYP_EVTMDL');
+  assert.equal(tables.modelIdFromEventRecord(previewRow.data),0);
+  const collision=new NativeMapCollision(await read('data/_map/'+tables.map(139).file),1000);
+  const {b,contexts}=fixture();
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(pchr,ptcl,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const preloader=new NativeCharacterPreloader(characters,resources,state);
+  const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
+  {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const common={placement:new NativeActorPlacement(()=>collision,()=>0,()=>0),motion:new NativeModelMotion(),
+   owns:(a:NativePoolActor)=>pool.lifecycle.owns(a),release:(a:NativePoolActor)=>pool.lifecycle.release(a)};
+  const clock={integerDelta:32,floatingDelta:32};
+  const never=()=>assert.fail('The focused model timeline dispatched an unrelated track');
+  for(const source of [raw,prepareEventArtifact(raw)]){
+   const resource=new NativeEventDataResource(594,1,source,null,new NativeEventScriptRegistry());
+   const allocated:NativePoolActor[]=[],loads:number[]=[];
+   const eventModels={...common,preload:(id:number)=>{loads.push(id);return resources.ensureEventModel(id);},
+    allocate:(id:number)=>{const actor=pool.allocate(id);if(actor)allocated.push(actor);return actor;}};
+   const playback=new NativeEventPlayback(b.memory,contexts,tables,b.game,{eventModels,eventCharacters:{...common,
+    preloadCharacter:id=>preloader.prepare(id),preloadMotionSet:id=>preloader.prepareMotionSet(id),createCharacter:never,bindMotionSet:never}});
+   try{
+    await resource.prepare();
+    await playback.prepare(resource,()=>resource.ready,false);
+    const tasks=resource.runtime.tasks,empty=tasks[6],named=tasks[7],emptyMemory=new DataView(empty.memory.buffer);
+    const namedId=tables.modelIdFromEventRecord(named.records[0]);
+    assert.equal(empty.type,24);assert.equal(named.type,24);assert.ok(namedId>0);
+    assert.equal(emptyMemory.getInt32(104,true),-1);
+    assert.ok(loads.includes(namedId));assert.ok(loads.every(id=>id>0));
+    const ended:number[]=[];
+    const timeline=new NativeEventTimeline(resource.file,{staticChunks:new Set(tasks.filter(t=>t!==empty&&t!==named).map(t=>t.chunk)),
+     dialogueBusy:()=>false,script:never,
+     animation:(row,sample)=>sampleNativeEventModel(tasks[row.chunk],tasks,sample,row.chunk===6?undefined:eventModels,clock),
+     animationEnd:row=>{endNativeEventModel(tasks[row.chunk]);ended.push(row.chunk);}});
+    timeline.start(32,0);timeline.update(32,1);
+    assert.strictEqual(empty.current,empty.records[0]);assert.ok(emptyMemory.getInt32(156,true)>32);
+    assert.equal(empty.modelActor,undefined);assert.equal(allocated.length,1);assert.strictEqual(named.modelActor?.actor,allocated[0]);
+    for(let frame=2;frame<65;frame++)timeline.update(32,frame);
+    assert.deepEqual(ended,[6,7]);assert.equal(timeline.activeCount,0);
+    assert.deepEqual(allocated,[named.modelActor?.actor]);
+   }finally{await resource.dispose();}
+   assert.ok(allocated.every(actor=>!pool.lifecycle.owns(actor)));
+  }
+ }finally{await reader.close();}
+});
 
 test('Steam movie LIN 7005 modes share saved voice, task and phase 5 state',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
