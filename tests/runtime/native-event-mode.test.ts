@@ -2046,6 +2046,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.ok(resources.motions.has(56));assert.ok(missile.physics!.u32(1584)>0);
    assert.equal(missile.model!.motionSet,null);
    assert.deepEqual([...missile.model!.position],pose.bonePoint(source.model!,27,[0,0,0]));
+   missile.model!.float(132,.3);
    assert.equal(enemies.offerProjectileHit(missile,6),true);
    assert.equal(enemies.offerProjectileHit(missile,1),false);
    update();
@@ -2056,8 +2057,10 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    solver.advance(missile.physics!,[],clock);
    for(let i=0;i<3;i++)missile.model!.position[i]=missile.physics!.position[i];
    assert.notDeepEqual([...missile.model!.position],before);
-   missile.physics!.contactFlags=0;
+   missile.physics!.contactFlags=4;
    update();
+   assert.ok(actors.owns(missile));assert.equal(missile.model!.f32(132),Math.fround(.3));
+   missile.physics!.contactFlags=0;
    assert.deepEqual(effectIds,[72,71]);assert.deepEqual(impacts,[1]);
    assert.equal(enemies.offerProjectileHit(missile,0),true);
    update();
@@ -2068,7 +2071,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
 
    const straight=enemies.launchBossMissile(source,1,null,40,pose,clock)!;
    assert.deepEqual([...straight.model!.position],pose.bonePoint(source.model!,54,[0,0,0]));
-   straight.physics!.contactFlags=4;update();
+   update();
    assert.ok(Math.abs(Math.hypot(...straight.physics!.pendingMovement)-.5)<.00001);
    assert.equal(actors.owns(straight),true);
    straight.physics!.contactFlags=0;
@@ -2077,6 +2080,10 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    update();assert.equal(actors.owns(straight),false);
    assert.equal(effectIds.at(-1),39);
    assert.deepEqual(drops,[selectedDrop]);
+   const wallMissile=enemies.launchBossMissile(source,1,null,40,pose,clock)!;
+   wallMissile.physics!.contactFlags=4;update();
+   assert.equal(actors.owns(wallMissile),false);
+   assert.equal(effectIds.at(-1),39);
 
    await enemies.prepareBossShells();
    let mailbox=0;

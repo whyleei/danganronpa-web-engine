@@ -54,7 +54,7 @@ type EnemyMine={kind:'mine';body:ActorRef;holder:null;marker:ActorRef;source:Act
 type ProjectileTrails={updates:number;trails:Array<{emitter:NativeEmitterHandle;left:number}|null>;nextTrail:number};
 type EnemyMissile=ProjectileTrails&{kind:'missile';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;target:ActorRef|null;
  damage:number;health:number;pendingHit:number|null;pitch:number;axisY:number;speed:number;blastRadius:number;
- left:number;scaleDuration:number;scaleTicks:number;targetScale:number;tracking:boolean};
+ left:number;scaleDuration:number;scaleTicks:number;targetScale:number;stopAtWall:boolean};
 type EnemyShell=ProjectileTrails&{kind:'shell';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;
  damage:number;pendingHit:number|null;riseTicks:number;landing:WorldPoint;left:number;scaleTicks:number;
  phase:'rise'|'fall'|'ground'|'reflected';bounce:number;hasBounced:boolean;beeps:number;direction:WorldPoint;
@@ -177,7 +177,7 @@ export class NativeEnemyProjectilePool<T>{
    launchEffect=this.contactEffects.start(72,origin,owner.model.heading);
    this.entries[slot]={kind:'missile',body:actorRef(actor),holder:null,marker:actorRef(marker),source:actorRef(owner),target:target?actorRef(target):null,
     damage,health:100,pendingHit:null,...missileAngles(direction),speed:f(target ? .25 : .5),blastRadius:target?1:3,
-    left:90,scaleDuration:target?60:15,scaleTicks:0,targetScale:owner.model.scaleZ,tracking:false,updates:0,trails:Array(32).fill(null),nextTrail:0};
+    left:90,scaleDuration:target?60:15,scaleTicks:0,targetScale:owner.model.scaleZ,stopAtWall:false,updates:0,trails:Array(32).fill(null),nextTrail:0};
    this.next=(slot+1)%this.entries.length;
    return actor;
   }catch(error){
@@ -552,9 +552,10 @@ export class NativeEnemyProjectilePool<T>{
    }
    model.float(128,nativeWrapAngle(add(Math.atan(-direction[2]),Math.PI/2)));
    model.heading=nativeWrapAngle(f(Math.atan2(direction[1],direction[0])));
-   entry.tracking=true;
-  }else model.float(128,entry.pitch);
-  model.float(132,entry.axisY);
+  }else{
+   model.float(128,entry.pitch);model.float(132,entry.axisY);
+   entry.stopAtWall=true; // 02EAF7 sets +424 only on the targetless branch.
+  }
   for(let i=0;i<3;i++)body.pendingMovement[i]=mul(direction[i],entry.speed);
 
   const delta=clock.normalizedDelta;
@@ -586,7 +587,7 @@ export class NativeEnemyProjectilePool<T>{
    if(hit.flags&0x4000){this.postBossProjectileHit(hit,impact,-32768,entry.body,false);break;}
    retire=blast=true;
   }
-  if(body.contactFlags&(entry.tracking?15:11))retire=blast=true;
+  if(body.contactFlags&(entry.stopAtWall?15:11))retire=blast=true;
   if(!retire){entry.left--;return;}
   if(blast){
    for(const {actor:hit,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,entry.blastRadius,mask,0,0)){
