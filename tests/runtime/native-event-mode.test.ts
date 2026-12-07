@@ -5424,11 +5424,12 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
         placement.heading(falling,0);placement.place(target,[ax+8,ay,az],0);
         target.bytes[68]=0;
         const beforeRetreat=fallHp();
+        const blastDamage=falling.workView.getInt16(226,true);
         assert.ok(enemies.offerStandardHit(falling,[ax-2,ay,az],[ax+.2,ay,az],0,100,false,8));
         enemies.updateControllers(2,clock,sweepPose,motion);
         assert.equal(fallAction(),20);
         for(let n=0;n<180&&fallAction()===20;n++)fallFrame();
-        assert.equal(fallAction(),55);assert.ok(fallHp()<beforeRetreat);
+        assert.equal(fallAction(),55);assert.equal(fallHp(),beforeRetreat-blastDamage);
         for(let n=0;n<360&&fallAction()===55;n++)fallFrame();
         assert.notEqual(fallAction(),55);assert.equal(ballRollStops.length,4);
         const [fx,fy,fz]=falling.model!.position;
@@ -5527,6 +5528,26 @@ test('Steam tower challenges use the installed sweep tables, PLIST beams and sha
          assert.equal(stunned.workView.getInt16(80,true),hp-damage);
         }finally{enemies.discard(stunned);}
        }
+       const scatterTarget=spawnFall();
+       assert.ok(scatterTarget instanceof NativePoolActor);
+       try{
+        const body=scatterTarget.physics!,model=scatterTarget.model!;
+        const action=()=>scatterTarget.workView.getInt16(190,true);
+        for(let n=0;n<240&&action()!==60;n++)tick(()=>{
+         solver.advance(body,[],clock);
+         for(let axis=0;axis<3;axis++)model.position[axis]=body.position[axis];
+         model.flags&=~0x1000;motion.update(model,clock);
+        });
+        assert.equal(action(),60);
+        const [x,y,z]=model.position;
+        placement.heading(scatterTarget,0);
+        startup.float(0x3173dc,x+2);startup.float(0x3173e0,y);
+        // The incoming side selects the fall. The separately recorded shooter orients it.
+        assert.ok(enemies.offerStandardHit(scatterTarget,[x+1,y,z],[x+.2,y,z],0,100,false,3));
+        enemies.updateControllers(2,clock,sweepPose,motion);
+        assert.equal(action(),47);assert.equal(ballHitEffects.at(-1),3);
+        assert.ok(Math.cos(model.heading)<-.99);
+       }finally{enemies.discard(scatterTarget);}
        const safeMap=map;
        const advanceHazardControllers=(afterMotion?:()=>void)=>{
         enemies.updateControllers(0,clock,sweepPose,motion);

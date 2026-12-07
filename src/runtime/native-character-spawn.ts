@@ -558,8 +558,7 @@ class PlacedEnemyController {
   }
   if(hit.selection===10){this.applyBallFallImpact(frame,hit);return;}
   if(this.kind===5&&[0,1,7].includes(hit.selection)){this.applyBallHit(frame,hit);return;}
-  if(this.kind===5&&hit.selection===8){this.applyBallHeavyHit(frame,hit);return;}
-  if(this.kind===5&&hit.priority&&![2,4,5,6,9,15,16].includes(hit.selection))
+  if(this.kind===5&&hit.priority&&![2,3,4,5,6,8,9,15,16].includes(hit.selection))
    throw Error('Native0371A0 class5 hit reaction unavailable: '+hit.selection);
   if(this.rampage){
    // 067A60 turns an ordinary contact into the wake action outside these
@@ -576,6 +575,14 @@ class PlacedEnemyController {
   }
   if(this.state===8)frame.releaseControl(); // 0371A0 calls virtual 576 before dispatching the hit.
   if(hit.selection===3&&this.grenades)this.grenadeDropArmed=true; // 040B50 arms before 038780 tests priority.
+  if(this.kind===5&&(hit.selection===3||hit.selection===8)){
+   const reacted=this.applyBallHeavyHit(frame,hit);
+   if(hit.selection===3&&!this.hitEffectCooldown){
+    if(!frame.impact)throw Error('Native0379A0 ball Scatter impact owner unavailable');
+    frame.impact(hit.origin,3,reacted);this.hitEffectCooldown=4;
+   }
+   return;
+  }
   if(!hit.priority&&hit.selection!==5){this.pendingHit=null;return;}
   if(hit.selection===5||hit.selection===6){
    let controlContact=false;
@@ -796,29 +803,32 @@ class PlacedEnemyController {
   this.startBallForcedFall(hit.bearing);
   this.emitScissorImpact(frame,hit,true);
  }
- /** 066600 handles Blast, selecting retreat or 0664F0 from the hit direction and action. */
+ /** Virtuals +304 and +344 share 066600 for Scatter and Blast. */
  private applyBallHeavyHit(frame:ClassZeroFrame,hit:StandardHit){
   const {actor,attack}=this,work=actor.workView,command=work.getInt16(190,true);
   this.pendingHit=null;
-  if(!hit.priority||command===55)return;
+  if(!hit.priority||command===55)return false;
   if(!attack)throw Error('Native066600 ball hit cue owner unavailable');
+  // 0371A0 snapshots the incoming side before case 3 substitutes the shooter bearing.
   const direction=nativeAngleDifference(actor.model!.heading,hit.bearing);
+  let bearing=hit.bearing;
+  if(hit.selection===3){
+   if(!frame.shotOrigin)throw Error('Native0371A0 player shot origin unavailable');
+   bearing=nativeBearing([...actor.model!.position],[...frame.shotOrigin]);
+  }
   this.hitFromBehind=direction<=f(-Math.PI/2)||direction>=f(Math.PI/2);
   this.hitSelection=hit.selection;this.weakDefeat=false;this.cautiousSight=false;
   attack.playCue(50024);
-  const susceptibility=210+2*Math.min(7,hit.selection);
+  const susceptibility=210+2*hit.selection;
   const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(susceptibility,true))/100);
   this.pendingDamage=Math.min(999999,this.pendingDamage+damage);
-  if(this.hitFromBehind||ballForcedFallActions.has(command))this.startBallForcedFall(hit.bearing);
+  if(this.hitFromBehind||ballForcedFallActions.has(command))this.startBallForcedFall(bearing);
   else{
    this.clearPrimaryActions();
    this.ballRollQueued=true;
    work.setInt16(190,20,true);this.startSequence(ballRetreat);
   }
-  if(hit.selection===4&&!this.hitEffectCooldown){
-   if(!frame.impact)throw Error('Native0379A0 ball Dance impact owner unavailable');
-   frame.impact(hit.origin,4);this.hitEffectCooldown=4;
-  }
+  return true;
  }
  /** 0371A0(10) scales with resistance 7 before calling the recipient's +352.
   * The shared 038780 calls virtual +264, which differs for a rolling ball. */
