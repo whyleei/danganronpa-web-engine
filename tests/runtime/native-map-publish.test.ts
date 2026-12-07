@@ -18,7 +18,7 @@ import {prepareEventArtifact} from '../../src/runtime/prepared-event.ts';
 import {World3D} from '../../src/runtime/world3d.ts';
 import {identityMatrix} from '../../src/runtime/model-transform.ts';
 import {Renderer3D,type Geometry3D,type MapDrawState,type MapFog,type NativeModelLight,type NativeSceneLight,type SkinPose} from '../../src/runtime/renderer3d.ts';
-import {NativeMapPublisher,decodeNativeMapMetadata,nativeModelLight} from '../../src/runtime/native-map-publish.ts';import type {PreparedNativeMap} from '../../src/runtime/native-map-resources.ts';import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
+import {NativeMapPublisher,decodeNativeMapMetadata,nativeModelLight} from '../../src/runtime/native-map-publish.ts';import {NativeMapResources,type PreparedNativeMap} from '../../src/runtime/native-map-resources.ts';import {NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 function fixture(){const source=Buffer.alloc(1100);source.writeUInt32LE(0x394d5350);source.writeBigUInt64LE(160n,104);source.writeUInt32LE(20,160);for(let i=16;i<20;i++){const at=164+i*28;source.writeInt16LE(i<18?1:2,at+12);source.writeInt16LE(i===16?1:i===17?2:i-11,at+14);source.writeFloatLE(i,at);}
  source.writeBigUInt64LE(800n,120);source.writeUInt32LE(3,800);for(let i=0;i<3;i++)source.fill(255,804+i*24+12,804+i*24+24);[2,3,8,5,7,8].forEach((n,j)=>source.writeFloatLE(n,828+Math.trunc(j/3)*24+j%3*4));source.writeInt8(2,840);source.writeInt8(1,864);
  const params=Buffer.alloc(5700);params.writeBigUInt64LE(64n,24);params.writeInt32LE(-123,64+5580);params.writeUInt32LE(0x12345678,64+5592);const data=Buffer.alloc(104);data.writeInt16LE(-222,18);data.writeInt32LE(250,52);data.writeUInt16LE(123,62);data.writeInt32LE(1050,72);data.writeFloatLE(180,44);data.writeUInt32LE(9,92);
@@ -266,6 +266,71 @@ test('Steam PSM9 draw uses native blend, depth and fixed-clock UV tracks',{skip:
    ...(scroll.depthWrite?[]:[['depthMask',true]]),
   ]);
   assert.deepEqual(log.filter(op=>op[0]==='zeroAlpha').map(op=>op[1]),[1,0,1,0,1,0,1,0]);
+ }finally{await reader.close();}
+});
+
+test('Steam layered PSM9 maps submit the authored UVs after their base faces within pass zero',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const table=new NativeMapTable(await reader.bytes('data/_dat/maps64.bnd'));
+  const loadTexture=async(file:string)=>decodeBtx(await reader.bytes('data/_tex_pc/'+file),file);
+  const resources=new NativeMapResources(path=>reader.bytes(path),name=>loadTexture(name.file),1000,undefined,loadTexture);
+  for(const [id,expectedTriangles] of [[62,72],[158,230]]){
+   const {source,geometry:decoded,textures}=await resources.prepare({record:table.record(id),slot:0,initial:true});
+   assert.equal(decoded.unsupported,undefined);
+   const v=new DataView(source.buffer,source.byteOffset,source.byteLength);
+   const [verts,faces,uvs]=[16,24,40].map(at=>Number(v.getBigUint64(at,true)));
+   const point=(slot:number,x:number,y:number,z:number)=>[slot,x,y,z].join('/');
+   const expected=new Map<string,number>(),observed=new Map<string,number>();
+   const add=(set:Map<string,number>,key:string)=>set.set(key,(set.get(key)??0)+1);
+   for(let i=0;i<v.getUint32(faces,true);i++){
+    const face=faces+4+44*i,flags=v.getUint16(face+16,true);
+    if(flags&8)continue;
+    for(const field of [22,24]){
+     const layer=v.getInt16(face+field,true);
+     if(layer<0)continue;
+     const at=uvs+4+40*layer,slot=source[at+32],corners=flags&0x4000?3:4;
+     for(let j=0;j<corners;j++){
+      const xyz=verts+4+16*v.getUint32(face+4*j,true),uv=at+8*j;
+      const position=point(slot,v.getFloat32(xyz,true),v.getFloat32(xyz+4,true),v.getFloat32(xyz+8,true));
+      add(expected,position+'/'+v.getFloat32(uv,true)+'/'+v.getFloat32(uv+4,true));
+     }
+    }
+   }
+   const base=new Set<string>();
+   const uploads:typeof decoded.packets[number]['geometry'][]=[];
+   let triangles=0;
+   const renderer={upload:(geometry:typeof uploads[number])=>uploads.push(geometry),begin:()=>{},
+    drawMap(state:typeof decoded.packets[number],mesh:number,_matrix:Float32Array,_tint:number[],handle:number){
+     if(state.pass!==0)return;
+     const texture=textures.find(t=>t.bankSlot+1===handle);
+     assert.ok(texture&&texture.resource.width>0&&texture.resource.height>0);
+     const slot=texture.sourceSlot;
+     const {positions,uvs,indices}=uploads[mesh-1];
+     if(state.blend==='alpha'){
+      assert.equal(state.depthWrite,true);
+      triangles+=indices.length/3;
+     }else assert.equal(state.blend,'replace');
+     for(let n=0;n<positions.length/3;n++){
+      const xyz=3*n,position=point(slot,positions[xyz],positions[xyz+1],positions[xyz+2]);
+      if(state.blend==='replace')base.add(position);
+      else{
+       assert.ok(base.has(position),'additional UV layer was submitted before its base');
+       add(observed,position+'/'+uvs![2*n]+'/'+uvs![2*n+1]);
+      }
+     }
+    },
+   } as unknown as Renderer3D;
+   const world=new World3D(renderer),matrix=identityMatrix();
+   for(const [i,packet] of decoded.packets.toSorted((a,b)=>a.pass-b.pass).entries()){
+    const instance=world.add(i,world.upload(packet.geometry),matrix);
+    instance.mapDraw=packet;instance.texture=textures.find(texture=>texture.sourceSlot===packet.slot)!.bankSlot+1;
+   }
+   world.prepare();
+   assert.equal(world.render(matrix).mapDraws,decoded.packets.length);
+   assert.equal(triangles,expectedTriangles);
+   assert.deepEqual(observed,expected);
+  }
  }finally{await reader.close();}
 });
 
