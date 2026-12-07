@@ -701,6 +701,16 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return particleRuntime.start(effect,position,heading);
    },
    prepareDrops:shots?prepareDrops:undefined,
+   projectileDrops:shots?{
+    async prepare(ids){
+     dropTable=await commands.prepareItems();
+     for(const id of ids)await preparePickup(dropTable.recipe(id));
+    },
+    drop(actor,id){
+     if(!dropTable||!pickups)throw Error('Native 038E90 projectile pickup owner unavailable');
+     pickups.drop(dropTable.recipe(id),actor,1,globals.random);
+    },
+   }:undefined,
    impact:shots?(position,selection,damaging)=>shots.enemyImpact(position,selection,damaging):undefined,
    projectileImpact:shots?(position,selection,damaging)=>shots.enemyProjectileImpact(position,selection,damaging):undefined,
    rescueImpact:shots?position=>shots.rescueImpact(position):undefined,

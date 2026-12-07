@@ -213,6 +213,13 @@ export class NativeActorPool<T> {
  allocateBody(){const i=this.slot('body');if(i<0)return null;const b=this.bodies[i];b.initialize();this.bodyBusy[i]=1;return b;}
  /** B9E20 with confirmed301898 initialword-1. BA2D0 releases this SAME set. */
  allocateMotionSet(){for(let n=0;n<256;n++){this.motionSetCursor=(this.motionSetCursor+1)%256;if(this.motionSetBusy[this.motionSetCursor])continue;const s=this.motionSets[this.motionSetCursor];s.initialize();this.motionSetBusy[s.poolIndex]=1;return s;}return null;}
+ /** BAC30 uses the motion resource's PSCa bounds without binding its channel. */
+ applyMotionBounds(actor:NativePoolActor,id:number){
+  if(!this.lifecycle.owns(actor)||!actor.model)throw Error('Native BAC30 common actor/model required');
+  const resource=this.resources.motions.get(id);
+  if(!resource||!(resource.flags&2))throw Error('Native BAC30 bounds source not resident: '+id);
+  initializeNativeActorBounds(actor,sourceView(resource.source),this.bindings.scale());
+ }
  /** BA6E0 thenBAC30. This is the normal resident path. Preload uses the
  * existing character preloader; it must not allocate an execution object. */
  bindMotion(actor:NativePoolActor,id:number,slot:0|1=0){if(this.bindings.worldFlags()&0x100000)throw Error('Native BA6E0 requires shared motion preload path');if(!this.lifecycle.owns(actor)||!actor.model?.psca)throw Error('Native BA6E0 common actor/model required');const resource=this.resources.motions.get(id);if(!resource||!(resource.flags&2))throw Error('Native BA6E0 motion not resident: '+id);const source=resource.source,v=new DataView(source.buffer,source.byteOffset,source.length),ptr=(at:number)=>{if(at<0||at+8>source.length)throw Error('Native BA6E0 pointer outside source');const p=v.getBigUint64(at,true);if(p>BigInt(source.length))throw Error('Native BA6E0 pointer outside source');return Number(p);},position=ptr(48),rotation=ptr(56),mip=ptr(128);if(!mip)throw Error('Native BA6E0 MIP source unavailable');const relative=ptr(mip+24),nodes=relative?mip+relative:0;if(nodes>source.length)throw Error('Native BA6E0 nodes outside source');const model=actor.model,c=model.channels[0];if(!c)throw Error('Native BA6E0 primary channel unavailable');let s=model.motionSet;if(!s){s=this.allocateMotionSet();if(!s)throw Error('Native B9E20 motion set pool exhausted');model.motionSet=s;}

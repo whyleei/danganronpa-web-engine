@@ -18,7 +18,7 @@ import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
 import {NativePlayerAiming} from '../../src/runtime/native-player-aiming.ts';
 import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
-import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES} from '../../src/runtime/native-enemy-grenades.ts';
+import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES,NATIVE_BOSS_MISSILE_CUES,NATIVE_BOSS_MISSILE_DROPS} from '../../src/runtime/native-enemy-grenades.ts';
 import {bindNativePlayerMotionBanks} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
@@ -1993,6 +1993,91 @@ test('Steam boss mines from EVENT1126 use the shared projectile registry and rec
    assert.ok(pair.every(actor=>!actors.owns(actor)));
    assert.equal(cues.filter(id=>id===NATIVE_BOSS_MINE_CUES[1]).length,3);
   }finally{enemies.clearProjectiles();shots.clear();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam boss2 missiles use posed launchers, shared hit mailboxes and actual pickups',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
+  const [maps,events,characters,models,effects,tuning,items]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy','item'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b}=fixture(1,0);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(58).file),1000);
+  const sourceRows=new NativeEventFile(await read('data/_evt/'+tables.event(855).file)).placements();
+  const boss=sourceRows.find(row=>row.type==='character'&&tables.characterByName(row.name).body===81)!;
+  assert.ok(boss);
+  const resources=new NativeCharacterResources(models,effects,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0},
+   read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const owners={player:null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),attachmentCount:0,
+   controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{}});
+  const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),pose=new NativeModelPose(pool);
+  const unexpected=()=>assert.fail('Unexpected callback during focused boss projectile update');
+  const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>0,initialPosition:()=>boss.position,
+   modelVisibility:()=>0,preload:unexpected,work22:()=>0,update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const seed=Array.from({length:4},(_,id)=>id).find(id=>NativeRandom.seeded(id).inclusive(0,3)!==3)!;
+  const selectedDrop=NATIVE_BOSS_MISSILE_DROPS[NativeRandom.seeded(seed).inclusive(0,3)];
+  const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
+  const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[];
+  const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:unexpected,
+   roll:unexpected,ownsAmmo:unexpected,showPrompt:unexpected,grant:unexpected,showReward:unexpected,
+   rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
+  const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
+   grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
+   enemyEffect:(id,position,heading)=>{effectIds.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
+   projectileImpact:(_position,selection)=>impacts.push(selection),
+   projectileDrops:{prepare:async ids=>{for(const id of ids)await prepareNativePickup(resources,particles,recipes.recipe(id));},
+    drop:(actor,id)=>{drops.push(id);assert.ok(pickups.drop(recipes.recipe(id),actor,1,random));}}});
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const update=()=>enemies.updateControllers(0,clock,pose,motion);
+  try{
+   for(const id of [81,1])await resources.model(id);
+   await enemies.prepareBossMissiles();
+   const source=pool.allocate(81)!,target=pool.allocate(1)!;
+   placement.place(source,boss.position,2);
+   placement.place(target,[boss.position[0]+6,boss.position[1]+3,boss.position[2]],2);
+   const missile=enemies.launchBossMissile(source,0,target,40,pose,clock)!;
+   const child=[...actors.ordered()].find(actor=>actor.id===269)!;
+   assert.equal(child.model!.parent,missile.model);
+   assert.equal(missile.flags&0x5000,0x5000);
+   assert.ok(resources.motions.has(56));assert.ok(missile.physics!.u32(1584)>0);
+   assert.equal(missile.model!.motionSet,null);
+   assert.deepEqual([...missile.model!.position],pose.bonePoint(source.model!,27,[0,0,0]));
+   assert.equal(enemies.offerProjectileHit(missile,6),true);
+   assert.equal(enemies.offerProjectileHit(missile,1),false);
+   update();
+   const before=[...missile.model!.position],delta=[...missile.physics!.pendingMovement];
+   assert.ok(Math.abs(Math.hypot(...delta)-.25)<.00001);
+   assert.equal(missile.model!.scaleZ,Math.fround(.2));
+   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
+   solver.advance(missile.physics!,[],clock);
+   for(let i=0;i<3;i++)missile.model!.position[i]=missile.physics!.position[i];
+   assert.notDeepEqual([...missile.model!.position],before);
+   missile.physics!.contactFlags=0;
+   update();
+   assert.deepEqual(effectIds,[72,71]);assert.deepEqual(impacts,[1]);
+   assert.equal(enemies.offerProjectileHit(missile,0),true);
+   update();
+   assert.equal(actors.owns(missile),false);assert.equal(actors.owns(child),false);
+   assert.deepEqual(cues,[...NATIVE_BOSS_MISSILE_CUES]);assert.deepEqual(effectIds,[72,71,150]);
+   assert.deepEqual(drops,[selectedDrop]);
+   assert.ok([...actors.ordered()].some(actor=>actor.id===recipes.recipe(selectedDrop).modelId));
+
+   const straight=enemies.launchBossMissile(source,1,null,40,pose,clock)!;
+   assert.deepEqual([...straight.model!.position],pose.bonePoint(source.model!,54,[0,0,0]));
+   straight.physics!.contactFlags=4;update();
+   assert.ok(Math.abs(Math.hypot(...straight.physics!.pendingMovement)-.5)<.00001);
+   assert.equal(actors.owns(straight),true);
+   straight.physics!.contactFlags=0;
+   for(let t=0;t<89;t++)update();
+   assert.equal(actors.owns(straight),true);
+   update();assert.equal(actors.owns(straight),false);
+   assert.equal(effectIds.at(-1),39);
+   assert.deepEqual(drops,[selectedDrop]);
+  }finally{enemies.clearProjectiles();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
 

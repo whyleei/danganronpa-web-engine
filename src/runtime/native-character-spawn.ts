@@ -22,6 +22,7 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
+import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -3290,6 +3291,7 @@ type PlacedEnemyBindings={
  impact?:ClassZeroFrame['impact'];
  weakShot?:ClassZeroFrame['weakShot'];
  prepareDrops?:(record:Uint8Array,kind:PlacedEnemyKind)=>Promise<void>;
+ projectileDrops?:{prepare:(ids:readonly number[])=>Promise<void>;drop:(source:NativePoolActor,id:number)=>void};
  defeat?:ClassZeroFrame['defeat'];
 };
 /** Normal 0247F0 / 03E160 placement over the same pool used by 7026. */
@@ -3317,7 +3319,7 @@ export class NativePlacedEnemies<T> {
    }else target.offerStandardHit(null,origin,region,9999,false,8);
   },bindings.grenadeEffects,bindings.projectileRandom,
    bindings.enemyEffect&&bindings.contactProjectileSpread!==undefined?{start:bindings.enemyEffect,spread:bindings.contactProjectileSpread}:undefined,
-   bindings.projectileImpact);
+   bindings.projectileImpact,bindings.projectileDrops?.drop);
   const {characters}=bindings;
   this.chars=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
  }
@@ -3388,6 +3390,22 @@ export class NativePlacedEnemies<T> {
   if(!this.projectiles||!actor.model)throw Error('Native 016FA0 boss mine owner unavailable');
   pose.evaluate(actor.model,clock);
   return this.projectiles.launchBossMine(actor,pose.bonePoint(actor.model,149,[0,0,0]),landing,damage);
+ }
+ async prepareBossMissiles(){
+  const {resources}=this.factory.pool,{projectileDrops}=this.bindings;
+  if(!projectileDrops)throw Error('Native 02DF30 boss missile pickup owner unavailable');
+  for(const id of NATIVE_BOSS_MISSILE_MODELS)await resources.ensureEventModel(id);
+  if(!resources.motions.has(NATIVE_BOSS_MISSILE_BOUNDS))await resources.motion(NATIVE_BOSS_MISSILE_BOUNDS);
+  for(const id of NATIVE_BOSS_MISSILE_EFFECTS)if(!resources.effects.has(id))await resources.effect(id);
+  await projectileDrops.prepare(NATIVE_BOSS_MISSILE_DROPS.filter(id=>id!==0));
+ }
+ /** 008D30 uses three posed sockets on each of the two boss launchers. */
+ launchBossMissile(actor:NativePoolActor,side:0|1,target:NativePoolActor|null,damage:number,pose:NativeModelPose,clock:NativeWorldClock){
+  if(!this.projectiles||!actor.model)throw Error('Native 00B620 boss missile owner unavailable');
+  const model=actor.model,[muzzle,base,tip]=side===0?[27,8,9]:[54,35,36];
+  pose.evaluate(model,clock);
+  return this.projectiles.launchBossMissile(actor,target,pose.bonePoint(model,muzzle,[0,0,0]),
+   pose.bonePoint(model,base,[0,0,0]),pose.bonePoint(model,tip,[0,0,0]),damage);
  }
  offerDeathRescue(actor:NativePoolActor,ticks:number){
   const actors=this.factory.pool.lifecycle;
@@ -3640,7 +3658,7 @@ export class NativePlacedEnemies<T> {
    else if(phase===1)controller.advanceTimers(frame);
    else if(controller.finish(frame))actors.releaseController(slot);
   }
-  if(phase===0)this.projectiles?.advance(collision,clock);
+  if(phase===0)this.projectiles?.advance(collision,clock,pose);
   if(phase===1)this.advanceFloorShocks(collision,clock.integerDelta);
  }
  clearProjectiles(){this.projectiles?.clear();}
