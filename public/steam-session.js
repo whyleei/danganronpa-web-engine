@@ -949,6 +949,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     const uv=new DataView(gameUi.buttonUv.buffer,gameUi.buttonUv.byteOffset,gameUi.buttonUv.length);
     return [uv.getInt16(4*index,true),uv.getInt16(4*index+2,true)];
    },medals:()=>binding.game.medalBalance,soldOut:()=>binding.game.shopStock(kotodamaData),flash:flashTable,
+   purchase:{
+    game:binding.game,params,readStrings:()=>bytes(noticeFiles.strings),trophy:recordTrophy,
+    prepareChoice:()=>gameUi.prepareChoice(),openChoice:(prompt,options,result)=>gameUi.openShopChoice(prompt,options,result),
+    updateChoice:(delta,input)=>gameUi.updateChoice(delta,input),cancelChoice:()=>gameUi.resetChoice(),
+   },
    fade:binding.fade,palette:readFadePalette(params),
   });
   const actorUseBindings={
@@ -1247,12 +1252,12 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
-   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,55,60,61]});
+   const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,37,38,39,55,60,61]});
    speakerNames=await bytes(NATIVE_DIALOGUE_FILES.names);
    const preparePlayUi=NativeDialoguePresentation.bindResourceSubmission(renderer,{
     origin:dialogueOrigin,
     width:960,height:544,collectGeometry:(consume,sample)=>consume(sample.continueScreen||sample.shopScreen||sample.saveScreen?sample.geometry:sample.geometry.concat(pictures.work(),sample.portraitWork,linFlash.profileWork(),oneShotWork(),sample.notice?.geometry??[],portraits.colorFlash(),countdown.work(binding.game.work[13]),playerUpdate.doorTransitionWork(),password?.work()??[])),
-    additionalText:sample=>sample.saveScreen?saveSlots.text():sample.shopScreen?shop.text():sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
+    additionalText:sample=>sample.saveScreen?saveSlots.text():sample.shopScreen?shop.text().concat(gameUi.choiceText(fontOwner.fontRules)):sample.continueScreen?continueMenu.text:oneShotText().concat(gameUi.choiceText(fontOwner.fontRules),archiveReader.text(),linFlash.resultBonusText(flashTable),sample.notice?[sample.notice.text]:[]),resolveTexture:id=>id,...fontOwner,stageDraw
    });
    submitOneShot=sample=>{
     const visible=!playerStartup.readWord(0x767098)&&!playerStartup.readByte(0x76a193)&&
@@ -1731,7 +1736,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    advanceShop(delta){
     if(!shop.running)return false;
     shop.advance(delta,takeArchiveInput??(()=>({confirm:false,cancel:false,direction:0})));
-    submitOneShot({delta,geometry:shop.displayWork(),shopScreen:true}).submit();
+    submitOneShot({delta,geometry:shop.displayWork().concat(gameUi.shopChoiceWork()),shopScreen:true}).submit();
     return true;
    },
    oneShotStatus(){

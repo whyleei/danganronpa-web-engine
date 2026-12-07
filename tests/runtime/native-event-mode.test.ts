@@ -75,7 +75,7 @@ import {NativeModeCleanup,executeNativeLinTeardown} from '../../src/runtime/nati
 import {NativeGameOver} from '../../src/runtime/native-game-over.ts';
 import {NativeDeathCinematic} from '../../src/runtime/native-death-cinematic.ts';
 import {NativeDeathRescue} from '../../src/runtime/native-death-rescue.ts';
-import {NativeShop} from '../../src/runtime/native-shop.ts';
+import {NativeShop,type NativeShopInput} from '../../src/runtime/native-shop.ts';
 import {bindNativeActorDialogue,bindNativeShopActorUse,NATIVE_ACTOR_USE_INDICATOR} from '../../src/runtime/actor-use.ts';
 import {advanceFade,readFadePalette,startFadeFromColor,startFadeToColor} from '../../src/runtime/fade.ts';
 import {NativePlayerStartupGlobals,NATIVE_PLAYER_STARTUP_BYTES,NativePlayerStateEntry} from '../../src/runtime/native-player-state.ts';
@@ -466,6 +466,13 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
   const flash=new NativeFlashTable(flashBytes),uv=new DataView(buttons.buffer,buttons.byteOffset,buttons.length);
   const kotodama=new NativeKotodamaReset(stock);
   const cpkPaths=new Set(reader.index.assets.map(entry=>entry.path)),read=(path:string)=>reader.bytes(path);
+  const rules=new NativeFontRules(await read('data/_dat/Font_Rule64.bnd')),shopFonts=new Map<number,NativeBitmapFont>();
+  for(const [id,name] of [[0,'FontNormal'],[2,'FontKids']] as const){
+   const prefix='data/_font/ha/'+name;
+   const [table,btx]=await Promise.all([read(prefix+'.table'),read(prefix+'.btx')]);
+   const {width,height}=decodeBtx(btx);
+   shopFonts.set(id,new NativeBitmapFont(table,width,height));
+  }
   const tables=new NativeSceneTables(maps,events,characters,models),eventPath='data/_evt/'+tables.event(729).file;
   const [map,ev]=await Promise.all([read('data/_map/'+tables.map(21).file).then(bytes=>new NativeMapCollision(bytes,1000)),read(eventPath)]);
   for(const prepared of [false,true]){
@@ -511,16 +518,29 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    await commands.prepassHandlers.get(0x703e)!(provision);
    assert.deepEqual(preparedIds,[86]);assert.ok(resources.models.has(NATIVE_ACTOR_USE_INDICATOR));assert.equal(pool.lifecycle.size,0);
    b.world.flags=0;
-   let textureId=0,controlled=false,music=false,failLoad=false;
+   let textureId=0,controlled=false,music=false,failLoad=false,holdScissorsLoad=false;
+   let finishScissorsLoad:(()=>void)|undefined;
    const released=new Set<number>(),cues:number[]=[];
    const ui=new NativeUiResources<number>({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
-    load:path=>{if(failLoad&&path.endsWith('shop_top2.pak'))throw Error('shop load failed');return reader.bytes(path);},
+    load:path=>{
+     if(failLoad&&path.endsWith('shop_top2.pak'))throw Error('shop load failed');
+     if(holdScissorsLoad&&path.endsWith('shop_hasami.pak'))
+      return new Promise<void>(resolve=>{finishScissorsLoad=resolve;}).then(()=>reader.bytes(path));
+     return reader.bytes(path);
+    },
     texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++textureId};},
     releaseTexture:id=>{assert.ok(!released.has(id));released.add(id);},occupied:()=>false});
+   const shopUi=new NativeGameUi(ui,b.game,globals,flash,()=>0);
+   initializeNativeUiStaticState(globals);
+   shopUi.bindChoice({lock:unexpected,hud:unexpected,interruptCamera:unexpected,captureReady:()=>{},sound:id=>cues.push(id)});
+   const textBytes=await read('data/_dat/strings64.bnd'),strings=new NativeLocalizedTextTable(textBytes),trophies:number[]=[];
    const shop=new NativeShop(ui,{enter:()=>{assert.ok(!controlled);controlled=true;return ()=>{controlled=false;};},
     cue:id=>cues.push(id),music:()=>{music=true;return ()=>{music=false;};},device:()=>0,
     buttonUv:index=>[uv.getInt16(index*4,true),uv.getInt16(index*4+2,true)],language:3,
-    flash,fade:b.fade,palette:readFadePalette(params),medals:()=>b.game.medalBalance,soldOut:()=>b.game.shopStock(kotodama)});
+    flash,fade:b.fade,palette:readFadePalette(params),medals:()=>b.game.medalBalance,soldOut:()=>b.game.shopStock(kotodama),
+    purchase:{game:b.game,params,readStrings:async()=>textBytes,trophy:id=>trophies.push(id),
+     prepareChoice:()=>shopUi.prepareChoice(),openChoice:(prompt,options,result)=>shopUi.openShopChoice(prompt,options,result),
+     updateChoice:(delta,input)=>{shopUi.updateChoice(delta,input);},cancelChoice:()=>shopUi.resetChoice()}});
    const nativeWorld=new DataView(b.game.bytes.buffer,b.game.bytes.byteOffset,b.game.bytes.length);
    b.game.work[7]=2;nativeWorld.setInt32(0x84,1234,true);
    nativeWorld.setInt32(0x1a8,1,true);nativeWorld.setInt32(0x1ac,0,true);
@@ -541,8 +561,8 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    assert.deepEqual([...command.operands],[0,0x48,0,0,0,0,0,0]);
    session.machine.enterBorrowed(command.offset);
    session.update(32);assert.ok(shop.running&&controlled);
-   const neutral={confirm:false,cancel:false,direction:0};
-   const tick=(input=neutral)=>{advanceFade(b.fade,32);shop.advance(32,()=>input);return shop.displayWork();};
+   const neutral:NativeShopInput={confirm:false,cancel:false,direction:0};
+   const tick=(input=neutral)=>{advanceFade(b.fade,32);shop.advance(32,()=>input);return shop.displayWork().concat(shopUi.shopChoiceWork());};
    for(let i=0;i<36&&shop.state==='opening';i++)tick();
    assert.equal(shop.state,'quiescing');
    for(let i=0;i<3;i++){tick();assert.equal(shop.state,'quiescing');}
@@ -558,10 +578,56 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    const balance=shop.text()[0];assert.equal(balance?.sourceText,'1234');assert.equal(balance?.baseRule,31);
    tick({...neutral,direction:1});assert.equal(shop.selected,1);
    tick({...neutral,confirm:true});assert.equal(shop.state,'menu');assert.equal(cues.at(-1),0);
+   b.game.bytes[0x7c]=2;
+   tick({...neutral,confirm:true});assert.equal(shop.state,'submenu');
+   for(let i=0;i<42;i++)tick();
+   await shop.settled();
+   for(let i=0;i<42;i++)geometry=tick();
+   assert.ok(geometry.some(work=>work.texture&&work.bucket===4103));
+   assert.ok(shop.text().some(row=>row.sourceText===strings.read(297,3)));
+   const suffix=strings.read(323,3);assert.ok(suffix);
+   const price=shop.text().find(row=>row.sourceText===600+suffix);assert.ok(price);
+   assert.ok(layoutNativeDialogue(price.sourceText,rules,shopFonts,price).glyphs.every(glyph=>glyph.font===2));
+   tick({...neutral,down:true});
+   assert.ok(shop.text().some(row=>row.sourceText===strings.read(306,3)));
+   tick({...neutral,confirm:true});assert.equal(cues.at(-1),0);
+   tick({...neutral,up:true});
+   nativeWorld.setInt32(0x84,99,true);
+   tick({...neutral,confirm:true});assert.equal(cues.at(-1),0);assert.equal(shopUi.choiceStatus,null);
+   assert.equal(b.game.medalBalance,99);
+   nativeWorld.setInt32(0x84,1234,true);
+   const confirmPurchase=(accept:boolean)=>{
+    tick({...neutral,confirm:true});
+    for(let i=0;i<100&&shopUi.choiceStatus?.phase!=='waiting';i++)tick();
+    assert.equal(shopUi.choiceStatus?.selected,1);
+    assert.equal(shopUi.choiceStatus?.phase,'waiting');
+    const modalWork=tick();
+    assert.ok(modalWork.some(row=>row.bucket===4106));
+    const prompt=shopUi.choiceText(rules),balance=prompt.find(row=>row.sourceText.includes('634'));
+    assert.ok(balance);
+    const glyphs=layoutNativeDialogue(balance.sourceText,rules,shopFonts,balance).glyphs;
+    assert.ok(glyphs.some(glyph=>glyph.glyph.codepoint===54));
+    assert.ok(glyphs.every(glyph=>glyph.glyph.codepoint!==35&&glyph.rule.color===0));
+    if(accept)tick({...neutral,direction:-1});
+    tick({...neutral,confirm:true});
+    for(let i=0;i<100&&shopUi.choiceStatus;i++)tick();
+    assert.equal(shopUi.choiceStatus,null);
+   };
+   confirmPurchase(false);assert.equal(b.game.medalBalance,1234);assert.equal(b.game.bytes[0x7c],2);
+   confirmPurchase(true);assert.equal(b.game.medalBalance,634);assert.equal(b.game.bytes[0x7c],3);
+   assert.equal(globals.readByte(0x7b93dc),3);
+   assert.equal(b.game.medalsEarned,0);assert.deepEqual(trophies,[19,26]);
+   assert.deepEqual(cues.slice(-2),[16,971]);assert.deepEqual(b.game.shopStock(kotodama),[false,true]);
+   assert.ok(!shop.text().some(row=>row.sourceText===600+suffix));
+   tick({...neutral,cancel:true});
+   for(let i=0;i<60&&shop.state==='submenu';i++)tick();
+   assert.equal(shop.state,'menu');assert.equal(shop.selected,1);
+   assert.equal(ui.records.filter(Boolean).length,6); // Parent records and the shared choice asset.
    tick({...neutral,direction:-1});assert.equal(shop.selected,0);
    tick({...neutral,cancel:true});assert.equal(shop.state,'closing');
    for(let i=0;i<60&&shop.running;i++)tick();
-   assert.ok(!shop.running&&!controlled&&!music);assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
+   assert.ok(!shop.running&&!controlled&&!music);
+   shopUi.releaseChoice();assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
    assert.deepEqual(seen,[]);
    // 7016 in the following authored region owns fade-in. Allow the VM's
    // post-task dispatch check without simulating the unrelated surrounding scene.
@@ -575,6 +641,14 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
    shop.clear();await shop.settled();assert.equal(ui.textures.size,0);assert.ok(!controlled);
    failLoad=true;startBeforeLoad();
    await shop.settled();assert.throws(()=>tick(),/F09D0/);assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
+   failLoad=false;b.game.bytes[0x7c]=2;
+   startBeforeLoad();await shop.settled();tick();
+   tick({...neutral,direction:1});holdScissorsLoad=true;tick({...neutral,confirm:true});
+   for(let i=0;i<60&&!finishScissorsLoad;i++){tick();await Promise.resolve();}
+   assert.ok(finishScissorsLoad);shop.clear();finishScissorsLoad();
+   await shop.settled();assert.ok(!controlled&&!shop.running);
+   assert.equal(ui.textures.size,0);assert.equal(released.size,textureId);
+   holdScissorsLoad=false;
 
    failLoad=false;b.world.flags=0;b.fade.rate=0;
    const actorScript=new LinMachine(file,{work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:commands});

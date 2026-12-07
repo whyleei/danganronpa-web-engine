@@ -83,6 +83,7 @@ export class NativeGameUi<T>{
   onResult?:(selected:0|1)=>void;
   phase:ChoicePhase;wait:number;captureTicks:number;capture?:{opacity:number};selected:0|1;
   unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;chapterSave:boolean;bucket:number;skipEvent:boolean;
+  shop:boolean;closingStarted:boolean;
  };
  private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
  private nextHelp:number|null=null;
@@ -258,13 +259,26 @@ export class NativeGameUi<T>{
  openChapterSaveChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
   this.openChoice({prompt,options,flag:null},0,undefined,onResult,true);
  }
- private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false,bucket=chapterSave?4096:4105,skipEvent=false){
+ /** EFB67 starts the shared captured confirmation at bucket 4106. */
+ openShopChoice(prompt:string,options:readonly [string,string],onResult:(selected:0|1)=>void){
+  this.openChoice({prompt,options,flag:null},1,undefined,onResult,false,4106,false,true);
+ }
+ shopChoiceWork(){
+  const work:NativeUiGeometry<T>[]=[];
+  if(this.choice?.shop&&this.choice.capture?.opacity){
+   this.ui.advanceOwnedResource(this.choiceHandle);
+   this.r(this.choiceHandle).appendQuadWork(work,this.ui.textures);
+  }
+  return work;
+ }
+ private openChoice(choice:ChoiceText,selected:0|1,machine?:LinMachine,onResult?:(selected:0|1)=>void,chapterSave=false,bucket=chapterSave?4096:4105,skipEvent=false,shop=false){
   if(this.choiceHandle<0||!this.choiceBindings||this.choice)throw Error('Native F2DC0 choice owner is unavailable');
   const r=this.r(this.choiceHandle);
   r.v.setInt32(288,bucket,true);
   r.visible(false);r.seekLabel('fl_stop');
   this.choice={choice,machine,onResult,wait:1920,captureTicks:4,selected,phase:chapterSave?'opening':onResult?'capture':'lock',
-   capture:chapterSave?{opacity:0}:undefined,chapterSave,bucket,skipEvent,hudHidden:false,activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:4096};
+   capture:chapterSave?{opacity:0}:undefined,chapterSave,bucket,skipEvent,shop,closingStarted:false,hudHidden:false,
+   activeBit:!!(this.globals.readDword(0x76075c)&0x8000000),started:false,alpha:shop?0:4096};
   this.lastChoice=null;
  }
  private setChoiceFlag(active:boolean){
@@ -299,6 +313,7 @@ export class NativeGameUi<T>{
     }
     break;
    case 'waiting':
+    if(c.shop)c.alpha=Math.min(4096,c.alpha+8*delta);
     if(input.advance){
      if(c.choice.flag!==null)writeNativeScriptFlag(c.machine!.flags,c.choice.flag,Number(c.selected===0),c.machine!.nativeGlobals);
      const result={selected:c.selected,flag:c.choice.flag,value:c.choice.flag===null?null:Number(c.selected===0)};
@@ -316,7 +331,7 @@ export class NativeGameUi<T>{
     break;
    case 'accepted':break;
    case 'closing':
-    if(c.alpha===4096&&enabled)r.seekLabel('fl_out');
+    if(!c.closingStarted){c.closingStarted=true;if(enabled)r.seekLabel('fl_out');}
     c.alpha=Math.max(0,c.alpha-8*delta);
     if(!enabled||stopped()){r.visible(false);r.seekLabel('fl_stop');c.phase='finish';}
     break;

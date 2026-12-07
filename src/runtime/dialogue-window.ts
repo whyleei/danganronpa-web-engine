@@ -89,7 +89,20 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
  const select=(id:number)=>rules.rule(id===3?(options.speakerAlternate?6:2):id===4?10:id===6?9:normal);
  // B7F50 locks the #l step using the initial rule. B9610 scales it at each LF.
  const nativeLineStep=options.nativeLineScale===undefined?undefined:Math.trunc(Math.trunc(14*Math.trunc(1000*rule.size/30)/15)*options.nativeLineScale/1000);
- for(let at=0;at<source.length;){if(source[at]==='<'){const m=/^<CLT\s*(\d*)>/.exec(source.slice(at));if(!m)throw new Error('Unsupported native dialogue text control');if(m[1]){stack.push(Number(m[1]));rule=select(Number(m[1]));}else{if(!stack.length)throw new Error('Native dialogue color stack underflow');stack.pop();rule=select(stack.at(-1)??0);}at+=m[0].length;continue;}
+ for(let at=0;at<source.length;){
+  if(source[at]==='<'){const m=/^<CLT\s*(\d*)>/.exec(source.slice(at));if(!m)throw new Error('Unsupported native dialogue text control');if(m[1]){stack.push(Number(m[1]));rule=select(Number(m[1]));}else{if(!stack.length)throw new Error('Native dialogue color stack underflow');stack.pop();rule=select(stack.at(-1)??0);}at+=m[0].length;continue;}
+  if(source[at]==='#'){
+   // B9610 dispatches R (font rule), c (three RGB high nibbles) and . (delimiter).
+   const control=/^#(?:R(\d+)(?:\.(\d+))?|c([0-9a-fA-F]{1,3})|(\.))/.exec(source.slice(at));
+   if(control){
+    if(control[1])rule=rules.rule(Number(control[1]),Number(control[2]??0));
+    else if(control[3]){
+     const rgb=parseInt(control[3],16);
+     rule={...rule,color:(rgb&0xf00)<<12|(rgb&0xf0)<<8|(rgb&0xf)<<4};
+    }
+    at+=control[0].length;continue;
+   }
+  }
   const cp=source.codePointAt(at)!;at+=cp>65535?2:1;if(cp===13)continue;const size=Math.trunc(1000*rule.size/30),scale=Math.trunc(8*size/15);
   if(cp===10){
    centerLine();x=start;

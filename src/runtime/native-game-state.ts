@@ -135,6 +135,24 @@ export class NativeGameState {
   const acquired=new Set(Array.from({length:count},(_,i)=>v.getInt32(0x1ac+4*i,true)));
   return [kotodama.availableShopModifiers(chapter).every(id=>acquired.has(id)),scissors];
  }
+ /** EF5C0 reads three prices per saved stat, with a seven-dword row stride. */
+ scissorUpgrade(params:Uint8Array,row:number){
+  if(!Number.isInteger(row)||row<0||row>=7)throw Error('Native 099F70 scissor upgrade row outside 0..6');
+  const level=this.bytes[0x7c+row];
+  if(level>=3)return {level,price:null};
+  const table=new PrimaryTable(params),price=table.i32(144+4*(7*row+level));
+  if(price<0)throw Error('Native EF5C0 invalid scissor upgrade price');
+  return {level,price};
+ }
+ /** EFE60 commits the displayed quote once against the canonical save. */
+ buyScissorUpgrade(params:Uint8Array,row:number,level:number){
+  const current=this.scissorUpgrade(params,row);
+  if(current.level!==level||current.price===null||current.price>this.medalBalance)return null;
+  const result=this.awardMedals(-current.price);
+  this.bytes[0x7c+row]=level+1;
+  if(this.bytes.subarray(0x7c,0x83).every(value=>value===3))result.trophies.push(26);
+  return {level:level+1,trophies:result.trophies};
+ }
  /** 09A330 caps the current balance and counts positive income separately. */
  awardMedals(amount:number){
   if(!Number.isSafeInteger(amount))throw Error('Invalid native medal award');

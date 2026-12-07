@@ -58,7 +58,7 @@ import {localCpkReader} from './local-cpk-reader.ts';
 import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
-import {NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
+import {NATIVE_SCISSOR_SHOP_FILES,NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
 import {NATIVE_PROFILE_FILE} from '../src/runtime/native-profile-overlay.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
@@ -702,7 +702,13 @@ try{
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x39)add(nativeFlashResourcePath(NATIVE_SONG_GAUGE_FILE,27,3),{format:'bin'});
    if(opcode===0x703e||opcode===0x7030&&word(p)===0x48){
-    for(const [file,kind] of NATIVE_SHOP_FILES){
+    add('data/_dat/strings64.bnd',{format:'bin'});
+    add(NATIVE_DIALOGUE_FILES.fontRules,{format:'bin'});
+    for(const font of ['FontNormal','FontKids']){
+     add('data/_font/ha/'+font+'.table',{format:'bin'});
+     add('data/_font/ha/'+font+'.btx',{format:'png'});
+    }
+    for(const [file,kind] of [...NATIVE_SHOP_FILES,...NATIVE_SCISSOR_SHOP_FILES,['sys_pl.pak',28] as const]){
      const path=nativeFlashResourcePath(file,kind,3);
      add(path,{format:'bin'});await flashAudio(path);
     }
