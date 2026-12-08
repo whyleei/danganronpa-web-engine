@@ -2205,7 +2205,12 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const armSurface=new NativeBigBangImpact();
   let bombVolume:(()=>number)|undefined,bombLoopStops=0;
   const distortion=new NativeScreenDistortion();
+  const scissorImpacts:WorldPoint[]=[];let scissorRecharges=0;
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
+   enemyEffect:(id,position,heading)=>{
+    assert.equal(id,122);scissorImpacts.push(position);
+    return particles.start(resources.effects.get(id)!,position,heading);
+   },scissorCharge:()=>{scissorRecharges++;},
    bigBang:{globals,motion,pose:()=>pose,params:parameters,paramBase:Number(parameters.getBigUint64(24,true)),random,
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
     weakPointSurface:actor=>armSurface.start(actor),bombLoop:volume=>{bombVolume=volume;return {stop:()=>bombLoopStops++};},
@@ -2923,6 +2928,15 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      assert.equal(alternate.u16(36),0);
      assert.ok(challenge.cameraRevision>viewed);
      assert.equal(globals.readWord(0x802bea),128);
+     await resources.effect(122);
+     const hp=followUpState.getInt16(96,true),generation=followUp.allocationGeneration;
+     assert.equal(enemies.offerFinisherHit(followUp,generation-1,[0,0,0],25),false);
+     assert.equal(enemies.offerScissorHit(followUp,[0,0,0],[10,20,3],25,15),true);
+     assert.deepEqual(scissorImpacts,[[7,14,3]]);assert.equal(scissorRecharges,1);
+     assert.equal(cues.at(-1),101);
+     assert.equal(enemies.offerFinisherHit(followUp,generation,[0,0,0],75),true);
+     assert.equal(followUpState.getInt16(96,true),hp-100);
+     assert.equal(scissorRecharges,1);assert.ok(particles.uses(resources.effects.get(122)!));
     }finally{
      challenge.clear();enemies.discard(followUp);
      aura.update(alternate,0);

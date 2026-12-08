@@ -34,6 +34,14 @@ export function applyNativeBigBangWeakPoint(boss:NativePoolActor,selection:numbe
  if(boss.id!==118||max<=0)throw Error('Native 017C10 Big Bang work unavailable');
  const weakPoint=work.getUint8(118);
  if(!work.getUint8(120)||selection<0||selection>3||weakPoint!==(selection===0?4:selection))return false;
+ return applyNativeBigBangDamage(boss,damage,tuning,setFlag);
+}
+
+/** 01E2C0 is shared by weak-point rounds and the directed melee receiver. */
+function applyNativeBigBangDamage(boss:NativePoolActor,damage:number,tuning:NativeBigBangTuning,
+ setFlag:((flag:number)=>void)|undefined){
+ const work=boss.workView,max=work.getInt16(98,true);
+ if(boss.id!==118||max<=0)throw Error('Native 01E2C0 Big Bang work unavailable');
  const body=boss.model,head=boss.attachments[0]?.model;
  if(!body||!head||head.parent!==body)throw Error('Native 018060 Big Bang head model unavailable');
  const action=work.getUint16(144,true),before=work.getInt16(96,true);
@@ -370,6 +378,18 @@ export class NativeBigBangController<T=unknown>{
  }
  cameraActor=()=>this.actor;
  scriptDefeated=()=>false; // 041D00
+ /** 03FF60 → vtable +176/017EF0. Melee does not use the projectile weak-point selector. */
+ receiveMelee(damage:number,scissors?:{source:WorldPoint;impact:WorldPoint;emit:(position:WorldPoint)=>void;recharge:()=>void}){
+  const b=this.bindings;
+  if(scissors){
+   const {source,impact,emit,recharge}=scissors;
+   emit([f(impact[0]-f(f(impact[0]-source[0])*f(.3))),f(impact[1]-f(f(impact[1]-source[1])*f(.3))),impact[2]]);
+   b.cue(101);recharge();
+  }
+  applyNativeBigBangDamage(this.actor,damage,nativeBigBangTuning(b.params,b.paramBase),b.flag);
+  b.weakPointSurface?.(this.actor);
+  return true;
+ }
  publishFight(){
   const {globals,enableRanges}=this.bindings;
   globals.dword(0x7ebbc4,globals.readDword(0x7ebbc4)|4);

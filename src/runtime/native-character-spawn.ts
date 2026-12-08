@@ -3499,6 +3499,11 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!controller)return false;
+  if(controller instanceof NativeBigBangController&&actors.owns(actor)){
+   const {enemyEffect,scissorCharge}=this.bindings;
+   if(!enemyEffect||!scissorCharge)throw Error('Native 017EF0 Big Bang scissor presentation unavailable');
+   return controller.receiveMelee(damage,{source:[...source],impact:[...origin],emit:position=>{enemyEffect(122,position,0);},recharge:scissorCharge});
+  }
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FF60 enemy controller unavailable');
   return controller.offerScissorHit(source,origin,damage,selection);
  }
@@ -3506,14 +3511,18 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   if(actor.allocationGeneration!==generation||!actors.owns(actor))return;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
-  if(controller&&!(controller instanceof PlacedEnemyController))throw Error('Native 03FF60 finisher controller unavailable');
+  if(controller&&!(controller instanceof PlacedEnemyController)&&!(controller instanceof NativeBigBangController))
+   throw Error('Native 03FF60 finisher controller unavailable');
   return controller;
  }
  offerFinisherHit(actor:NativePoolActor,generation:number,source:Position,damage:number){
-  return this.finisherRecipient(actor,generation)?.offerFinisherHit(source,damage)??false;
+  const target=this.finisherRecipient(actor,generation);
+  if(target instanceof NativeBigBangController)return target.receiveMelee(damage);
+  return target?.offerFinisherHit(source,damage)??false;
  }
  releaseFinisherTarget(actor:NativePoolActor,generation:number){
-  this.finisherRecipient(actor,generation)?.releaseFinisherTarget();
+  const target=this.finisherRecipient(actor,generation);
+  if(target instanceof PlacedEnemyController)target.releaseFinisherTarget();
  }
  scissorLockLive(actor:NativePoolActor){
   const actors=this.factory.pool.lifecycle;
