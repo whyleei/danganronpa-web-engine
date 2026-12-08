@@ -22,6 +22,7 @@ import {isNativeChapterJudgment,NativeChapterJudgment,NATIVE_CHAPTER_RESULT_RESO
 import {NativeChapterResultMode} from '../../src/runtime/native-chapter-result-mode.ts';
 import {NativeTentaclePresentation,NativeTentacleView,type NativeTentacleInput} from '../../src/runtime/native-tentacle.ts';
 import {nativeTentacleContact} from '../../src/runtime/native-tentacle-attacks.ts';
+import {NativeTentacleResult,openNativeTentacleFailureLin} from '../../src/runtime/native-tentacle-result.ts';
 import {NativeNovelMode,type NativeNovelBookmark} from '../../src/runtime/native-novel-mode.ts';
 import {executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeSaveSlots,NATIVE_SAVE_BACKGROUNDS,restoreNativeSave,type NativeSaveRecord} from '../../src/runtime/native-save-slots.ts';
@@ -114,25 +115,31 @@ test('Steam tentacle presentation starts and pans the shared LLFS and BTX work f
   const retracting=attackTick();assert.deepEqual(retracting.pressure,[0,0,0]);
   mode.updateWarnings(view,retracting.pressure,clock);
   assert.equal(atLabel(dangerA.bytes),'fl_stop');assert.equal(atLabel(event.bytes),'fl_nomal');
-  const [background]=mode.phase5(view,clock,false);
+  const [arm,background]=mode.phase5(view,attacks,clock,false);
+  assert.equal(arm.bucket,4106);assert.match(arm.texture.name,/tentacle_hand_000\.btx$/);
+  assert.ok(arm.positions.every(Number.isInteger));
   assert.equal(event.v.getFloat32(64,true),-12);
   assert.deepEqual(background.positions,[0,-12,960,-12,0,1268,960,1268]);
   assert.deepEqual(background.uvs,[0,0,959/1024,0,0,1279/2048,959/1024,1279/2048]);
   assert.ok(owner.advanceDisplayPass(0).length>0);
-  assert.deepEqual(mode.phase5(view,clock,true),[]);
+  assert.deepEqual(mode.phase5(view,attacks,clock,true),[]);
+  for(let i=0;i<7;i++)mode.phase5(view,attacks,clock,false);
+  const [nextArm]=mode.phase5(view,attacks,clock,false);
+  assert.match(nextArm.texture.name,/tentacle_hand_001\.btx$/);
+  assert.deepEqual(nextArm.positions,arm.positions);
   tick({pointers:[{x:300,y:260,held:true,pressed:true}]});
   const oldScroll=view.scroll;
   tick();
-  const [marker]=mode.phase5(view,clock,true);
+  const [marker]=mode.phase5(view,attacks,clock,true);
   const top=260+oldScroll-view.scroll-256;
   assert.equal(marker.bucket,4108);
   assert.deepEqual(marker.positions,[44,top,556,top,44,top+512,556,top+512]);
-  for(let i=0;i<10;i++)assert.equal(mode.phase5(view,clock,true).length,1);
-  assert.deepEqual(mode.phase5(view,clock,true),[]);
+  for(let i=0;i<10;i++)assert.equal(mode.phase5(view,attacks,clock,true).length,1);
+  assert.deepEqual(mode.phase5(view,attacks,clock,true),[]);
   // The actual LLFS stops each transition before the next heart label can publish.
   const settleHeart=(label:string)=>{
    for(let i=0;i<200&&atLabel(heart.bytes)!==label;i++){
-    mode.phase5(view,clock,true);
+    mode.phase5(view,attacks,clock,true);
     owner.advanceDisplayPass(0);
    }
    assert.equal(atLabel(heart.bytes),label);
@@ -149,7 +156,17 @@ test('Steam tentacle presentation starts and pans the shared LLFS and BTX work f
   // The countdown boundary is isolated from damage loss and from LLFS progress.
   const timeout=mode.createAttacks({inclusive:min=>min});
   const timeTick=()=>timeout.advance(clock,0,0,[],()=>false,()=>{});
-  for(let i=0;i<3599;i++)assert.equal(timeTick().outcome,0);
+  for(let i=0;i<190;i++)assert.equal(timeTick().outcome,0);
+  const padView=new NativeTentacleView(),padCues:number[]=[];
+  const aim={...input,held:0x209000};
+  mode.updatePadAim(padView,timeout,aim,id=>padCues.push(id));
+  assert.equal(atLabel(target.bytes),'fl_nomal_lockon');
+  assert.equal(timeout.sample()[0].stage,2);
+  mode.updatePadAim(padView,timeout,aim,id=>padCues.push(id));
+  assert.equal(atLabel(target.bytes),'fl_gekitai');
+  assert.equal(timeout.sample()[0].stage,4);
+  assert.equal(timeout.contactCue(),454);assert.deepEqual(padCues,[5]);
+  for(let i=190;i<3599;i++)assert.equal(timeTick().outcome,0);
   const timedOut=timeTick();
   assert.equal(timedOut.elapsed,115200);assert.equal(timedOut.outcome,2);
   assert.ok(timeout.sample().every(arm=>arm.stage===4));
@@ -164,6 +181,74 @@ test('Steam tentacle presentation starts and pans the shared LLFS and BTX work f
   });
   await assert.rejects(NativeTentaclePresentation.prepare(cancelled.owner,params,0,abort.signal),reason);
   assert.equal(cancelled.owner.records.filter(Boolean).length,0);assert.equal(cancelled.owner.textures.size,0);
+ }finally{await reader.close();}
+});
+test('Steam tentacle result waits for authored Flash and opens the failure LIN in the common context',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd');
+  const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  initializeNativeScriptStorage(b.scriptGlobals);
+  b.modeState.mode=1;b.modeState.submode=2;
+  const host=new ScriptTransitionHost({globals:b.scriptGlobals,pool:new Uint32Array(4),poolIndices:[0,1,2,3,0],ownerFlags:new Uint8Array(17),ownerWord:0,singleton:null,worldConfig:0,
+   containers:[0,1].map(()=>({capacity:0,count:0,cursor:0n,slots:new Uint8Array(0),records:new Uint8Array(0)})) as never});
+  const load=(name:string)=>reader.bytes('data/_scr/ha/'+name),globals=host.bindGlobals({...b,gameFlags:b.game.gameFlags});
+  const contexts=new NativeScriptContexts(host,globals,load);
+  const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const palette=readFadePalette(params),fade=new NativeFadeHost(b.fade,palette,b.modeState,globals,()=>{});
+  const {owner}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path),texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:width};
+  }});
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const sounds:number[]=[],flags:boolean[]=[],returns:boolean[]=[];
+  let transitionBusy=true,voiceBusy=true,failureSession:ScriptSession|undefined;
+  const hooks={
+   setSavedFlag:(id:number,set:boolean)=>{assert.equal(id,478);flags.push(set);},stopBgm:(frames:number)=>sounds.push(-frames),cue:(id:number)=>sounds.push(id),
+   voiceBusy:()=>voiceBusy,fade:(toBlack:boolean,frames:number)=>{
+    if(toBlack)startFadeToColor(b.fade,frames,0,palette);
+    else startFadeFromColor(b.fade,frames,0,palette);
+   },fadeBusy:()=>!!(b.world.flags&0x400000),transitionBusy:()=>transitionBusy,
+   openFailureLin:(ids:readonly [0,0,105],signal:AbortSignal)=>openNativeTentacleFailureLin(contexts,g,ids,signal,()=>{
+    failureSession=new ScriptSession(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,host:fade},host,load);
+    return failureSession;
+   },()=>{}),returnToPrevious:(retry:boolean)=>returns.push(retry)
+  };
+  for(const outcome of [2,1] as const){
+   const mode=await NativeTentaclePresentation.prepare(owner,params,0);mode.enter(2,id=>sounds.push(id));
+   const view=new NativeTentacleView(),attacks=mode.createAttacks({inclusive:min=>min});
+   const result=new NativeTentacleResult(mode,hooks);
+   const stage=()=>result.stage;
+   const tick=(confirm=false)=>{
+    result.advance(outcome,32,confirm,view);
+    if(result.stage!==-1){mode.phase5(view,attacks,clock,result.failureDialogue);owner.advanceDisplayPass(0);}
+    fade.advance(32);
+   };
+   if(outcome===2){
+    for(let i=0;i<480&&stage()!==3;i++)tick();
+    assert.equal(stage(),3);assert.deepEqual(flags,[false,true]);
+    assert.deepEqual(sounds,[42,-24,455,1026]);
+    tick(true);
+    for(let i=0;i<480&&stage()!==28;i++)tick();
+    assert.equal(stage(),28);assert.equal(owner.records.filter(Boolean).length,7);
+    tick();assert.deepEqual(returns,[]);
+    transitionBusy=false;tick();
+    assert.deepEqual(returns,[false]);assert.equal(owner.records.filter(Boolean).length,0);
+   }else{
+    for(let i=0;i<480&&stage()!==51;i++)tick();
+    assert.equal(stage(),51);
+    for(let i=0;i<120;i++)tick();
+    assert.equal(stage(),51);assert.equal(host.depth,8);
+    voiceBusy=false;tick();tick();await result.settled();
+    assert.equal(stage(),53);assert.equal(g.readByte(0x76a195),1);
+    assert.deepEqual(contexts.coordinates,[0,0,105]);assert.equal(contexts.execution?.machine,failureSession?.machine);
+    tick();assert.equal(failureSession?.machine.pc,25);assert.equal(result.failureDialogue,true);
+    assert.equal(b.world.flags&0x400000,0x400000);
+    result.dispose();assert.equal(g.readByte(0x76a195),0);assert.equal(failureSession?.phase,'stopped');
+    await contexts.pop(0);
+    assert.equal(host.depth,8);
+   }
+   result.dispose();mode.dispose();assert.equal(owner.textures.size,0);
+  }
  }finally{await reader.close();}
 });
 test('Steam novel LIN keeps successive lines on the original page and animates the real wait icon',{skip:!existsSync('dataset.local.json')},async()=>{

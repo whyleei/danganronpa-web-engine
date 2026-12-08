@@ -49,6 +49,7 @@ type Destination={page:Page;axis:Point;origin:Point};
 type Attack={
  destinations:readonly [Destination,Destination];destination:0|1;stage:AttackStage;
  extent:number;wobbleTime:number;twistTime:number;contact:0|1|3;length:number;
+ animationFrame:0|1|2;animationTime:number;
 };
 export type NativeTentacleRandom={inclusive(minimum:number,maximum:number):number};
 
@@ -80,7 +81,7 @@ export class NativeTentacleAttacks {
   this.arms=anchors.map(([x,y,a,b,pageA,pageB],index)=>({
    destinations:[destination(x,y,a,pageA,width),destination(x,y,b,pageB,width)],
    destination:0,stage:0,extent:0,wobbleTime:32*random.inclusive(0,20),twistTime:0,contact:0,
-   length:index===7||index===15?f(width*0.75):width
+   length:index===7||index===15?f(width*0.75):width,animationFrame:0,animationTime:0
   }));
  }
 
@@ -151,9 +152,26 @@ export class NativeTentacleAttacks {
    this.outcome=2;
    for(const arm of this.arms)arm.stage=4;
   }
-  const connections=this.arms.reduce((flags,arm)=>flags|arm.contact,0);
   return {outcome:this.outcome,pressure:this.pagePressure,elapsed:this.elapsed,
-   contactCue:connections&2?454:connections&1?1105:null};
+   contactCue:this.contactCue()};
+ }
+
+ /** 089AF0 probes after touch processing and modifies only the first hit. */
+ aim(point:Point,fire:boolean){
+  for(const arm of this.arms){
+   if(arm.stage!==1&&arm.stage!==2)continue;
+   if(fire)arm.contact=1;
+   const {start,end}=this.segment(arm);
+   if(!nativeTentacleContact(point,start,end,this.contactRadius))continue;
+   if(fire){arm.contact=3;arm.stage=4;}
+   return true;
+  }
+  return false;
+ }
+
+ contactCue(){
+  const connections=this.arms.reduce((flags,arm)=>flags|arm.contact,0);
+  return connections&2?454:connections&1?1105:null;
  }
 
  private segment(arm:Attack){
@@ -164,12 +182,26 @@ export class NativeTentacleAttacks {
   return {start,end};
  }
 
+ /** 088ED0 advances the texture cycle only on the mode's visible phase 5. */
+ advancePresentation(delta:number){
+  for(const arm of this.arms){
+   if(!arm.stage)continue;
+   if(arm.animationTime<256)arm.animationTime+=delta;
+   else{
+    arm.animationTime=0;
+    arm.animationFrame=arm.animationFrame===2?0:arm.animationFrame===1?2:1;
+   }
+  }
+  return this.sample();
+ }
+
  sample(){
   return this.arms.flatMap((arm,index)=>{
    if(!arm.stage)return [];
    const t=f(arm.wobbleTime/640),s=f(f(3-f(t*2))*f(t*t));
    const wobble=f(0.5-f(f(f(1-s)*s)*4));
-   return [{index,stage:arm.stage,page:arm.destinations[arm.destination].page,
+   const {axis,page}=arm.destinations[arm.destination];
+   return [{index,stage:arm.stage,page,axis,animationFrame:arm.animationFrame,
     extent:arm.extent,wobble,twist:arm.twistTime,...this.segment(arm)}];
   });
  }
