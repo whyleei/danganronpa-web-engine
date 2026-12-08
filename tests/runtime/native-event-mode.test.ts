@@ -12,7 +12,7 @@ import {applyNativeActorSurface} from '../../src/runtime/native-player-post-moti
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
-import {NativeBoss2Combat} from '../../src/runtime/native-boss2-combat.ts';
+import {NativeBoss2Combat,NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_BOOSTER_CUES} from '../../src/runtime/native-boss2-combat.ts';
 import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} from '../../src/runtime/native-big-bang-combat.ts';
 import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from '../../src/runtime/native-big-bang-ending.ts';
 import {NativeScreenDistortion} from '../../src/runtime/native-screen-effects.ts';
@@ -28,8 +28,9 @@ import {NativePlayerChasers} from '../../src/runtime/native-player-chasers.ts';
 import {NativePlayerAiming,publishNativeShotRanges} from '../../src/runtime/native-player-aiming.ts';
 import {NativeHiddenKids} from '../../src/runtime/native-hidden-kids.ts';
 import {NativePlayerShots} from '../../src/runtime/native-player-shots.ts';
-import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES,NATIVE_BOSS_MISSILE_CUES,NATIVE_BOSS_MISSILE_DROPS} from '../../src/runtime/native-enemy-grenades.ts';
-import {bindNativePlayerMotionBanks,requestNativePlayerMotion} from '../../src/runtime/native-player-motion-request.ts';
+import {NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES,NATIVE_BOSS_MISSILE_CUES,NATIVE_BOSS_MISSILE_DROPS,
+ NATIVE_BOSS_MISSILE_BLAST_EFFECT,NATIVE_BOSS_MISSILE_LAUNCH_CUE,NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,NATIVE_BOSS_SHELL_LAUNCH_CUES} from '../../src/runtime/native-enemy-grenades.ts';
+import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayerMotion} from '../../src/runtime/native-player-motion-request.ts';
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
@@ -58,7 +59,7 @@ import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
 import {nativeEnemyMotionClip} from '../../src/runtime/native-ai-sequence.ts';
-import {nativeAiTargetVisible,nativeRampageChargeReachable} from '../../src/runtime/native-enemy-ai.ts';
+import {nativeAiTargetVisible,nativeRampageChargeReachable,type NativeAiQueueState} from '../../src/runtime/native-enemy-ai.ts';
 import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
@@ -3276,8 +3277,10 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,items]=await Promise.all(
-   ['maps','event','character','pchr','ptcl','enemy','item'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const [maps,events,characters,models,effects,tuning,items,choices,aiCharacters,aiActions]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','item'].map(name=>read(`data/_dat/${name}64.bnd`)),
+   ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
+  ]);
   const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b}=fixture(1,0);
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(58).file),1000);
   const sourceRows=new NativeEventFile(await read('data/_evt/'+tables.event(855).file)).placements();
@@ -3297,13 +3300,22 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const selectedDrop=NATIVE_BOSS_MISSILE_DROPS[NativeRandom.seeded(seed).inclusive(0,3)];
   const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
+  const boostPositions:WorldPoint[]=[];
   const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:unexpected,
    roll:unexpected,ownsAmmo:unexpected,showPrompt:unexpected,grant:unexpected,showReward:unexpected,
    rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
-   enemyEffect:(id,position,heading)=>{effectIds.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
+   enemyEffect:(id,position,heading)=>{
+    effectIds.push(id);
+    const emitter=particles.start(resources.effects.get(id)!,position,heading);
+    if(!emitter||id!==NATIVE_BOSS2_BOOSTER_EFFECT)return emitter;
+    boostPositions.push([...position]);
+    return {...emitter,move:(next,direction,size)=>{
+     boostPositions.push([...next]);emitter.move(next,direction,size);
+    }};
+   },
    projectileImpact:(_position,selection,damaging,bias)=>{impacts.push(selection);if(!damaging&&bias!==undefined)guards.push(bias);},
    projectileDrops:{prepare:async ids=>{for(const id of ids)await prepareNativePickup(resources,particles,recipes.recipe(id));},
     drop:(actor,id)=>{drops.push(id);assert.ok(pickups.drop(recipes.recipe(id),actor,1,random));}}});
@@ -3341,7 +3353,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.equal(enemies.offerProjectileHit(missile,0),true);
    update();
    assert.equal(actors.owns(missile),false);assert.equal(actors.owns(child),false);
-   assert.deepEqual(cues.slice(),[...NATIVE_BOSS_MISSILE_CUES]);assert.deepEqual(effectIds,[72,71,150]);
+   assert.deepEqual(cues.slice(),[NATIVE_BOSS_MISSILE_LAUNCH_CUE,...NATIVE_BOSS_MISSILE_CUES]);assert.deepEqual(effectIds,[72,71,150]);
    assert.deepEqual(drops,[selectedDrop]);
    assert.ok([...actors.ordered()].some(actor=>actor.id===recipes.recipe(selectedDrop).modelId));
 
@@ -3365,13 +3377,30 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    const enemyRows=new DataView(tuning.buffer,tuning.byteOffset,tuning.byteLength);
    const rowAt=Number(enemyRows.getBigUint64(24,true))+(tables.characterByName(boss.name).id-5)*232;
    const enemy=new DataView(tuning.buffer,tuning.byteOffset+rowAt,232),work=source.workView;
-   for(const [out,input] of [[80,2],[84,6],[214,40]])work.setInt16(out,enemy.getInt16(input,true),true);
+   for(const [out,input] of [[80,2],[84,6],[200,8],[204,12],[214,40]])work.setInt16(out,enemy.getInt16(input,true),true);
    const actions:number[][]=[],armourImpacts:[number,boolean][]=[],reactions:number[]=[];
    const combat=new NativeBoss2Combat(source,enemy,{clear:()=>{actions.length=0;},push:(command,arg)=>actions.push([command,arg]),
     react:damage=>reactions.push(damage),impact:(damage,send)=>armourImpacts.push([damage,send])});
    assert.throws(()=>combat.reflectionReceiver(target),/actor mismatch/);
    assert.equal(combat.armourHealth,500);assert.equal(combat.guardHealth,1000);
+   const queue:NativeAiQueueState={readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),
+    extras:new Int16Array(64),history:new Int32Array(8),variables:new Int16Array(8)};
+   const enqueue=(id:number,arg:number,secondPhase=false)=>enemies.queueBoss2AiChoice(combat,queue,id,arg,0,secondPhase,unexpected);
+   const queued=()=>Array.from(queue.commands.subarray(0,queue.count),(command,index)=>[command,queue.arguments[index]]);
+   const selection=new NativeAiSelection(choices,aiCharacters,aiActions).select({characterId:tables.characterByName(boss.name).id,
+    targetMode:0,difficulty:0,distanceSquared:10000,near:5,far:20,condition:id=>id===11,criterion:()=>false,roll:()=>1},
+    ({id,argument})=>enqueue(id,argument));
+   assert.equal(selection?.group,83);
+   assert.deepEqual(queued(),[[78,1400],[1,1400],[79,1400],[54,125],[12,1400],[87,135],[78,1400]]);
+   assert.equal(queue.history[7],46);
+   queue.count=0;enqueue(46,1400);assert.deepEqual(queued(),[[80,0]]);
+   queue.count=0;enqueue(47,600,true);assert.deepEqual(queued(),[[79,600],[88,126],[15,600],[90,136],[98,1000]]);
+   queue.count=0;enqueue(48,500);assert.deepEqual(queued(),[[79,500],[89,127],[97,500],[91,137],[98,1000]]);
    const shell=enemies.launchBossShell(source,target,4,15,43,combat,pose,clock)!;
+   queue.count=0;enqueue(48,500);assert.deepEqual(queued(),[[79,500],[89,127],[14,500],[91,137],[98,1000]]);
+   queue.count=62;combat.aiState.ascentActive=true;enqueue(50,700);
+   assert.equal(queue.count,64);assert.deepEqual(queued().slice(-2),[[100,700],[58,700]]);
+   assert.deepEqual(combat.aiState,{openingStage:2,actionTicks:1,ascentActive:false});
    const shellMarker=[...actors.ordered()].find(actor=>actor.id===270)!;
    assert.equal(shellMarker.model!.parent,shell.model);assert.equal(shellMarker.model!.flags&1,1);
    assert.equal(shell.flags&0x5000,0x5000);
@@ -3417,6 +3446,114 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.equal(combat.armourHealth,500-expectedDamage);
    work.setInt16(190,26,true);combat.advance(false);
    assert.equal(combat.armourHealth,300);assert.equal(combat.guardHealth,600);
+
+   const bossId=tables.characterByName(boss.name).id;
+   const bank=tables.motions(bossId).body!;
+   assert.equal(bank.id,54);
+   await resources.motion(bank.id);
+   pool.bindMotion(source,bank.id);
+   const model=source.model!,channel=model.channels[0]!;
+   for(const [action,clip,perSide] of [[13,13,1],[14,16,1],[15,13,2],[97,16,2]]){
+    // Supply the selected action, then consume the original bank's key flags.
+    work.setInt16(190,action,true);
+    requestNativeActorMotion(source,clip);
+    const launched:number[]=[],pairs:NativePoolActor[][]=[];
+    for(let tick=0;tick<160&&launched.length<2;tick++){
+     model.flags&=~0x1000;
+     motion.update(model,clock);
+     const cueStart=cues.length;
+     const shells=enemies.launchBossShellMarkers(source,target,combat,pose,clock);
+     if(!shells.length)continue;
+     assert.deepEqual(cues.slice(cueStart),shells.flatMap(()=>[...NATIVE_BOSS_SHELL_LAUNCH_CUES]));
+     const markerMask=channel.commands>>>24;
+     const bones=[...(markerMask&4?[72]:[]),...(markerMask&8?[68]:[])];
+     const origins=bones.flatMap(bone=>Array.from({length:perSide},()=>pose.bonePoint(model,bone,[0,0,0])));
+     assert.deepEqual(shells.map(projectile=>[actors.owns(projectile),[...projectile.model!.position]]),
+      origins.map(origin=>[true,origin]),JSON.stringify({action,clip,markerMask}));
+     for(let i=0;i<bones.length;i++){
+      const pair=shells.slice(i*perSide,(i+1)*perSide);
+      launched.push(pair.length);
+      if(perSide===2)pairs.push(pair);
+     }
+    }
+    assert.deepEqual(launched,[perSide,perSide]);
+    channel.flags&=~4;
+    assert.deepEqual(enemies.launchBossShellMarkers(source,target,combat,pose,clock),[]);
+    for(let tick=0;tick<32;tick++)update();
+    const radius=(projectile:NativePoolActor)=>Math.hypot(projectile.model!.position[0]-target.model!.position[0],
+     projectile.model!.position[1]-target.model!.position[1]);
+    for(const [outer,inner] of pairs)assert.ok(radius(outer)>radius(inner));
+    enemies.clearProjectiles();
+   }
+   const [sx,sy,sz]=model.position,near:WorldPoint=[sx+1,sy,sz];
+   placement.place(target,near,0);
+   target.flags|=1;target.bytes[68]=1;target.float(72,.2);
+   for(let i=0;i<3;i++){target.float(256+4*i,near[i]);target.float(268+4*i,near[i]);}
+   for(const [action,clip,mask,bones,closeBurst,auxCue] of [
+    [12,10,0x03000000,[54,27],true,false],
+    [7,7,0x10000000,[54],false,true],
+    [58,7,0x10000000,[],false,true],
+    [25,18,0x01000000,[],true,false],
+   ] as const){
+    work.setInt16(190,action,true);
+    requestNativeActorMotion(source,clip);
+    let markerReached=false;
+    for(let tick=0;tick<160;tick++){
+     model.flags&=~0x1000;motion.update(model,clock);
+     const cueStart=cues.length,effectStart=effectIds.length;
+     const missiles=enemies.launchBossMissileMarkers(source,target,combat,pose,clock);
+     if(!(channel.flags&4)||(channel.commands&mask)!==mask){
+      assert.equal(missiles.length,0);
+      continue;
+     }
+     markerReached=true;
+     assert.deepEqual(missiles.map(missile=>[...missile.model!.position]),bones.map(bone=>pose.bonePoint(model,bone,[0,0,0])));
+     assert.deepEqual(cues.slice(cueStart),[
+      ...bones.map(()=>NATIVE_BOSS_MISSILE_LAUNCH_CUE),
+      ...(auxCue?[NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE]:[]),
+     ]);
+     assert.equal(effectIds.slice(effectStart).filter(id=>id===NATIVE_BOSS_MISSILE_BLAST_EFFECT).length,Number(closeBurst));
+     if(closeBurst){
+      assert.equal(target.u16(1368),0);
+      assert.equal(target.u16(1370),8);
+      assert.equal(target.stageFlags&8,8);
+     }
+     break;
+    }
+    assert.equal(markerReached,true);
+    enemies.clearProjectiles();
+   }
+   await enemies.prepareBoss2Booster();
+   const booster=enemies.attachBoss2Booster(source,combat)!;
+   try{
+    assert.equal(booster.id,NATIVE_BOSS2_BOOSTER_MODEL);
+    assert.equal(booster.model!.parent,model);
+    assert.equal(booster.model!.i16(224),74);
+    assert.throws(()=>enemies.attachBoss2Booster(source,combat),/already exists/);
+    const at=cues.length;
+    work.setInt16(190,26,true);
+    requestNativeActorMotion(source,20);
+    for(let tick=0;tick<160&&!boostPositions.length;tick++){
+     model.flags&=~0x1000;motion.update(model,clock);
+     assert.deepEqual(enemies.launchBossMissileMarkers(source,target,combat,pose,clock),[]);
+    }
+    assert.equal(boostPositions.length,1);
+    assert.equal(booster.model!.channels[0]!.clip,1);
+    assert.deepEqual(cues.slice(at),[NATIVE_BOSS2_BOOSTER_CUES[0]]);
+    enemies.launchBossMissileMarkers(source,target,combat,pose,clock);
+    assert.equal(boostPositions.length,1);
+    source.physics!.groundHeight=Math.fround(source.physics!.groundHeight+.25);
+    for(let tick=0;tick<320&&booster.model!.channels[0]!.clip===1;tick++){
+     motion.update(booster.model!,clock);
+     combat.advance(false);
+    }
+    assert.deepEqual(boostPositions.at(-1),[model.position[0],model.position[1],source.physics!.groundHeight]);
+    assert.equal(booster.model!.channels[0]!.clip,0);
+    combat.stopBooster();
+    assert.equal(booster.model!.channels[0]!.clip,2);
+    assert.deepEqual(cues.slice(at),[...NATIVE_BOSS2_BOOSTER_CUES]);
+   }finally{combat.disposeBooster();}
+   assert.equal(actors.owns(booster),false);
   }finally{enemies.clearProjectiles();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });

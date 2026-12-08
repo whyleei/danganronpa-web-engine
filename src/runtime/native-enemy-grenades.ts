@@ -30,12 +30,16 @@ export const NATIVE_BOSS_MINE_EFFECT=151;
 export const NATIVE_BOSS_MINE_CUES=[1042,1043] as const;
 export const NATIVE_BOSS_MISSILE_MODELS=[83,269] as const;
 export const NATIVE_BOSS_MISSILE_BOUNDS=56;
-export const NATIVE_BOSS_MISSILE_EFFECTS=[39,71,72,150] as const;
+export const NATIVE_BOSS_MISSILE_BLAST_EFFECT=106;
+export const NATIVE_BOSS_MISSILE_EFFECTS=[39,71,72,150,NATIVE_BOSS_MISSILE_BLAST_EFFECT] as const;
 export const NATIVE_BOSS_MISSILE_CUES=[342,343] as const;
+export const NATIVE_BOSS_MISSILE_LAUNCH_CUE=341;
+export const NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE=339;
 export const NATIVE_BOSS_MISSILE_DROPS=[1,10,17,0] as const;
 export const NATIVE_BOSS_SHELL_MODELS=[84,270] as const;
 export const NATIVE_BOSS_SHELL_EFFECTS=[71,72,151] as const;
 export const NATIVE_BOSS_SHELL_CUES=[348,350,352,353] as const;
+export const NATIVE_BOSS_SHELL_LAUNCH_CUES=[349,346] as const;
 export type NativeBossShellPattern=0|1|2|3|4|5;
 const mineShotDamage=[50,25,100,50,0,0,0,0,0,0,0,0,0,0,0,100,100,0,0,0,0];
 const missileShotDamage=[100,25,100,50,0,0,0,0,0,0,0,0,0,0,0,1000,1000,0,0,0,0];
@@ -220,6 +224,10 @@ export class NativeEnemyProjectilePool<T>{
    this.pool.lifecycle.release(actor);
    throw error;
   }
+ }
+ /** 02DE00(2) counts allocated shell slots throughout the common registry. */
+ get activeBossShells(){
+  return this.entries.filter(entry=>entry?.kind==='shell').length;
  }
  /** 02DEA0 retains the latest kind even if a hit is already pending. */
  offerProjectileHit(actor:NativePoolActor,selection:number){

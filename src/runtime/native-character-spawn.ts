@@ -21,13 +21,14 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import type {NativeBoss2Combat} from './native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,type NativeBoss2Combat} from './native-boss2-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
 import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
- NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,type NativeBossShellPattern} from './native-enemy-grenades.ts';
+ NATIVE_BOSS_MISSILE_BLAST_EFFECT,NATIVE_BOSS_MISSILE_LAUNCH_CUE,NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,
+ NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,NATIVE_BOSS_SHELL_LAUNCH_CUES,type NativeBossShellPattern} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
  * The null return after a REAL preload is native behavior, not missing actors. */
 export function createNativeCharacterWithPreload<T>(worldFlags:number,count:number,characterId:number,placement:T,owners:{preload:(id:number)=>void;allocate:(id:number,placement:T)=>NativeWorldActor|null}){if(count>=17)return null;if(worldFlags&0x100000){owners.preload(characterId);return null;}return owners.allocate(characterId,placement);}
@@ -3471,13 +3472,78 @@ export class NativePlacedEnemies<T> {
   for(const id of NATIVE_BOSS_MISSILE_EFFECTS)if(!resources.effects.has(id))await resources.effect(id);
   await projectileDrops.prepare(NATIVE_BOSS_MISSILE_DROPS.filter(id=>id!==0));
  }
+ async prepareBoss2Booster(){
+  const {resources}=this.factory.pool;
+  await resources.ensureEventModel(NATIVE_BOSS2_BOOSTER_MODEL);
+  if(!resources.effects.has(NATIVE_BOSS2_BOOSTER_EFFECT))await resources.effect(NATIVE_BOSS2_BOOSTER_EFFECT);
+ }
+ queueBoss2AiChoice(combat:NativeBoss2Combat,queue:NativeAiQueueState,choice:number,argument:number,extra:number,
+  secondPhase:boolean,randomInclusive:(min:number,max:number)=>number){
+  if(!this.projectiles)throw Error('Native 007ED0 boss shell registry unavailable');
+  combat.queueAiChoice(queue,choice,argument,extra,secondPhase,this.projectiles.activeBossShells,randomInclusive);
+ }
+ /** 009320 uses BA520(268,9) and BCAC0 on the same actor and pose pools. */
+ attachBoss2Booster(actor:NativePoolActor,combat:NativeBoss2Combat){
+  const {pool}=this.factory,model=actor.model,{enemyEffect,grenadeEffects}=this.bindings;
+  if(!pool.lifecycle.owns(actor)||!model||!enemyEffect||!grenadeEffects)throw Error('Native 009812 boss boost owner unavailable');
+  const child=pool.allocate(NATIVE_BOSS2_BOOSTER_MODEL,9);
+  if(!child)return null;
+  const generation=child.allocationGeneration,attachment=child.model!;
+  const current=()=>pool.lifecycle.owns(child)&&child.allocationGeneration===generation;
+  const release=()=>{if(current())pool.lifecycle.release(child);};
+  try{
+   attachment.parent=model;attachment.word(224,74);attachment.position.fill(0);
+   combat.attachBooster(actor,{actor:child,current,release,
+    emit:(position,heading)=>enemyEffect(NATIVE_BOSS2_BOOSTER_EFFECT,position,heading),sound:grenadeEffects.sound});
+   return child;
+  }catch(error){release();throw error;}
+ }
  /** 008D30 uses three posed sockets on each of the two boss launchers. */
  launchBossMissile(actor:NativePoolActor,side:0|1,target:NativePoolActor|null,damage:number,pose:NativeModelPose,clock:NativeWorldClock){
-  if(!this.projectiles||!actor.model)throw Error('Native 00B620 boss missile owner unavailable');
+  const effects=this.bindings.grenadeEffects;
+  if(!this.projectiles||!actor.model||!effects)throw Error('Native 00B620 boss missile owner unavailable');
   const model=actor.model,[muzzle,base,tip]=side===0?[27,8,9]:[54,35,36];
   pose.evaluate(model,clock);
-  return this.projectiles.launchBossMissile(actor,target,pose.bonePoint(model,muzzle,[0,0,0]),
+  const missile=this.projectiles.launchBossMissile(actor,target,pose.bonePoint(model,muzzle,[0,0,0]),
    pose.bonePoint(model,base,[0,0,0]),pose.bonePoint(model,tip,[0,0,0]),damage);
+  if(missile)effects.sound(NATIVE_BOSS_MISSILE_LAUNCH_CUE,[...model.position]);
+  return missile;
+ }
+ /** 008D30 indices 0/1/4 use the same live motion sample as shell indices 2/3. */
+ launchBossMissileMarkers(actor:NativePoolActor,target:NativePoolActor,combat:NativeBoss2Combat,pose:NativeModelPose,clock:NativeWorldClock){
+  const model=actor.model,channel=model?.channels[0];
+  if(!model||!channel)throw Error('Native 02AA70 boss missile motion channel unavailable');
+  const markers=channel.flags&4?channel.commands&0x13000000:0;
+  if(!markers)return [];
+  const effects=this.bindings.grenadeEffects;
+  if(!effects)throw Error('Native 008D30 boss missile sound owner unavailable');
+  const work=actor.workView,action=work.getInt16(190,true),damage=work.getInt16(200,true),missiles:NativePoolActor[]=[];
+  if(markers&0x01000000){
+   if(action===26)combat.startBooster(actor);
+   else{
+    const play=this.bindings.enemyEffect;
+    if(!this.projectiles||!play)throw Error('Native 008D30 boss close-range blast owner unavailable');
+    if(action!==25){
+     const missile=this.launchBossMissile(actor,1,target,damage,pose,clock);
+     if(missile)missiles.push(missile);
+    }
+    play(NATIVE_BOSS_MISSILE_BLAST_EFFECT,[...model.position],model.heading);
+    // 00921E–009281 delivers kind 8 to player-side targets, with zero HP damage.
+    this.projectiles.applyBlast(actor,3,1,0,false);
+   }
+  }
+  if(markers&0x02000000){
+   const missile=this.launchBossMissile(actor,0,target,damage,pose,clock);
+   if(missile)missiles.push(missile);
+  }
+  if(markers&0x10000000){
+   if(action!==58){
+    const missile=this.launchBossMissile(actor,1,null,damage,pose,clock);
+    if(missile)missiles.push(missile);
+   }
+   effects.sound(NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,[...model.position]);
+  }
+  return missiles;
  }
  async prepareBossShells(){
   const {resources}=this.factory.pool;
@@ -3487,8 +3553,8 @@ export class NativePlacedEnemies<T> {
  /** 008D30 selects the pattern; 008A30 resolves its landing around the target. */
  launchBossShell(actor:NativePoolActor,target:NativePoolActor,pattern:NativeBossShellPattern,attackType:number,damage:number,
   combat:NativeBoss2Combat,pose:NativeModelPose,clock:NativeWorldClock){
-  const {model}=actor,to=target.model;
-  if(!this.projectiles||!model||!to||!this.factory.pool.lifecycle.owns(target))throw Error('Native 008A30 boss shell target unavailable');
+  const {model}=actor,to=target.model,effects=this.bindings.grenadeEffects;
+  if(!this.projectiles||!model||!to||!effects||!this.factory.pool.lifecycle.owns(target))throw Error('Native 008A30 boss shell target unavailable');
   const angle=f((pattern%2?-1:1)*f((pattern<4?30:60)*Math.PI/180)),radius=pattern<4?2:3;
   const heading=nativeWrapAngle(f(f(nativeBearing([...to.position],[...model.position])+angle)-f(Math.PI/4)));
   const x=f(f(Math.cos(heading))*radius),y=f(f(Math.sin(heading))*radius);
@@ -3496,7 +3562,33 @@ export class NativePlacedEnemies<T> {
   pose.evaluate(model,clock);
   const muzzle=[72,68,72,68,72,68][pattern];
   const reflected=combat.reflectionReceiver(actor);
-  return this.projectiles.launchBossShell(actor,pose.bonePoint(model,muzzle,[0,0,0]),landing,pattern,attackType,damage,reflected);
+  const shell=this.projectiles.launchBossShell(actor,pose.bonePoint(model,muzzle,[0,0,0]),landing,pattern,attackType,damage,reflected);
+  if(shell)for(const id of NATIVE_BOSS_SHELL_LAUNCH_CUES)effects.sound(id,[...model.position]);
+  return shell;
+ }
+ /** 02AA70 → 008D30 indices 2/3. The current PSCa sample gates the
+  * two launchers, and the enhanced attack adds its outer projectile first. */
+ launchBossShellMarkers(actor:NativePoolActor,target:NativePoolActor,combat:NativeBoss2Combat,pose:NativeModelPose,clock:NativeWorldClock){
+  const channel=actor.model?.channels[0];
+  if(!channel)throw Error('Native 02AA70 boss shell motion channel unavailable');
+  if(!(channel.flags&4))return [];
+  const markers=channel.commands&0x0c000000;
+  if(!markers)return [];
+  const work=actor.workView,action=work.getInt16(190,true),damage=work.getInt16(204,true);
+  const enhanced=action===15||action===97;
+  const patterns:NativeBossShellPattern[]=[];
+  if(markers&0x04000000){
+   if(enhanced)patterns.push(4);
+   patterns.push(0);
+  }
+  if(markers&0x08000000){
+   if(enhanced)patterns.push(5);
+   patterns.push(1);
+  }
+  return patterns.flatMap(pattern=>{
+   const shell=this.launchBossShell(actor,target,pattern,action,damage,combat,pose,clock);
+   return shell?[shell]:[];
+  });
  }
  offerDeathRescue(actor:NativePoolActor,ticks:number){
   const actors=this.factory.pool.lifecycle;
