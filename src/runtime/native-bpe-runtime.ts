@@ -8,11 +8,11 @@ type Point=[number,number,number];
 type Range=[number,number];
 type Axis={mode:number;initial:Range;acceleration:Range;bounce:number;fallGravity:number;orbit?:[Range,Range,Range];swing?:[Range,Range,Range,Range];returnAcceleration?:Range;
  directed?:{target:Range;rise:Range}};
-type Key={time:number;angle:number;scale:Range;color:number[]};
-type AtlasFrame={rect:[number,number,number,number];size:Range;textureSlot:number;blend:number};
+type Key={time:number;angle:number;scale:Range;color:number[];batchParameters:Range};
+type AtlasFrame={rect:[number,number,number,number];size:Range;blend:number;layer:number};
 type SpriteKey={frame:AtlasFrame;duration:number};
 type Track={axes:Axis[];interval:Range;life:Range;motionLife:Range;count:Range;offset:Range[];delay:Range;clampFloor:boolean;sampleFloor:boolean;
- duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;trail:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
+ duration:Range;burstScale:Range;windScale:Range;channels:SpriteKey[][];textureSlot:number;loop:boolean;wind:boolean;followPosition:boolean;followHeading:boolean;trail:boolean;randomRoll:boolean;alignTravel:boolean;groundPlane:boolean;tintRgb:boolean;keys:Key[]};
 type EmitterTrack={track:Track;cooldown:number;duration:number;delay:number;position:Point;heading:number};
 type Emitter<T>={position:Point;heading:number;size:number;tracks:EmitterTrack[];
  resource:PreparedNativeEffect<T>;stopped:boolean;particles:number;tailTicks:number};
@@ -21,12 +21,17 @@ type Particle<T>={emitter:Emitter<T>;emission:EmitterTrack;position:Point;origin
  followOffset?:Point;travel?:{previous:Point;roll:number};frozenFrame?:boolean;rise?:Range;cameraRadius:number};
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
- atlas:AtlasFrame['rect'];blend:number;groundPlane?:boolean};
+ atlas:AtlasFrame['rect'];blend:number;layer:number;batchParameters:number;groundPlane?:boolean};
 export type NativeParticleCamera=NativeScreenProjection;
 type ParticleWorld={readonly yaw:number;floor:(x:number,y:number,z:number)=>number};
 
 const f=Math.fround;
 const defaultHeading=f(-Math.PI/2);
+function copyEmitterPosition([x,y,z]:Point):Point{
+ const point:Point=[f(x),f(y),f(z)];
+ if(!point.every(Number.isFinite))throw Error('Native BPE nonfinite emitter position');
+ return point;
+}
 const checked=(range:Range)=>{if(range.some(n=>!Number.isFinite(n)))throw Error('Native BPE invalid parameter range');return range;};
 /** FF9B0 rotates the randomized origin. FF17E uses the same polar operation
  * for displacement relative to that origin when preparing a sprite. */
@@ -42,12 +47,33 @@ function presentationPoint(position:Point,origin:Point,heading:number):Point{
  return [f(origin[0]+x),f(origin[1]+y),position[2]];
 }
 
+/** 11F560 appends compatible adjacent sprites to a batch. 124B00 visits
+ * buckets in order and consumes the most recently inserted batch first. */
+export function orderNativeParticleSprites<T>(sprites:readonly NativeParticleSprite<T>[]){
+ if(sprites.length<2)return sprites;
+ const batches:{start:number;end:number;layer:number}[]=[];
+ let start=0;
+ for(let i=1;i<=sprites.length;i++){
+  const first=sprites[start],next=sprites[i];
+  if(next&&next.texture===first.texture&&next.blend===first.blend&&next.batchParameters===first.batchParameters)continue;
+  batches.push({start,end:i,layer:first.layer});
+  start=i;
+ }
+ batches.sort((a,b)=>a.layer-b.layer||b.start-a.start);
+ const ordered:NativeParticleSprite<T>[]=[];
+ for(const {start,end} of batches)for(let i=start;i<end;i++)ordered.push(sprites[i]);
+ return ordered;
+}
+
 /** FD170/FD470/FF9B0/FD920 and FE6B0's keyed world sprites. The supported
  * packet uses axial movement, timed SPA atlas keys,
  * and percent-of-life rotation/size/RGBA keys. Other recipes fail before
  * the emitter is registered with the shared world pool. */
 export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track[]{
- return resource.effect.emitters.map(bytes=>{
+ return resource.effect.emitters.map((bytes,textureSlot)=>{
+  // 06AE70 → FD170 installs one PTCL64 texture per emitter. FE6B0
+  // reads that binding before looking up the animated SPA rectangle.
+  if(resource.textures[textureSlot]===undefined)throw Error('Native BPE emitter texture binding unavailable');
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   const float=(at:number)=>v.getFloat32(at,true);
   const spread=(at:number,scale:number):Range=>{
@@ -76,10 +102,10 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
    return Array.from({length:count},(_,index):SpriteKey=>{
     const row=index*24,at=data.getUint16(row,true)*8,duration=data.getUint16(row+2,true)*32;
     const frame=animation.timing.subarray(at,at+8);
-    if(frame.length!==8||!frame[2]||!frame[3]||frame[6]>3||resource.textures[frame[4]]===undefined||
+    if(frame.length!==8||!frame[2]||!frame[3]||frame[6]>3||
        duration>32767)throw Error('Native BPE unsupported SPA frame');
     // FE91B–FE987 crops the UVs by one texel on each side and keeps the authored size.
-    return {duration,frame:{rect:[frame[0]+1,frame[1]+1,frame[2]-2,frame[3]-2],size:[frame[2],frame[3]],textureSlot:frame[4],blend:frame[6]}};
+    return {duration,frame:{rect:[frame[0]+1,frame[1]+1,frame[2]-2,frame[3]-2],size:[frame[2],frame[3]],blend:frame[6],layer:frame[7]}};
    });
   });
   const keys:Key[]=[];
@@ -87,7 +113,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
    const at=204+i*32,time=bytes[at],angle=float(at+4),scale:[number,number]=[float(at+8),float(at+12)];
    const color=Array.from({length:4},(_,c)=>float(at+16+c*4));
    if(time>100||time<=(keys.at(-1)?.time??-1)||![angle,...scale,...color].every(Number.isFinite))throw Error('Native BPE invalid sprite keys');
-   keys.push({time,angle,scale,color});
+   keys.push({time,angle,scale,color,batchParameters:[bytes[at+2],bytes[at+3]]});
    if(time===100)break;
   }
   if(keys[0].time!==0||keys.at(-1)?.time!==100)throw Error('Native BPE sprite keys incomplete');
@@ -98,7 +124,7 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
   return {axes,interval,life,motionLife,count,clampFloor:!!(flags&4),sampleFloor:!!(flags&8),
    offset:[180,188,196].map(at=>checked([f(float(at)*.01),f(float(at+4)*.01)])),
    delay:range(u16(152),u16(166)),duration:range(u16(148),u16(162)),
-   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,loop:!!(flags&1),wind:!!(flags&2),
+   burstScale:[bytes[159],bytes[159]+bytes[173]],windScale:[bytes[160],bytes[174]],channels,textureSlot,loop:!!(flags&1),wind:!!(flags&2),
    followPosition:!!(flags&0x20),followHeading:!!(flags&0x40),trail:!!(flags&0x80),randomRoll:!!(flags&0x800),
    alignTravel:!!(flags&0x1000),groundPlane:!!(flags&0x400),tintRgb:!!(flags&0x100),keys};
  });
@@ -156,23 +182,27 @@ export class NativeBpeRuntime<T>{
  }
  prepare(resource:PreparedNativeEffect<T>){if(!this.recipes.has(resource))this.recipes.set(resource,nativeBpeSpriteTracks(resource));}
  start(resource:PreparedNativeEffect<T>,position:Point,heading=defaultHeading,size=1):NativeEmitterHandle|undefined{
-  if(![...position,heading,size].every(Number.isFinite))throw Error('Native BPE nonfinite emitter transform');
+  // FD120 → FD890 copies the sample into the emitter record.
+  const origin=copyEmitterPosition(position);
+  if(!Number.isFinite(f(heading))||!Number.isFinite(f(size)))throw Error('Native BPE nonfinite emitter transform');
   this.prepare(resource);
   const flags=this.pools.emitterFlags;
   let slot=flags.indexOf(0,this.emitterCursor);
   if(slot<0&&this.emitterCursor)slot=flags.indexOf(0);
   if(slot<0)return undefined;
-  const tracks=this.recipes.get(resource)!.map<EmitterTrack>(track=>({track,position:[...position],heading:f(heading),delay:32*this.rng.inclusive(...track.delay),
+  const tracks=this.recipes.get(resource)!.map<EmitterTrack>(track=>({track,position:[...origin],heading:f(heading),delay:32*this.rng.inclusive(...track.delay),
    cooldown:0,duration:32*this.rng.inclusive(...track.duration)}));
-  const emitter:Emitter<T>={position,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,tailTicks:0};
+  const emitter:Emitter<T>={position:origin,heading:f(heading),size:f(size),tracks,resource,stopped:false,particles:0,tailTicks:0};
   // FD170 increments the scan origin, independent of the slot it found.
   this.emitterCursor=(this.emitterCursor+1)%flags.length;
   this.emitters[slot]=emitter;flags[slot]=1;this.pools.emitterCount++;
   return {move:(next:Point,heading?:number,size?:number)=>{
    if(this.emitters[slot]!==emitter)return;
-   emitter.position=next;
-   if(heading!==undefined)emitter.heading=f(heading);
-   if(size!==undefined)emitter.size=f(size);
+   const yaw=heading===undefined?emitter.heading:f(heading);
+   const scale=size===undefined?emitter.size:f(size);
+   if(!Number.isFinite(yaw)||!Number.isFinite(scale))throw Error('Native BPE nonfinite emitter transform');
+   emitter.position=copyEmitterPosition(next); // 06B370 → FD890
+   emitter.heading=yaw;emitter.size=scale;
   },
    stop:()=>{
     if(this.emitters[slot]!==emitter)return;
@@ -433,11 +463,14 @@ export class NativeBpeRuntime<T>{
   const result:NativeParticleSprite<T>[]=[];
   for(let i=0;i<this.pools.particleCount;i++){
    const particle=this.particles[this.pools.particleWords[i]]!;
-   const {position,emission:{track}}=particle,t=(1-particle.remaining/particle.lifetime)*100;
+   const {position,emission:{track}}=particle;
+   // FD920 and FE6B0 use an integer percentage before interpolating the key.
+   const t=Math.trunc((particle.lifetime-particle.remaining)*100/particle.lifetime);
    const {frame}=particle.channel[particle.frame];
    const next=track.keys.findIndex(key=>key.time>t);
    const [a,b]=[track.keys[next-1],track.keys[next]];
-   const factor=(t-a.time)/(b.time-a.time),blend=(x:number,y:number)=>f(x+(y-x)*factor);
+   const duration=b.time-a.time,elapsed=t-a.time;
+   const blend=(x:number,y:number)=>f(x+f(f(f(y-x)/duration)*elapsed));
    const drawPosition=presentationPoint(position,particle.origin,particle.heading),travel=particle.travel;
    if(travel){
     if(!camera)throw Error('Native FE6B0 travel-aligned sprite requires the committed camera');
@@ -446,12 +479,18 @@ export class NativeBpeRuntime<T>{
     if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))>f(.1)&&Number.isFinite(dx)&&Number.isFinite(dy))
      travel.roll=normalizeNativeCameraAngle(f(f(Math.atan2(dy,dx))+f(Math.PI/2)));
    }
-   const [alpha,red,green,blue]=a.color.map((n,i)=>blend(n,b.color[i]));
+   const [alpha,red,green,blue]=a.color.map((n,i)=>Math.trunc(blend(n,b.color[i])));
    // FF0C1 applies the optional 7ECBC0/7ECBC4 fixed-point RGB multipliers.
-   const rgb=[red,green,blue].map((n,i)=>track.tintRgb&&tint?Math.imul(Math.trunc(n),tint[i])>>7:n);
-   result.push({texture:particle.emitter.resource.textures[frame.textureSlot],position:drawPosition,angle:f(blend(a.angle,b.angle)+(travel?.roll??particle.angle)),
+   const rgb=[red,green,blue].map((n,i)=>track.tintRgb&&tint?Math.imul(n,tint[i])>>7:n);
+   const packed=(alpha<<24)|(rgb[0]<<16)|(rgb[1]<<8)|rgb[2];
+   const batchParameters=a.batchParameters.reduce((packed,from,i)=>{
+    const n=from+elapsed*Math.trunc((b.batchParameters[i]-from)/duration);
+    return packed|((n&255)<<(8*i));
+   },0);
+   result.push({texture:particle.emitter.resource.textures[track.textureSlot],position:drawPosition,angle:f(blend(a.angle,b.angle)+(travel?.roll??particle.angle)),
     scale:frame.size.map((pixels,i)=>f(f(pixels*f(blend(a.scale[i],b.scale[i])*particle.scale))/100)) as Range,
-    color:[...rgb,alpha].map(n=>Math.max(0,Math.min(1,n/128))),atlas:frame.rect,blend:frame.blend,groundPlane:track.groundPlane});
+    color:[16,8,0,24].map(shift=>Math.min(255,2*((packed>>>shift)&255))/255),
+    atlas:frame.rect,blend:frame.blend,layer:frame.layer,batchParameters,groundPlane:track.groundPlane});
   }
   return result;
  }

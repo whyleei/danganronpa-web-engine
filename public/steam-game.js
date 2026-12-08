@@ -232,7 +232,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    renderer.releaseTexture(handle);particleTextures.delete(texture);
   }
   for(const texture of wanted)if(!particleTextures.has(texture))
-   particleTextures.set(texture,renderer.uploadTexture(texture,{clampU:true,clampV:true}));
+   particleTextures.set(texture,renderer.uploadTexture(texture)); // 127ED0 uses WRAP for the PTCL64 texture.
  }
  function releaseMapPresentation(){
   for(const {id,mesh} of mapInstances){modelWorld.remove(id);modelWorld.releaseGeometry(mesh);}

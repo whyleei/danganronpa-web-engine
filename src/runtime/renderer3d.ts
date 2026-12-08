@@ -1,6 +1,6 @@
 import { identityMatrix,requireMatrix } from './model-transform.ts';
 import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
-import type {NativeParticleSprite} from './native-bpe-runtime.ts';
+import {orderNativeParticleSprites,type NativeParticleSprite} from './native-bpe-runtime.ts';
 import type {NativeTowerBeam} from './native-tower-challenge.ts';
 import type {NativeSweepRibbon} from './native-big-bang-combat.ts';
 import type {NativeShadowCaster} from './native-model-pose.ts';
@@ -437,12 +437,13 @@ export class Renderer3D {
     const gl=this.gl,model=identityMatrix();
     const heading=camera.yaw+Math.PI/2,ch=Math.cos(heading),sh=Math.sin(heading);
     const cp=Math.cos(-camera.pitch),sp=Math.sin(-camera.pitch);
-    gl.enable(gl.DEPTH_TEST);gl.depthMask(false);
+    // 11E490 → shader 8 multiplies the sampled RGBA without an alpha test.
+    gl.useProgram(this.program);gl.uniform1i(this.preserveZeroAlpha,1);
+    gl.enable(gl.DEPTH_TEST);
     try{
-      for(const sprite of sprites){
+      for(const sprite of orderNativeParticleSprites(sprites)){
         const {texture,position,angle,scale,atlas:[x,y,w,h],color,blend}=sprite;
         const u=x/texture.width,v=y/texture.height,r=(x+w)/texture.width,b=(y+h)/texture.height;
-        if(r>1||b>1)throw Error('Native BPE sprite atlas outside texture');
         const c=Math.cos(angle),s=Math.sin(angle),positions:number[]=[];
         for(let i=0;i<4;i++){
           // 11F560 maps the positive local corner to the atlas origin.
@@ -452,6 +453,7 @@ export class Renderer3D {
           positions.push(position[0]+ch*horizontal+sh*across,position[1]+sh*horizontal-ch*across,
             position[2]+(sprite.groundPlane?0:cp*vertical));
         }
+        gl.depthMask(blend===0); // 126BF0 enables writes for opaque packets.
         if(blend){
           gl.enable(gl.BLEND);
           gl.blendEquationSeparate(blend===3?gl.FUNC_REVERSE_SUBTRACT:gl.FUNC_ADD,gl.FUNC_ADD);
@@ -460,6 +462,7 @@ export class Renderer3D {
         this.drawQuad({texture:resolve(texture),positions,uvs:[u,v,r,v,u,b,r,b],color},model,3);
       }
     }finally{
+      gl.uniform1i(this.preserveZeroAlpha,0);
       gl.blendEquation(gl.FUNC_ADD);gl.disable(gl.BLEND);gl.depthMask(true);
     }
     return sprites.length;

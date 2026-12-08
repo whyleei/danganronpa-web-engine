@@ -1,8 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {NativeCharacterPreloader,NativeCharacterResources,type NativePreloadState} from '../../src/runtime/native-character-preload.ts';import {decodeNativeEffect} from '../../src/runtime/native-effect-resource.ts';
 import {createNativeCharacterWithPreloadAsync} from '../../src/runtime/native-character-spawn.ts';
-import {NativeBpeRuntime,nativeBpeSpriteTracks} from '../../src/runtime/native-bpe-runtime.ts';
+import {NativeBpeRuntime,nativeBpeSpriteTracks,orderNativeParticleSprites} from '../../src/runtime/native-bpe-runtime.ts';
 import {identityMatrix} from '../../src/runtime/model-transform.ts';
+import {Renderer3D} from '../../src/runtime/renderer3d.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
@@ -173,15 +174,27 @@ test('Steam BPE detaches the short trail at the movement boundary while its spri
    await resources.effect(11);
    const resource=resources.effects.get(11)!,track=nativeBpeSpriteTracks(resource)[2];
    assert.deepEqual([track.life,track.motionLife,track.followPosition],[[8,8],[4,4],true]);
+   assert.equal(resource.textures[0],resource.textures[1]);
+   assert.notEqual(resource.textures[0],resource.textures[2]);
+   assert.equal(track.textureSlot,2);
    const runtime=new NativeBpeRuntime(NativeRandom.seeded(4));
-   const emitter=runtime.start(resource,[0,0,0])!;
-   const trails=()=>runtime.sprites().filter(sprite=>sprite.color[0]===.25&&sprite.color[1]===.75);
+   const scratch:[number,number,number]=[1,0,0];
+   const emitter=runtime.start(resource,scratch)!;
+   assert.throws(()=>emitter.move([999,0,0],NaN),/nonfinite emitter transform/);
+   const trails=()=>runtime.sprites().filter(sprite=>sprite.color[0]===64/255&&sprite.color[1]===192/255);
    for(let frame=1;frame<=7;frame++){
-    emitter.move([frame,0,0]);
+    if(frame>1){scratch[0]=frame;emitter.move(scratch);}
+    // An actor or bone sampler may reuse the input before FD470 runs.
+    scratch[0]=100;
     runtime.advanceEmitters(32);
     runtime.advanceParticles(32,1);
-    const original=trails().find(sprite=>sprite.color[3]===(8-frame)/16);
+    const original=trails().find(sprite=>sprite.color[3]===(8-frame)*16/255);
     assert.deepEqual(original?.position,[Math.min(3,frame),0,0]);
+    assert.equal(original?.texture,resource.textures[2]);
+    if(frame===1){
+     const sprites=runtime.sprites();
+     assert.deepEqual(orderNativeParticleSprites(sprites),[sprites[3],sprites[2],sprites[1],sprites[0]]);
+    }
    }
    // The original trail disappears even though the same recipe emitted again.
    const before=trails().length;
@@ -189,6 +202,67 @@ test('Steam BPE detaches the short trail at the movement boundary while its spri
    assert.equal(trails().length,before-1);
    for(let i=0;i<100&&emitter.alive();i++){runtime.advanceEmitters(32);runtime.advanceParticles(32,1);}
    assert.equal(runtime.pools.particleCount,0);assert.equal(runtime.pools.emitterCount,0);
+  }finally{resources.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam BPE flame sprites keep adjacent batch order and submit later batches first',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const ptcl=await reader.bytes('data/_dat/ptcl64.bnd');
+  const resources=new NativeCharacterResources(ptcl,ptcl,state,path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path),path),async()=>true,()=>{});
+  try{
+   await resources.effect(98);
+   await resources.effect(162);
+   const resource=resources.effects.get(98)!;
+   const shock=resources.effects.get(162)!;
+   const runtime=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(4));
+   runtime.start(resource,[0,0,0]);
+   const tick=()=>{runtime.advanceEmitters(32);runtime.advanceParticles(32,1);};
+   for(let i=0;i<8;i++)tick();
+   const projection=identityMatrix();
+   const sprites=runtime.sprites({nativeViewProjection:projection,logicalWidth:960,logicalHeight:544});
+   assert.deepEqual(sprites.map(sprite=>sprite.layer),[4,4,4,4,4,4,5]);
+   assert.deepEqual(sprites.map(sprite=>sprite.batchParameters),[0xff82,0xff82,0,0,0xff82,0,0xff7b]);
+   assert.equal(sprites[0].texture,sprites[1].texture);
+   assert.equal(sprites[2].texture,sprites[3].texture);
+   assert.notEqual(sprites[0].texture,sprites[2].texture);
+   const order=[5,4,2,3,0,1,6].map(i=>sprites[i]);
+   assert.deepEqual(orderNativeParticleSprites(sprites),order);
+   const draws:typeof resource.textures=[],alphaTest:number[]=[],depthWrites:boolean[]=[],uvs:number[]=[],wrap:string[]=[];
+   const gl=new Proxy({},{get(_target,key:string){
+    if(key===key.toUpperCase())return key;
+    if(key.startsWith('create'))return ()=>({key});
+    if(key==='getShaderParameter'||key==='getProgramParameter')return ()=>true;
+    if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
+    if(key==='uniform1i')return (name:string,value:number)=>{if(name==='preserveZeroAlpha')alphaTest.push(value);};
+    if(key==='depthMask')return (enabled:boolean)=>depthWrites.push(enabled);
+    if(key==='bufferSubData')return (_target:string,_offset:number,data:Float32Array)=>uvs.push(data[3],data[4],data[54],data[55]);
+    if(key==='texParameteri')return (_target:string,name:string,value:string)=>{if(name.startsWith('TEXTURE_WRAP_'))wrap.push(value);};
+    return ()=>{};
+   }}) as WebGL2RenderingContext;
+   const renderer=new Renderer3D(gl);
+   try{
+    const textures=new Map([...new Set([...resource.textures,...shock.textures])].map(t=>[t,renderer.uploadTexture(t as unknown as TexImageSource)]));
+    assert.equal(wrap.length,textures.size*2);
+    assert.ok(wrap.every(value=>value==='REPEAT'));
+    renderer.begin(projection);
+    depthWrites.length=0;
+    assert.equal(renderer.drawParticleSprites(sprites,{yaw:0,pitch:0},texture=>{
+     draws.push(texture);return textures.get(texture)!;
+    }),sprites.length);
+    assert.deepEqual(draws,order.map(sprite=>sprite.texture));
+    assert.deepEqual(alphaTest,[1,0]);
+    assert.deepEqual(depthWrites,[...sprites.map(()=>false),true]);
+    runtime.retire(resource);
+    runtime.start(shock,[0,0,0]);tick();
+    const shockSprites=runtime.sprites({nativeViewProjection:projection,logicalWidth:960,logicalHeight:544});
+    uvs.length=0;
+    assert.equal(renderer.drawParticleSprites(shockSprites,{yaw:0,pitch:0},texture=>textures.get(texture)!),shockSprites.length);
+    assert.ok(uvs.includes(263/256));
+   }finally{renderer.dispose();}
+   runtime.retire(shock);
+   assert.deepEqual(runtime.sprites(),[]);
   }finally{resources.dispose();}
  }finally{await reader.close();}
 });
