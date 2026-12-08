@@ -20,7 +20,7 @@ export const NATIVE_TENTACLE_SPRITES=[
 
 type Point=readonly [number,number];
 type AttackSample=ReturnType<NativeTentacleAttacks['advancePresentation']>[number];
-type PointerSample={held:boolean;pressed:boolean;x:number;y:number};
+type PointerSample={held:boolean;pressed:boolean;x:number;y:number;cancelled?:boolean};
 export type NativeTentacleInput={
  device:0|1|2;held:number;effective:number;keyboard:number;
  pointers:readonly [PointerSample?,PointerSample?];
@@ -35,6 +35,7 @@ class NativeTentaclePointer {
  private end:Point=[0,0];
 
  sample(pointer:PointerSample|undefined,delta:number):PointerResult|undefined{
+  if(pointer?.cancelled){this.duration=-1;return;}
   if(this.duration<0){this.duration=0;this.start=[0,0];this.end=[0,0];}
   if(pointer?.held){
    if(pointer.pressed){
@@ -376,7 +377,7 @@ export class NativeTentaclePresentation<T> {
  }
 
  /** Before the common LLFS pass. The returned BTX work is borrowed for this submission. */
- phase5(view:NativeTentacleView,attacks:NativeTentacleAttacks,clock:Readonly<NativeWorldClock>,failureDialogue:boolean):NativeUiQuadWork<T>[] {
+ phase5(view:NativeTentacleView,attacks:NativeTentacleAttacks,clock:Readonly<NativeWorldClock>,failureDialogue:boolean,cutInOffset:number|null=null):NativeUiQuadWork<T>[] {
   if(this.state!=='active')throw Error('Steam tentacle presentation is not active');
   const event=this.movies[0],y=-view.scroll;
   event.v.setFloat32(60,0,true);
@@ -384,6 +385,10 @@ export class NativeTentaclePresentation<T> {
   this.heart!.advance();
   const marker=NATIVE_TENTACLE_SPRITES[9],background=NATIVE_TENTACLE_SPRITES[5];
   const work=view.advanceHitMarkers(clock.integerDelta).map(([x,y])=>this.quad(marker,4108,x-marker[1]/2,y-marker[2]/2));
+  if(cutInOffset!==null){
+   const sprite=NATIVE_TENTACLE_SPRITES[15];
+   work.push(this.quad(sprite,4106,960-sprite[1]+cutInOffset,0));
+  }
   if(!failureDialogue){
    for(const arm of attacks.advancePresentation(clock.integerDelta))work.push(this.armQuad(arm,view.scroll));
    work.push(this.quad(background,4105,0,y));

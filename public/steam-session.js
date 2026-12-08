@@ -10,6 +10,8 @@ import {NativeEventPlayback} from './runtime/native-event-playback.js';
 import {NativeEventRuntimeMode} from './runtime/native-event-runtime-mode.js';
 import {NativeChapterJudgment,isNativeChapterJudgment} from './runtime/native-chapter-judgment.js';
 import {NativeChapterResultMode} from './runtime/native-chapter-result-mode.js';
+import {NativeTentacleMode,requestNativeTentacleMode} from './runtime/native-tentacle-mode.js';
+import {openNativeTentacleFailureLin} from './runtime/native-tentacle-result.js';
 import {NATIVE_NOVEL_ENTRY_VOICE,NativeNovelMode} from './runtime/native-novel-mode.js';
 import {NativeSaveSlots,indexedNativeSaveStore,restoreNativeSave} from './runtime/native-save-slots.js';
 import {advanceNativeMovieStop,executeNativeMovieStop} from './runtime/native-movie.js';
@@ -100,7 +102,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
  const assetExists=client.exists;
  let session,healthHud,uiResources,gameUi,linFlash,linCutIn,skillReward,archiveReader,shop,portraits,pictures,countdown,stateEntry,aiming,actorPool,playerCreation,placedEnemies,installedMode,renderer,gameInput,sound;
 
- let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup,gameOver,bigBangEnding,enemyGenerators,playerForm,password,chapterResult,novelMode,saveSlots;
+ let dispatchPlayPhase,disposeContexts,disposeActors,settle,disposal,playerStartup,gameOver,bigBangEnding,enemyGenerators,playerForm,password,chapterResult,novelMode,tentacleMode,saveSlots;
  let endingLinFile,releaseEndingOverlay;
  function dispose(){
   return disposal??=(async()=>{
@@ -108,6 +110,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    shop?.clear();
    password?.clear();
    saveSlots?.dispose();
+   tentacleMode?.dispose();
    gameInput?.dispose();
    bigBangEnding?.dispose();
    await bigBangEnding?.settled();
@@ -1145,7 +1148,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let playDialoguePumped=false;
   const advanceScriptUi=delta=>{
    playDialoguePumped=false;
-   if((binding.modeState.submode===0||binding.modeState.submode===3)&&!shop.running){
+   if((binding.modeState.submode===0||binding.modeState.submode===2||binding.modeState.submode===3)&&!shop.running){
     if(gameUi.choiceStatus)playDialoguePumped=gameUi.updateChoice(delta,takeDialogueInput?.()??{});
     else if(dialogue.revealing||dialogue.waiting)
      playDialoguePumped=dialogue.updateScript(delta,takeDialogueInput?.()??{},false).hold;
@@ -1398,6 +1401,11 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    archiveReader.execute(c)??executeChapterReset(c)??binding.game.executeScriptSave(c,binding.world.flags,playerStartup.readDword(0x7ebba4),m,globals,recordTrophy)??dialogue.executeOneShot(c,m)??countdown.execute(c,m)??gameplay.execute(c,m)??executeNativeScriptShake(c,playerStartup)??screenEffects.execute(c)??fadeHost.execute(c,m);
   const executePlayCommand=(c,m)=>{
     if(isNativeChapterJudgment(c))return {yield:true,teardown:true};
+    if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x31){
+     if(binding.modeState.mode!==1||binding.modeState.submode!==0||!gameInput||!submitOneShot||!sound)
+      throw Error('Native 09FC2F tentacle mode owner unavailable');
+     return requestNativeTentacleMode(c,contexts,binding.game,modeQueue);
+    }
     if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))
      throw Error('Native ADF80 help slot already owned by 7006');
     if(c.opcode===0x7006&&c.operands[0]===4&&gameUi.helpStatus)
@@ -1440,6 +1448,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   async function prepareReturnedPlay(){
    const preserving=!!(modeQueue.flags&0x400),retryCheckpoint=!!(binding.world.flags&0x40);
    const previous=modeQueue.previous,chapterEntry=previous.mode===1&&previous.submode===3;
+   const tentacleEntry=previous.mode===1&&previous.submode===2;
    const loaded=selectedSave;
    entryBootMap=undefined;
    if(loaded){
@@ -1454,7 +1463,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     binding.game.restore();
     playerStartup.byte(0x3173d0,1);playerStartup.byte(0x2e27f0,1);
     playerStartup.dword(0x76a198,0);
-   }else if(!preserving&&!chapterEntry&&!mapTransition.isWaiting)throw Error('Native 085C10 alternate play initialization unavailable');
+   }else if(!preserving&&!chapterEntry&&!tentacleEntry&&!mapTransition.isWaiting)throw Error('Native 085C10 alternate play initialization unavailable');
    if((loaded||retryCheckpoint)&&(playerStartup.readDword(0x7b93f4)&0x3c0007))await prepareSkills();
    const entryFlags=playerStartup.readDword(0x7ebba4);
    const savedIds=nativeGameEntryScript(binding.game.scriptCoordinates,binding.aux.modeByte,entryFlags);
@@ -1470,7 +1479,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     if(event?.kind!=='yield'||!['host-command','boot-reset'].includes(event.reason))throw Error(prelude.error??'Native 085C70 chapter prelude stopped before B0880');
    }
    const mapId=nativeInitialMapId(contexts.file,scan);
-   if(chapterEntry||loaded)entryBootMap=mapId;
+   if(chapterEntry||tentacleEntry||loaded)entryBootMap=mapId;
    else if(!preserving&&!retryCheckpoint&&mapId!==queuedGroupMap)throw Error('Native A4300 queued map differs from startup LIN map');
    await prepass.run();
    if(!preserving){
@@ -1483,7 +1492,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    controller.signal.throwIfAborted();
    session=makePlaySession();
    selectedSave=undefined;
-   modeStages.push({stage:loaded?'085C70-BB080-save-prepared':chapterEntry?'085C70-BB080-chapter-prepared':preserving?'085C10-085C70-return-prepared':'085C70-BB080-group-prepared',depth:host.depth,map:mapId});
+   modeStages.push({stage:loaded?'085C70-BB080-save-prepared':chapterEntry?'085C70-BB080-chapter-prepared':tentacleEntry?'085C70-BB080-tentacle-return-prepared':preserving?'085C10-085C70-return-prepared':'085C70-BB080-group-prepared',depth:host.depth,map:mapId});
   }
   function playPhase(phase){
    if(phase===0)return prepareReturnedPlay();
@@ -1657,7 +1666,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const prepareEventMap=(name,current)=>publisher.prepareEventMap(mapCache,name,()=>current()&&!controller.signal.aborted);
   const playback=new NativeEventPlayback(binding.memory,contexts,tables,binding.game,{eventCamera:binding.eventCamera,prepareEventMap,eventModels:{preload:id=>characterResources.ensureEventModel(id),allocate:id=>actorPool.allocate(id,0),owns:a=>actors.owns(a),release:a=>actors.release(a),placement,motion:motionOwner},eventCharacters:{pose:()=>eventPose,motionSound:input?{collision:()=>publisher.active?.collision??null,play:id=>playEffect(id,combatParams.getInt32(combatParamBase+5428,true))}:undefined,preloadCharacter:id=>characterPreloader.prepare(id),preloadMotionSet:id=>characterPreloader.prepareMotionSet(id),createCharacter:id=>playerCreation.createResidentCharacter(id),bindMotionSet:(a,id)=>bindNativePlayerMotionBanks(actorPool,a,characters,id),owns:a=>actors.owns(a),release:a=>{playerCreation.releaseAttachments(a);actors.release(a);},placement,motion:motionOwner},eventSound,eventPlacements:commands,eventParticles:{resources:characterResources,runtime:particleRuntime,collision:()=>publisher.active?.collision??null}});
   function selectMode(mode,submode){
-   installedMode=undefined;chapterResult=undefined;novelMode=undefined;
+   installedMode=undefined;chapterResult=undefined;novelMode=undefined;tentacleMode=undefined;
    if(mode===0&&submode===2){
     if(!submitOneShot||!takeArchiveInput||!takeDialogueInput)throw Error('Native 096930 novel presentation owner unavailable');
     const readBookmark=()=>{
@@ -1692,6 +1701,43 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return phase=>mode.phase(phase);
    }
    if(mode===1&&submode===0)return playPhase;
+   if(mode===1&&submode===2){
+    if(!gameInput||!submitOneShot||!sound)throw Error('Native 075390 tentacle presentation owner unavailable');
+    const previous=modeQueue.previous,report=error=>{if(!controller.signal.aborted)onProgress(error.message);};
+    const tentacle=new NativeTentacleMode(uiResources,params,{
+     clock:()=>({integerDelta:playerStartup.readDword(0x802c9c),floatingDelta:playerStartup.readFloat(0x802ca0),normalizedDelta:playerStartup.readFloat(0x802ca4)}),
+     input:()=>gameInput.takeTentacleInput(),device:()=>gameInput.tentacleDevice,heartAtlas:()=>Number(!!playerStartup.readByte(0x7b931d)),random:globals.random,
+     setSavedFlag:(id,set)=>writeNativeScriptFlag(binding.game.flags,id,Number(set),globals),
+     startBgm:id=>{void sound.playBgm(id,100,0).catch(report);},stopBgm:frames=>{void sound.stopBgm(frames).catch(report);},
+     cue:playEffect,startCue:id=>{
+      const handle=sound.startEffect(id,100);let playing=handle.accepted;
+      void handle.done.then(()=>{playing=false;},error=>{playing=false;report(error);});
+      return {playing:()=>playing,stop:()=>handle.stop()};
+     },voiceBusy:()=>sound.voiceBusy(),
+     fade:(toBlack,frames)=>modeCall(toBlack?0x2630:0x25d0,frames,0),
+     fadeBusy:()=>!!(binding.world.flags&0x400000),transitionBusy:()=>modeQueue.pending,
+     openFailureLin:(ids,signal)=>openNativeTentacleFailureLin(contexts,playerStartup,ids,signal,makePlaySession,
+      (delta,script)=>advanceScriptTimers(delta,script.machine),advanceScriptUi),
+     returnToPrevious(retry){
+      if(retry)binding.world.flags|=0x40;
+      modeQueue.request(previous.mode,previous.submode,1);
+     },
+     submit(work,clock,script){
+      const delta=clock.integerDelta,geometry=work.concat(uiResources.advanceDisplayPass(0),uiResources.advanceDisplayPass(1));
+      const glyphs=script&&dialogue.active&&!playerStartup.readByte(0x76a193)&&!playerStartup.readByte(0x76709a)&&globals.textDelay===0;
+      if(script&&globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-delta);
+      const prepared=submitOneShot({delta,geometry,glyphs,portraitWork:script?portraits.work():[]});
+      if(glyphs)commitNativeDialogueCursor(memory,prepared.glyphCursor,delta);
+      prepared.submit();
+     }
+    });
+    tentacleMode=tentacle;
+    return phase=>{
+     if(phase===2)gameInput.captureTentacle(true);
+     else if(phase===6)gameInput.captureTentacle(false);
+     return tentacle.phase(phase);
+    };
+   }
    if(mode===1&&submode===3){
     const result=createChapterResultMode();chapterResult=result;
     modeStages.push({stage:'087230-owner-created',depth:host.depth});
@@ -1704,7 +1750,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return phase=>ev.phase(phase);
   }
   const modeQueue=new NativeModeQueue(binding.memory,binding.modeState,globals,playPhase,true,{call:modeCall,callback:selectMode,backgroundBusy:()=>false,fadeBusy:()=>!!(binding.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>screenEffects.active,retainedPlayerPresent:()=>!!players.player,releaseActors:()=>{actors.clearPlayers();actors.releaseAll();},releaseTemporarySound:missing('BBDA1 sound teardown'),restorePlayer:missing('024A10/BCB10'),drainMapJobs:()=>mapCache.drainForMode()});
-  settle=()=>Promise.allSettled([finisherCutscene?.settled,inlineEvent.settled(),modeQueue.settled(),chapterResult?.settled(),novelMode?.settled(),saveSlots?.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled(),linCutIn.settled(),skillReward.settled(),archiveReader.settled(),countdown.settled(),continueMenu?.settled(),shop.settled(),password?.settled()]);
+  settle=()=>Promise.allSettled([finisherCutscene?.settled,inlineEvent.settled(),modeQueue.settled(),chapterResult?.settled(),novelMode?.settled(),tentacleMode?.settled(),saveSlots?.settled(),mapCache.settled(),mapTransition.settled(),commands.settled(),screenEffects.settled(),session?.settled(),portraits.settled(),pictures.settled(),linCutIn.settled(),skillReward.settled(),archiveReader.settled(),countdown.settled(),continueMenu?.settled(),shop.settled(),password?.settled()]);
   const eventMode=new NativeEventModeCommand(contexts,modeQueue,binding.memory,()=>actors.ordered(),binding.fade,readFadePalette(params),()=>modeCall(0xbdc80));
   const setInlinePresentation=paused=>{
    actorPool.setModelLayersHidden(5,paused);

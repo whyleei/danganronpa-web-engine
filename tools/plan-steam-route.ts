@@ -60,6 +60,7 @@ import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVE
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {NATIVE_KOTODAMA_SHOP_FILES,NATIVE_SCISSOR_SHOP_FILES,NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
 import {NATIVE_TENTACLE_FLASH,NATIVE_TENTACLE_SPRITES,nativeTentacleFlashFile,nativeTentacleTextureFile} from '../src/runtime/native-tentacle.ts';
+import {NATIVE_TENTACLE_FAILURE_LIN} from '../src/runtime/native-tentacle-result.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
 import {NATIVE_PROFILE_FILE} from '../src/runtime/native-profile-overlay.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
@@ -719,7 +720,7 @@ try{
    if(opcode===0x7030&&word(p)===0x37&&word(p,2))usesSepia=true;
    if(opcode===0x7030&&word(p)===0x31){
     // 0889A0 prepares the 087490 Flash instances and the 2FD460 texture table.
-    scriptQueue.push(scriptName([0,0,105])); // 0892B0 state 52 opens the failure LIN.
+    scriptQueue.push(scriptName(NATIVE_TENTACLE_FAILURE_LIN)); // 0892B0 state 52 opens the failure LIN.
     const flashPaths=new Set(NATIVE_TENTACLE_FLASH.map(([name,kind])=>nativeFlashResourcePath(nativeTentacleFlashFile(name),kind,3)));
     for(const path of flashPaths){add(path,{format:'bin'});await flashAudio(path);}
     for(const [name] of NATIVE_TENTACLE_SPRITES)

@@ -9,7 +9,7 @@ export type NativeTentacleFailureLin={active():boolean;update(delta:number):void
 /** A2F60/A5DC0 borrow the ordinary LIN owner while the result movie is hidden. */
 export async function openNativeTentacleFailureLin(contexts:NativeScriptContexts,globals:NativePlayerStartupGlobals,
  ids:typeof NATIVE_TENTACLE_FAILURE_LIN,signal:AbortSignal,createSession:()=>ScriptSession,
- beforeDispatch:(delta:number,session:ScriptSession)=>void):Promise<NativeTentacleFailureLin>{
+ beforeDispatch:(delta:number,session:ScriptSession)=>void,advanceUi?:(delta:number)=>void):Promise<NativeTentacleFailureLin>{
  signal.throwIfAborted();
  if(contexts.host.depth!==8)throw Error('Steam tentacle failure LIN needs an empty context stack');
  globals.byte(0x76a195,globals.readByte(0x76a195)+1);
@@ -33,6 +33,7 @@ export async function openNativeTentacleFailureLin(contexts:NativeScriptContexts
    if(fault)throw Error('Steam tentacle LIN return failed',{cause:fault.cause});
    if(released||popping)return;
    if(!ownsContext())throw Error('Steam tentacle LIN execution owner changed');
+   advanceUi?.(delta);
    const event=session.update(delta,undefined,()=>beforeDispatch(delta,session));
    if(session.phase==='blocked'||session.phase==='faulted')throw Error(session.error??'Steam tentacle failure LIN stopped');
    if(event?.kind==='return'){
@@ -49,7 +50,7 @@ export async function openNativeTentacleFailureLin(contexts:NativeScriptContexts
   }
  };
 }
-type NativeTentacleResultBindings={
+export type NativeTentacleResultBindings={
  setSavedFlag(id:number,set:boolean):void;
  stopBgm(frames:number):void;
  cue(id:number):void;
