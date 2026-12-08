@@ -3814,6 +3814,23 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     until(()=>action()===26&&channel.clip===20,540);
     assert.equal(owner.armourHealth,armour);assert.equal(cues.includes(357),true);
     assert.equal(registered.attachments[0]!.stageFlags&1,1);
+
+    // Supply the HP boundary while preserving the registered mode and actor.
+    const face=registered.attachments[0]!;
+    const transitionCues=cues.length,transitionEffects=effectIds.length;
+    state.setInt16(84,0,true);
+    phase0();phase2();
+    assert.equal(action(),23);assert.equal(owner.exposureTicks,20);
+    assert.equal(registered.attachments[0],null);assert.equal(actors.owns(face),false);
+    assert.ok(effectIds.slice(transitionEffects).includes(55));
+    assert.equal(cues.slice(transitionCues).filter(id=>id===355).length,1);
+    until(()=>action()===23&&channel.clip===21);
+    until(()=>action()===83);
+    contact(4);phase0();phase2();
+    assert.equal(state.getInt16(80,true),primary);
+    until(()=>action()===26&&channel.clip===20);
+    assert.equal(owner.armourHealth,300);assert.equal(owner.guardHealth,600);
+    assert.equal(actors.players.controllers[0],owner);
    }finally{enemies.discard(registered);actors.players.player=null;await contexts.pop();}
    assert.equal(actors.players.controllerCount,0);
    assert.equal(actors.placedCount,0);

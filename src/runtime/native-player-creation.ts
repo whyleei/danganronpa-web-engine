@@ -127,8 +127,17 @@ export class NativePlayerCreation<T> {
    this.releaseCancelled(a,generation);
   }throw error;}
  }
- /** 025280/BC930 shared attachment/shadow destruction. No second actor owner. */
- releaseAttachments(a:NativePoolActor){for(let slot=0;slot<4;slot++){const child=a.attachments[slot];if(!child)continue;if(child.model){child.model.parent=null;child.model.word(224,-1);if(slot<2&&child.model.shadow){this.pool.releaseModel(child.model.shadow as NativeActorModel<T>);child.model.shadow=null;}}this.pool.lifecycle.release(child);a.attachments[slot]=null;}if(a.model?.shadow){this.pool.releaseModel(a.model.shadow as NativeActorModel<T>);a.model.shadow=null;}}
+ /** 025280/BC930 shared attachment/shadow destruction. */
+ releaseAttachment(actor:NativePoolActor,slot:number){
+  const child=actor.attachments[slot];
+  if(!child)return;
+  if(child.model){
+   child.model.parent=null;child.model.word(224,-1);
+   if(slot<2&&child.model.shadow){this.pool.releaseModel(child.model.shadow as NativeActorModel<T>);child.model.shadow=null;}
+  }
+  this.pool.lifecycle.release(child);actor.attachments[slot]=null;
+ }
+ releaseAttachments(a:NativePoolActor){for(let slot=0;slot<4;slot++)this.releaseAttachment(a,slot);if(a.model?.shadow){this.pool.releaseModel(a.model.shadow as NativeActorModel<T>);a.model.shadow=null;}}
  /** Cancels asynchronous construction. World lifecycle still owns live actors;
   * caller may inspect the blocked prefix before releasing it through the pool. */
  cancel(){this.closed=true;this.epoch++;}

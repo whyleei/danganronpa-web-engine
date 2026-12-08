@@ -11,8 +11,9 @@ import {nativeBearing,nativeTurn} from './player-controller.ts';
 export const NATIVE_BOSS2_BOOSTER_MODEL=268;
 export const NATIVE_BOSS2_BOOSTER_EFFECT=75;
 export const NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT=74;
+export const NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT=55;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
-export const NATIVE_BOSS2_ACTION_CUES=[338,340,344,345,347,356,357,358] as const;
+export const NATIVE_BOSS2_ACTION_CUES=[338,340,344,345,347,355,356,357,358] as const;
 
 const f=Math.fround;
 const clipProgram=(semantic:number)=>Int32Array.of(28,semantic,0,0,11,0,75);
@@ -69,6 +70,7 @@ type BossActionQueue={
  react:(damage:number)=>void;
  /** 0099C0 applies the bone-64 impact and asks the common HP owner to post damage. */
  impact:(damage:number,sendDamage:boolean)=>void;
+ postPrimaryDamage?:(damage:number)=>void;
 };
 const exposed=(action:number)=>action===39||action===83;
 const blocksExposure=(action:number)=>action===23||action===25||action===26||action===37||exposed(action);
@@ -186,6 +188,15 @@ export class NativeBoss2Combat{
    case 12:if(options.activeMissiles()<3){program=130;boost=-1;}break;
    case 13:case 15:program=131;boost=-1;break;
    case 14:case 97:program=132;boost=-1;break;
+   case 23:{
+    // 039AC0 → 029500 uses recoil selector zero for the reflected-hit path.
+    if(argument){
+     if(!this.queue.postPrimaryDamage)throw Error('Native 029500 primary HP owner unavailable');
+     this.queue.postPrimaryDamage(argument);
+    }
+    program=32;
+    break;
+   }
    case 25:case 26:case 39:case 83:{
     const expected=command===25?139:command===26?141:140;
     if(argument!==expected)throw Error('Native 009F10 invalid armour action program '+argument);
@@ -467,6 +478,11 @@ export class NativeBoss2Combat{
    if(action===39)this.hitArmour(priority,damage);
    else this.reflected=1;
   }
+ }
+ /** 008120 replaces the previous task before the next 035990 dispatch. */
+ queuePrimaryArmour(){
+  this.queue.clear();this.queue.push(23,0);this.queue.push(83,140);
+  this.recoveryAction=83;this.reactionTicks=20;
  }
  advance(alternateArmour:boolean){
   this.advanceBooster();
