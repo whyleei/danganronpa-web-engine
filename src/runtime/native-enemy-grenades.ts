@@ -235,6 +235,12 @@ export class NativeEnemyProjectilePool<T>{
    entry.source.generation===owner.allocationGeneration&&entry.body.generation===entry.body.actor.allocationGeneration&&
    this.pool.lifecycle.owns(entry.body.actor)).length;
  }
+ /** 0086F0 clears targeting on surviving missiles fired by this controller. */
+ clearBossMissileTargets(owner:NativePoolActor){
+  for(const entry of this.entries)if(entry?.kind==='missile'&&entry.source.actor===owner&&
+   entry.source.generation===owner.allocationGeneration&&this.live(entry.body))
+   entry.target=null;
+ }
  /** 02DEA0 retains the latest kind even if a hit is already pending. */
  offerProjectileHit(actor:NativePoolActor,selection:number){
   const entry=this.entries.find((item):item is EnemyMine|EnemyMissile|EnemyShell=>

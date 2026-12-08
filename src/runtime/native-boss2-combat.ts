@@ -77,6 +77,7 @@ type BossActionQueue={
  /** 0099C0 applies the bone-64 impact and asks the common HP owner to post damage. */
  impact:(damage:number,sendDamage:boolean)=>void;
  postPrimaryDamage?:(damage:number)=>void;
+ finishScissorAttack?:(damage:number)=>void;
  finishDefeat?:()=>void;
 };
 const exposed=(action:number)=>action===39||action===83;
@@ -562,22 +563,32 @@ export class NativeBoss2Combat{
    this.guard=2*this.armour;
   }
  }
- consumeWeaponHit(startDance?:()=>void){
+ consumeWeaponHit(startAction?:()=>void){
   if(this.hitEffectCooldown)this.hitEffectCooldown--;
   const hit=this.pendingHit,work=this.actor.workView;
-  if(!hit||work.getInt16(80,true)<=0||this.actor.stageFlags&1)return;
+  if(!hit||work.getInt16(80,true)<=0)return;
+  if(hit.selection===17)this.actor.stageFlags&=~1;
+  if(this.actor.stageFlags&1)return;
   const priority=hit.selection&&hit.priority===2?1:hit.priority;
   if(priority===2)throw Error('Native 0379A0 class 9 weak-point cue unavailable');
   this.pendingHit=null;
   if(hit.selection===15||hit.selection===16)
    return {origin:hit.origin,selection:hit.selection,damaging:this.hitGuard(priority,hit.damage)};
+  if(hit.selection===17){this.hitFinisher(hit.damage,startAction);return;}
   if(hit.selection<0||hit.selection>6)throw Error('Native 0371A0 class 9 unsupported hit kind '+hit.selection);
   const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
-  const applied=hit.selection<=3?this.hitArmour(priority,damage):hit.selection===4&&this.hitDance(priority,damage,startDance);
+  const applied=hit.selection<=3?this.hitArmour(priority,damage):hit.selection===4&&this.hitDance(priority,damage,startAction);
   if(!this.hitEffectCooldown){
    this.hitEffectCooldown=4;
    return {origin:hit.origin,selection:hit.selection,damaging:applied};
   }
+ }
+ /** 0086F0 starts the exposure before publishing its HP request. */
+ private hitFinisher(damage:number,startAction:(()=>void)|undefined){
+  if(!startAction||!this.queue.finishScissorAttack)throw Error('Native 0086F0 class 9 finisher owner unavailable');
+  this.queue.clear();this.queue.push(39,140);this.queue.push(26,141);
+  startAction();this.recoveryAction=39;this.reactionTicks=60;this.hitLock=false;
+  this.queue.finishScissorAttack(damage);
  }
  /** 0088F0 dispatches action 27 immediately and leaves action 26 queued. */
  private hitDance(priority:number,damage:number,startDance:(()=>void)|undefined){

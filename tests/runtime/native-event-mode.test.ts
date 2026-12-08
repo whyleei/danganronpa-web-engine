@@ -3927,14 +3927,34 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(state.getInt16(80,true),beforeDance);
     assert.equal(owner.armourHealth,300);
 
-    until(()=>![23,25,26,37,39,83].includes(action()));
-    contact(4);until(()=>action()===39);phase0();
+    const missile=enemies.launchBossMissile(registered,0,target,20,pose,clock)!;
+    assert.ok(missile&&actors.owns(missile));
+    phase0();
+    registered.stageFlags|=1;
+    assert.equal(enemies.offerFinisherHit(registered,registered.allocationGeneration-1,playerPosition,20),false);
+    assert.equal(enemies.offerFinisherHit(registered,registered.allocationGeneration,playerPosition,20),true);
+    phase2();
+    assert.equal(registered.stageFlags&1,0);
+    assert.equal(action(),39);assert.equal(owner.exposureTicks,60);
+    assert.equal(state.getInt16(80,true),beforeDance);
+    assert.equal(actors.owns(missile),true);
+    phase0();
+    assert.equal(state.getInt16(80,true),beforeDance-20);
+    assert.ok(missile.physics);const ballisticStep=[...missile.physics.pendingMovement];
+    phase2();
+    placement.place(target,[playerPosition[0]+6,playerPosition[1]+8,playerPosition[2]],0);
+    phase0();
+    assert.ok(actors.owns(missile)&&missile.physics);
+    assert.deepEqual([...missile.physics.pendingMovement],ballisticStep);
+    placement.place(target,playerPosition,0);
+
     assert.equal(hit(0,4,20,4),true);phase2();
     assert.equal(action(),27);
     assert.deepEqual(danceCues,[153,153]);
     const deathCues=cues.length,deathEffects=effectIds.length;
     state.setInt16(80,0,true);
     until(()=>action()===28&&channel.clip===22);
+    assert.equal(enemies.inScriptCombat(registered,entry.record),false);
     assert.equal(danceCueStops,2);assert.equal(danceEmitterStops,2);
     assert.ok(cues.slice(deathCues).includes(302));
     until(()=>action()===29,350);

@@ -3351,7 +3351,8 @@ class NativeBoss2Controller extends NativeBoss2Combat{
  private pendingHealth=0;
  private pendingHealthOffset=84;
  private pendingArmourImpact:boolean|undefined;
- constructor(actor:NativePoolActor,tuning:DataView,ai:ClassZeroAi,releaseActor:()=>void,finishDefeat:()=>void){
+ constructor(actor:NativePoolActor,tuning:DataView,ai:ClassZeroAi,releaseActor:()=>void,finishDefeat:()=>void,
+  clearMissileTargets:()=>void){
   const actions=enemyActionQueue(actor);
   const clear=()=>{this.clearFlightAction();actions.readIndex=actions.count=0;};
   const push=(command:number,argument:number)=>{
@@ -3369,11 +3370,16 @@ class NativeBoss2Controller extends NativeBoss2Combat{
     if(sendDamage)this.postHealth(damage);
    },
    postPrimaryDamage:damage=>this.postHealth(damage,80),
+   finishScissorAttack:damage=>{this.postHealth(damage);clearMissileTargets();},
    finishDefeat,
   });
   this.actions=actions;this.ai=ai;this.tuning=tuning;this.releaseActor=releaseActor;
  }
  cameraActor=()=>this.actor;
+ get targetingPlayer(){
+  const action=this.actor.workView.getInt16(190,true);
+  return this.initialized&&action!==28&&action!==29; // 0089B0 clears +4764 before dispatching 28.
+ }
  /** 008860 checks the class 9 action gate before the shared angular test. */
  offerStandardHit(origin:Position,region:number,damage:number,selection:number){
   if(!Number.isInteger(selection)||selection<0||selection>6)throw Error('Native 0371A0 class 9 weapon branch unavailable: '+selection);
@@ -3709,13 +3715,18 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   if(actor.allocationGeneration!==generation||!actors.owns(actor))return;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
-  if(controller&&!(controller instanceof PlacedEnemyController)&&!(controller instanceof NativeBigBangController))
+  if(controller&&!(controller instanceof PlacedEnemyController)&&!(controller instanceof NativeBigBangController)&&
+   !(controller instanceof NativeBoss2Controller))
    throw Error('Native 03FF60 finisher controller unavailable');
   return controller;
  }
  offerFinisherHit(actor:NativePoolActor,generation:number,source:Position,damage:number){
   const target=this.finisherRecipient(actor,generation);
   if(target instanceof NativeBigBangController)return target.receiveMelee(damage);
+  if(target instanceof NativeBoss2Controller){
+   if(!actor.model)throw Error('Native 03FF60 class 9 finisher model unavailable');
+   return target.offerArmourHit(17,10,damage,actor.model.position);
+  }
   return target?.offerFinisherHit(source,damage)??false;
  }
  releaseFinisherTarget(actor:NativePoolActor,generation:number){
@@ -3736,7 +3747,7 @@ export class NativePlacedEnemies<T> {
    if(!actors.owns(controller.actor))
     throw Error('Native A3DB0 controller count owner unavailable');
    if(controller instanceof NativeBigBangController||controller instanceof NativeBoss2Controller){
-    if(controller instanceof NativeBoss2Controller&&controller.initialized)targeting++;
+    if(controller instanceof NativeBoss2Controller&&controller.targetingPlayer)targeting++;
     if((controller.actor.flags&4)&&(!(controller.actor.flags&0x810)||(controller.actor.flags&8)))active++;
     continue;
    }
@@ -3777,7 +3788,7 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   if(!(actor instanceof NativePoolActor)||!actors.owns(actor)||actor.eventPlacement!==record)return false;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
-  return controller instanceof PlacedEnemyController&&controller.targetingPlayer||controller instanceof NativeBoss2Controller&&controller.initialized;
+  return (controller instanceof PlacedEnemyController||controller instanceof NativeBoss2Controller)&&controller.targetingPlayer;
  }
  /** B2990 → 040430 → virtual 544 / 0369C0 uses the first matching live controller. */
  scriptNpcDefeated(npcId:number){
@@ -3863,7 +3874,10 @@ export class NativePlacedEnemies<T> {
    if(floor.height===collision.noFloor)body.flags|=0x80;
    actor.stateId=3;
    bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
-   const controller=new NativeBoss2Controller(actor,tuning,ai,()=>this.release(actor),()=>this.finishBoss2Defeat(actor,tuning));
+   const controller=new NativeBoss2Controller(actor,tuning,ai,()=>this.release(actor),()=>this.finishBoss2Defeat(actor,tuning),()=>{
+    if(!this.projectiles)throw Error('Native 0086F0 class 9 missile owner unavailable');
+    this.projectiles.clearBossMissileTargets(actor);
+   });
    owners.controllers[slot]=controller;owners.controllerCount++;
    actors.registerPlacedActor(actor);
    return;
