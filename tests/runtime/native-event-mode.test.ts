@@ -7072,7 +7072,7 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
    ...['Choice','Char','Action'].map(name=>`data/_dat/AIData${name}Tbl64.bnd`),'data/_scr/ha/e60_002_002.lin','data/_scr/ha/e52_000_001.lin',
   ].map(read));
   const tables=new NativeSceneTables(maps,events,chars,models),paths=new Set(reader.index.assets.map(a=>a.path));
-  const [decoyMap,combatMap]=await Promise.all([66,17].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
+  const [decoyMap,combatMap,directMap]=await Promise.all([66,17,144].map(async id=>new NativeMapCollision(await read('data/_map/'+tables.map(id).file),1000)));
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   for(const prepared of [false,true]){
    let map=decoyMap;
@@ -7159,6 +7159,50 @@ test('Steam 703D decoys and class1 scout alarms share the canonical POST_ENM con
     assert.equal(command(),6);
     tick();assert.equal(command(),32);
     enemies.discard(enemy);
+
+    map=directMap;
+    b.world.flags=0x100000;
+    await commands.event(950);
+    b.world.flags=0;
+    await commands.characters(950,2,2);
+    const shield=actors.players.controllers[0]!.actor as NativePoolActor,shieldModel=shield.model!,shieldBody=shield.physics!;
+    assert.equal(shield.characterId,18);
+    const hologram=pool.allocate(439)!;
+    const [hx,hy,hz]=shieldModel.position;
+    const surface={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
+    const ground=map.sampleFloor(hx,hy,hz,0,false,surface).height;
+    assert.notEqual(ground,map.noFloor);
+    placement.place(shield,[hx,hy,ground],0);
+    placement.place(hologram,[hx,hy+3,ground],0);
+    let bearing=[0,0];
+    enemies.updateControllers(0,{...clock},pose,motion);
+    for(const [dx,dy] of [[0,3],[0,-3],[3,0],[-3,0]]){
+     placement.heading(shield,Math.atan2(dy,dx));
+     placement.place(hologram,[hx+dx,hy+dy,ground],0);
+     shieldBody.contactFlags|=1;
+     enemies.observeDecoy(hologram,2);
+     if(shield.workView.getInt16(190,true)===73){bearing=[dx,dy];break;}
+    }
+    assert.equal(shield.workView.getInt16(190,true),73);
+    const floorQuery=map.sampleFloor;
+    let pathProbes=0;
+    map.sampleFloor=(...args)=>{
+     if(args[3]===0x0b800000)pathProbes++;
+     return floorQuery.apply(map,args);
+    };
+    try{
+     for(let i=0;i<30;i++){
+      enemies.updateControllers(0,{...clock},pose,motion);
+      shieldModel.flags&=~0x1000;motion.update(shieldModel,clock);
+     }
+     assert.equal(shield.workView.getInt16(190,true),73);
+     assert.equal(pathProbes,0);
+     assert.ok(shieldBody.pendingMovement[0]*bearing[0]+shieldBody.pendingMovement[1]*bearing[1]>0);
+    }finally{map.sampleFloor=floorQuery;}
+    enemies.discard(shield);
+    actors.release(hologram);
+    await contexts.releaseEvent(950);
+
     map=combatMap;
     b.world.flags=0x100000;
     await commands.event(690);
@@ -7939,6 +7983,24 @@ test('Steam 03DEA0 scales authored class18 enemies using the shared difficulty b
    enemies.discard(resident);
    assert.equal(owners.controllerCount,0);
    assert.equal(Array.from(pool.lifecycle.ordered()).length,startingActors);
+   if(eventId===740){
+    // In the installed sequence, type 16/0 clears the queue before type 34.
+    // Requeue that same record alone to exercise its direct channel write.
+    const slot=contexts.events.find(item=>item.id===eventId)!.resource as NativeEventDataResource;
+    const placed=slot.placements.find(row=>row.type==='character'&&row.group===group&&row.id===1)!;
+    const row=placed.data.slice(),fields=new DataView(row.buffer,row.byteOffset,row.byteLength);
+    assert.equal(fields.getInt16(2618,true),34);
+    row.copyWithin(2602,2618,2626);
+    row.fill(0,2610,3114);
+    const direct=await enemies.create(row,placed.chunk) as NativePoolActor;
+    const channel=direct.model!.channels[0]!;
+    channel.clip=150;channel.previousClip=150;
+    enemies.updateControllers(0,{integerDelta:32,floatingDelta:32,normalizedDelta:1},pose,motion);
+    assert.equal(channel.clip,0);
+    assert.equal(channel.previousClip,-1);
+    assert.equal(direct.workView.getInt16(190,true),0);
+    enemies.discard(direct);
+   }
    await contexts.releaseEvent(eventId);
   }
   await contexts.pop();

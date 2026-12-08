@@ -17,9 +17,11 @@ const sideWeight=[2,-2,3,-3,3,-3,4,-4,-2];
 const forwardActorDeflection=Float32Array.of(.20943952,.10471976,.052359879,.034906585);
 
 export function nativePlanEnemyPursuit(actor:NativePoolActor,target:[number,number,number],gain:number,map:NativeMapCollision,
- actors:()=>Iterable<NativeWorldActor>,floor:NativeFloorSample) {
+ actors:()=>Iterable<NativeWorldActor>,floor:NativeFloorSample,probePath=true) {
  const {model,physics:body}=actor;
  if(!model||!body)throw Error('Native027D70 pursuit actor detached');
+ // 027DB1/027DCF copies the target XY and returns a fixed period when probes are disabled.
+ if(!probePath)return {goal:[...target] as CollisionPoint,period:8};
  const [x,y,z]=model.position,dx=f(target[0]-x),dy=f(target[1]-y),distanceSquared=f(f(dx*dx)+f(dy*dy));
  const targetTurn=nativeAngleDifference(nativeBearing([x,y,z],target),model.heading);
  let straight=f(Math.max(-1.7,Math.min(1.7,targetTurn))),avoidance=0,weight=0,side=0;

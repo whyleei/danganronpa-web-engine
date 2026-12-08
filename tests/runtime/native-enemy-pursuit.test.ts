@@ -30,6 +30,10 @@ test('pursuit samples the canonical floor and turns away from a qualifying world
  const target:[number,number,number]=[5,0,.2];
  const clear=nativePlanEnemyPursuit(enemy,target,1,map,()=>[enemy],floor);
  const obstructed=nativePlanEnemyPursuit(enemy,target,1,map,()=>[enemy,obstacle],floor);
+ const sampleCount=queries.length;
+ const direct=nativePlanEnemyPursuit(enemy,target,3,map,()=>assert.fail('Direct path must not probe world actors'),floor,false);
+ assert.deepEqual(direct,{goal:target,period:8});
+ assert.equal(queries.length,sampleCount);
  assert.deepEqual(clear,{goal:[2.25,0,.2],period:1});
  assert.ok(obstructed.goal[1]<0);
  assert.ok(obstructed.period>clear.period);

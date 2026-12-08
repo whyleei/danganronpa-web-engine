@@ -334,7 +334,8 @@ class PlacedEnemyController {
  private readonly controlAttack:number;
  readonly controlStyle:number;
  private decoy:{actor:NativePoolActor;generation:number;position:Position;remaining:number;started:boolean}|null=null;
- private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;lastX:number;lastY:number}|null=null;
+ private decoyProbesPath=true; // 03E790 initializes controller +1657.
+ private approach:{left:number;repath:number;nearLeft:number;nearSquared:number;outerSquared:number;goal:Position;gain:number;fast:boolean;probePath:boolean;lastX:number;lastY:number}|null=null;
  private approachStartsWaiting=true; // 03E790 initializes +1656 to 1.
  private targetPursuit?:{waiting:boolean;gait:number;nearBudget:number};
  private facingTarget:{left:number}|null=null;
@@ -1547,6 +1548,7 @@ class PlacedEnemyController {
    else if(type===29)next=arg; // 03840B updates the selector while loading the current section.
    else if(type===30)commands.push({command:82,argument:arg,extra:view.getInt16(at+4,true)});
    else if(type===31||type===32)commands.push({command:type+62,argument:arg,extra:view.getInt16(at+4,true)});
+   else if(type===33||type===34)commands.push({command:type===33?99:106,argument:arg,extra:0});
    else if(type===35)commands.push({command:107,argument:arg,extra:0});
    else if(type!==0&&type!==18)commands.push({command:-1,argument:type,extra:0});
   }
@@ -1703,7 +1705,7 @@ class PlacedEnemyController {
   this.state=4;
   this.useTarget(decoy);
   this.decoy={actor:decoy,generation:decoy.allocationGeneration,position,remaining:180,started:false};
-  this.beginApproach(position,1.5,-1,5400,true);
+  this.beginApproach(position,1.5,-1,5400,true,this.decoyProbesPath);
   work.setInt16(190,73,true);
  }
  /** 038F60 services actions 73 and 6 until a visible decoy stops refreshing +4852. */
@@ -1888,6 +1890,8 @@ class PlacedEnemyController {
    return true;
   }
   if(cmd?.command===74){this.cautiousSight=true;return false;}
+  if(cmd?.command===99){this.decoyProbesPath=cmd.argument!==0;return false;}
+  if(cmd?.command===106){requestNativeActorMotion(this.actor,cmd.argument);return false;}
   if(cmd?.command===107){this.acceptsCombatNotice=false;return false;}
   if(cmd?.command===77){
    this.startSequence(authoredLanding);
@@ -2564,10 +2568,10 @@ class PlacedEnemyController {
   model.heading=body.heading=next;
   return turn;
  }
- private beginApproach(goal:Position,near:number,left:number,nearLeft:number,fast:boolean){
+ private beginApproach(goal:Position,near:number,left:number,nearLeft:number,fast:boolean,probePath=true){
   const [lastX,lastY]=this.actor.model!.position,outer=f(near*f(2.2));
   this.targetPursuit=undefined;
-  this.approach={left,repath:24,nearLeft,nearSquared:f(near*near),outerSquared:f(outer*outer),goal,gain:1,fast,lastX,lastY};
+  this.approach={left,repath:24,nearLeft,nearSquared:f(near*near),outerSquared:f(outer*outer),goal,gain:1,fast,probePath,lastX,lastY};
  }
  private advanceApproach(frame:ClassZeroFrame,target:Position,move=true){
   const a=this.approach!,[x,y]=this.actor.model!.position,dx=f(target[0]-x),dy=f(target[1]-y);
@@ -2609,7 +2613,7 @@ class PlacedEnemyController {
   else a.gain=Math.max(1,f(a.gain*(moved<threshold(.1)?f(.95):.5)));
   a.lastX=x;a.lastY=y;
   if(a.repath<=0){
-   const planned=nativePlanEnemyPursuit(this.actor,[...target],a.gain,frame.collision,frame.actors,this.floor);
+   const planned=nativePlanEnemyPursuit(this.actor,[...target],a.gain,frame.collision,frame.actors,this.floor,a.probePath);
    a.repath=Math.abs(planned.period)*(a.fast?1:2)*(this.actor.characterId===48?1:2);
    a.goal=planned.goal;
   }else a.repath--;
