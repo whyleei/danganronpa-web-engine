@@ -3482,6 +3482,17 @@ export class NativePlacedEnemies<T> {
   if(!this.projectiles)throw Error('Native 007ED0 boss shell registry unavailable');
   combat.queueAiChoice(queue,choice,argument,extra,secondPhase,this.projectiles.activeBossShells,randomInclusive);
  }
+ /** 035990 advances the same queue until an action task is created. */
+ queueBoss2Flight(actor:NativePoolActor,combat:NativeBoss2Combat,queue:NativeAiQueueState,secondPhase:boolean,
+  arena?:{center:WorldPoint;camera:WorldPoint}){
+  const pool=this.projectiles;
+  if(!pool||!this.factory.pool.lifecycle.owns(actor))throw Error('Native 035990 boss controller or projectile registry unavailable');
+  combat.reflectionReceiver(actor);
+  for(let n=0;n<3&&!combat.actionPending&&queue.readIndex<queue.count;n++){
+   consumeNativeAiCommand(queue,({command,argument})=>combat.startFlightAction(command,argument,secondPhase,queue.variables,
+    {activeMissiles:()=>pool.activeBossMissiles(actor),arena}));
+  }
+ }
  /** 009320 uses BA520(268,9) and BCAC0 on the same actor and pose pools. */
  attachBoss2Booster(actor:NativePoolActor,combat:NativeBoss2Combat){
   const {pool}=this.factory,model=actor.model,{enemyEffect,grenadeEffects}=this.bindings;

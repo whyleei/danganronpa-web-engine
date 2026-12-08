@@ -229,6 +229,12 @@ export class NativeEnemyProjectilePool<T>{
  get activeBossShells(){
   return this.entries.filter(entry=>entry?.kind==='shell').length;
  }
+ /** 00B4D0 counts the controller's surviving missile tasks. */
+ activeBossMissiles(owner:NativePoolActor){
+  return this.entries.filter(entry=>entry?.kind==='missile'&&entry.source.actor===owner&&
+   entry.source.generation===owner.allocationGeneration&&entry.body.generation===entry.body.actor.allocationGeneration&&
+   this.pool.lifecycle.owns(entry.body.actor)).length;
+ }
  /** 02DEA0 retains the latest kind even if a hit is already pending. */
  offerProjectileHit(actor:NativePoolActor,selection:number){
   const entry=this.entries.find((item):item is EnemyMine|EnemyMissile|EnemyShell=>

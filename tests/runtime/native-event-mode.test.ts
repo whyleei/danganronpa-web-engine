@@ -51,7 +51,7 @@ import {NativeMapCollision} from '../../src/runtime/native-map-collision.ts';
 import {NativeCameraInput,nativeCameraStick} from '../../src/runtime/native-camera-input.ts';
 import {decodeNativeCameraParameters,nativeCameraMatrices,nativeCameraParameterIndex} from '../../src/runtime/native-camera.ts';
 import {initializeNativeCameraStaticState,NativePlayerCamera} from '../../src/runtime/native-player-camera.ts';
-import {NativeMapPublisher} from '../../src/runtime/native-map-publish.ts';
+import {NativeMapPublisher,decodeNativeMapMetadata} from '../../src/runtime/native-map-publish.ts';
 import {NativeMapTable,nativeEventMapName} from '../../src/runtime/native-map-table.ts';
 import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
 import type {NativeWorldActor,WorldPoint} from '../../src/runtime/native-world-state.ts';
@@ -3282,7 +3282,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
   const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b}=fixture(1,0);
-  const map=new NativeMapCollision(await read('data/_map/'+tables.map(58).file),1000);
+  const mapSource=await read('data/_map/'+tables.map(58).file),map=new NativeMapCollision(mapSource,1000);
+  const mapMetadata=decodeNativeMapMetadata(mapSource);
   const sourceRows=new NativeEventFile(await read('data/_evt/'+tables.event(855).file)).placements();
   const boss=sourceRows.find(row=>row.type==='character'&&tables.characterByName(row.name).body===81)!;
   assert.ok(boss);
@@ -3392,6 +3393,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     ({id,argument})=>enqueue(id,argument));
    assert.equal(selection?.group,83);
    assert.deepEqual(queued(),[[78,1400],[1,1400],[79,1400],[54,125],[12,1400],[87,135],[78,1400]]);
+   const openingQueue={...queue,commands:queue.commands.slice(),arguments:queue.arguments.slice(),extras:queue.extras.slice()};
    assert.equal(queue.history[7],46);
    queue.count=0;enqueue(46,1400);assert.deepEqual(queued(),[[80,0]]);
    queue.count=0;enqueue(47,600,true);assert.deepEqual(queued(),[[79,600],[88,126],[15,600],[90,136],[98,1000]]);
@@ -3552,6 +3554,71 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     combat.stopBooster();
     assert.equal(booster.model!.channels[0]!.clip,2);
     assert.deepEqual(cues.slice(at),[...NATIVE_BOSS2_BOOSTER_CUES]);
+
+    // Start with the AI-generated queue and the actual event's POST_ENM data.
+    source.eventPlacement=boss.data;
+    const table=new DataView(characters.buffer,characters.byteOffset,characters.byteLength);
+    const characterAt=Number(table.getBigUint64(24,true))+72*bossId;
+    work.setFloat32(52,table.getFloat32(characterAt+40,true),true);
+    work.setFloat32(76,table.getFloat32(characterAt+60,true),true);
+    work.setFloat32(68,Math.PI,true);
+    placement.place(source,boss.position,0);placement.heading(source,Math.PI);
+    placement.place(target,[15,0,0],0);
+    const damageCues=cues.length,advanced:number[]=[],motionClips=new Set<number>();
+    let flightSamples=0,inFlightX=0,homingShots=0;
+    for(let tick=0;tick<900;tick++){
+     model.flags&=~0x1000;motion.update(model,clock);motion.update(booster.model!,clock);
+     combat.faceFlightTarget(clock,target);
+     homingShots+=enemies.launchBossMissileMarkers(source,target,combat,pose,clock).length;
+     if(!combat.actionPending){
+      const index=openingQueue.readIndex;
+      enemies.queueBoss2Flight(source,combat,openingQueue,false);
+      if(openingQueue.readIndex!==index)advanced.push(work.getInt16(190,true));
+     }
+     combat.advance(false);
+     if(combat.actionPending){
+      const action=work.getInt16(190,true);
+      const done=combat.advanceFlightAction(clock,motion);
+      motionClips.add(channel.clip);
+      if(action===1){
+       flightSamples++;
+       assert.deepEqual([...model.position],[...source.physics!.position]);
+       assert.ok(model.position[0]>=inFlightX);
+       inFlightX=model.position[0];
+      }
+      if(done&&openingQueue.readIndex===openingQueue.count)break;
+     }
+    }
+    assert.deepEqual(advanced,[78,1,79,54,12,87,78]);
+    assert.equal(combat.actionPending,false);
+    assert.ok(flightSamples>=60&&inFlightX>7&&inFlightX<14);
+    assert.ok(Math.abs(model.heading)<.01);
+    assert.deepEqual([...motionClips],[1,2,3,9,10,11]);
+    assert.equal(homingShots,2);
+    assert.deepEqual(cues.slice(damageCues),[335,336,344,340,341,341,335]);
+    const currentBoostClip=booster.model!.channels[0]!.clip;
+    assert.ok(enemies.launchBossMissile(source,0,target,40,pose,clock));
+    queue.readIndex=0;queue.count=1;queue.commands[0]=12;
+    enemies.queueBoss2Flight(source,combat,queue,false);
+    assert.equal(queue.readIndex,1);
+    assert.equal(combat.actionPending,false);
+    assert.equal(booster.model!.channels[0]!.clip,currentBoostClip);
+    combat.stopBooster();
+
+    // A near point completes on the original .01 step threshold before the wait.
+    placement.place(source,[13.999,0,0],0);
+    combat.startFlightAction(1,0,true,queue.variables,{activeMissiles:()=>0});
+    assert.equal(combat.advanceFlightAction(clock,motion),true);
+    assert.equal(model.position[0],Math.fround(13.999));
+
+    assert.equal(mapMetadata.navigationCount,0);
+    assert.deepEqual(mapMetadata.bossArenaOrigin(),[0,0,0]);
+    const home:{center:WorldPoint;camera:WorldPoint}={center:mapMetadata.bossArenaOrigin(),camera:[20,0,0]};
+    combat.startFlightAction(7,0,true,queue.variables,{activeMissiles:()=>0,arena:home});
+    assert.equal(combat.advanceFlightAction(clock,motion),false);
+    assert.ok(model.position[0]<13.999);
+    combat.clearFlightAction();
+    assert.equal(combat.actionPending,false);
    }finally{combat.disposeBooster();}
    assert.equal(actors.owns(booster),false);
   }finally{enemies.clearProjectiles();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}

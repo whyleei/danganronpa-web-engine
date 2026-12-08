@@ -36,7 +36,8 @@ export function nativeModelLight(model:NativeActorModel,part:ModelPrimitive):Nat
  return {bank:alternate?2:1,extra,fogged:!(flags&0x20000000)};
 }
 export type NativeMapAudioOwner={enabled:boolean;applyPreset?:(id:number,frames:number)=>void};
-export type NativeMapMetadata={markers:DataView;markerCount:number;positions:Float32Array;neighbors:Int8Array;navigationCount:number};
+export type NativeMapMetadata={markers:DataView;markerCount:number;positions:Float32Array;neighbors:Int8Array;navigationCount:number;
+ bossArenaOrigin:()=>WorldPoint};
 /** 109F70 primary metadata at PSM9 header104/120 -> runtime264/280.
  * Navigation positions are mutable compiled data; source bytes stay immutable. */
 export function decodeNativeMapMetadata(source:Uint8Array):NativeMapMetadata{
@@ -44,7 +45,14 @@ export function decodeNativeMapMetadata(source:Uint8Array):NativeMapMetadata{
  const section=(header:number,stride:number)=>{const p=v.getBigUint64(header,true);if(!p)return {at:0,count:0};if(p>BigInt(source.length))throw Error('Native metadata pointer outside source');const at=Number(p);need(at,4);const count=v.getUint32(at,true);if(count>1000000)throw Error('Native metadata record count exceeds source limits');need(at+4,count*stride);return {at:at+4,count};};
  const markers=section(104,28),nav=section(120,24),positions=new Float32Array(nav.count*3),neighbors=new Int8Array(nav.count*12);
  for(let i=0;i<nav.count;i++){for(let j=0;j<3;j++){const n=v.getFloat32(nav.at+i*24+j*4,true);if(!Number.isFinite(n))throw Error('Nonfinite native navigation position');positions[i*3+j]=n;}for(let j=0;j<12;j++)neighbors[i*12+j]=v.getInt8(nav.at+i*24+12+j);}
- return {markers:new DataView(source.buffer,source.byteOffset+markers.at,markers.count*28),markerCount:markers.count,positions,neighbors,navigationCount:nav.count};
+ // 0094BF borrows runtime+280 directly. With no navigation entries,
+ // 10AABE–10AC1C places the next zeroed 256-byte work area at that address.
+ const bossArenaOrigin=():WorldPoint=>{
+  if(nav.count)return [positions[0],positions[1],positions[2]];
+  const next=section(112,24);
+  return next.count?[v.getFloat32(next.at,true),v.getFloat32(next.at+4,true),v.getFloat32(next.at+8,true)]:[0,0,0];
+ };
+ return {markers:new DataView(source.buffer,source.byteOffset+markers.at,markers.count*28),markerCount:markers.count,positions,neighbors,navigationCount:nav.count,bossArenaOrigin};
 }
 /** BAD40 keeps only the first two ambient markers, after reserved entries 0–15. */
 export function nativeMapSoundMarkers({markers,markerCount}:NativeMapMetadata){
