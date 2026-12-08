@@ -12,7 +12,7 @@ import {nativeActorContactMovement,nativeBodyMovementView,readNativeActorMovemen
 import type {NativeActorBody} from './native-actor-pool.ts';
 import type {NativeCameraInput} from './native-camera-input.ts';
 import {nativeAiAngleWithin,nativeEnemyTargetReachable} from './native-enemy-ai.ts';
-import {nativeControllerCameraActor} from './native-player-camera.ts';
+import {nativeDirectedCameraController} from './native-scene-lifecycle.ts';
 import type {NativePlayerShots} from './native-player-shots.ts';
 import {nativeRectFacing,type NativeActorPlacement} from './native-actor-placement.ts';
 import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
@@ -1717,15 +1717,14 @@ export class NativePlayerUpdate{
   this.playMotionFootsteps(actor,owners);
   w.setUint32(100,w.getUint32(100,true)&0xff0e07ff,true);
   w.setUint16(160,g.readDword(0x7ebba0)&0x18800000?0:g.readWord(0x80352c)&0xf000,true);
-  // 059D7D–059E24 keep the player outside the directed controller's
-  // 3.2 m horizontal radius by correcting the next common body solve.
-  const focus=nativeControllerCameraActor(owners.actors.players);
+  // 059D7D–059E24 correct the next body solve using the active radius.
+  const directed=nativeDirectedCameraController(owners.actors.players),focus=directed?.cameraActor?.();
   if(focus){
    const player=owners.actors.players.player,body=actor.physics;
    if(!(player instanceof NativePoolActor)||!player.model||!(focus instanceof NativePoolActor)||!focus.model||!body)
     throw Error('Native0590C0/040190 directed controller body unavailable');
    const dx=f(focus.model.position[0]-player.model.position[0]),dy=f(focus.model.position[1]-player.model.position[1]);
-   const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy)))),radius=f(3.2);
+   const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy)))),radius=directed?.playerSeparationRadius??f(3.2);
    if(distance<radius){
     const angle=f(Math.atan2(dy,dx)),overlap=f(radius-distance);
     body.pendingMovement[0]=f(body.pendingMovement[0]-f(f(Math.cos(angle))*overlap));

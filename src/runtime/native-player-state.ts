@@ -16,7 +16,7 @@ export class NativePlayerStartupGlobals {
  cameraBody:NativeActorBody|null=null;interactionActor:NativePoolActor|null;
  cameraActor:NativeWorldActor|null=null;cameraOverride:((actor:NativeWorldActor)=>number)|null=null;readonly cameraCandidates:NativeCameraCandidates={slots:Array(257).fill(null),count:0};
  /** 317D78/317D80 are borrowed coordinates consumed by the directed camera. */
- controllerFocus:{point?:Readonly<WorldPoint>;offset?:Readonly<WorldPoint>}|null=null;
+ controllerFocus:{point?:Readonly<WorldPoint>;offset?:Readonly<WorldPoint>;source?:{actor:NativePoolActor;generation:number}}|null=null;
  actionTasks:{task:NativeTaskStack<unknown>}|null=null;inventory:{memory:Uint8Array;task:NativeTaskStack<unknown>}|null=null;
  /** 313D08/10/18 borrow the SAME actor pool;834330/350 UV registers are
   * shared with future material consumers, not a second render model. */

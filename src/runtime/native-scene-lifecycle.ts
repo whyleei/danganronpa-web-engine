@@ -6,20 +6,23 @@ type InteractionSlot={actor:NativeWorldActor;serial:number};
 export type NativeInteractionCandidate={kind:'empty'}|{kind:'released'|'stale';serial:number}|({kind:'live'}&InteractionSlot);
 type NativeActorController={
  actor:NativeWorldActor;dispose:()=>void;releaseActor:(actor:NativeWorldActor)=>void;
- cameraEnabled?:boolean;cameraActor?:()=>NativeWorldActor|null;scriptDefeated?:()=>boolean;
+ cameraEnabled?:boolean;cameraActor?:()=>NativeWorldActor|null;playerSeparationRadius?:number;scriptDefeated?:()=>boolean;
 };
 export type NativePlayerOwners={player:NativeWorldActor|null;chasers:[NativeWorldActor|null,NativeWorldActor|null];attachments:({dispose:()=>void}|null)[];attachmentCount:number;controllers:(NativeActorController|null)[];controllerCount:number;selectedController:number;markerByte:number};
 /** 040190 scans slots in index order, then returns the first camera actor. */
-export function nativeControllerCameraActor(players:NativePlayerOwners){
+export function nativeDirectedCameraController(players:NativePlayerOwners){
  for(const controller of players.controllers){
   if(!controller||!(controller.actor.flags&8))continue;
   if(controller.cameraEnabled===undefined)throw Error('Native040190 controller camera flag3233 unavailable');
   if(controller.cameraEnabled){
    if(!controller.cameraActor)throw Error('Native040190 controller virtual80 unavailable');
-   return controller.cameraActor();
+   return controller;
   }
  }
  return null;
+}
+export function nativeControllerCameraActor(players:NativePlayerOwners){
+ return nativeDirectedCameraController(players)?.cameraActor?.()??null;
 }
 /** B9D00 unlink and BA850 actor release;0227E0 player/controller cleanup.
  * Existing allocations supply their original index, state and world list order;

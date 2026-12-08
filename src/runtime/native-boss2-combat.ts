@@ -103,6 +103,8 @@ export class NativeBoss2Combat{
  private hitEffectCooldown=0;
  private armour:number;
  private guard:number;
+ private separationRadius=f(3.3); // 009909.
+ private cameraZ?:number;
  private booster?:BossBooster;
  private boostEmitter?:NativeEmitterHandle;
  private flight?:FlightAction;
@@ -116,6 +118,12 @@ export class NativeBoss2Combat{
  get guardHealth(){return this.guard;}
  get exposureTicks(){return this.reactionTicks;}
  get actionPending(){return this.flight!==undefined;}
+ get playerSeparationRadius(){return this.separationRadius;}
+ /** 041C00 publishes a sampled XY with the height from the current action's entry. */
+ cameraFocus():WorldPoint|undefined{
+  const model=this.actor.model;
+  if(model&&this.cameraZ!==undefined)return [model.position[0],model.position[1],this.cameraZ];
+ }
 
  /** 009F10 starts the action selected by the existing queue. Motion and
   * movement keep their native completion conditions on the same actor. */
@@ -179,7 +187,10 @@ export class NativeBoss2Combat{
     const dx=f(tx-x),dy=f(ty-y),distance=flightDistance(dx,dy,0);
     const remaining=f(arenaRadius(actor,arena.center)-flightDistance(f(tx-cx),f(ty-cy),0));
     if(command===100){
-     if(distance<4&&remaining<1){actor.stageFlags&=~1;body.flags&=~1;body.gravity=this.gravity;return;}
+     if(distance<4&&remaining<1){
+      this.setActionCamera(command,z);
+      actor.stageFlags&=~1;body.flags&=~1;body.gravity=this.gravity;return;
+     }
      maneuver={kind:'rise',point:[x,y,f(z+f(5.5))],velocity:f(.04)};
      program=128;sound=338;
     }else{
@@ -243,6 +254,7 @@ export class NativeBoss2Combat{
   }
   const words=program===undefined?null:flightPrograms.get(program);
   if(words===undefined)throw Error('Native 02A300 class 9 action program unavailable');
+  this.setActionCamera(command,model.position[2]);
   actor.stageFlags&=~1;body.flags&=~1;body.gravity=this.gravity;work.setInt16(190,command,true);
   if(orbit?.kind==='sweep'||maneuver){body.flags|=1;}
   if(maneuver?.kind==='rise'){
@@ -256,6 +268,12 @@ export class NativeBoss2Combat{
   if(sound>=0)this.booster.sound(sound,[...model.position]);
   if(boost===1)this.startBooster(actor);
   if(boost===-1)this.stopBooster();
+ }
+ /** 009FC2/009FE0 establish the defaults. Actions 25–27/39/83 use the low view. */
+ private setActionCamera(command:number,z:number){
+  const low=command===25||command===26||command===27||command===39||command===83;
+  this.separationRadius=low?f(3.7):f(2.9);
+  this.cameraZ=f(z+(low?-.5:1));
  }
 
  /** 038F60 → 02AA70 consumes the facing flag left by the previous action tick. */

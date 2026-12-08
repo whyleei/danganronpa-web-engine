@@ -4012,6 +4012,8 @@ export class NativePlacedEnemies<T> {
     const [x,y,z]=body.position,{random}=controller.ai;
     enemyEffect(NATIVE_BOSS2_DEFEAT_EFFECT,[f(x+random.float(-1.5,1.5)),f(y+random.float(-1.5,1.5)),f(z+random.float(.5,2.5))],body.heading);
    });
+   const point=controller.cameraFocus();
+   if(point)surfaceGlobals.controllerFocus={point,source:{actor,generation:actor.allocationGeneration}};
    return;
   }
   if(!controller.initialized)this.initializeBoss2(controller);

@@ -130,8 +130,9 @@ export class NativePlayerCamera{
    throw Error('Native057620 directed camera model unavailable');
   const g=this.globals,p=this.parameters(),position=actor.model.position;
   g.byte(0x78661f,0);
-  const override=g.controllerFocus;
+  const sample=g.controllerFocus;
   g.controllerFocus=null;
+  const source=sample?.source,override=!source||source.actor===target&&source.generation===target.allocationGeneration?sample:null;
   const point=override?.point??target.model.position,offset=override?.offset;
   const dx=f(f(point[0]+(offset?.[0]??0))-position[0]),dy=f(f(point[1]+(offset?.[1]??0))-position[1]);
   const dz=f(f(f(point[2]+(offset?.[2]??0))-position[2])+.5);

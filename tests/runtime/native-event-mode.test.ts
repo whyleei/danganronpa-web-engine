@@ -3790,6 +3790,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     // The registered controller owns the queue, actor HP and motion here.
     const owner=actors.players.controllers[0];
     assert.ok(owner instanceof NativeBoss2Combat);
+    assert.equal(owner.playerSeparationRadius,Math.fround(2.9));
+    assert.deepEqual(globals.controllerFocus?.point?.slice(0,2),[...registered.model!.position].slice(0,2));
     const state=registered.workView,primary=state.getInt16(80,true);
     const channel=registered.model!.channels[0]!,action=()=>state.getInt16(190,true);
     const phase0=()=>{
@@ -3821,6 +3823,13 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(effectIds.at(-1),122);assert.equal(scissorCharges,0);
     until(()=>action()===25&&channel.clip===18);
     assert.equal(registered.attachments[0]!.stageFlags&1,0);
+    assert.equal(owner.playerSeparationRadius,Math.fround(3.7));
+    const exposureModel=registered.model!,exposureZ=exposureModel.position[2];
+    assert.equal(globals.controllerFocus?.point?.[2],Math.fround(exposureZ-.5));
+    assert.equal(globals.controllerFocus?.source?.actor,registered);
+    exposureModel.position[2]=Math.fround(exposureZ+.25);phase0();phase2();
+    assert.equal(globals.controllerFocus?.point?.[2],Math.fround(exposureZ-.5));
+    exposureModel.position[2]=exposureZ;
     until(()=>action()===39);
     const beforeScissor=state.getInt16(84,true);
     phase0();assert.equal(scissor(10,15),true);phase2();
@@ -4223,6 +4232,10 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    controlledPlayer.update(hero,{...clock});
    assert.ok(Math.abs(hero.physics!.pendingMovement[0]+2.2)<.00001);
    assert.equal(hero.physics!.pendingMovement[1],0);
+   focus.playerSeparationRadius=Math.fround(3.7);
+   hero.physics!.pendingMovement.fill(0);
+   controlledPlayer.update(hero,{...clock});
+   assert.ok(Math.abs(hero.physics!.pendingMovement[0]+2.7)<.00001);
    const focusInput=new NativeCameraInput(globals,()=>3,{frame:0,sampledFrame:0,x:1,y:1,width:2,height:2,sensitivity:5,captured:false},null);
    const focusCamera=new NativePlayerCamera(globals,actors.players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>1,focusInput);
    focusCamera.initialize(0);
@@ -4234,7 +4247,7 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    assert.deepEqual([...hero.physics!.pendingMovement].slice(0,2),[0,0]);
    focusCamera.update();
    assert.equal(focusCamera.state.goal[6],Math.fround(Math.PI/2));
-   game.work[22]=weaponMode;near.flags&=~8;delete focus.cameraActor;
+   game.work[22]=weaponMode;near.flags&=~8;delete focus.cameraActor;delete focus.playerSeparationRadius;
    actors.release(controlWeapon);factory.releaseAttachments(hero);actors.release(hero);
    actors.players.player=player;
    game.nativeBoot.playerModelId=4;

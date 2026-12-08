@@ -46,7 +46,8 @@ test('05A870 resumes the directed view when the native mouse override expires',a
  x.g.float(0x803528,0);camera.update();
  assert.equal(x.g.readWord(0x317e10),59);
  const p=x.actor.model!.position;
- x.g.controllerFocus={point:[p[0]+2,p[1]-2,p[2]+3],offset:[-2,4,0]};
+ x.g.controllerFocus={point:[p[0]+2,p[1]-2,p[2]+3],offset:[-2,4,0],
+  source:{actor:x.actor,generation:x.actor.allocationGeneration}};
  x.g.word(0x317e10,1);camera.update();
  assert.equal(x.g.readWord(0x317e10),0);
  assert.equal(camera.updates,3);
@@ -58,6 +59,10 @@ test('05A870 resumes the directed view when the native mouse override expires',a
  assert.equal(x.g.controllerFocus,null);
  camera.update();
  assert.equal(camera.state.goal[6],0,'the authored target offset is consumed once');
+ x.g.controllerFocus={point:[p[0],p[1]+8,p[2]+3],source:{actor:x.actor,generation:x.actor.allocationGeneration-1}};
+ camera.update();
+ assert.equal(camera.state.goal[6],0);
+ assert.equal(x.g.controllerFocus,null);
 });
 
 test('0583C0 publishes shared aim camera history with signed pitch-dependent distance',async()=>{
