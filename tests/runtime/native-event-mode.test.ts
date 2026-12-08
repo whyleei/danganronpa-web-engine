@@ -7852,7 +7852,7 @@ test('Steam 03DEA0 scales authored class18 enemies using the shared difficulty b
   const [maps,events,chars,models,effects,tuning]=await Promise.all(
    ['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)));
   const tables=new NativeSceneTables(maps,events,chars,models);
-  const map=new NativeMapCollision(await read('data/_map/'+tables.map(147).file),1000);
+  let map=new NativeMapCollision(await read('data/_map/'+tables.map(147).file),1000);
   const event=await read('data/_evt/'+tables.event(1042).file),paths=new Set(reader.index.assets.map(a=>a.path));
   const {b,g,contexts}=fixture(1,0,{});
   const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
@@ -7869,7 +7869,7 @@ test('Steam 03DEA0 scales authored class18 enemies using the shared difficulty b
   const enemyBindings={placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true};
   const enemies=new NativePlacedEnemies(factory,{...enemyBindings,surfaceGlobals:globals});
   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
-   async()=>event,{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+   read,{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
   b.world.flags=0x100000;
   await commands.event(1042);
   await preloader.prepare(128);
@@ -7901,6 +7901,48 @@ test('Steam 03DEA0 scales authored class18 enemies using the shared difficulty b
     assert.equal(Array.from(pool.lifecycle.ordered()).length,startingActors);
    }
   }
+  for(const [mapId,eventId,group,characterId,clip] of [[42,740,8,114,150],[126,959,5,146,0]]){
+   map=new NativeMapCollision(await read('data/_map/'+tables.map(mapId).file),1000);
+   b.world.flags=0x100000;
+   await commands.event(eventId);
+   await preloader.prepare(characterId);
+   b.world.flags=0;
+   await commands.characters(eventId,group,1);
+   const controller=owners.controllers[0]!,resident=controller.actor as NativePoolActor;
+   assert.equal(resident.characterId,characterId);
+   const keepFlags=resident.flags;
+   // These placements have the NPC exclusion bit. Exercise 040250's
+   // enabled-controller gate independently of the authored actor mask.
+   resident.flags&=~0x810;
+   enemies.publishScriptCounts(b.game.work);
+   assert.equal(b.game.work[12],1);
+   resident.flags=keepFlags;
+   let sawMotion=false;
+   for(let tick=0;tick<2048&&resident.workView.getInt16(190,true)!==61;tick++){
+    const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+    enemies.updateControllers(0,clock,pose,motion);
+    resident.model!.flags&=~0x1000;
+    motion.update(resident.model!,clock);
+    sawMotion||=resident.workView.getInt16(190,true)===64&&resident.model!.channels[0]!.clip===clip;
+   }
+   assert.equal(sawMotion,true);
+   assert.equal(resident.workView.getInt16(190,true),61);
+   assert.equal(controller.cameraEnabled,false);
+   resident.flags&=~0x810;
+   enemies.publishScriptCounts(b.game.work);
+   assert.equal(b.game.work[12],0);
+   resident.flags=keepFlags;
+   for(let tick=0;tick<4;tick++){
+    enemies.updateControllers(0,{integerDelta:32,floatingDelta:32,normalizedDelta:1},pose,motion);
+    assert.equal(resident.workView.getInt16(190,true),61);
+   }
+   enemies.discard(resident);
+   assert.equal(owners.controllerCount,0);
+   assert.equal(Array.from(pool.lifecycle.ordered()).length,startingActors);
+   await contexts.releaseEvent(eventId);
+  }
+  await contexts.pop();
+  resources.dispose();
  }finally{await reader.close();}
 });
 

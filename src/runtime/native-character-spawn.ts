@@ -239,7 +239,7 @@ export function nativeClassZeroCue(params:DataView,base:number,id:number){return
 /** Supported placed controllers use the same actor work, body and motion channels. */
 class PlacedEnemyController {
  readonly actor:NativePoolActor;
- readonly cameraEnabled=true;
+ get cameraEnabled(){return this.automaticAiEnabled;}
  readonly profile:ControllerProfile[];
  heading:number;
  updates=0;
@@ -315,6 +315,7 @@ class PlacedEnemyController {
  private readonly sightRetentionTicks:number;
  private sightLossEnabled=true;
  private acceptsCombatNotice=true; // 03E790 initializes +4754, consumed by 035F30.
+ private automaticAiEnabled=true; // +3233 gates the autonomous action queue.
  private ambientAlerts=true; // +3234 gates 035F30 and 037E60.
  private sightDelay:number|undefined;
  private sight?:{phase:2|3|5;ticks:number;point?:Position};
@@ -1582,6 +1583,7 @@ class PlacedEnemyController {
   this.actor.physics!.flags|=0x2010;
  }
  private ai(frame:ClassZeroFrame){
+  if(!this.automaticAiEnabled)return;
   const state=this.sequence;
   if(this.state===2&&this.sight?.phase===5){this.advanceSightSearch(frame);return;}
   if(this.state===5&&this.sight?.phase===5){this.advanceSightReturn(frame);return;}
@@ -1846,12 +1848,21 @@ class PlacedEnemyController {
   }
   if(cmd?.command===68){this.placeOnScriptPoint(cmd.argument);return false;}
   if(cmd?.command===61){
-   if(cmd.argument===0)throw Error('Native039AC0 authored approach reset unavailable');
-   // 03B948–03B95B only clears +1656 for option 2; every option clears +3234.
+   if(cmd.argument===0){
+    // 03B92B → virtual +16/00E3A0 resets the current task and both queue indices.
+    this.state=0;
+    this.cautiousSight=false;
+    this.automaticAiEnabled=false;
+    this.queue.readIndex=this.queue.count=0;
+    this.commands=null;
+    this.cursor=0;
+    this.sequence.words=null;
+    this.clearSequenceAction();
+   }
    if(cmd.argument===2)this.approachStartsWaiting=false;
    this.ambientAlerts=false;
    work.setInt16(190,61,true);
-   return false;
+   return cmd.argument===0;
   }
   if(cmd?.command===82){
    // 039AC0(82) sets the authored center and radius without changing action +190.
@@ -3531,8 +3542,7 @@ export class NativePlacedEnemies<T> {
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   return controller instanceof PlacedEnemyController&&actors.owns(actor)&&controller.scissorLockLive();
  }
- /** 0401E0/040160/040250. The supported class 0 controllers register as
-  * enabled at 03E790 and remain counted until removed from the live pool. */
+ /** 0401E0/040160/040250 publish counts from the canonical controller slots. */
  publishScriptCounts(work:Int32Array){
   const actors=this.factory.pool.lifecycle;
   let turning=0,targeting=0,active=0;
@@ -3548,7 +3558,7 @@ export class NativePlacedEnemies<T> {
    const {actor}=controller,action=actor.workView.getInt16(190,true);
    if(action===73||action===6)turning++;
    if(controller.targetingPlayer)targeting++;
-   if((actor.flags&4)&&(!(actor.flags&0x810)||(actor.flags&8)))active++;
+   if(controller.cameraEnabled&&(actor.flags&4)&&(!(actor.flags&0x810)||(actor.flags&8)))active++;
   }
   work[10]=turning;
   work[11]=targeting;
