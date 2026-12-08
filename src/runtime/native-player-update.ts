@@ -18,7 +18,7 @@ import {nativeRectFacing,type NativeActorPlacement} from './native-actor-placeme
 import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
 import type {NativeUiSolidWork} from './native-ui-resource.ts';
 import {NATIVE_SCISSOR_CHARGE_AURAS,type NativePlayerScissors} from './native-player-scissors.ts';
-import {NATIVE_FORM_EFFECT} from './native-player-form-change.ts';
+import {NATIVE_FORM_EFFECT,type NativePlayerFormChange} from './native-player-form-change.ts';
 import type {NativePlayerFinisher} from './native-player-finisher.ts';
 const f=Math.fround;
 const weaponShortcutSlots=[0,3,4,2,6,1,7,5] as const;
@@ -43,7 +43,7 @@ export type NativePlayerUpdateOwners={
  collision:()=>NativeMapCollision|null;
  batterySkillRows?:()=>Uint8Array|undefined;
  skillValues?:()=>NativeSkillValues|undefined;
- playerForm?:{request:(actor:NativePoolActor)=>boolean;begin:(actor:NativePoolActor)=>void};
+ playerForm?:Pick<NativePlayerFormChange<unknown>,'request'|'begin'|'beginArenaReturn'>;
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
  alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void;drain?:(progress:number)=>void};
  scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'held'|'update'|'dodgePressed'|'dodge'|'advanceCharge'|'chargedAttack'|'releaseAction'|'maintainLock'|'requestLock'|'lockTarget'>;
@@ -588,13 +588,10 @@ export class NativePlayerUpdate{
   if(!owners?.arenaInteraction)throw Error('Native 057060 arena callback owner unavailable');
   const result=owners.arenaInteraction(actor,clock);
   if(result==='active')return;
-  actor.word(38,23);
   if(result==='return-form'){
    if(!owners.playerForm)throw Error('Native 057CA0 form owner unavailable');
-   this.g.word(0x317d90,0);
-   actor.word(36,19);owners.playerForm.begin(actor);
-   this.g.dword(0x7b9360,this.g.readDword(0x7b9360)|4);
-  }else actor.word(36,0);
+   owners.playerForm.beginArenaReturn(actor);
+  }else {actor.word(38,23);actor.word(36,0);}
  }
 
  /** 0570A0 enters the shared defeated-boss motion before requesting task 22. */

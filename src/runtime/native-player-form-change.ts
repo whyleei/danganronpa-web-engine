@@ -68,6 +68,7 @@ type Bindings<T>={
 };
 type Active<T>={
  actor:NativePoolActor;generation:number;target:FormId;sceneFlags:number;renderFlags:number;
+ movement:0|typeof TRANSFORM;presentationTicks:number;
  previousOverlay:boolean;overlayHidden:boolean;movie?:NativeUiResource<T>;readySeen:boolean;failure?:{cause:unknown};
 };
 
@@ -108,13 +109,30 @@ export class NativePlayerFormChange<T>{
   return true;
  }
 
- begin(actor:NativePoolActor){
+ begin(actor:NativePoolActor){this.start(actor,TRANSFORM);}
+
+ /** 08DA90 enters 056AD0 once, then 057060 returns the actor to movement 0.
+  * The phase-5 task still owns the cut-in and performs the in-place swap. */
+ beginArenaReturn(actor:NativePoolActor){
+  const g=this.bindings.globals;
+  if(actor.u16(36)!==23||this.change)throw Error('Native 057CA0 invalid arena return');
+  if(((g.readWord(0x7b9364)-1)&0xffff)>2){
+   g.word(0x317d90,0);
+   actor.word(38,23);actor.word(36,TRANSFORM);
+   this.start(actor,0);
+  }
+  actor.word(38,actor.u16(36));actor.word(36,0);
+  g.dword(0x7b9360,g.readDword(0x7b9360)|4);
+ }
+
+ private start(actor:NativePoolActor,movement:0|typeof TRANSFORM){
   const b=this.bindings,g=b.globals,w=actor.workView;
   if(this.change||g.readWord(0x317d90)||actor.u16(36)!==TRANSFORM||!actor.model)throw Error('Native 056AD0 invalid form start');
-  const target:FormId=actor.characterId>=1&&actor.characterId<=3?5:1;
+  const target:FormId=movement===0?1:actor.characterId>=1&&actor.characterId<=3?5:1;
   b.clearAimUi();
   const change:Active<T>={actor,generation:actor.allocationGeneration,target,sceneFlags:g.readDword(0x7ebba0),
-   renderFlags:g.readWord(0x802be8),previousOverlay:!!g.readByte(0x76a105),overlayHidden:false,readySeen:false};
+   renderFlags:g.readWord(0x802be8),movement,presentationTicks:0,
+   previousOverlay:!!g.readByte(0x76a105),overlayHidden:false,readySeen:false};
   this.change=change;
   actor.stageFlags|=1;g.dword(0x2e4504,1);
   g.dword(0x7ebba0,change.sceneFlags|0x4000);g.word(0x802be8,change.renderFlags|2);g.word(0x317d90,target);
@@ -140,9 +158,10 @@ export class NativePlayerFormChange<T>{
    return;
   }
   try{
-   if(t.actor!==actor||t.generation!==actor.allocationGeneration||actor.u16(36)!==TRANSFORM)
+   if(t.actor!==actor||t.generation!==actor.allocationGeneration||actor.u16(36)!==t.movement)
     throw Error('Native 056AD0 lost player lease');
    if(t.failure)throw Error('Native CE430 form resources unavailable',t.failure);
+   t.presentationTicks++;
    actor.stageFlags|=1;g.dword(0x2e4504,1);
    const w=actor.workView,phase=w.getInt16(112,true);
    if(phase===3&&t.movie?.bytes[6]){this.end(t,false);return;}
@@ -179,7 +198,8 @@ export class NativePlayerFormChange<T>{
 
  /** 11FA90's solid packet is retained by the common UI submission. */
  background():NativeUiSolidWork[]{
-  if(!this.change)return [];
+  const t=this.change;
+  if(!t||(t.movement===0&&t.presentationTicks>1))return [];
   return [{texture:null,bucket:4102,order:0,positions:[0,0,960,0,0,544,960,544],
    uvs:[0,0,0,0,0,0,0,0],color:[0,0,0,1]}];
  }
@@ -197,8 +217,8 @@ export class NativePlayerFormChange<T>{
   }finally{
    g.dword(0x7ebba0,(g.readDword(0x7ebba0)&~0x4000)|(cancelled?t.sceneFlags&0x4000:0));
    g.word(0x802be8,(g.readWord(0x802be8)&~2)|(cancelled?t.renderFlags&2:0));g.word(0x317d90,0);
-   if(t.actor.allocationGeneration===t.generation&&t.actor.u16(36)===TRANSFORM){
-    t.actor.word(38,TRANSFORM);t.actor.word(36,0);
+   if(t.actor.allocationGeneration===t.generation&&t.actor.u16(36)===t.movement){
+    t.actor.word(38,t.movement);t.actor.word(36,0);
     t.actor.workView.setUint32(100,t.actor.workView.getUint32(100,true)&~2,true);
    }
   }

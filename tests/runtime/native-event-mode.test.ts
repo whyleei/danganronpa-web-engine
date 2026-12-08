@@ -2195,7 +2195,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   const preloader=new NativeCharacterPreloader(characters,resources,state);
   const factory=new NativePlayerCreation(characters,pool,placement,{worldFlags:()=>0,initialPosition:()=>record.position,
    modelVisibility:()=>0,preload:id=>preloader.prepare(id),work22:()=>0,
-   update:unexpected,enterState1:unexpected,motionBanks:unexpected,camera:unexpected});
+   update:unexpected,enterState1:unexpected,motionBanks:(actor,bank)=>{bindNativePlayerMotionBanks(pool,actor,characters,bank);},camera:unexpected});
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   globals.byte(0x7eaac4,1);
   const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
@@ -2885,8 +2885,21 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
     alternate.workView.setInt32(248,-1,true);
     const aura=new NativePlayerAura(resources,particles);
     await aura.prepare();
+    const formPath=nativeUiResourcePath(NATIVE_FORM_MOVIES[1],27,3);
+    const formPak=await read(formPath);
+    const formUi=new NativeUiResources({textureLifetime:'managed',worldFlags:()=>b.world.flags,
+     allocationPolicy:()=>({heapTag:29,forcePool:false}),resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+     load:async path=>{assert.equal(path,formPath);return formPak;},occupied:()=>false,releaseTexture:()=>{},
+     texture:async bytes=>{const texture=decodeNativeUiTexture(bytes);return {...texture,resource:texture};},timelineAudio:()=>{}});
+    const returnMusic:number[]=[];
+    const returnForm=new NativePlayerFormChange({globals,ui:formUi,random,prepare:id=>preloader.prepare(id),play:id=>cues.push(id),
+     clearAimUi:()=>{},setOverlayVisible:()=>{},updateCamera:()=>{},changeMusic:id=>returnMusic.push(id),
+     swap(actor,id){
+      factory.replacePlayerForm(actor,id);
+      b.game.nativeBoot.playerModelId=id;
+     }});
     const command=new NativePlayerUpdate(globals,b.game,params,random,undefined,{
-     actors,motion,collision:()=>map,updateWeaponCounter:()=>{},
+     actors,motion,collision:()=>map,updateWeaponCounter:()=>{},playerForm:returnForm,
      arenaInteraction:(actor,sample)=>challenge.updateArenaInteraction(actor,sample),
      updateAlternateAura:(actor,id,replace)=>aura.update(actor,id,replace),
      playFootstep:id=>cues.push(id),
@@ -3004,7 +3017,46 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      assert.equal(restoredArenaViews,1);
      assert.deepEqual(Array.from(camera.state.current),Array.from(camera.state.output));
      assert.deepEqual(cues.slice(beforeHop).filter(id=>id===1176||id===1177),[1176,1177,1176,1177]);
+
+     // Reenter from the perched player and pending finisher state. Damage, the
+     // return hop and the resident-character swap use the existing runtime.
+     await preloader.prepare(1);
+     alternate.stateId=1;
+     const playerSerial=alternate.serial,playerGeneration=alternate.allocationGeneration;
+     placement.place(alternate,[-4,-24,-5],0);
+     followUpState.setUint16(144,14,true);followUpState.setUint16(152,10,true);
+     followUpState.setInt16(148,0,true);followUpState.setInt16(96,1,true);
+     assert.ok(damage.scriptedDamageScale>0);
+     assert.equal(enemies.offerFinisherHit(followUp,generation,[0,0,0],Math.ceil(1000/damage.scriptedDamageScale)),true);
+     assert.equal(followUpState.getInt16(96,true),0);
+     traverse();assert.equal(alternate.u16(36),23);
+     for(let i=0;i<300&&alternate.u16(36)===23;i++)traverse();
+     assert.equal(alternate.u16(36),0);
+     assert.equal(alternate.u16(38),19);
+     assert.equal(globals.readWord(0x317d90),1);
+     assert.equal(globals.readWord(0x802be8)&2,2);
+     assert.equal(globals.readDword(0x7b9360)&4,4);
+     assert.equal(returnForm.background().length,1);
+     await new Promise<void>(resolve=>setImmediate(resolve));
+     let submitted=0;
+     for(let i=0;i<90&&globals.readWord(0x317d90);i++){
+      returnForm.advancePresentation(alternate,clock);
+      submitted+=formUi.advanceDisplayPass(0).length+formUi.advanceDisplayPass(1).length;
+      assert.equal(alternate.u16(36),0);
+      if(i>0)assert.equal(returnForm.background().length,0);
+     }
+     assert.ok(submitted>0);
+     assert.deepEqual(returnMusic,[1]);
+     assert.equal(alternate.characterId,1);
+     assert.equal(actors.players.player,alternate);
+     assert.equal(alternate.serial,playerSerial);assert.equal(alternate.allocationGeneration,playerGeneration);
+     assert.equal(playerBody.bytes[0],0);
+     assert.equal(restoredArenaViews,2);
+     assert.equal(globals.readWord(0x317d90),0);
+     assert.equal(globals.readWord(0x802be8)&2,0);
+     assert.equal(formUi.textures.size,0);
     }finally{
+     returnForm.cancel(alternate);formUi.dispose();
      challenge.clear();enemies.discard(followUp);
      aura.update(alternate,0);
      actors.players.player=null;
