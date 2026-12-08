@@ -2,12 +2,13 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {decodeBtx} from '../../src/formats/btx.ts';
+import {resolveNativeVoice} from '../../src/server/sound-cues.ts';
 import {decodeLin,decodeLinInstructionAt,decodeLinInstructions,prepareLinArtifact,readLinArgumentBlock,readLinChoice,readLinConfirmation,readPreparedLin} from '../../src/formats/lin.ts';
 import {NativeUiResource,NativeUiResources,nativeFlashResourcePath,nativeUiResourcePath,nativeUiChildShapeCount,type NativeUiResourceBackend} from '../../src/runtime/native-ui-resource.ts';
 import {NativeHealthHud,nativeMaximumHealth,nativeMaximumBattery} from '../../src/runtime/native-health-hud.ts';
 import {bindNativeRuntimeStorage,initializeNativeScriptStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
-import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,nativeScriptDialogueOrigin,nativeUiPak,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
+import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,nativeScriptDialogueOrigin,nativeUiPak,NATIVE_DIALOGUE_FILES,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
@@ -212,7 +213,7 @@ test('Steam tentacle presentation starts and pans the shared LLFS and BTX work f
   assert.equal(cancelled.owner.records.filter(Boolean).length,0);assert.equal(cancelled.owner.textures.size,0);
  }finally{await reader.close();}
 });
-test('Steam tentacle result waits for authored Flash and opens the failure LIN in the common context',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam tentacle result waits for authored Flash and runs the failure LIN in the common context',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const params=await reader.bytes('data/_dat/params64.bnd');
@@ -224,12 +225,50 @@ test('Steam tentacle result waits for authored Flash and opens the failure LIN i
   const load=(name:string)=>reader.bytes('data/_scr/ha/'+name),globals=host.bindGlobals({...b,gameFlags:b.game.gameFlags});
   const contexts=new NativeScriptContexts(host,globals,load);
   const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  initializeNativeUiStaticState(g);
+  g.byte(0x7b931d,3);
   const palette=readFadePalette(params),fade=new NativeFadeHost(b.fade,palette,b.modeState,globals,()=>{});
-  const {owner}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path),texture:async bytes=>{
+  const uiSound:NativeUiAudioAction[]=[];
+  const {owner}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path),timelineAudio:action=>uiSound.push(action),texture:async bytes=>{
    const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:width};
   }});
+  await owner.prepareGlobals();await owner.prepareTemporaryName();
+  host.bindRootUiEffects(()=>owner.initializeRootLinUi());
+  const sharedRecords=owner.records.filter(Boolean).length,sharedTextures=owner.textures.size;
+  const names=await reader.bytes(NATIVE_DIALOGUE_FILES.names),soundTable=await reader.bytes('data/_dat/sound64.bnd');
+  const assetPaths=new Set(reader.index.assets.map(asset=>asset.path));
+  const gameUi=new NativeGameUi(owner,b.game,g,new NativeFlashTable(await reader.bytes('data/_dat/FlashTexUV64.bnd')),()=>2);
+  const window=gameUi.eventDialoguePlayback();
+  const dialogue=new DialogueHost({nativeGlobals:globals,windowState:b.dialogueWindow,scriptText:b.scanMetadata,
+   windowReady:window.windowReady,onWindow:window.onWindow,onSpeaker:(next,previous)=>gameUi.changeDialogueSpeaker(names,next,previous)
+  });
+  const voices:number[]=[],waits:number[]=[];
+  const gameplay=new GameplayHost({stopBgm:()=>{},voice:async voice=>{
+   const cue=resolveNativeVoice(Buffer.from(soundTable),voice);
+   assert.ok(assetPaths.has(cue.acbPath)&&assetPaths.has(cue.awbPath));
+   voices.push(voice.line);
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async path=>assetPaths.has(path));
+  const portraits=new NativePortraits(owner,g,globals,params,()=>reader.bytes('data/_dat/bustupanm64.bnd'),async path=>{
+   const {width,height}=decodeNativeUiTexture(await reader.bytes(path));return {width,height,resource:width};
+  });
+  const clearScriptUi=()=>contexts.clearForMode({mode:1,modeFlags:1,
+   releaseScriptUi:()=>{flash.clear();portraits.clear();dialogue.reset();},texture:id=>owner.releaseNativeTexture(id),ui:id=>owner.releaseWithProtection(id),
+   io:()=>assert.fail('Unexpected tentacle return I/O'),call:()=>{}
+  });
+  let pumpingUi=false;
   const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const sounds:number[]=[],flags:boolean[]=[],returns:boolean[]=[];
+  const mapTable=new NativeMapTable(await reader.bytes('data/_dat/maps64.bnd'));
+  const mapTexture=async(file:string)=>{
+   const path='data/_tex_pc/'+file,{width,height}=decodeBtx(await reader.bytes(path),path);
+   return {width,height};
+  };
+  const mapResources=new NativeMapResources(path=>reader.bytes(path),row=>mapTexture(row.file),1000,undefined,mapTexture);
+  initializeNativeMapCache(b.mapCache);initializeNativeMapWorker(b.mapCache);
+  const mapCache=new NativeMapCache<Awaited<ReturnType<typeof mapResources.prepare>>>(b.mapCache,mapTable,{prepare:request=>mapResources.prepare(request)});
+  const publisher=new NativeMapPublisher(b.memory,params,{enabled:false});
+  let returnQueue:NativeModeQueue;
   let transitionBusy=true,voiceBusy=true,failureSession:ScriptSession|undefined;
   const hooks={
    setSavedFlag:(id:number,set:boolean)=>{assert.equal(id,478);flags.push(set);},stopBgm:(frames:number)=>sounds.push(-frames),cue:(id:number)=>sounds.push(id),
@@ -238,18 +277,57 @@ test('Steam tentacle result waits for authored Flash and opens the failure LIN i
     else startFadeFromColor(b.fade,frames,0,palette);
    },fadeBusy:()=>!!(b.world.flags&0x400000),transitionBusy:()=>transitionBusy,
    openFailureLin:(ids:readonly [0,0,105],signal:AbortSignal)=>openNativeTentacleFailureLin(contexts,g,ids,signal,()=>{
-    failureSession=new ScriptSession(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,host:fade},host,load);
+    failureSession=new ScriptSession(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,
+     host:{suspended:()=>pumpingUi||portraits.pending||flash.blocksDispatch,
+      execute:(c,m)=>dialogue.execute(c,m)??flash.execute(c,m)??portraits.execute(c)??fade.execute(c,m)??gameplay.execute(c,m)}},host,load);
     return failureSession;
-   },()=>{}),returnToPrevious:(retry:boolean)=>returns.push(retry)
+   },()=>{},delta=>{
+    if(dialogue.waiting)waits.push(dialogue.textIndex);
+    pumpingUi=(dialogue.waiting||dialogue.revealing)&&dialogue.updateScript(delta,{advance:dialogue.waiting,forceReveal:dialogue.revealing}).hold;
+    flash.advance();portraits.advance(delta);
+   }),returnToPrevious:(retry:boolean)=>{
+    returns.push(retry);
+    if(retry)b.world.flags|=0x40;
+    returnQueue.request(1,0,1);
+   }
   };
   for(const outcome of [2,1] as const){
+   b.modeState.submode=2;
+   b.game.setScriptCoordinates([69,6,3]);b.game.snapshot();
+   b.game.setScriptCoordinates([69,7,3]);
    const mode=await NativeTentaclePresentation.prepare(owner,params,0);mode.enter(2,id=>sounds.push(id));
    const view=new NativeTentacleView(),attacks=mode.createAttacks({inclusive:min=>min});
    const result=new NativeTentacleResult(mode,hooks);
+   returnQueue=new NativeModeQueue(b.memory,b.modeState,globals,phase=>{if(phase===6){result.dispose();mode.dispose();}},true,{
+    call(address){
+     if(address===0x1054c0)publisher.clearForGroup();
+     if(address===0xb64d0){mapCache.clearForGroup();mapResources.clearForGroup();}
+     if(address===0xa3130)return clearScriptUi();
+    },callback(m,s){
+     assert.deepEqual([m,s],[1,0]);
+     return phase=>{
+      if(phase===0)return (async()=>{
+       if(b.world.flags&0x40)b.game.restore();
+       await contexts.pushOwned(nativeGameEntryScript(b.game.scriptCoordinates,b.aux.modeByte,0));
+       const id=nativeInitialMapId(contexts.file,{work:b.game.work,flags:b.game.flags,nativeGlobals:globals,metadata:b.scanMetadata});
+       await mapCache.bootstrap(id);
+      })();
+      if(phase===2){
+       const entry=mapCache.buffers[b.mapCache.activeSlot];assert.ok(entry);
+       publisher.publish(mapTable.record(entry.id),entry.value);
+       b.world.flags&=~0x40;
+      }
+     };
+    },backgroundBusy:()=>false,fadeBusy:()=>!!(b.world.flags&0x400000),soundOwnerPresent:()=>false,screenEffectActive:()=>false,
+    retainedPlayerPresent:()=>false,releaseActors:()=>{},releaseTemporarySound:()=>assert.fail(),restorePlayer:()=>assert.fail(),drainMapJobs:()=>true
+   });
    const stage=()=>result.stage;
    const tick=(confirm=false)=>{
     result.advance(outcome,32,confirm,view);
-    if(result.stage!==-1){mode.phase5(view,attacks,clock,result.failureDialogue);owner.advanceDisplayPass(0);}
+    if(result.stage!==-1){
+     mode.phase5(view,attacks,clock,result.failureDialogue);owner.advanceDisplayPass(0);owner.advanceDisplayPass(1);
+     if(result.failureDialogue&&globals.textDelay>0)globals.textDelay=Math.max(0,globals.textDelay-32);
+    }
     fade.advance(32);
    };
    if(outcome===2){
@@ -258,10 +336,10 @@ test('Steam tentacle result waits for authored Flash and opens the failure LIN i
     assert.deepEqual(sounds,[42,-24,455,1026]);
     tick(true);
     for(let i=0;i<480&&stage()!==28;i++)tick();
-    assert.equal(stage(),28);assert.equal(owner.records.filter(Boolean).length,7);
+    assert.equal(stage(),28);assert.equal(owner.records.filter(Boolean).length,sharedRecords+7);
     tick();assert.deepEqual(returns,[]);
     transitionBusy=false;tick();
-    assert.deepEqual(returns,[false]);assert.equal(owner.records.filter(Boolean).length,0);
+    assert.deepEqual(returns,[false]);assert.equal(owner.records.filter(Boolean).length,sharedRecords);
    }else{
     for(let i=0;i<480&&stage()!==51;i++)tick();
     assert.equal(stage(),51);
@@ -272,11 +350,27 @@ test('Steam tentacle result waits for authored Flash and opens the failure LIN i
     assert.deepEqual(contexts.coordinates,[0,0,105]);assert.equal(contexts.execution?.machine,failureSession?.machine);
     tick();assert.equal(failureSession?.machine.pc,25);assert.equal(result.failureDialogue,true);
     assert.equal(b.world.flags&0x400000,0x400000);
-    result.dispose();assert.equal(g.readByte(0x76a195),0);assert.equal(failureSession?.phase,'stopped');
-    await contexts.pop(0);
-    assert.equal(host.depth,8);
+    for(let i=0;i<1800&&stage()!==12;i++){
+     tick();
+     if(i%16===0)await delay(1);else await settleIo();
+    }
+    assert.equal(stage(),12,`Failure LIN PC ${failureSession?.machine.pc}, phase ${failureSession?.phase}`);
+    assert.deepEqual(voices,[202,203,111]);assert.deepEqual(waits,[0,1,2]);
+    assert.equal(g.readByte(0x76a195),0);assert.equal(host.depth,8);
+    assert.equal(flash.owns(0),false);
+    tick(true);
+    for(let i=0;i<480&&stage()!==14;i++)tick();
+    assert.equal(stage(),14);tick(true);
+    for(let i=0;i<480&&stage()!==-1;i++)tick();
+    assert.equal(stage(),-1);assert.deepEqual(returns,[false,true]);
    }
-   result.dispose();mode.dispose();assert.equal(owner.textures.size,0);
+   for(let i=0;i<24&&returnQueue.pending;i++){returnQueue.pump(32);await returnQueue.settled();}
+   assert.equal(returnQueue.pending,false);
+   assert.deepEqual(contexts.coordinates,outcome===2?[69,7,3]:[69,6,3]);
+   assert.equal(publisher.active?.id,outcome===2?130:134);
+   assert.equal(b.world.flags&0x40,0);
+   await clearScriptUi();
+   assert.equal(owner.textures.size,sharedTextures);
   }
   // Route the authored selector through the existing mode queue and its phase callbacks.
   const cues:number[]=[],stopped:number[]=[],positions:(number|undefined)[]=[];
@@ -308,7 +402,9 @@ test('Steam tentacle result waits for authored Flash and opens the failure LIN i
   for(let i=0;i<165;i++){queue.dispatchPhase(3);queue.dispatchPhase(5);}
   assert.deepEqual(cues,[42,438,439]);assert.deepEqual(stopped,[438]);
   assert.equal(positions[0],894);assert.equal(positions[15],448);assert.equal(positions[164],undefined);
-  queue.dispatchPhase(6);assert.deepEqual(stopped,[438,439]);assert.equal(owner.textures.size,0);
+  queue.dispatchPhase(6);assert.deepEqual(stopped,[438,439]);assert.equal(owner.textures.size,sharedTextures);
+  publisher.clearForGroup();mapCache.clearForGroup();mapResources.clearForGroup();
+  owner.dispose();
  }finally{await reader.close();}
 });
 test('Steam novel LIN keeps successive lines on the original page and animates the real wait icon',{skip:!existsSync('dataset.local.json')},async()=>{

@@ -24,14 +24,20 @@ export async function openNativeTentacleFailureLin(contexts:NativeScriptContexts
   try{if(installed)await contexts.pop(0);}finally{releaseGate();}
   throw error;
  }
- let released=false,popping=false,fault:{cause:unknown}|undefined;
+ let released=false,popping=false,returned=false,fault:{cause:unknown}|undefined;
  const depth=contexts.host.depth;
  const ownsContext=()=>contexts.host.depth<=depth&&contexts.execution?.machine===session.machine;
  return {
-  active(){return !released&&(popping||!!fault||ownsContext());},
+  active(){
+   if(released||returned)return false;
+   if(!popping&&!fault&&!ownsContext())throw Error('Steam tentacle LIN execution owner changed');
+   return true;
+  },
   update(delta){
    if(fault)throw Error('Steam tentacle LIN return failed',{cause:fault.cause});
-   if(released||popping)return;
+   if(released)return;
+   // After the LIN frame is popped, A3DB0 still pumps A86D0 on the empty stack.
+   if(popping||returned){advanceUi?.(delta);return;}
    if(!ownsContext())throw Error('Steam tentacle LIN execution owner changed');
    advanceUi?.(delta);
    const event=session.update(delta,undefined,()=>beforeDispatch(delta,session));
@@ -39,7 +45,7 @@ export async function openNativeTentacleFailureLin(contexts:NativeScriptContexts
    if(event?.kind==='return'){
     if(contexts.host.depth!==depth)throw Error('Steam tentacle LIN returned from another stack depth');
     popping=true;
-    void contexts.pop(0).catch(cause=>{fault={cause};}).finally(()=>{popping=false;});
+    void contexts.pop(0).then(()=>{returned=true;},cause=>{fault={cause};}).finally(()=>{popping=false;});
    }
   },
   release(){
@@ -178,7 +184,7 @@ export class NativeTentacleResult<T> {
     if(!this.failure)return;
     if(this.failure.active()){this.failureLayer=true;this.failureHold=8;}
     if(this.failureHold>0){
-     if(this.failure.active())this.failure.update(delta);
+     this.failure.update(delta);
      this.failureHold--;
     }else{
      this.releaseFailure();
