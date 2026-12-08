@@ -3622,6 +3622,75 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.ok(model.position[0]<13.999);
     combat.clearFlightAction();
     assert.equal(combat.actionPending,false);
+
+    work.setFloat32(196,enemy.getInt16(32,true)*Math.fround(.01),true);
+    const arena={...home,target};
+    placement.place(source,[4,3,1.25],0);
+    placement.place(target,[7,3,0],0);
+    combat.startFlightAction(80,0,true,queue.variables,{activeMissiles:()=>0,arena});
+    const trackStart=Math.hypot(model.position[0],model.position[1]);
+    let trackTicks=0;
+    for(;trackTicks<180&&combat.actionPending;trackTicks++){
+     motion.update(model,clock);combat.faceFlightTarget(clock,target);combat.advanceFlightAction(clock,motion);
+     assert.deepEqual([...model.position],[...source.physics!.position]);
+     assert.equal(model.position[2],1.25);
+    }
+    assert.ok(trackTicks>=60&&trackTicks<180);
+    assert.ok(Math.hypot(model.position[0],model.position[1])>trackStart+5);
+
+    for(const decision of [0,1]){
+     let rolls=0;
+     placement.place(source,[14,0,.75],0);
+     combat.startFlightAction(98,1000,true,queue.variables,{activeMissiles:()=>0,arena:{...arena,randomInclusive:(lo,hi)=>{
+      assert.deepEqual([lo,hi],[0,1]);rolls++;return decision;
+     }}});
+     assert.equal(rolls,1);
+     assert.ok(source.physics!.flags&1);
+     for(let tick=0;tick<180&&combat.actionPending;tick++){
+      motion.update(model,clock);combat.faceFlightTarget(clock,target);combat.advanceFlightAction(clock,motion);
+      assert.deepEqual([...model.position],[...source.physics!.position]);
+      assert.equal(model.position[2],.75);
+     }
+     assert.equal(combat.actionPending,false);
+     assert.ok(model.position[1]*(decision?1:-1)>.1);
+     assert.ok(Math.abs(Math.hypot(model.position[0],model.position[1])-14)<1);
+    }
+    placement.place(source,[3,3,0],0);placement.place(target,[9,3,0],0);
+    const ascentCue=cues.length;
+    combat.startFlightAction(100,0,true,queue.variables,{activeMissiles:()=>0,arena});
+    assert.equal(combat.aiState.ascentActive,true);
+    assert.deepEqual(cues.slice(ascentCue),[338]);
+    for(let tick=0;tick<240&&combat.actionPending;tick++){
+     motion.update(model,clock);combat.faceFlightTarget(clock,target);combat.advanceFlightAction(clock,motion);
+     assert.deepEqual([...model.position],[...source.physics!.position]);
+    }
+    const launchHeight=model.position[2];
+    assert.equal(combat.actionPending,false);
+    assert.ok(launchHeight>0);
+    assert.equal(channel.clip,29);
+
+    combat.startFlightAction(58,0,true,queue.variables,{activeMissiles:()=>0,arena});
+    const diveClips=new Set<number>();
+    const diveStartX=model.position[0];
+    for(let tick=0;tick<380&&combat.actionPending;tick++){
+     motion.update(model,clock);combat.faceFlightTarget(clock,target);combat.advanceFlightAction(clock,motion);
+     assert.deepEqual([...model.position],[...source.physics!.position]);
+     if(tick===0)assert.ok(model.position[0]-diveStartX>.04&&model.position[0]-diveStartX<.051);
+     diveClips.add(channel.clip);
+    }
+    assert.equal(combat.actionPending,false);
+    assert.deepEqual([...diveClips],[30,31]);
+    assert.ok(model.position[0]>9&&model.position[2]<launchHeight);
+    assert.equal(source.physics!.flags&1,0);
+    combat.startFlightAction(101,400,true,queue.variables,{activeMissiles:()=>0,arena});
+    assert.equal(combat.aiState.ascentActive,false);
+    assert.equal(combat.actionPending,false);
+    placement.place(source,[13,0,0],0);placement.place(target,[14.5,0,0],0);
+    const skippedCue=cues.length;
+    combat.startFlightAction(100,0,true,queue.variables,{activeMissiles:()=>0,arena});
+    assert.equal(work.getInt16(190,true),101);
+    assert.equal(cues.length,skippedCue);
+    assert.equal(combat.actionPending,false);
    }finally{combat.disposeBooster();}
    assert.equal(actors.owns(booster),false);
    enemies.clearProjectiles();
@@ -3631,7 +3700,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    // A resident player target is supplied. Enemy placement, first AI selection
    // and action dispatch enter through the same owners as the game's phase 4.
    target.characterId=1;target.flags|=1;target.stageFlags=0;actors.players.player=target;
-   placement.place(target,[15,0,0],0);
+   const playerPosition=sourceRows.find(row=>row.type==='player'&&row.group===1)!.position;
+   placement.place(target,playerPosition,0);
    const lin=decodeLin(await read('data/_scr/ha/e62_000_002.lin'));
    await contexts.pop();h.commit([62,0,2],lin);contexts.attachCurrent(lin);
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,
@@ -3658,9 +3728,9 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.equal(registered.workView.getInt16(190,true),0);
    try{
     const seen:number[]=[],cueStart=cues.length;
-    let moved=false,shotChecked=false;
-    const offerShot=()=>enemies.offerStandardHit(registered,[15,0,0],[...registered.model!.position],0,100,false);
-    for(let frame=0;frame<900;frame++){
+    let moved=false,shotChecked=false,orbitTicks=0,dived=false,returned=false;
+    const offerShot=()=>enemies.offerStandardHit(registered,playerPosition,[...registered.model!.position],0,100,false);
+    for(let frame=0;frame<5200;frame++){
      for(const active of actors.ordered())if(active instanceof NativePoolActor&&active.model){
       active.model.flags&=~0x1000;motion.update(active.model,clock);
      }
@@ -3681,12 +3751,15 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
       assert.equal(registered.workView.getInt16(80,true),guardedHp);
       assert.equal(offerShot(),true);shotChecked=true;
      }
-     if(seen.length===7&&(registered.model!.channels[0]!.flags&1))break;
+     if(action===58&&registered.model!.channels[0]!.clip===31)dived=true;
+     if(action===80){orbitTicks++;if(dived){returned=true;break;}}
     }
     assert.ok(moved&&shotChecked);
-    assert.deepEqual(seen,[78,1,79,54,12,87,78]);
+    assert.deepEqual(seen.slice(0,7),[78,1,79,54,12,87,78]);
+    assert.ok(orbitTicks>60&&returned,JSON.stringify(seen));
+    assert.ok(seen.includes(98)&&seen.includes(100)&&seen.includes(58),JSON.stringify(seen));
     assert.deepEqual(liveFlags(),[1490]);
-    assert.equal(cues.slice(cueStart).filter(id=>id===NATIVE_BOSS_MISSILE_LAUNCH_CUE).length,2);
+    assert.ok(cues.slice(cueStart).filter(id=>id===NATIVE_BOSS_MISSILE_LAUNCH_CUE).length>=2);
     assert.equal(registered.model!.u32(248)&0x40000,0x40000);
     assert.ok([...actors.ordered()].some(part=>part.id===268&&part.model?.parent===registered.model));
    }finally{enemies.discard(registered);actors.players.player=null;await contexts.pop();}

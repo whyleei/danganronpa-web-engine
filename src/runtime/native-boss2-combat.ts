@@ -11,7 +11,7 @@ import {nativeBearing,nativeTurn} from './player-controller.ts';
 export const NATIVE_BOSS2_BOOSTER_MODEL=268;
 export const NATIVE_BOSS2_BOOSTER_EFFECT=75;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
-export const NATIVE_BOSS2_ACTION_CUES=[340,344,345,347] as const;
+export const NATIVE_BOSS2_ACTION_CUES=[338,340,344,345,347] as const;
 
 const f=Math.fround;
 const clipProgram=(semantic:number)=>Int32Array.of(28,semantic,0,0,11,0,75);
@@ -19,15 +19,38 @@ const clipProgram=(semantic:number)=>Int32Array.of(28,semantic,0,0,11,0,75);
 const flightPrograms=new Map<number,Int32Array>([
  [119,clipProgram(128)],[120,Int32Array.of(28,130,0,0,11,0,24,344,75)],
  [121,Int32Array.of(19,28,129,0,1,11,0,8,30,75)],
+ [122,Int32Array.of(19,28,129,0,0,11,0,28,129,0,0,11,0,75)],
  [124,clipProgram(119)],[125,clipProgram(120)],[126,clipProgram(131)],[127,clipProgram(132)],
+ [128,Int32Array.of(19,29,164,0,0,11,0,75)],
  [129,clipProgram(17)],[130,clipProgram(23)],[131,Int32Array.of(8,8,28,28,0,0,11,0,75)],[132,clipProgram(32)],
- [134,clipProgram(134)],[135,clipProgram(135)],[136,clipProgram(136)],[137,clipProgram(137)],
+ [133,Int32Array.of(28,156,0,1,8,120,75)],
+ [134,clipProgram(134)],[135,clipProgram(135)],[136,clipProgram(136)],[137,clipProgram(137)],[138,clipProgram(165)],
 ]);
 const launcherCommands=new Map<number,number>([[53,-1],[54,340],[86,-1],[87,-1],[88,345],[89,-1],[90,347],[91,-1]]);
 type FlightMove={point:WorldPoint;speed:number;blend:number};
-type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;faceTarget:boolean;heading:number};
+type OrbitBase={center:WorldPoint;radius:number;speed:number;correction:number};
+type FlightOrbit=OrbitBase&({kind:'target';target:NativePoolActor;generation:number;avoidance:number}
+ |{kind:'sweep';angle:number;turn:number;blend:number});
+type FlightManeuver={kind:'rise';point:WorldPoint;velocity:number}
+ |{kind:'dive';direction:WorldPoint;start:WorldPoint;span:number;height:number;endZ:number;speed:number;blend:number;braking:boolean};
+type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;faceTarget:boolean;heading:number};
+export type NativeBossFlightArena={center:WorldPoint;camera:WorldPoint;target?:NativePoolActor;
+ randomInclusive?:(minimum:number,maximum:number)=>number};
 
 function flightDistance(x:number,y:number,z:number){return f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));}
+function flightUnit(x:number,y:number,z:number,length:number):WorldPoint{
+ if(length<f(.000001))return [0,0,1];
+ const inv=f(1/length);
+ return [f(x*inv),f(y*inv),f(z*inv)];
+}
+function arenaRadius(actor:NativePoolActor,center:WorldPoint){
+ const placement=actor.eventPlacement;
+ if(!placement||placement.byteLength<108)throw Error('Native 0094BF boss arena record unavailable');
+ const record=new DataView(placement.buffer,placement.byteOffset,placement.byteLength);
+ const radius=flightDistance(f(record.getFloat32(100,true)-center[0]),f(record.getFloat32(104,true)-center[1]),0);
+ if(!Number.isFinite(radius))throw Error('Native 0094BF boss arena radius invalid');
+ return radius;
+}
 
 type BossBooster={
  actor:NativePoolActor|null;
@@ -69,6 +92,7 @@ export class NativeBoss2Combat{
  private booster?:BossBooster;
  private boostEmitter?:NativeEmitterHandle;
  private flight?:FlightAction;
+ private orbitBlend=0;
  constructor(actor:NativePoolActor,tuning:DataView,queue:BossActionQueue){
   this.actor=actor;this.queue=queue;this.generation=actor.allocationGeneration;this.gravity=actor.physics?.gravity;
   this.firstArmour=tuning.getInt16(0xd2,true);this.secondArmour=tuning.getInt16(0xd4,true);
@@ -82,12 +106,12 @@ export class NativeBoss2Combat{
  /** 009F10 starts the action selected by the existing queue. Motion and
   * movement keep their native completion conditions on the same actor. */
  startFlightAction(command:number,argument:number,secondPhase:boolean,variables:Int16Array,
-  options:{activeMissiles:()=>number;arena?:{center:WorldPoint;camera:WorldPoint}}){
+  options:{activeMissiles:()=>number;arena?:NativeBossFlightArena}){
   const {actor}=this,model=actor.model,body=actor.physics,work=actor.workView;
   this.reflectionReceiver(actor);
   if(!model||!body||!model.channels[0]||this.gravity===undefined||!this.booster?.current())throw Error('Native 009F10 flight actor owner unavailable');
   if(this.flight)throw Error('Native 009F10 flight action still running');
-  let program:number|undefined,move:FlightMove|undefined,sound=-1,boost=0;
+  let program:number|undefined,move:FlightMove|undefined,orbit:FlightOrbit|undefined,maneuver:FlightManeuver|undefined,sound=-1,boost=0;
   switch(command){
    case 1:case 7:{
     const placement=actor.eventPlacement;
@@ -110,6 +134,52 @@ export class NativeBoss2Combat{
    }
    case 78:if(!this.boostEmitter){program=119;boost=1;}break;
    case 79:if(this.boostEmitter){program=120;boost=-1;}break;
+   case 80:case 98:{
+    const {arena}=options;
+    if(!arena||!Number.isFinite(argument))throw Error('Native 029160 boss orbit origin or argument unavailable');
+    const {center}=arena,radius=arenaRadius(actor,center);
+    const correction=f(argument/f(1000));
+    if(command===80){
+     const {target}=arena,avoidance=work.getFloat32(196,true);
+     const speed=f(Math.trunc(f(work.getFloat32(52,true)*(secondPhase?1:1.5)))*f(.01));
+     if(!target?.model||!Number.isFinite(speed)||speed<0||!(avoidance>0&&Number.isFinite(avoidance)))
+      throw Error('Native 029160 boss tracking orbit input unavailable');
+     orbit={kind:'target',center,radius,speed,correction:correction||1,target,generation:target.allocationGeneration,avoidance};
+     program=121;
+    }else{
+     if(!arena.randomInclusive)throw Error('Native 028F20 boss orbit random owner unavailable');
+     const speed=f(secondPhase?.25:.45),direction=arena.randomInclusive(0,1)?1:-1;
+     orbit={kind:'sweep',center,radius,speed,correction,angle:nativeBearing(center,[...model.position]),
+      turn:f(f(speed*f(.08))*direction),blend:0};
+     program=122;
+    }
+    boost=1;
+    break;
+   }
+   case 58:case 100:{
+    if(command===58&&!this.aiState.ascentActive)break;
+    const {arena}=options,focus=arena?.target?.model?.position;
+    if(!arena||!focus)throw Error('Native 009F10 boss flank and target unavailable');
+    const [x,y,z]=model.position,[tx,ty,tz]=focus,[cx,cy]=arena.center;
+    const dx=f(tx-x),dy=f(ty-y),distance=flightDistance(dx,dy,0);
+    const remaining=f(arenaRadius(actor,arena.center)-flightDistance(f(tx-cx),f(ty-cy),0));
+    if(command===100){
+     if(distance<4&&remaining<1){actor.stageFlags&=~1;body.flags&=~1;body.gravity=this.gravity;return;}
+     maneuver={kind:'rise',point:[x,y,f(z+f(5.5))],velocity:f(.04)};
+     program=128;sound=338;
+    }else{
+     const [ux,uy]=flightUnit(dx,dy,0,distance);
+     const vx=f(f(tx+f(ux*remaining))-x),vy=f(f(ty+f(uy*remaining))-y),vz=f(tz-z);
+     const height=f(Math.abs(vz));
+     if(!(height>0))throw Error('Native 029C90 boss dive height unavailable');
+     maneuver={kind:'dive',direction:flightUnit(vx,vy,vz,flightDistance(vx,vy,vz)),start:[x,y,z],
+      span:flightDistance(vx,vy,0),height,endZ:tz,speed:f(.25),blend:0,braking:false};
+     program=133;
+    }
+    boost=1;
+    break;
+   }
+   case 101:if(this.aiState.ascentActive){this.aiState.ascentActive=false;boost=1;}break;
    case 11:program=129;break;
    case 12:if(options.activeMissiles()<3){program=130;boost=-1;}break;
    case 13:case 15:program=131;boost=-1;break;
@@ -124,8 +194,14 @@ export class NativeBoss2Combat{
   const words=program===undefined?null:flightPrograms.get(program);
   if(words===undefined)throw Error('Native 02A300 class 9 action program unavailable');
   actor.stageFlags&=~1;body.flags&=~1;body.gravity=this.gravity;work.setInt16(190,command,true);
+  if(orbit?.kind==='sweep'||maneuver){body.flags|=1;}
+  if(maneuver?.kind==='rise'){
+   body.contactFlags=0;this.aiState.ascentActive=true;
+  }else if(maneuver?.kind==='dive'){
+   body.gravity=f(body.gravity*f(.5));this.aiState.actionTicks=1;
+  }
   if(words)this.flight={sequence:{words,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers:new Float32Array(8),timerIndex:0,
-   variables,propagateMotion:false},move,faceTarget:false,heading:work.getFloat32(176,true)};
+   variables,propagateMotion:false},move,orbit,maneuver,faceTarget:false,heading:work.getFloat32(176,true)};
   if(sound>=0)this.booster.sound(sound,[...model.position]);
   if(boost===1)this.startBooster(actor);
   if(boost===-1)this.stopBooster();
@@ -170,9 +246,87 @@ export class NativeBoss2Combat{
    },
    playCue:id=>this.booster!.sound(id,[...model.position]),
   },delta);
+  if(task.maneuver){
+   if(!this.advanceManeuver(task,delta,finished))return false;
+   this.flight=undefined;
+   return true;
+  }
+  if(task.orbit&&(!finished||task.orbit.kind==='target'))this.advanceOrbit(task.orbit,delta,model.position,body.position);
   if(!finished&&(!task.move||this.advanceFlightMove(task.move,delta)))return false;
   this.flight=undefined;
   return true;
+ }
+
+ /** 026EB0 samples the vertical impulse; 027060 runs the dive then brakes
+  * while the landing program completes. Both update the canonical body. */
+ private advanceManeuver(task:FlightAction,delta:number,finished:boolean){
+  const {model,physics:body}=this.actor;
+  const position=model!.position,flight=task.maneuver!;
+  if(flight.kind==='rise'){
+   const [x,y,z]=position,[gx,gy,gz]=flight.point;
+   const remaining=flightDistance(f(x-gx),f(y-gy),f(z-gz));
+   if(remaining<f(10*f(.1)))flight.velocity=f(flight.velocity*f(.95));
+   if(remaining<f(.1))body!.flags&=~1;
+   if(body!.flags&1)position[2]=f(z+f(delta*flight.velocity));
+  }else{
+   if(flight.braking){
+    flight.speed=f(flight.speed*f(.9));
+   }else{
+    flight.blend=Math.min(1,f(flight.blend+f(.2)));
+   }
+   const distance=f(f(delta*flight.speed)*(flight.braking?1:flight.blend));
+   for(let axis=0;axis<3;axis++)position[axis]=f(position[axis]+f(distance*flight.direction[axis]));
+   if(!flight.braking){
+    const span=flightDistance(f(position[0]-flight.start[0]),f(position[1]-flight.start[1]),0);
+    if(span>=flight.span){
+     flight.braking=true;body!.flags&=~1;
+     task.sequence.words=flightPrograms.get(138)!;
+     task.sequence.pc=task.sequence.lastOpcode=task.sequence.delay=task.sequence.initialDelay=0;
+    }
+    position[2]=f(position[2]-f(f(f(Math.abs(f(flight.endZ-position[2])))/flight.height)*f(.6)));
+    finished=false;
+   }
+  }
+  for(let axis=0;axis<3;axis++)body!.position[axis]=position[axis];
+  return finished;
+ }
+
+ /** 025B90/025590 share the radial correction and publish XY to model and body. */
+ private advanceOrbit(orbit:FlightOrbit,delta:number,position:WorldPoint,body:WorldPoint){
+  const [x,y,z]=position,[cx,cy,cz]=orbit.center;
+  let angle:number,aimZ=0;
+  if(orbit.kind==='target'){
+   const {target}=orbit;
+   if(target.allocationGeneration!==orbit.generation||!target.model)throw Error('Native 025B90 boss orbit target released');
+   const [tx,ty,tz]=target.model.position,dx=f(x-tx),dy=f(y-ty),dz=f(z-tz);
+   const range=flightDistance(dx,dy,dz),away=flightUnit(dx,dy,dz,range);
+   const towardCenter=flightUnit(f(cx-tx),f(cy-ty),f(cz-tz),flightDistance(f(cx-tx),f(cy-ty),f(cz-tz)));
+   let adjustment=f(f(Math.max(0,f(1-f(range/orbit.avoidance)))*10)*f(Math.PI/180));
+   if(f(f(towardCenter[0]*away[1])-f(towardCenter[1]*away[0]))<0)adjustment=-adjustment;
+   const radial=flightUnit(f(x-cx),f(y-cy),f(z-cz),flightDistance(f(x-cx),f(y-cy),f(z-cz)));
+   const bearing=f(Math.atan2(radial[1],radial[0]));
+   angle=f((bearing<0?f(bearing+f(2*Math.PI)):bearing)-adjustment);
+   aimZ=f(-z);
+  }else{
+   angle=orbit.angle=f(orbit.angle+orbit.turn);
+  }
+  const targetX=f(cx+f(f(Math.cos(angle))*orbit.radius)),targetY=f(cy+f(f(Math.sin(angle))*orbit.radius));
+  this.projectOrbit(orbit,delta,position,body,targetX,targetY,aimZ);
+ }
+
+ private projectOrbit(orbit:FlightOrbit,delta:number,position:WorldPoint,body:WorldPoint,goalX:number,goalY:number,az:number){
+  const [x,y,z]=position,[cx,cy,cz]=orbit.center;
+  const ax=f(goalX-x),ay=f(goalY-y),distance=flightDistance(ax,ay,az);
+  const step=Math.min(f(orbit.speed*delta),f(f(orbit.speed*distance)*delta));
+  const old=orbit.kind==='target'?this.orbitBlend:orbit.blend,decay=f(old*f(.8));
+  const blend=step<f(.01)?0:decay>=1?1:f(decay+f(.1));
+  if(orbit.kind==='target')this.orbitBlend=blend;else orbit.blend=blend;
+  const [ux,uy,uz]=flightUnit(ax,ay,az,distance),travel=f(step*blend);
+  const dx=f(f(x+f(ux*travel))-cx),dy=f(f(y+f(uy*travel))-cy),dz=f(f(z+f(uz*travel))-cz);
+  const length=flightDistance(dx,dy,dz),direction=flightUnit(dx,dy,dz,length);
+  const radius=f(length+f(f(f(orbit.radius-length)*f(.2))*orbit.correction));
+  position[0]=body[0]=f(cx+f(direction[0]*radius));
+  position[1]=body[1]=f(cy+f(direction[1]*radius));
  }
 
  private advanceFlightMove(move:FlightMove,delta:number){
@@ -258,6 +412,7 @@ export class NativeBoss2Combat{
   const booster=this.booster,model=this.actor.model;
   if(!this.boostEmitter)return;
   this.boostEmitter.stop();this.boostEmitter=undefined;
+  this.orbitBlend=0;
   if(!booster?.current()||!model)return;
   booster.sound(NATIVE_BOSS2_BOOSTER_CUES[1],[...model.position]);
   if(booster.actor)this.boosterClip(booster.actor,2);

@@ -21,7 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NativeBoss2Combat} from './native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NativeBoss2Combat,type NativeBossFlightArena} from './native-boss2-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
@@ -3542,7 +3542,7 @@ export class NativePlacedEnemies<T> {
  }
  /** 035990 advances the same queue until an action task is created. */
  queueBoss2Flight(actor:NativePoolActor,combat:NativeBoss2Combat,queue:NativeAiQueueState,secondPhase:boolean,
-  arena?:{center:WorldPoint;camera:WorldPoint}){
+  arena?:NativeBossFlightArena){
   const pool=this.projectiles;
   if(!pool||!this.factory.pool.lifecycle.owns(actor))throw Error('Native 035990 boss controller or projectile registry unavailable');
   combat.reflectionReceiver(actor);
@@ -3967,7 +3967,7 @@ export class NativePlacedEnemies<T> {
    const center=boss2.arenaOrigin();
    if(!center)throw Error('Native 0094BF live class 9 map origin unavailable');
    const camera:WorldPoint=[surfaceGlobals.readFloat(0x802cc4),surfaceGlobals.readFloat(0x802cc8),surfaceGlobals.readFloat(0x802ccc)];
-   this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,{center,camera});
+   this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,{center,camera,target:player,randomInclusive:controller.ai.random.inclusive});
   }
   controller.advance(controller.alternateArmour);
  }
