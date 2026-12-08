@@ -204,10 +204,24 @@ test('Steam e04_174 EVTPTC and EVTMDL borrow only the live event model pose',{sk
     });
     const active={index:0,flags:2,durationTicks:320,elapsedTicks:32,frozen:false,initial:false,setup:false};
     try{
-     sampleNativeEventParticle(particle,tasks,active,owner,clock);
      const original=new DataView(row.buffer,row.byteOffset,row.byteLength);
-     assert.deepEqual(emitterSamples.at(-1)?.position,[80,84,88].map(at=>original.getFloat32(at,true)));
+     const initial=[80,84,88].map(at=>original.getFloat32(at,true));
+     sampleNativeEventParticle(particle,tasks,{...active,frozen:true},owner,clock);
+     assert.deepEqual(emitterSamples,[{position:initial,heading:0,size:1}]);
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(emitterSamples.length,2);
+     assert.deepEqual(emitterSamples.at(-1)?.position,initial);
      effects.advanceEmitters(32);effects.advanceParticles(32,1);assert.ok(effects.pools.particleCount>0);
+     endNativeEventParticle(particle);
+
+     const occupied=Array.from({length:effects.pools.emitterCapacity-effects.pools.emitterCount},
+      ()=>effects.start(resources.effects.get(effect)!,[0,0,0])!);
+     assert.equal(effects.pools.emitterCount,effects.pools.emitterCapacity);
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(particle.eventParticle,null);
+     occupied.forEach(handle=>handle.cancelBeforeUpdate());
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(particle.eventParticle,null);
      endNativeEventParticle(particle);
 
      sampleNativeEventModel(parent,tasks,active,modelOwner,clock);
@@ -222,7 +236,10 @@ test('Steam e04_174 EVTPTC and EVTMDL borrow only the live event model pose',{sk
      attachment.fill(0,2632,2664);attachment.set(psca.subarray(at,end),2632);
      particle.records[0]=attachment;
      placement.heading(attached,Math.fround(Math.PI/2));model.flags&=~0x1000;
+     const beforeAttach=emitterSamples.length;
      sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.deepEqual(emitterSamples[beforeAttach],{position:initial,heading:0,size:1});
+     assert.equal(emitterSamples.length,beforeAttach+2);
      assert.equal(particle.particleAttachment?.model,model);assert.equal(particle.particleAttachment?.part,1);
      const matrix=new Float32Array(16);pose.renderPalette(model,[1],matrix);
      const expected=[12,13,14].map((index,i)=>Math.fround(Math.fround(matrix[i]*2)+matrix[index]));

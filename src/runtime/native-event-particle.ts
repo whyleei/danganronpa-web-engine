@@ -52,22 +52,19 @@ export function sampleNativeEventParticle(task:NativeEventTask,tasks:readonly Na
   memory.setInt32(148,elapsed,true);
   if(changed)task.particleAttachment=undefined;
  }
- const handle=task.eventParticle;
+ let handle=task.eventParticle;
  if(sample.setup||handle===null||handle&&!handle.alive())return;
- let effect;
+ const v=new DataView(row.buffer,row.byteOffset,row.byteLength);
  if(!handle){
   const name=nativeEventParticleName(row),id=name?owner.resources.effectId(name):null;
   if(id===null)return;
-  effect=owner.resources.effects.get(id);
+  const effect=owner.resources.effects.get(id);
   if(!effect)throw Error('Native 070300 EVTPTC effect is not resident: '+id);
-  if(sample.frozen){
-   const v=new DataView(row.buffer,row.byteOffset,row.byteLength);
-   task.eventParticle=owner.runtime.start(effect,[v.getFloat32(80,true),v.getFloat32(84,true),v.getFloat32(88,true)],0,1)??null;
-   return;
-  }
+  // 070300 allocates at row+80 before 06FEE0 checks the pause or moves it.
+  handle=task.eventParticle=owner.runtime.start(effect,[v.getFloat32(80,true),v.getFloat32(84,true),v.getFloat32(88,true)],0,1)??null;
  }
- if(sample.frozen)return;
- const v=new DataView(row.buffer,row.byteOffset,row.byteLength),mode=row[2596],relative=!!(row[2597]&2);
+ if(!handle||sample.frozen)return;
+ const mode=row[2596],relative=!!(row[2597]&2);
  let position:[number,number,number]=[0,0,0],heading=0,size=1;
  if(relative)size=v.getFloat32(96,true);
  else{
@@ -77,8 +74,8 @@ export function sampleNativeEventParticle(task:NativeEventTask,tasks:readonly Na
   let tangent=0;
   if(row[752]>1){
    const previous=sampleNativeEventCurve(row,756,3,f(t-f(t*f(.001))));
-   const dx=f(x-previous[0]),dy=f(y-previous[1]);
-   if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))>f(.0000001))tangent=f(Math.atan2(dy,dx));
+   const dx=f(x-previous[0]),dy=f(y-previous[1]),dz=f(z-previous[2]);
+   if(f(Math.sqrt(f(f(f(dx*dx)+f(dy*dy))+f(dz*dz))))>f(.0000001))tangent=f(Math.atan2(dy,dx));
   }
   heading=mode===0?tangent:mode===1?yaw:mode===2?f(tangent+yaw):0;
   size=row[752]?stretch:1;
@@ -102,8 +99,7 @@ export function sampleNativeEventParticle(task:NativeEventTask,tasks:readonly Na
    heading=mode===0?model.heading:mode===1?yaw:mode===2?f(model.heading+yaw):0;
   }
  }
- if(handle)handle.move(position,heading,size);
- else task.eventParticle=owner.runtime.start(effect!,position,heading,size)??null;
+ handle.move(position,heading,size);
 }
 
 /** 0716B0 stops emission and releases the task handle. Particles drain normally. */
