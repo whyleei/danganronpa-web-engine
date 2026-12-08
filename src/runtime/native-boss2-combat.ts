@@ -30,7 +30,7 @@ type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;faceTarget:bo
 function flightDistance(x:number,y:number,z:number){return f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));}
 
 type BossBooster={
- actor:NativePoolActor;
+ actor:NativePoolActor|null;
  current:()=>boolean;
  release:()=>void;
  emit:(position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;
@@ -52,7 +52,7 @@ const blocksExposure=(action:number)=>action===23||action===25||action===26||act
  * them from ENEMY64; the actor work still owns the current action and HP. */
 export class NativeBoss2Combat{
  readonly aiState={openingStage:0,actionTicks:0,ascentActive:false};
- private readonly actor:NativePoolActor;
+ readonly actor:NativePoolActor;
  private readonly generation:number;
  private readonly gravity:number|undefined;
  private readonly queue:BossActionQueue;
@@ -252,7 +252,7 @@ export class NativeBoss2Combat{
   if(this.boostEmitter)return;
   this.boostEmitter=booster.emit([model.position[0],model.position[1],body.groundHeight],model.heading);
   booster.sound(NATIVE_BOSS2_BOOSTER_CUES[0],[...model.position]);
-  this.boosterClip(booster.actor,1);
+  if(booster.actor)this.boosterClip(booster.actor,1);
  }
  stopBooster(){
   const booster=this.booster,model=this.actor.model;
@@ -260,7 +260,7 @@ export class NativeBoss2Combat{
   this.boostEmitter.stop();this.boostEmitter=undefined;
   if(!booster?.current()||!model)return;
   booster.sound(NATIVE_BOSS2_BOOSTER_CUES[1],[...model.position]);
-  this.boosterClip(booster.actor,2);
+  if(booster.actor)this.boosterClip(booster.actor,2);
  }
  private boosterClip(actor:NativePoolActor,clip:number){
   const channel=actor.model!.channels[0]!;
@@ -272,6 +272,7 @@ export class NativeBoss2Combat{
   const booster=this.booster,model=this.actor.model,body=this.actor.physics;
   if(!this.boostEmitter||!booster?.current()||!model||!body)return;
   this.boostEmitter.move([model.position[0],model.position[1],body.groundHeight]);
+  if(!booster.actor)return;
   const channel=booster.actor.model!.channels[0]!;
   if(channel.clip===1&&(channel.flags&1))requestNativeActorMotion(booster.actor,0);
  }

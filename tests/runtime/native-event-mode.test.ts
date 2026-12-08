@@ -3281,7 +3281,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    ...['maps','event','character','pchr','ptcl','enemy','item'].map(name=>read(`data/_dat/${name}64.bnd`)),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
-  const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b}=fixture(1,0);
+  const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b,g,h,contexts}=fixture(1,0);
   const mapSource=await read('data/_map/'+tables.map(58).file),map=new NativeMapCollision(mapSource,1000);
   const mapMetadata=decodeNativeMapMetadata(mapSource);
   const sourceRows=new NativeEventFile(await read('data/_evt/'+tables.event(855).file)).placements();
@@ -3307,6 +3307,9 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
+   boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g)},
+   loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(19),
+    difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
    enemyEffect:(id,position,heading)=>{
     effectIds.push(id);
@@ -3621,6 +3624,76 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(combat.actionPending,false);
    }finally{combat.disposeBooster();}
    assert.equal(actors.owns(booster),false);
+   enemies.clearProjectiles();
+
+   const bossPreloader=new NativeCharacterPreloader(characters,resources,{settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0});
+   await bossPreloader.prepare(bossId);
+   // A resident player target is supplied. Enemy placement, first AI selection
+   // and action dispatch enter through the same owners as the game's phase 4.
+   target.characterId=1;target.flags|=1;target.stageFlags=0;actors.players.player=target;
+   placement.place(target,[15,0,0],0);
+   const lin=decodeLin(await read('data/_scr/ha/e62_000_002.lin'));
+   await contexts.pop();h.commit([62,0,2],lin);contexts.attachCurrent(lin);
+   const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,
+    {create:(record,chunk,current)=>enemies.create(record,chunk,current),discard:actor=>enemies.discard(actor),tag:tagNativePlacedActor},null);
+   b.world.flags|=0x100000;
+   try{await commands.event(855);}finally{b.world.flags&=~0x100000;}
+   const vm=new LinMachine(lin,{host:commands,work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
+   const spawn=decodeLinInstructions(lin).find(ins=>ins.opcode===0x7027&&ins.operands[0]===3&&ins.operands[1]===87&&ins.operands[2]===boss.group)!;
+   vm.enterBorrowed(spawn.offset);
+   assert.equal(vm.step().kind,'yield');await commands.settled();
+   const resumed=vm.step();assert.equal(resumed.kind,'continue',JSON.stringify(resumed));
+   assert.equal(vm.pc,spawn.nextOffset);
+   const event=contexts.events.find(slot=>slot.id===855)!.resource as NativeEventDataResource;
+   const entry=event.runtime.placedEnemy(855,boss.group,boss.id)!;
+   const registered=entry.actor as NativePoolActor;
+   assert.equal(registered.eventPlacement,entry.record);
+   assert.equal(registered.characterId,bossId);
+   assert.equal(actors.placedCount,1);
+   assert.equal(actors.players.controllerCount,1);
+   assert.equal(actors.players.controllers[0]?.actor,registered);
+   const arenaFlagIds=Array.from({length:21},(_,index)=>1480+index);
+   const liveFlags=()=>arenaFlagIds.filter(id=>b.game.flags[id>>>5]&(1<<(id&31)));
+   for(const id of arenaFlagIds)writeNativeScriptFlag(b.game.flags,id,1,g);
+   assert.equal(registered.workView.getInt16(190,true),0);
+   try{
+    const seen:number[]=[],cueStart=cues.length;
+    let moved=false,shotChecked=false;
+    const offerShot=()=>enemies.offerStandardHit(registered,[15,0,0],[...registered.model!.position],0,100,false);
+    for(let frame=0;frame<900;frame++){
+     for(const active of actors.ordered())if(active instanceof NativePoolActor&&active.model){
+      active.model.flags&=~0x1000;motion.update(active.model,clock);
+     }
+     enemies.updateControllers(0,clock,pose,motion);
+     enemies.updateControllers(1,clock,pose,motion);
+     const action=registered.workView.getInt16(190,true);
+     if(seen.at(-1)!==action)seen.push(action);
+     let guardedHp:number|undefined;
+     if(action===1&&registered.model!.position[0]>0){
+      moved=true;assert.deepEqual([...registered.model!.position],[...registered.physics!.position]);
+      if(!shotChecked){
+       guardedHp=registered.workView.getInt16(80,true);
+       assert.equal(offerShot(),true);assert.equal(offerShot(),false);
+      }
+     }
+     enemies.updateControllers(2,clock,pose,motion);
+     if(guardedHp!==undefined){
+      assert.equal(registered.workView.getInt16(80,true),guardedHp);
+      assert.equal(offerShot(),true);shotChecked=true;
+     }
+     if(seen.length===7&&(registered.model!.channels[0]!.flags&1))break;
+    }
+    assert.ok(moved&&shotChecked);
+    assert.deepEqual(seen,[78,1,79,54,12,87,78]);
+    assert.deepEqual(liveFlags(),[1490]);
+    assert.equal(cues.slice(cueStart).filter(id=>id===NATIVE_BOSS_MISSILE_LAUNCH_CUE).length,2);
+    assert.equal(registered.model!.u32(248)&0x40000,0x40000);
+    assert.ok([...actors.ordered()].some(part=>part.id===268&&part.model?.parent===registered.model));
+   }finally{enemies.discard(registered);actors.players.player=null;await contexts.pop();}
+   assert.equal(actors.players.controllerCount,0);
+   assert.equal(actors.placedCount,0);
+   assert.equal(actors.owns(registered),false);
+   assert.ok(![...actors.ordered()].some(part=>part.id===268));
   }finally{enemies.clearProjectiles();actors.releaseAll();resetNativeParticlePools(particles.pools);resources.dispose();}
  }finally{await reader.close();}
 });
