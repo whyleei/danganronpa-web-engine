@@ -7845,6 +7845,65 @@ test('Steam 704A gates EVENT881 motion, sound and collision on facing, confirm a
  }finally{await reader.close();}
 });
 
+test('Steam 03DEA0 scales authored class18 enemies using the shared difficulty before controller initialization',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [maps,events,chars,models,effects,tuning]=await Promise.all(
+   ['maps','event','character','pchr','ptcl','enemy'].map(name=>read(`data/_dat/${name}64.bnd`)));
+  const tables=new NativeSceneTables(maps,events,chars,models);
+  const map=new NativeMapCollision(await read('data/_map/'+tables.map(147).file),1000);
+  const event=await read('data/_evt/'+tables.event(1042).file),paths=new Set(reader.index.assets.map(a=>a.path));
+  const {b,g,contexts}=fixture(1,0,{});
+  const state={settingsByte:3,worldFlags:0,flag:()=>0,work22:()=>0};
+  const resources=new NativeCharacterResources(models,effects,state,read,async path=>decodeBtx(await read(path),path),async path=>paths.has(path),()=>{});
+  const owners={player:null as NativePoolActor|null,chasers:[null,null] as [null,null],attachments:Array(80).fill(null),
+   attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0};
+  const unexpected=()=>assert.fail('Unexpected player dependency');
+  const pool=new NativeActorPool(resources,owners,{worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),
+   releasePlayerAttachments:actor=>factory.releaseAttachments(actor as NativePoolActor)});
+  const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),preloader=new NativeCharacterPreloader(chars,resources,state);
+  const factory=new NativePlayerCreation(chars,pool,placement,{...state,worldFlags:()=>b.world.flags,initialPosition:()=>[0,0,0],modelVisibility:()=>0,
+   preload:id=>preloader.prepare(id),enterState1:unexpected,motionBanks:unexpected,camera:unexpected,update:unexpected});
+  const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  const enemyBindings={placement,tables,characters:chars,loadTuning:async()=>tuning,collision:()=>map,current:()=>true};
+  const enemies=new NativePlacedEnemies(factory,{...enemyBindings,surfaceGlobals:globals});
+  const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
+   async()=>event,{create:(record,chunk,current)=>enemies.create(record,chunk,current),tag:tagNativePlacedActor},null);
+  b.world.flags=0x100000;
+  await commands.event(1042);
+  await preloader.prepare(128);
+  b.world.flags=0;
+  const startingActors=Array.from(pool.lifecycle.ordered()).length;
+  const pose=new NativeModelPose(pool),motion=new NativeModelMotion();
+  for(const [difficulty,expected] of [[0,[800,800,500,500]],[1,[1600,1600,1000,1000]]] as const){
+   globals.byte(0x7eaac4,difficulty);
+   await commands.characters(1042,4,1);
+   const actor=owners.controllers[0]!.actor as NativePoolActor;
+   assert.equal(actor.characterId,128);
+   assert.equal(actor.flags&8,0);
+   assert.equal(actor.flags&0x10000,0x10000);
+   assert.deepEqual([80,82,84,86].map(at=>actor.workView.getInt16(at,true)),expected);
+   assert.equal(owners.controllerCount,1);
+   for(let tick=0;tick<3;tick++)enemies.updateControllers(0,{integerDelta:32,floatingDelta:32,normalizedDelta:1},pose,motion);
+   assert.equal(actor.physics!.flags&0x40,0x40);
+   assert.equal(actor.workView.getInt16(190,true),61);
+   assert.deepEqual([80,82,84,86].map(at=>actor.workView.getInt16(at,true)),expected);
+   assert.ok(actor.eventPlacement);
+   enemies.discard(actor);
+   assert.equal(owners.controllerCount,0);
+   assert.equal(Array.from(pool.lifecycle.ordered()).length,startingActors);
+   if(difficulty===0){
+    const unbound=new NativePlacedEnemies(factory,enemyBindings);
+    const placement=new NativeEventFile(event).placements().find(row=>row.type==='character'&&row.group===4&&row.id===1)!;
+    await assert.rejects(unbound.create(placement.data,placement.chunk),/Native099F60 enemy difficulty owner unavailable/);
+    assert.equal(owners.controllerCount,0);
+    assert.equal(Array.from(pool.lifecycle.ordered()).length,startingActors);
+   }
+  }
+ }finally{await reader.close();}
+});
+
 test('Steam 7040 targets the actual EVENT912 rescue actor and updates its attached health model',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

@@ -1846,9 +1846,11 @@ class PlacedEnemyController {
   }
   if(cmd?.command===68){this.placeOnScriptPoint(cmd.argument);return false;}
   if(cmd?.command===61){
-   if(cmd.argument!==2)throw Error('Native039AC0 authored approach option unavailable: '+cmd.argument);
-   this.approachStartsWaiting=false; // 03B92B–03B954 clears +1656 for subsequent actions 8/9.
+   if(cmd.argument===0)throw Error('Native039AC0 authored approach reset unavailable');
+   // 03B948–03B95B only clears +1656 for option 2; every option clears +3234.
+   if(cmd.argument===2)this.approachStartsWaiting=false;
    this.ambientAlerts=false;
+   work.setInt16(190,61,true);
    return false;
   }
   if(cmd?.command===82){
@@ -3074,7 +3076,7 @@ class PlacedEnemyController {
   const decoyAction=this.decoy&&(command===6||command===73);
   const rescueAction=this.rescue&&(command===11||command===20||command===30);
   const sightRecovery=this.sight?.phase===5&&(command===48&&this.state===5||command===30&&this.state===6);
-  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==39&&command!==45&&command!==46&&command!==47&&!sightRecovery&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!flyingAttack&&!ballAttack&&!decoyAction&&command!==59&&command!==60&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
+  if(command!==0&&!classZeroWaitVariants.has(command)&&command!==8&&command!==9&&command!==12&&command!==18&&!rescueAction&&command!==23&&!(command===27&&this.state===9)&&!(this.kind===1&&command===31)&&command!==32&&command!==33&&command!==34&&command!==35&&command!==39&&command!==45&&command!==46&&command!==47&&!sightRecovery&&command!==49&&!grenadeAction&&!classThreeAction&&!rampageAction&&!shieldAction&&!trackingStep&&!flyingAttack&&!ballAttack&&!decoyAction&&command!==59&&command!==60&&command!==61&&command!==62&&command!==64&&command!==67&&command!==68&&command!==70&&command!==72&&command!==77&&command!==92&&command!==94&&command!==109)throw Error('Native038F60 external enemy action unavailable: '+command);
   if(!this.rescue){
    let wanted=model.heading;
    const activeTarget=this.liveTarget;
@@ -3622,7 +3624,12 @@ export class NativePlacedEnemies<T> {
   const {pool}=this.factory,actors=pool.lifecycle,owners=actors.players,body=actor.physics,model=actor.model;
   if(!body||!model)throw Error('Native03E160 actor body/model unavailable');
   if(actor.characterId===81){this.initializeBigBang(actor,row,tuning);return;}
-  if(actor.flags&8)throw Error('Native03DEA0 difficulty-sensitive actor unavailable');
+  let halveTuning=false;
+  if(actor.flags&8){
+   const globals=this.bindings.surfaceGlobals;
+   if(!globals)throw Error('Native099F60 enemy difficulty owner unavailable');
+   halveTuning=globals.readByte(0x7eaac4)===0;
+  }
   const {placement,characters}=this.bindings,collision=this.bindings.collision();
   if(!collision)throw Error('Native03E160 placement collision unavailable');
   const type=this.chars.getInt16(row+2,true),kind=nativeScoutEnemy(type)?1:nativeGrenadeEnemy(type)?2:type===NATIVE_JUMP_ENEMY_TYPE?3:nativeShieldEnemy(type)?4:nativeBallEnemy(type)?5:nativeFlyingEnemy(type)?7:nativePassiveNpc(type)?15:0,rescueKind=nativeRescueKind(type);
@@ -3640,7 +3647,11 @@ export class NativePlacedEnemies<T> {
   const work=actor.workView;
   for(const [out,input] of [[52,40],[48,44],[60,48],[56,52],[64,56],[76,60]])
    work.setUint32(out,this.chars.getUint32(row+input,true),true);
-  for(const [out,input] of [[80,2],[82,4],[84,6],[86,6]])work.setInt16(out,tuning.getInt16(input,true),true);
+  // 03DFBE–03E025 samples difficulty before the controller can clear actor bit 8.
+  for(const [out,input] of [[80,2],[82,4],[84,6],[86,6]]){
+   const value=tuning.getInt16(input,true);
+   work.setInt16(out,halveTuning?Math.trunc((value+1)/2):value,true);
+  }
   for(let i=0;i<15;i++)work.setInt16(200+2*i,tuning.getInt16(2*(i<5?4+i:13+i),true),true);
   work.setUint32(230,6553700,true);
   for(let i=0;i<2;i++)work.setFloat32(192+i*4,Math.fround(tuning.getInt16(30+i*2,true)*Math.fround(.01)),true);
