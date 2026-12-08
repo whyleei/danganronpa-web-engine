@@ -3443,11 +3443,11 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    const expectedDamage=Math.trunc(work.getInt16(214,true)**2/100);
    combat.reflect(4);combat.advance(false);
    assert.equal(combat.armourHealth,500);assert.equal(combat.exposureTicks,419);
-   combat.advance(false);
+   combat.consumeReflectedHit();combat.advance(false);
    assert.equal(combat.armourHealth,500-expectedDamage);
    assert.deepEqual(armourImpacts,[[expectedDamage,true]]);assert.deepEqual(reactions,[expectedDamage]);
    combat.advance(false);
-   work.setInt16(190,83,true);combat.reflect(4);combat.advance(false);combat.advance(false);
+   work.setInt16(190,83,true);combat.reflect(4);combat.advance(false);combat.consumeReflectedHit();combat.advance(false);
    assert.equal(combat.armourHealth,500-expectedDamage);
    work.setInt16(190,26,true);combat.advance(false);
    assert.equal(combat.armourHealth,300);assert.equal(combat.guardHealth,600);
@@ -3762,6 +3762,46 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.ok(cues.slice(cueStart).filter(id=>id===NATIVE_BOSS_MISSILE_LAUNCH_CUE).length>=2);
     assert.equal(registered.model!.u32(248)&0x40000,0x40000);
     assert.ok([...actors.ordered()].some(part=>part.id===268&&part.model?.parent===registered.model));
+
+    // Deliver at the same receiver exercised by the pooled shell above.
+    // The registered controller owns the queue, actor HP and motion here.
+    const owner=actors.players.controllers[0];
+    assert.ok(owner instanceof NativeBoss2Combat);
+    const state=registered.workView,health=state.getInt16(84,true),primary=state.getInt16(80,true);
+    const channel=registered.model!.channels[0]!,action=()=>state.getInt16(190,true);
+    const phase0=()=>{
+     for(const active of actors.ordered())if(active instanceof NativePoolActor&&active.model){
+      active.model.flags&=~0x1000;motion.update(active.model,clock);
+     }
+     enemies.updateControllers(0,clock,pose,motion);
+     enemies.updateControllers(1,clock,pose,motion);
+    };
+    const phase2=()=>enemies.updateControllers(2,clock,pose,motion);
+    const until=(ready:()=>boolean,limit=160)=>{
+     for(let tick=0;!ready()&&tick<limit;tick++){phase0();phase2();}
+     assert.ok(ready(),JSON.stringify({action:action(),clip:channel.clip,armour:owner.armourHealth}));
+    };
+    const contact=owner.reflectionReceiver(registered),damage=Math.trunc(state.getInt16(214,true)**2/100);
+    contact(4);
+    until(()=>action()===25&&channel.clip===18);
+    assert.equal(registered.attachments[0]!.stageFlags&1,0);
+    until(()=>action()===39);
+    const armour=owner.armourHealth;
+    contact(4);phase0();
+    assert.equal(owner.armourHealth,armour);assert.equal(state.getInt16(84,true),health);
+    phase2();
+    assert.equal(owner.armourHealth,armour-damage);
+    assert.equal(state.getInt16(84,true),health);
+    assert.equal(effectIds.at(-1),74);assert.equal(cues.at(-1),358);
+    phase0();
+    assert.equal(state.getInt16(84,true),health-damage);
+    phase2();
+    until(()=>action()===37&&channel.clip===21);
+    assert.equal(state.getInt16(84,true),health-2*damage);
+    assert.equal(state.getInt16(80,true),primary);
+    until(()=>action()===26&&channel.clip===20,540);
+    assert.equal(owner.armourHealth,armour);assert.equal(cues.includes(357),true);
+    assert.equal(registered.attachments[0]!.stageFlags&1,1);
    }finally{enemies.discard(registered);actors.players.player=null;await contexts.pop();}
    assert.equal(actors.players.controllerCount,0);
    assert.equal(actors.placedCount,0);

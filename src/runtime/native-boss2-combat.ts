@@ -10,12 +10,13 @@ import {nativeBearing,nativeTurn} from './player-controller.ts';
 
 export const NATIVE_BOSS2_BOOSTER_MODEL=268;
 export const NATIVE_BOSS2_BOOSTER_EFFECT=75;
+export const NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT=74;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
-export const NATIVE_BOSS2_ACTION_CUES=[338,340,344,345,347] as const;
+export const NATIVE_BOSS2_ACTION_CUES=[338,340,344,345,347,356,357,358] as const;
 
 const f=Math.fround;
 const clipProgram=(semantic:number)=>Int32Array.of(28,semantic,0,0,11,0,75);
-// Steam 2E19C0: the programs shared by the normal flight / launcher actions.
+// Steam 2E19C0: programs for flight, launchers and armour reactions.
 const flightPrograms=new Map<number,Int32Array>([
  [119,clipProgram(128)],[120,Int32Array.of(28,130,0,0,11,0,24,344,75)],
  [121,Int32Array.of(19,28,129,0,1,11,0,8,30,75)],
@@ -25,6 +26,7 @@ const flightPrograms=new Map<number,Int32Array>([
  [129,clipProgram(17)],[130,clipProgram(23)],[131,Int32Array.of(8,8,28,28,0,0,11,0,75)],[132,clipProgram(32)],
  [133,Int32Array.of(28,156,0,1,8,120,75)],
  [134,clipProgram(134)],[135,clipProgram(135)],[136,clipProgram(136)],[137,clipProgram(137)],[138,clipProgram(165)],
+ [32,clipProgram(52)],[139,clipProgram(138)],[140,clipProgram(139)],[141,clipProgram(140)],
 ]);
 const launcherCommands=new Map<number,number>([[53,-1],[54,340],[86,-1],[87,-1],[88,345],[89,-1],[90,347],[91,-1]]);
 type FlightMove={point:WorldPoint;speed:number;blend:number};
@@ -184,6 +186,17 @@ export class NativeBoss2Combat{
    case 12:if(options.activeMissiles()<3){program=130;boost=-1;}break;
    case 13:case 15:program=131;boost=-1;break;
    case 14:case 97:program=132;boost=-1;break;
+   case 25:case 26:case 39:case 83:{
+    const expected=command===25?139:command===26?141:140;
+    if(argument!==expected)throw Error('Native 009F10 invalid armour action program '+argument);
+    const face=actor.attachments[0];
+    if(face)face.stageFlags=command===26?face.stageFlags|1:face.stageFlags&~1;
+    program=argument;boost=-1;
+    if(command===25)sound=356;
+    if(command===26)sound=357;
+    break;
+   }
+   case 37:program=32;boost=-1;break;
    default:{
     const cue=launcherCommands.get(command);
     if(cue===undefined||!(argument>=124&&argument<=127||argument>=134&&argument<=137))
@@ -437,8 +450,8 @@ export class NativeBoss2Combat{
   this.booster?.release();this.booster=undefined;
  }
 
- /** 02F520/0099A5 are producers. The phase-0 owner reads the mailbox after
-  * the ordinary hit pass, so a newly reflected hit applies on the next update. */
+ /** 02F520 produces the contact mask. Phase 0 offers a weapon-2 hit and
+  * 03D880 consumes the offer before advancing the phase-2 action task. */
  reflect=(mask:number)=>{this.reflected|=mask;};
  reflectionReceiver(actor:NativePoolActor){
   if(actor!==this.actor||actor.allocationGeneration!==this.generation)throw Error('Native 00BAF1 shell receiver actor mismatch');
@@ -456,7 +469,6 @@ export class NativeBoss2Combat{
   }
  }
  advance(alternateArmour:boolean){
-  this.consumeHit();
   this.advanceBooster();
   const work=this.actor.workView,action=work.getInt16(190,true);
   const reflected=this.reflected&15;
@@ -488,7 +500,7 @@ export class NativeBoss2Combat{
    this.guard=2*this.armour;
   }
  }
- private consumeHit(){
+ consumeReflectedHit(){
   const raw=this.pendingReflectedDamage,work=this.actor.workView;
   if(raw===null||work.getInt16(80,true)<=0||this.actor.stageFlags&1)return;
   this.pendingReflectedDamage=null;
