@@ -3376,6 +3376,7 @@ class NativeBoss2Controller extends NativeBoss2Combat{
   this.actions=actions;this.ai=ai;this.tuning=tuning;this.releaseActor=releaseActor;
  }
  cameraActor=()=>this.actor;
+ scriptDefeated(){return this.actor.workView.getInt16(190,true)===29;} // 0369C0 / virtual +544.
  get targetingPlayer(){
   const action=this.actor.workView.getInt16(190,true);
   return this.initialized&&action!==28&&action!==29; // 0089B0 clears +4764 before dispatching 28.

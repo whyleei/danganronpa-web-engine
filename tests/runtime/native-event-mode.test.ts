@@ -3729,6 +3729,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    await contexts.pop();h.commit([62,0,2],lin);contexts.attachCurrent(lin);
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,
     {create:(record,chunk,current)=>enemies.create(record,chunk,current),discard:actor=>enemies.discard(actor),tag:tagNativePlacedActor},null);
+   commands.bindDirectedEnemies(actors);
    b.world.flags|=0x100000;
    try{await commands.event(855);}finally{b.world.flags&=~0x100000;}
    const vm=new LinMachine(lin,{host:commands,work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
@@ -3740,6 +3741,15 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    const event=contexts.events.find(slot=>slot.id===855)!.resource as NativeEventDataResource;
    const entry=event.runtime.placedEnemy(855,boss.group,boss.id)!;
    const registered=entry.actor as NativePoolActor;
+   assert.equal(registered.flags&8,8);
+   const defeatCheck=decodeLinInstructions(lin).find(ins=>ins.opcode===0x7030&&ins.operands[1]===0x0d)!;
+   const defeatTarget=readLinArgumentBlock(lin,defeatCheck);
+   const checkVictory=(defeated:boolean)=>{
+    vm.enterBorrowed(defeatCheck.offset);
+    assert.equal(vm.step().kind,defeated?'yield':'continue');
+    assert.equal(vm.pc,defeated?defeatTarget.jump.nextOffset:defeatTarget.label.nextOffset);
+   };
+   checkVictory(false);
    assert.equal(registered.eventPlacement,entry.record);
    assert.equal(registered.characterId,bossId);
    assert.equal(actors.placedCount,1);
@@ -3964,9 +3974,14 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     state.setInt16(80,0,true);
     until(()=>action()===28&&channel.clip===22);
     assert.equal(enemies.inScriptCombat(registered,entry.record),false);
+    checkVictory(false);
     assert.equal(danceCueStops,2);assert.equal(danceEmitterStops,2);
     assert.ok(cues.slice(deathCues).includes(302));
     until(()=>action()===29,350);
+    checkVictory(true);
+    for(let i=0;i<3;i++)assert.equal(vm.step().kind,'continue');
+    assert.equal(b.game.work[8],88);
+    assert.equal(vm.pc,1874);
     assert.ok(effectIds.slice(deathEffects).includes(29));
     assert.deepEqual(experience,[3000]);
     assert.equal(defeatDrops.length,1);
