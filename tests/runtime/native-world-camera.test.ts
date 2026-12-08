@@ -32,10 +32,12 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
  const reader=await localCpkReader();
  const state=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
  const g=new NativePlayerStartupGlobals(state.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
- const ui=new NativeUiResources({worldFlags:()=>state.world.flags,allocationPolicy:()=>({heapTag:29,forcePool:false}),
+ const textureEvents:string[]=[];
+ const ui=new NativeUiResources({textureLifetime:'external-gpu',synchronizeTextureUse:()=>textureEvents.push('sync'),
+  worldFlags:()=>state.world.flags,allocationPolicy:()=>({heapTag:29,forcePool:false}),
   resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path,{maxBytes:64*1024*1024}),
   texture:async source=>{const texture=decodeNativeUiTexture(source);return {...texture,resource:texture};},
-  releaseTexture:()=>{},occupied:()=>false});
+  releaseTexture:()=>textureEvents.push('release'),occupied:()=>false});
  try{
   const [maps,events,chars,models,effects,params,flash]=await Promise.all(
    ['maps64','event64','character64','pchr64','ptcl64','params64','FlashTexUV64'].map(name=>reader.bytes('data/_dat/'+name+'.bnd')));
@@ -67,6 +69,7 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
    actor.update!(actor,tick);advanceFade(state.fade,32);
    const submitted=ui.advanceDisplayPass(0).concat(ui.advanceDisplayPass(1));
    peakUi=Math.max(peakUi,submitted.filter(quad=>quad.texture&&frameTextures.has(quad.texture.slot)).length);
+   return submitted;
   };
   step();g.float(0x802cc4,10);g.float(0x802cd4,25);g.float(0x802cbc,1.5);
   pool.requestWorldCamera(actor);step();
@@ -100,10 +103,16 @@ test('actual EVENT209 opens the world camera, pans, releases its UI and restores
   g.word(0x80352e,0);
   assert.equal(actor.stageFlags&2,0);assert.equal(pool.lifecycle.size,1);
   assert.equal(g.readFloat(0x802cc4),10);assert.equal(g.readFloat(0x802cd4),25);assert.equal(g.readFloat(0x802cbc),1.5);
+  const afterClose=step();
+  assert.equal(frame.bytes[3],0);
+  assert.equal(afterClose.some(quad=>quad.texture&&frameTextures.has(quad.texture.slot)),false);
+  assert.equal(ui.textures.size,baseTextures+44);
+  assert.equal(textureEvents.length,0);
   for(let i=0;i<8;i++)step();
   assert.deepEqual(cues,[4]);assert.equal(g.readByte(0x767a2c),0);assert.equal(hud.health.bytes[79],1);
   assert.equal(state.world.flags&0x10000000,0);assert.equal(ui.textures.size,baseTextures);
   assert.equal(ui.records.filter(Boolean).length,baseUi);
+  assert.deepEqual(textureEvents,['sync',...Array(44).fill('release')]);
 
   pool.requestWorldCamera(actor);step();await camera.settled();
   for(let i=0;i<220&&!(actor.stageFlags&2);i++)step();

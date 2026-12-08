@@ -348,7 +348,15 @@ export class NativeWorldCamera<T,U>{
   const g=this.b.globals;
   stack.push(idle);
   stack.push(phase=>{
-   if(phase===0){this.restore(lease);g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x10000000);lease.actor.workView.setInt32(156,5,true);}
+   if(phase===0){
+    this.restore(lease);
+    g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x10000000);
+    lease.actor.workView.setInt32(156,5,true);
+    // 047CF0 → EB340 hides the navigation and rule sheets during the grace
+    // interval. Their texture leases survive until the task is removed.
+    const [frame,,rule]=lease.movies;
+    frame?.visible(false);rule?.visible(false);
+   }
    if(phase===1){
     const wait=lease.actor.workView.getInt32(156,true);
     if(wait<=0)stack.pop();
@@ -361,11 +369,13 @@ export class NativeWorldCamera<T,U>{
  release(actor:NativePoolActor){
   const lease=this.active;
   if(!lease||lease.actor!==actor)return;
+   const {ui,globals:g}=this.b;
+   const resources=lease.movies.filter(resource=>ui.records[resource.id]===resource);
+   if(resources.length)ui.synchronizeTextureDestruction();
   this.active=undefined;lease.cancelled=true;
-  const {ui,globals:g}=this.b;
   try{this.restore(lease);}
   finally{
-   for(const resource of lease.movies)if(ui.records[resource.id]===resource)ui.release(resource.id);
+   for(const resource of resources)if(ui.records[resource.id]===resource)ui.release(resource.id);
    lease.movies.length=0;
    g.dword(0x7ebba0,g.readDword(0x7ebba0)&~0x10000000);
   }
