@@ -1,5 +1,6 @@
 import type {NativeUiQuadWork,NativeUiResource,NativeUiResources,NativeUiTexture} from './native-ui-resource.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
+import {NativeTentacleAttacks,type NativeTentaclePage,type NativeTentacleRandom} from './native-tentacle-attacks.ts';
 
 // 0889A0 child preparation order. CFLASH_DANGER has two live timelines.
 export const NATIVE_TENTACLE_FLASH=[
@@ -63,6 +64,7 @@ export class NativeTentacleView {
  private panTarget=0;
  get scroll(){return this.y;}
  get target(){return this.panTarget;}
+ get page():NativeTentaclePage{return this.panTarget===736?2:this.panTarget===368?1:0;}
 
  update(input:NativeTentacleInput,clock:Readonly<NativeWorldClock>,running:boolean,playSe:(id:number)=>void){
   const taps:[Point?,Point?]=[];
@@ -134,17 +136,77 @@ const heartUv=[
  ...Array.from({length:4},(_,i)=>[`alpha_add_heart_ef_ef_00${i}`,400,0] as const),
  ...Array.from({length:5},(_,i)=>[`i_heart_ef_on_00${i}`,400,64] as const)
 ] as const;
+const heartLabels=[
+ 'fl_stop','fl_in','fl_wait_0','fl_out_0','fl_0_1','fl_wait_1','fl_out_1','fl_1_2','fl_wait_2','fl_out_2',
+ 'fl_2_3','fl_wait_3','fl_out_3','fl_3_4','fl_4_wait','fl_out_4','fl_4_5','fl_wait_5','fl_out_5'
+] as const;
+
+/** 088CE7/08B610 schedule five heart transitions from the Steam PARAMS value. */
+class NativeTentacleHeart<T> {
+ private readonly movie:NativeUiResource<T>;
+ private readonly threshold:number;
+ private current=1;
+ private pending=2;
+ private damage=0;
+
+ constructor(movie:NativeUiResource<T>,params:Uint8Array){
+  this.movie=movie;
+  const data=new DataView(params.buffer,params.byteOffset,params.byteLength);
+  if(data.byteLength<32)throw Error('Steam tentacle PARAMS header missing');
+  const base=data.getBigUint64(24,true);
+  if(base+1268n>BigInt(data.byteLength))throw Error('Steam tentacle PARAMS duration missing');
+  this.threshold=32*data.getInt32(Number(base)+1264,true);
+  if(this.threshold<=0||this.threshold>0x7fffffff/5)throw Error('Steam tentacle PARAMS duration invalid');
+ }
+
+ private seek(index:number){this.movie.seekLabel(heartLabels[index]);}
+
+ apply(outcome:0|1|2,delta:number){
+  if(outcome===2){
+   const step=Math.floor((this.current-2)/3),base=2+3*step;
+   this.seek(step>=0&&step<5&&(this.current===base||this.current===base+2)?base+1:18);
+   this.pending=-1;
+   return false;
+  }
+  if(this.damage>=5*this.threshold){
+   if(outcome||this.current!==17)return false;
+   this.seek(18);
+   return true;
+  }
+  this.damage+=delta;
+  const step=(this.current-2)/3;
+  if(Number.isInteger(step)&&step>=0&&step<5&&this.damage>=(step+1)*this.threshold){
+   this.current+=2;
+   this.pending=this.current+1;
+   this.seek(this.current);
+  }
+  return false;
+ }
+
+ /** 0891C0 waits for 080290's stopped or inactive LLFS condition. */
+ advance(){
+  if(this.pending<0||this.movie.bytes[4]&&!this.movie.bytes[6])return;
+  this.current=this.pending;
+  this.pending=-1;
+  this.seek(this.current);
+ }
+}
 
 /** Owns leases into NativeUiResources for the 0889A0/08C300/08AC40 UI path. */
 export class NativeTentaclePresentation<T> {
  private readonly movies:NativeUiResource<T>[]=[];
  private readonly textures=new Map<string,NativeUiTexture<T>>();
  private state:'preparing'|'ready'|'active'|'disposed'='preparing';
+ private warningUp=false;
+ private warningDown=false;
+ private pressureTicks=0;
+ private eventPressure=0;
+ private heart:NativeTentacleHeart<T>|null=null;
 
  private readonly ui:NativeUiResources<T>;
  private constructor(ui:NativeUiResources<T>){this.ui=ui;}
 
- static async prepare<T>(ui:NativeUiResources<T>,heartAtlas:0|1,signal?:AbortSignal){
+ static async prepare<T>(ui:NativeUiResources<T>,params:Uint8Array,heartAtlas:0|1,signal?:AbortSignal){
   const view=new NativeTentaclePresentation(ui);
   try{
    for(const [name,kind] of NATIVE_TENTACLE_FLASH){
@@ -162,6 +224,7 @@ export class NativeTentaclePresentation<T> {
    }
    signal?.throwIfAborted();
    const heart=view.movies[6];
+   view.heart=new NativeTentacleHeart(heart,params);
    heart.seekLabel('fl_in');
    const heartTexture=heart.textureSlot(heartAtlas*3);
    for(const [name,x,y] of heartUv){
@@ -200,12 +263,42 @@ export class NativeTentaclePresentation<T> {
   this.state='active';
  }
 
+ /** The attack manager uses the same source dimensions as 089E10/08A720. */
+ createAttacks(random:NativeTentacleRandom){
+  if(this.state==='disposed'||this.state==='preparing')throw Error('Steam tentacle presentation is not prepared');
+  const [,width,height]=NATIVE_TENTACLE_SPRITES[18];
+  return new NativeTentacleAttacks(random,width,height);
+ }
+
+ /** 088190/088560 route the shared attack sample to the active Flash clips. */
+ updateWarnings(view:NativeTentacleView,[top,middle,bottom]:readonly [number,number,number],clock:Readonly<NativeWorldClock>){
+  if(this.state!=='active')throw Error('Steam tentacle presentation is not active');
+  const up=view.page===2?top+middle>0:view.page===1&&top>0;
+  const down=view.page===0?middle+bottom>0:view.page===1&&bottom>0;
+  if(this.warningUp!==up){this.movies[4].seekLabel(up?'fl_up':'fl_stop');this.warningUp=up;}
+  if(this.warningDown!==down){this.movies[5].seekLabel(down?'fl_down':'fl_stop');this.warningDown=down;}
+  const pressured=top+middle+bottom>0;
+  this.pressureTicks=pressured?Math.min(3840,this.pressureTicks+clock.integerDelta):0;
+  const eventPressure=this.pressureTicks>=3840?2:pressured?1:0;
+  if(eventPressure!==this.eventPressure){
+   this.movies[0].seekLabel(eventPressure?'fl_abnormal':'fl_nomal');
+   this.eventPressure=eventPressure;
+  }
+ }
+
+ /** Fully extended arms call this once each during phase 3. */
+ applyPressure(delta:number,outcome:0|1|2=0){
+  if(this.state!=='active'||!this.heart)throw Error('Steam tentacle presentation is not active');
+  return this.heart.apply(outcome,delta);
+ }
+
  /** Before the common LLFS pass. The returned BTX work is borrowed for this submission. */
  phase5(view:NativeTentacleView,clock:Readonly<NativeWorldClock>,failureDialogue:boolean):NativeUiQuadWork<T>[] {
   if(this.state!=='active')throw Error('Steam tentacle presentation is not active');
   const event=this.movies[0],y=-view.scroll;
   event.v.setFloat32(60,0,true);
   event.v.setFloat32(64,y,true);
+  this.heart!.advance();
   const marker=NATIVE_TENTACLE_SPRITES[9],background=NATIVE_TENTACLE_SPRITES[5];
   const work=view.advanceHitMarkers(clock.integerDelta).map(([x,y])=>this.quad(marker,4108,x-marker[1]/2,y-marker[2]/2));
   if(!failureDialogue)work.push(this.quad(background,4105,0,y));
