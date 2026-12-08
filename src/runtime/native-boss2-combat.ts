@@ -12,8 +12,9 @@ export const NATIVE_BOSS2_BOOSTER_MODEL=268;
 export const NATIVE_BOSS2_BOOSTER_EFFECT=75;
 export const NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT=74;
 export const NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT=55;
+export const NATIVE_BOSS2_DEFEAT_EFFECT=29;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
-export const NATIVE_BOSS2_ACTION_CUES=[338,340,344,345,347,355,356,357,358] as const;
+export const NATIVE_BOSS2_ACTION_CUES=[302,338,340,344,345,347,355,356,357,358] as const;
 
 const f=Math.fround;
 const clipProgram=(semantic:number)=>Int32Array.of(28,semantic,0,0,11,0,75);
@@ -28,6 +29,7 @@ const flightPrograms=new Map<number,Int32Array>([
  [133,Int32Array.of(28,156,0,1,8,120,75)],
  [134,clipProgram(134)],[135,clipProgram(135)],[136,clipProgram(136)],[137,clipProgram(137)],[138,clipProgram(165)],
  [32,clipProgram(52)],[139,clipProgram(138)],[140,clipProgram(139)],[141,clipProgram(140)],
+ [143,clipProgram(125)],
 ]);
 const launcherCommands=new Map<number,number>([[53,-1],[54,340],[86,-1],[87,-1],[88,345],[89,-1],[90,347],[91,-1]]);
 type FlightMove={point:WorldPoint;speed:number;blend:number};
@@ -36,7 +38,7 @@ type FlightOrbit=OrbitBase&({kind:'target';target:NativePoolActor;generation:num
  |{kind:'sweep';angle:number;turn:number;blend:number});
 type FlightManeuver={kind:'rise';point:WorldPoint;velocity:number}
  |{kind:'dive';direction:WorldPoint;start:WorldPoint;span:number;height:number;endZ:number;speed:number;blend:number;braking:boolean};
-type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;faceTarget:boolean;heading:number};
+type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;deathBurstTicks?:number;faceTarget:boolean;heading:number};
 export type NativeBossFlightArena={center:WorldPoint;camera:WorldPoint;target?:NativePoolActor;
  randomInclusive?:(minimum:number,maximum:number)=>number};
 
@@ -71,6 +73,7 @@ type BossActionQueue={
  /** 0099C0 applies the bone-64 impact and asks the common HP owner to post damage. */
  impact:(damage:number,sendDamage:boolean)=>void;
  postPrimaryDamage?:(damage:number)=>void;
+ finishDefeat?:()=>void;
 };
 const exposed=(action:number)=>action===39||action===83;
 const blocksExposure=(action:number)=>action===23||action===25||action===26||action===37||exposed(action);
@@ -210,6 +213,14 @@ export class NativeBoss2Combat{
     break;
    }
    case 37:program=32;boost=-1;break;
+   case 28:
+    if(argument!==1)throw Error('Native 0298C0 unsupported class 9 death program '+argument);
+    program=143;boost=-1;sound=302;
+    break;
+   case 29:
+    if(!this.queue.finishDefeat)throw Error('Native 039AC0 class 9 defeat owner unavailable');
+    this.queue.finishDefeat();
+    break;
    default:{
     const cue=launcherCommands.get(command);
     if(cue===undefined||!(argument>=124&&argument<=127||argument>=134&&argument<=137))
@@ -227,7 +238,8 @@ export class NativeBoss2Combat{
    body.gravity=f(body.gravity*f(.5));this.aiState.actionTicks=1;
   }
   if(words)this.flight={sequence:{words,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers:new Float32Array(8),timerIndex:0,
-   variables,propagateMotion:false},move,orbit,maneuver,faceTarget:false,heading:work.getFloat32(176,true)};
+   variables,propagateMotion:false},move,orbit,maneuver,deathBurstTicks:command===28?48:undefined,
+   faceTarget:false,heading:work.getFloat32(176,true)};
   if(sound>=0)this.booster.sound(sound,[...model.position]);
   if(boost===1)this.startBooster(actor);
   if(boost===-1)this.stopBooster();
@@ -252,12 +264,18 @@ export class NativeBoss2Combat{
 
  /** 041C40 → 041C00 → 03D880 runs 02BFE0 before displacement and finishes
   * on either the sequence terminator or the authored move's step threshold. */
- advanceFlightAction(clock:NativeWorldClock,motion:NativeModelMotion){
+ advanceFlightAction(clock:NativeWorldClock,motion:NativeModelMotion,deathBurst?:()=>void){
   const task=this.flight;
   if(!task)return true;
   const {actor}=this,model=actor.model,body=actor.physics,channel=model?.channels[0];
   this.reflectionReceiver(actor);
   if(!model||!body||!channel)throw Error('Native 0270D0 flight actor released');
+  if(task.deathBurstTicks!==undefined){
+   if(task.deathBurstTicks<=0){
+    if(!deathBurst)throw Error('Native 026530 class 9 death effect owner unavailable');
+    task.deathBurstTicks=32;deathBurst();
+   }else task.deathBurstTicks--;
+  }
   const delta=clock.normalizedDelta;
   const finished=updateNativeAiSequence(task.sequence,{
    faceTarget:()=>{task.faceTarget=true;},
@@ -493,6 +511,8 @@ export class NativeBoss2Combat{
   this.queue.clear();this.queue.push(23,0);this.queue.push(83,140);
   this.recoveryAction=83;this.reactionTicks=20;
  }
+ /** 0089B0 replaces the active action when the primary HP pool reaches zero. */
+ queueDefeat(){this.queue.clear();this.queue.push(28,1);this.queue.push(29,0);}
  advance(alternateArmour:boolean){
   this.advanceBooster();
   const work=this.actor.workView,action=work.getInt16(190,true);

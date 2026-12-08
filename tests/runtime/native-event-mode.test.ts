@@ -3301,6 +3301,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const selectedDrop=NATIVE_BOSS_MISSILE_DROPS[NativeRandom.seeded(seed).inclusive(0,3)];
   const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
+  const defeatDrops:{actor:NativePoolActor;groups:readonly[number,number]}[]=[],experience:number[]=[];
   const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
   const boostPositions:WorldPoint[]=[];
@@ -3311,6 +3312,12 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
    boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g),
     armourSurface:actor=>shots.startBoss2ArmourSurface(actor)},
+   defeat:{effect:unexpected,record:unexpected,
+    drop:(actor,weak,kind)=>{
+     assert.equal(kind,9);assert.equal(weak,false);
+     defeatDrops.push({actor,groups:nativeEnemyDropGroups(actor.eventPlacement!,kind)!});
+    },
+    experience:(amount,weak)=>{assert.equal(weak,false);experience.push(amount);}},
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(19),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
@@ -3860,6 +3867,22 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(state.getInt16(80,true),primary);
     phase0();phase2();
     assert.equal(state.getInt16(80,true),primary-directDamage);
+
+    const deathCues=cues.length,deathEffects=effectIds.length;
+    state.setInt16(80,0,true);
+    until(()=>action()===28&&channel.clip===22);
+    assert.ok(cues.slice(deathCues).includes(302));
+    until(()=>action()===29,350);
+    assert.ok(effectIds.slice(deathEffects).includes(29));
+    assert.deepEqual(experience,[3000]);
+    assert.equal(defeatDrops.length,1);
+    assert.equal(defeatDrops[0].actor,registered);
+    assert.deepEqual(defeatDrops[0].groups,[1,2]);
+    assert.equal(registered.physics!.flags&0x80,0x80);
+    assert.equal(registered.model!.flags&1,0);
+    for(let tick=0;tick<32;tick++){phase0();phase2();}
+    assert.deepEqual(experience,[3000]);assert.equal(defeatDrops.length,1);
+    assert.equal(actors.players.controllers[0],owner);assert.equal(actors.owns(registered),true);
    }finally{enemies.discard(registered);actors.players.player=null;await contexts.pop();}
    assert.equal(actors.players.controllerCount,0);
    assert.equal(actors.placedCount,0);

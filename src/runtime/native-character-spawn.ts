@@ -21,7 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NativeBoss2Combat,type NativeBossFlightArena} from './native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NativeBoss2Combat,type NativeBossFlightArena} from './native-boss2-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
@@ -67,7 +67,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number;deathRescueTicks?:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind|15)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind|9)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind|15)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 function enemyActionQueue(actor:NativePoolActor):NativeAiQueueState{
  return {readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),
@@ -3352,7 +3352,7 @@ class NativeBoss2Controller extends NativeBoss2Combat{
  private pendingHealth=0;
  private pendingHealthOffset=84;
  private pendingArmourImpact:boolean|undefined;
- constructor(actor:NativePoolActor,tuning:DataView,ai:ClassZeroAi,releaseActor:()=>void){
+ constructor(actor:NativePoolActor,tuning:DataView,ai:ClassZeroAi,releaseActor:()=>void,finishDefeat:()=>void){
   const actions=enemyActionQueue(actor);
   const clear=()=>{this.clearFlightAction();actions.readIndex=actions.count=0;};
   const push=(command:number,argument:number)=>{
@@ -3370,6 +3370,7 @@ class NativeBoss2Controller extends NativeBoss2Combat{
     if(sendDamage)this.postHealth(damage);
    },
    postPrimaryDamage:damage=>this.postHealth(damage,80),
+   finishDefeat,
   });
   this.actions=actions;this.ai=ai;this.tuning=tuning;this.releaseActor=releaseActor;
  }
@@ -3431,7 +3432,7 @@ type PlacedEnemyBindings={
  shock?:EnemyShock;
  impact?:ClassZeroFrame['impact'];
  weakShot?:ClassZeroFrame['weakShot'];
- prepareDrops?:(record:Uint8Array,kind:PlacedEnemyKind)=>Promise<void>;
+ prepareDrops?:(record:Uint8Array,kind:PlacedEnemyKind|9)=>Promise<void>;
  projectileDrops?:{prepare:(ids:readonly number[])=>Promise<void>;drop:(source:NativePoolActor,id:number)=>void};
  defeat?:ClassZeroFrame['defeat'];
 };
@@ -3862,7 +3863,7 @@ export class NativePlacedEnemies<T> {
    if(floor.height===collision.noFloor)body.flags|=0x80;
    actor.stateId=3;
    bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
-   const controller=new NativeBoss2Controller(actor,tuning,ai,()=>this.release(actor));
+   const controller=new NativeBoss2Controller(actor,tuning,ai,()=>this.release(actor),()=>this.finishBoss2Defeat(actor,tuning));
    owners.controllers[slot]=controller;owners.controllerCount++;
    actors.registerPlacedActor(actor);
    return;
@@ -3982,7 +3983,12 @@ export class NativePlacedEnemies<T> {
     if(surviving)this.bindings.grenadeEffects!.sound(358,[...actor.model!.position]);
    }
    if(contact)this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
-   controller.advanceFlightAction(clock,motion);
+   controller.advanceFlightAction(clock,motion,()=>{
+    const {enemyEffect}=this.bindings,body=actor.physics;
+    if(!enemyEffect||!body)throw Error('Native 026530 class 9 death effect owner unavailable');
+    const [x,y,z]=body.position,{random}=controller.ai;
+    enemyEffect(NATIVE_BOSS2_DEFEAT_EFFECT,[f(x+random.float(-1.5,1.5)),f(y+random.float(-1.5,1.5)),f(z+random.float(.5,2.5))],body.heading);
+   });
    return;
   }
   if(!controller.initialized)this.initializeBoss2(controller);
@@ -3997,8 +4003,11 @@ export class NativePlacedEnemies<T> {
     this.bindings.grenadeEffects!.sound(355,[...actor.model!.position]);
     controller.alternateArmour=false;
    }
-  }else if(work.getInt16(80,true)<=0&&![28,29,47].includes(action)){
-   throw Error('Native 0089B0 class 9 death transition unavailable');
+  }else if(work.getInt16(80,true)<=0&&action!==47){
+   if(action===29)return; // 041C40 retains the class 9 controller (+4752).
+   if(action!==28)controller.queueDefeat();
+   if(!controller.actionPending)this.queueBoss2Flight(actor,controller,actions,false);
+   return;
   }
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 03CF60 class 9 absent-target transition unavailable');
   controller.faceFlightTarget(clock,player);
@@ -4013,6 +4022,18 @@ export class NativePlacedEnemies<T> {
    this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,{center,camera,target:player,randomInclusive:controller.ai.random.inclusive});
   }
   controller.advance(controller.alternateArmour);
+ }
+ /** 039AC0(29) awards the common drops and experience, then freezes the body. */
+ private finishBoss2Defeat(actor:NativePoolActor,tuning:DataView){
+  const {defeat}=this.bindings,body=actor.physics,placement=actor.eventPlacement;
+  if(!defeat||!body||!placement)throw Error('Native 039AC0 class 9 defeat owner unavailable');
+  const recipe=new DataView(placement.buffer,placement.byteOffset,placement.byteLength);
+  if(!(body.floorMask&0x0d000000)&&recipe.getInt16(3144,true)!==1){
+   if(!defeat.drop)throw Error('Native 038B30 class 9 drop owner unavailable');
+   defeat.drop(actor,false,9);
+  }
+  defeat.experience(tuning.getInt16(56,true),false);
+  body.flags|=0x80;
  }
  /** 0099C0 and 008120 bias a sample of posed bone 64 toward the camera. */
  private emitBoss2BoneEffect(actor:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock,
@@ -4227,7 +4248,7 @@ export class NativePlacedEnemies<T> {
   if(type===73){
    const {boss2,loadAi}=this.bindings;
    if(!boss2||!loadAi||!this.projectiles)throw Error('Native 03F350 class 9 owners unavailable');
-   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.ai??=loadAi(),this.prepareBoss2Assets()]);
+   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.ai??=loadAi(),this.prepareBoss2Assets(),this.bindings.prepareDrops?.(record,9)]);
    return {row,tuning,ai};
   }
   const rampage=type===NATIVE_RAMPAGE_ENEMY_TYPE,ball=nativeBallEnemy(type),flying=nativeFlyingEnemy(type),passiveNpc=nativePassiveNpc(type);
@@ -4260,7 +4281,7 @@ export class NativePlacedEnemies<T> {
   const preparation=this.boss2Preparation??=(async()=>{
    await this.prepareBoss2Booster();
    const {resources}=this.factory.pool;
-   for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT])
+   for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT])
     if(!resources.effects.has(id))await resources.effect(id);
    await this.prepareBossMissiles();
    await this.prepareBossShells();

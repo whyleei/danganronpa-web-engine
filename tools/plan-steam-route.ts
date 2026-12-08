@@ -38,7 +38,7 @@ import {NATIVE_ENEMY_GRENADE_CUES,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_ENEMY_GR
 import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_CUES,NATIVE_BOSS_MISSILE_DROPS,
  NATIVE_BOSS_MISSILE_LAUNCH_CUE,NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,
  NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,NATIVE_BOSS_SHELL_CUES,NATIVE_BOSS_SHELL_LAUNCH_CUES} from '../src/runtime/native-enemy-grenades.ts';
-import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_BOOSTER_CUES,NATIVE_BOSS2_ACTION_CUES} from '../src/runtime/native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_BOOSTER_CUES,NATIVE_BOSS2_ACTION_CUES} from '../src/runtime/native-boss2-combat.ts';
 import {nativeBallEnemy,nativeControlEnemyStyle,nativeFlyingEnemy,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_BALL_CUES,NATIVE_BALL_FALL_MODEL,NATIVE_BALL_FALL_EFFECT,NATIVE_FLYING_CUES,NATIVE_FLYING_APPROACH_MODEL,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
@@ -354,12 +354,14 @@ try{
     }
     if(placement.type==='character'&&character.body===81){
      for(const id of [NATIVE_BOSS2_BOOSTER_MODEL,...NATIVE_BOSS_MISSILE_MODELS,...NATIVE_BOSS_SHELL_MODELS])model(id);
-     for(const id of new Set([NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,...NATIVE_BOSS_MISSILE_EFFECTS,...NATIVE_BOSS_SHELL_EFFECTS]))effect(id);
+     for(const id of new Set([NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,...NATIVE_BOSS_MISSILE_EFFECTS,...NATIVE_BOSS_SHELL_EFFECTS]))effect(id);
      characterFile(tables.motion(NATIVE_BOSS_MISSILE_BOUNDS)!.file);
      for(const id of [NATIVE_BOSS_MISSILE_LAUNCH_CUE,NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,...NATIVE_BOSS_MISSILE_CUES,
       ...NATIVE_BOSS_SHELL_LAUNCH_CUES,...NATIVE_BOSS_SHELL_CUES,...NATIVE_BOSS2_BOOSTER_CUES,...NATIVE_BOSS2_ACTION_CUES])await cue(resolveNativeSe(sound,id),true);
      itemTable??=new NativeItemTable(await readTable('item'));
      for(const id of NATIVE_BOSS_MISSILE_DROPS)if(id)await planPickup(itemTable.recipe(id));
+     const groups=nativeEnemyDropGroups(placement.data,9);
+     if(groups)for(const item of nativeEnemyDropDependencies(itemTable,groups))await planPickup(item);
     }
     const enemyType=characterRows.getInt16(characterRowsStart+72*character.id+2,true);
     const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType),ordinary=nativeOrdinaryEnemy(enemyType),grenade=nativeGrenadeEnemy(enemyType),ball=nativeBallEnemy(enemyType),flying=nativeFlyingEnemy(enemyType);
