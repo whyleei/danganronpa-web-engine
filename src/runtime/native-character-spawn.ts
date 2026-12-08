@@ -3416,7 +3416,7 @@ type PlacedEnemyBindings={
  callbacksEnabled?:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
  bigBang?:NativeBigBangBindings;
- boss2?:{arenaOrigin:()=>WorldPoint|null;flag:(id:number,value:0|1)=>void};
+ boss2?:{arenaOrigin:()=>WorldPoint|null;flag:(id:number,value:0|1)=>void;armourSurface?:(actor:NativePoolActor)=>void};
  grenadeEffects?:NativeGrenadeEffects;
  contactProjectileSpread?:number;
  projectileImpact?:(position:WorldPoint,selection:number,damaging:boolean,cameraBias?:number)=>void;
@@ -4017,6 +4017,7 @@ export class NativePlacedEnemies<T> {
   const position:WorldPoint=[f(point[0]+f(f(dx*inverse)*bias)),f(point[1]+f(f(dy*inverse)*bias)),
    f(point[2]+f((inverse?f(dz*inverse):1)*bias))];
   enemyEffect(NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,position,model.heading);
+  this.bindings.boss2?.armourSurface?.(actor);
   if(surviving)grenadeEffects.sound(358,[...model.position]);
  }
  observeDecoy(decoy:NativePoolActor,radius:number){

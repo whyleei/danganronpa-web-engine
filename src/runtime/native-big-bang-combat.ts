@@ -72,10 +72,11 @@ const radialProfiles={
  impact:{bone:8,attack:1,hold:4,release:2,peak:1,shift:20,bands:[540,160]},
  arm:{bone:0,attack:2,hold:120,release:2,peak:.5,shift:-.3,bands:[.5,5.5]},
  retreat:{bone:8,attack:10,hold:30,release:10,peak:1,shift:.575,bands:[54,21.5]},
+ boss2:{bone:64,attack:2,hold:2,release:2,peak:1,shift:5.75,bands:[540,21.5]},
 } as const;
 
-/** 018060 -> 12A990. One render slot is shared by the head and body, with
- * its centre sampled once from the head's canonical bone 8 after phase 4. */
+/** 12A990's shared boss render slot. Its centre is sampled from the live
+ * model's canonical pose after phase 4. */
 export class NativeBigBangImpact {
  private head?:Lease;
  private body?:Lease;
@@ -108,6 +109,13 @@ export class NativeBigBangImpact {
   const head=body.attachments[0];
   if(!body.model||!head?.model)throw Error('Native 01E5F0 Big Bang retreat surface unavailable');
   this.begin('retreat',borrow(head,head.model),borrow(body,body.model),[1,0,0]);
+ }
+ /** 0099C0 → 037B90: class 9 uses render slot zero and bone 64. */
+ startBoss2Armour(actor:NativePoolActor){
+  const model=actor.model;
+  if(!model||!(model.u32(248)&0x40000))throw Error('Native 037B90 class 9 radial model unavailable');
+  const body=borrow(actor,model);
+  this.begin('boss2',body,body,[1,0,0]);
  }
  private begin(profile:keyof typeof radialProfiles,head:Lease,body:Lease,color:typeof this.rgb){
   this.head=head;this.body=body;this.profile=profile;this.rgb=color;

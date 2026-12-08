@@ -3277,8 +3277,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,items,choices,aiCharacters,aiActions]=await Promise.all([
-   ...['maps','event','character','pchr','ptcl','enemy','item'].map(name=>read(`data/_dat/${name}64.bnd`)),
+  const [maps,events,characters,models,effects,tuning,items,kotodama,choices,aiCharacters,aiActions]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','item','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
   const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b,g,h,contexts}=fixture(1,0);
@@ -3301,13 +3301,16 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const selectedDrop=NATIVE_BOSS_MISSILE_DROPS[NativeRandom.seeded(seed).inclusive(0,3)];
   const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
+  const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
+  const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
   const boostPositions:WorldPoint[]=[];
   const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:unexpected,
    roll:unexpected,ownsAmmo:unexpected,showPrompt:unexpected,grant:unexpected,showReward:unexpected,
    rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
-   boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g)},
+   boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g),
+    armourSurface:actor=>shots.startBoss2ArmourSurface(actor)},
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(19),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
@@ -3793,6 +3796,15 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(owner.armourHealth,armour-damage);
     assert.equal(state.getInt16(84,true),health);
     assert.equal(effectIds.at(-1),74);assert.equal(cues.at(-1),358);
+    const bossModel=registered.model!;
+    shots.advanceRadialEffects(1,pose,clock);
+    assert.deepEqual(shots.radialSurface(bossModel),{
+     center:pose.bonePoint(bossModel,64,[0,0,0]),offset:5.75,color:[1,0,0,.5],bands:[540,21.5],
+    });
+    for(const alpha of [1,1,1,.5,undefined]){
+     shots.advanceRadialEffects(1,pose,clock);
+     assert.equal(shots.radialSurface(bossModel)?.color[3],alpha);
+    }
     phase0();
     assert.equal(state.getInt16(84,true),health-damage);
     phase2();
