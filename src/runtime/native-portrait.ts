@@ -6,6 +6,7 @@ import type {NativeUiQuadWork,NativeUiResource,NativeUiResources,NativeUiSolidWo
 
 const BASE=0x769b04, STRIDE=84, FULL=4096, EDGE=960*512;
 const truncateStep=(value:number)=>Math.trunc(value/32)*32;
+const signedPosition=(units:number)=>(units<<16>>16)/16;
 
 export function nativePortraitPath(character:number,expression:number,baseCostume:boolean){
  const variant=character===0&&!baseCostume?expression+40:expression;
@@ -37,7 +38,8 @@ export class NativePortraitAnimationTable {
 type PortraitAssets<T>={texture:NativeUiTexture<T>;flash?:NativeUiResource<T>};
 type PortraitSlot<T>=Partial<PortraitAssets<T>>&{
  pending?:boolean;
- prepared?:PortraitAssets<T>;
+ prepared?:Partial<PortraitAssets<T>>;
+ loadComplete?:boolean;
  playing?:boolean;
  failed?:{cause:unknown};
 };
@@ -104,6 +106,8 @@ export class NativePortraits<T>{
    return;
   }
   const animated=this.globals.resourceLoaded!==0;
+  const prepared:Partial<PortraitAssets<T>>={};
+  state.prepared=prepared;
   state.pending=true;
   const run=(async()=>{
    const lease:Partial<PortraitAssets<T>>={};
@@ -112,20 +116,33 @@ export class NativePortraits<T>{
     lease.texture=this.ui.textures.get(textureId);
     if(this.slots[slot]!==state)return;
     if(!lease.texture)throw Error('Native portrait texture lost its UI lease');
+    // A73F0 can publish the BTX while the separate LLFS read is still pending.
+    prepared.texture=lease.texture;
+    lease.texture=undefined;
     if(animated){
      const table=await (this.animations??=this.loadTable().then(source=>new NativePortraitAnimationTable(source)).catch(error=>{this.animations=undefined;throw error;}));
      const file=table.file(character,expression);
      if(file&&this.slots[slot]===state){
       lease.flash=this.ui.get(await this.ui.load(file,27,!!(this.globals.scriptFlags&NATIVE_UI_SEPIA_FLAG)));
+      if(this.slots[slot]!==state)return;
       lease.flash.visible(false);
       if(lease.flash.v.getInt16(40,true)>3&&this.memory.readByte(0x7b931d)===3)lease.flash.swapTextures(0,3);
+      prepared.flash=lease.flash;
+      lease.flash=undefined;
      }
     }
+    if(this.slots[slot]===state)state.loadComplete=true;
+   }catch(cause){
     if(this.slots[slot]===state){
-     state.prepared={texture:lease.texture,flash:lease.flash};
+     this.releaseLease(state);
+     this.releaseLease(prepared);
+     delete prepared.texture;
+     delete prepared.flash;
+     delete state.texture;
+     delete state.flash;
+     state.failed={cause};
     }
-   }catch(cause){if(this.slots[slot]===state)state.failed={cause};}
-   finally{if(!state.prepared)this.releaseLease(lease);}
+   }finally{this.releaseLease(lease);}
   })();
   this.jobs.add(run);
   void run.then(()=>this.jobs.delete(run),()=>this.jobs.delete(run));
@@ -214,13 +231,22 @@ export class NativePortraits<T>{
   this.globals.scriptFlags=(this.globals.scriptFlags&0x7fffffff)>>>0;
   for(let slot=0;slot<this.slots.length;slot++){
    const state=this.slots[slot];
-   if(state?.failed)throw Error('Native A73F0 portrait preparation failed',state.failed);
+   if(state?.failed){
+    this.put(slot,12,-1);this.put(slot,76,0);
+    throw Error('Native A73F0 portrait preparation failed',state.failed);
+   }
    if(this.get(slot,0)<0)continue;
    this.globals.scriptFlags=(this.globals.scriptFlags|0x80000000)>>>0;
-   if(state?.prepared){
-    state.texture=state.prepared.texture;state.flash=state.prepared.flash;
-    this.put(slot,12,state.texture.slot);this.put(slot,76,state.flash?.id??0);
+   if(state?.prepared?.texture){
+    state.texture=state.prepared.texture;
+    this.put(slot,12,state.texture.slot);
+    delete state.prepared.texture;
+   }
+   if(state?.loadComplete){
+    state.flash=state.prepared?.flash;
+    this.put(slot,76,state.flash?.id??0);
     state.prepared=undefined;state.pending=false;
+    state.loadComplete=false;
    }
    if(state?.pending||(slot>=3&&this.slots[slot-3]?.pending))continue;
    const xReady=this.advanceTween(slot,20,delta),alphaReady=this.advanceTween(slot,32,delta);
@@ -283,18 +309,18 @@ export class NativePortraits<T>{
   if(cutIn>=1&&cutIn<=4)return work;
   const shifted=this.memory.readByte(0x769dd4)!==0;
   const baseX=shifted?this.memory.readDword(0x769dcc,true)-8:-8;
-  const y=shifted?this.memory.readDword(0x769dd0,true):0;
+  const y=shifted?signedPosition(16*this.memory.readDword(0x769dd0,true)):0;
   for(let slot=0;slot<this.slots.length;slot++){
    const state=this.slots[slot],texture=state?.texture,alpha=Math.trunc(this.get(slot,32)/32);
-   if(!texture||state.pending||alpha<=0||this.ui.textures.get(texture.slot)!==texture)continue;
+   if(!texture||alpha<=0||this.ui.textures.get(texture.slot)!==texture)continue;
    const row=BASE+slot*STRIDE;
    if(this.memory.readByte(row+16)&&this.memory.readByte(row+28)&&this.memory.readByte(row+40))continue;
-   const x=baseX+Math.trunc(this.get(slot,20)/32)/16;
+   const x=signedPosition(16*baseX+Math.trunc(this.get(slot,20)/32));
    // A7880 → 080600 shares the drawn portrait's signed 12.4 origin with its LLFS record.
    const flash=state.flash;
    if(slot<3&&state.playing&&flash&&this.ui.records[flash.id]===flash){
-    flash.v.setFloat32(60,((x*16)<<16>>16)/16,true);
-    flash.v.setFloat32(64,((y*16)<<16>>16)/16,true);
+    flash.v.setFloat32(60,x,true);
+    flash.v.setFloat32(64,y,true);
    }
    const u=.8/texture.width,v=.8/texture.height,u1=(1920-.4)/texture.width,v1=(1088-.4)/texture.height;
    work.push({texture,bucket:4101,order:slot,positions:[x,y,x+960,y,x,y+544,x+960,y+544],

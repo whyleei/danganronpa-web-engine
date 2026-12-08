@@ -1871,18 +1871,39 @@ test('Steam 7012 aligns the authored portrait LLFS in ordinary and event UI pass
    // Enable the existing BUSTUPANM64 lookup for this focused sample.
    const globals={world,platform787024,platform786FC8,scriptFlags:0,textSpeed:1,textDelay:0,resourceLoaded:1,scanLimit:8};
    const loaded:string[]=[];
+   let beforeFlash:(()=>Promise<void>)|undefined;
+   const pauseFlash=()=>{
+    let entered!:()=>void,open!:()=>void,fail!:(error:Error)=>void;
+    const started=new Promise<void>(resolve=>entered=resolve);
+    const gate=new Promise<void>((resolve,reject)=>{open=resolve;fail=reject;});
+    beforeFlash=()=>{entered();return gate;};
+    return {started,open,fail};
+   };
    let serial=0;
-   const {owner,freed}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:async path=>{loaded.push(path);return reader.bytes(path);},
+   const {owner,freed}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:async path=>{
+    loaded.push(path);
+    await beforeFlash?.();
+    return reader.bytes(path);
+   },
     texture:async bytes=>{const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++serial};}});
    const portraits=new NativePortraits(owner,g,globals,params,async()=>table,async path=>{
     const {width,height}=decodeBtx(await reader.bytes(path),path);return {width,height,resource:++serial};
    });
    try{
     const portrait=decodeLinInstructionAt(file,246);assert.equal(portrait.opcode,0x7012);
-    portraits.execute(portrait);await portraits.settled();
+    const slot=0x769b04+84*portrait.operands[0];
+    const flashGate=pauseFlash();
+    portraits.execute(portrait);
+    await flashGate.started;
+    assert.equal(portraits.pending,true);
+    portraits.advance(32);
+    assert.ok(g.readDword(slot+12,true)>0);
+    assert.equal(g.readDword(slot+76),0);
+    flashGate.open();
+    await portraits.settled();
     assert.equal(loaded.length,1);assert.match(loaded[0],/fla_ef_001\.pak$/i);
     for(let tick=0;tick<19;tick++)portraits.advance(32);
-    const flash=owner.get(g.readDword(0x769b04+84*portrait.operands[0]+76));
+    const flash=owner.get(g.readDword(slot+76));
     g.byte(0x769dd4,1);g.dword(0x769dcc,22);g.dword(0x769dd0,-11);
     const packet=portraits.work()[0];assert.ok(packet?.texture);
     const [x,y]=packet.positions;assert.equal(y,-11);assert.notEqual(x,0);
@@ -1899,6 +1920,34 @@ test('Steam 7012 aligns the authored portrait LLFS in ordinary and event UI pass
      assert.equal(work[index].texture,quad.texture);
      assert.deepEqual(work[index].positions,quad.positions.map((value,i):number=>value+(i%2?y:x)));
     }
+    g.dword(0x769dd0,2050);
+    assert.equal(portraits.work()[0].positions[1],-2046);
+    assert.equal(flash.v.getFloat32(64,true),-2046);
+
+    portraits.clear();
+    const closeGate=pauseFlash();
+    const staticEntry=portrait.operands.slice();staticEntry[4]=0;
+    portraits.execute({...portrait,operands:staticEntry});
+    await closeGate.started;
+    portraits.advance(32);
+    assert.equal(portraits.pending,true);
+    assert.ok(portraits.work()[0]?.texture);
+    portraits.clear();
+    assert.equal(owner.textures.size,0);
+    closeGate.open();
+    await portraits.settled();
+    assert.equal(owner.records.filter(Boolean).length,0);
+    assert.equal(owner.textures.size,0);
+
+    const failGate=pauseFlash();
+    portraits.execute(portrait);
+    await failGate.started;
+    portraits.advance(32);
+    assert.equal(owner.textures.size,1);
+    failGate.fail(Error('Injected portrait LLFS read failure'));
+    await portraits.settled();
+    assert.equal(owner.textures.size,0);
+    assert.throws(()=>portraits.advance(32),/Native A73F0 portrait preparation failed/);
    }finally{portraits.clear();owner.dispose();}
    assert.equal(freed.length,serial);assert.equal(new Set(freed).size,serial);
   }
