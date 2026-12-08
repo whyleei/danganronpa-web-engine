@@ -1,6 +1,9 @@
 import {NATIVE_ENEMY_MOTION_TABLES} from './native-enemy-motion-tables.ts';
 import {requestNativeMotion,type NativeMotionChannel} from './native-motion.ts';
 
+/** 0295F0 selects sequence 20 for the ordinary Dance reaction. */
+export const NATIVE_DANCE_ACTION_SEQUENCE=Int32Array.of(28,47,0,1,9,0,75);
+
 /** 028540 class aliases, then042EE0/042CF0. Class4's virtual+528 result
  * is supplied by the actual actor, never replaced by a guessed state. */
 export function nativeEnemyClass(kind:number){

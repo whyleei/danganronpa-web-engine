@@ -10,7 +10,7 @@ import type {NativeModelMotion} from './native-model-motion.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
 import type {NativeWorldClock} from './native-world-loop.ts';
 import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeWrapAngle,type NativeMovementState,type NativeMotionVectors} from './player-controller.ts';
-import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
+import {NATIVE_DANCE_ACTION_SEQUENCE,nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import type {AiAction,NativeAiSelection} from './ai-selection.ts';
 import {consumeNativeAiCommand,dispatchNativeAiAction,dispatchNativeRampageAction,nativeAiActionCriterion,nativeAiAngleWithin,nativeAiTargetVisible,nativeAiWorkCondition,nativeClassZeroHitPriority,nativeEnemyHitArc,nativeEnemyHitProfile,nativeEnemyTargetReachable,nativeRampageChargeReachable,nativeWaitSequence,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
@@ -21,7 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NativeBoss2Combat,type NativeBossFlightArena} from './native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
@@ -262,7 +262,6 @@ const classZeroRecover=[64,67].map(clip=>new Int32Array([29,clip,0,0,11,0,75]));
 const hazardRecovery=Int32Array.of(52,55,70,1,29,77,0,1,8,100,75); // 02A300 bank 74
 const classZeroShock=new Int32Array([29,49,0,1,9,0,75]);
 const classZeroShockRecovery=new Int32Array([29,51,0,0,11,0,75]);
-const danceReaction=Int32Array.of(28,47,0,1,9,0,75); // 039AC0(27) → 0295F0 → sequence 20.
 const rescueIdle=Int32Array.of(27,0,0,0,11,0,75); // 02A300(3)
 const rescueDeath=Int32Array.of(28,145,0,0,11,0,28,146,0,0,11,0,28,147,0,0,11,0,75); // 02A300(60)
 const scoutAlert=Int32Array.of(29,92,0,1,11,0,75); // 06AA40(31) → 0294A0(0) → sequence 18.
@@ -274,7 +273,7 @@ const waitMotionIds=new Map([[5,1],[6,40],[7,45],[8,46],[9,68],[11,47],[12,48],[
 const f=Math.fround;
 const classThreeRecoilActions=[2,4,7,8,9,10,18,19,23,53]; // 0698DB mask 0x200000008C0794.
 /** 041380 resolves logical voice/cue IDs through the controller's PARAMS block. */
-export function nativePlacedEnemyCue(params:DataView,base:number,id:number,kind:PlacedEnemyKind){return id>=50000?params.getInt32(base+1344+124*kind+4*(id-50000),true):id;}
+export function nativePlacedEnemyCue(params:DataView,base:number,id:number,kind:PlacedEnemyKind|9){return id>=50000?params.getInt32(base+1344+124*kind+4*(id-50000),true):id;}
 export function nativeClassZeroCue(params:DataView,base:number,id:number){return nativePlacedEnemyCue(params,base,id,0);}
 
 /** Supported placed controllers use the same actor work, body and motion channels. */
@@ -934,7 +933,7 @@ class PlacedEnemyController {
    this.hitReaction=true;
    this.hitSelection=4;this.weakDefeat=false;
    this.sequence.variables[0]=duration;
-   this.startSequence(danceReaction);
+   this.startSequence(NATIVE_DANCE_ACTION_SEQUENCE);
    attack.playCue(50030);
   }
   if(!this.hitEffectCooldown){frame.impact!(hit.origin,4,!guarded&&!rolling);this.hitEffectCooldown=4;}
@@ -3377,7 +3376,7 @@ class NativeBoss2Controller extends NativeBoss2Combat{
  cameraActor=()=>this.actor;
  /** 008860 checks the class 9 action gate before the shared angular test. */
  offerStandardHit(origin:Position,region:number,damage:number,selection:number){
-  if(selection<0||selection>3)throw Error('Native 0371A0 class 9 weapon branch unavailable: '+selection);
+  if(!Number.isInteger(selection)||selection<0||selection>6)throw Error('Native 0371A0 class 9 weapon branch unavailable: '+selection);
   const {model,workView:work}=this.actor,action=work.getInt16(190,true);
   if(!model||!Number.isInteger(region)||region<0||region>=46)throw Error('Native 008860 class 9 hit region unavailable');
   let priority=0;
@@ -3425,7 +3424,7 @@ type PlacedEnemyBindings={
  projectileRandom?:NativeRandom;
  loadAi?:()=>Promise<ClassZeroAi>;
  playAttackCue?:(id:number,kind:PlacedEnemyKind,position:WorldPoint)=>void;
- retainAttackCue?:(id:number,kind:PlacedEnemyKind,position:()=>WorldPoint)=>{stop():void}|undefined;
+ retainAttackCue?:(id:number,kind:PlacedEnemyKind|9,position:()=>WorldPoint)=>{stop():void}|undefined;
  startScoutAlarm?:ScoutAlarm;
  rescueImpact?:(position:Position)=>void;
  playRescueVoice?:(id:number,position:WorldPoint)=>RescueVoice;
@@ -3561,13 +3560,13 @@ export class NativePlacedEnemies<T> {
  }
  /** 035990 advances the same queue until an action task is created. */
  queueBoss2Flight(actor:NativePoolActor,combat:NativeBoss2Combat,queue:NativeAiQueueState,secondPhase:boolean,
-  arena?:NativeBossFlightArena){
+  arena?:NativeBossFlightArena,startDance?:()=>NativeBossDanceEffect){
   const pool=this.projectiles;
   if(!pool||!this.factory.pool.lifecycle.owns(actor))throw Error('Native 035990 boss controller or projectile registry unavailable');
   combat.reflectionReceiver(actor);
   for(let n=0;n<3&&!combat.actionPending&&queue.readIndex<queue.count;n++){
    consumeNativeAiCommand(queue,({command,argument})=>combat.startFlightAction(command,argument,secondPhase,queue.variables,
-    {activeMissiles:()=>pool.activeBossMissiles(actor),arena}));
+    {activeMissiles:()=>pool.activeBossMissiles(actor),arena,startDance}));
   }
  }
  /** 009320 uses BA520(268,9) and BCAC0 on the same actor and pose pools. */
@@ -3975,7 +3974,8 @@ export class NativePlacedEnemies<T> {
   if(!this.factory.pool.lifecycle.owns(actor)||!collision||!boss2||!surfaceGlobals)throw Error('Native 086100 class 9 owner unavailable');
   if(phase===1){advanceEnemyTimers(controller.timers,clock);return;}
   if(phase===2){
-   const contact=controller.consumeWeaponHit();
+   const contact=controller.consumeWeaponHit(()=>this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,
+    undefined,()=>this.startBoss2Dance(actor,pose,clock)));
    const surviving=controller.takeArmourImpact();
    if(surviving!==undefined){
     this.emitBoss2BoneEffect(actor,pose,clock,surfaceGlobals,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT);
@@ -4022,6 +4022,20 @@ export class NativePlacedEnemies<T> {
    this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,{center,camera,target:player,randomInclusive:controller.ai.random.inclusive});
   }
   controller.advance(controller.alternateArmour);
+ }
+ /** 0295F0/026250 own the effect and sound until action 27 returns. */
+ private startBoss2Dance(actor:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock):NativeBossDanceEffect{
+  const {enemyEffect,retainAttackCue}=this.bindings,model=actor.model;
+  if(!enemyEffect||!retainAttackCue||!model)throw Error('Native 0295F0 class 9 Dance presentation unavailable');
+  const point=(sample:NativeWorldClock)=>{
+   pose.evaluate(model,sample);
+   return pose.bonePoint(model,0,[0,0,0]);
+  };
+  const initial=point(clock),cue=retainAttackCue(NATIVE_BOSS2_DANCE_CUE,9,()=>[...model.position]);
+  let emitter:NativeEmitterHandle|undefined;
+  try{emitter=enemyEffect(NATIVE_BOSS2_DANCE_EFFECT,initial,model.heading);}
+  catch(error){cue?.stop();throw error;}
+  return {move:sample=>emitter?.move(point(sample)),stop:()=>{emitter?.stop();cue?.stop();}};
  }
  /** 039AC0(29) awards the common drops and experience, then freezes the body. */
  private finishBoss2Defeat(actor:NativePoolActor,tuning:DataView){
@@ -4281,7 +4295,7 @@ export class NativePlacedEnemies<T> {
   const preparation=this.boss2Preparation??=(async()=>{
    await this.prepareBoss2Booster();
    const {resources}=this.factory.pool;
-   for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT])
+   for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT])
     if(!resources.effects.has(id))await resources.effect(id);
    await this.prepareBossMissiles();
    await this.prepareBossShells();

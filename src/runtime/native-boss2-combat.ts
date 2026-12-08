@@ -1,7 +1,7 @@
 import type {NativePoolActor} from './native-actor-pool.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import {dispatchNativeAiAction,type NativeAiQueueState} from './native-enemy-ai.ts';
-import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiSequenceState} from './native-ai-sequence.ts';
+import {NATIVE_DANCE_ACTION_SEQUENCE,nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import type {NativeModelMotion} from './native-model-motion.ts';
 import {requestNativeActorMotion} from './native-player-motion-request.ts';
 import type {WorldPoint} from './native-world-state.ts';
@@ -13,6 +13,8 @@ export const NATIVE_BOSS2_BOOSTER_EFFECT=75;
 export const NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT=74;
 export const NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT=55;
 export const NATIVE_BOSS2_DEFEAT_EFFECT=29;
+export const NATIVE_BOSS2_DANCE_EFFECT=54;
+export const NATIVE_BOSS2_DANCE_CUE=50010;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
 export const NATIVE_BOSS2_ACTION_CUES=[302,338,340,344,345,347,355,356,357,358] as const;
 
@@ -28,7 +30,7 @@ const flightPrograms=new Map<number,Int32Array>([
  [129,clipProgram(17)],[130,clipProgram(23)],[131,Int32Array.of(8,8,28,28,0,0,11,0,75)],[132,clipProgram(32)],
  [133,Int32Array.of(28,156,0,1,8,120,75)],
  [134,clipProgram(134)],[135,clipProgram(135)],[136,clipProgram(136)],[137,clipProgram(137)],[138,clipProgram(165)],
- [32,clipProgram(52)],[139,clipProgram(138)],[140,clipProgram(139)],[141,clipProgram(140)],
+ [20,NATIVE_DANCE_ACTION_SEQUENCE],[32,clipProgram(52)],[139,clipProgram(138)],[140,clipProgram(139)],[141,clipProgram(140)],
  [143,clipProgram(125)],
 ]);
 const launcherCommands=new Map<number,number>([[53,-1],[54,340],[86,-1],[87,-1],[88,345],[89,-1],[90,347],[91,-1]]);
@@ -38,7 +40,8 @@ type FlightOrbit=OrbitBase&({kind:'target';target:NativePoolActor;generation:num
  |{kind:'sweep';angle:number;turn:number;blend:number});
 type FlightManeuver={kind:'rise';point:WorldPoint;velocity:number}
  |{kind:'dive';direction:WorldPoint;start:WorldPoint;span:number;height:number;endZ:number;speed:number;blend:number;braking:boolean};
-type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;deathBurstTicks?:number;faceTarget:boolean;heading:number};
+export type NativeBossDanceEffect={move:(clock:NativeWorldClock)=>void;stop:()=>void};
+type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;dance?:NativeBossDanceEffect;deathBurstTicks?:number;faceTarget:boolean;heading:number};
 export type NativeBossFlightArena={center:WorldPoint;camera:WorldPoint;target?:NativePoolActor;
  randomInclusive?:(minimum:number,maximum:number)=>number};
 
@@ -115,12 +118,13 @@ export class NativeBoss2Combat{
  /** 009F10 starts the action selected by the existing queue. Motion and
   * movement keep their native completion conditions on the same actor. */
  startFlightAction(command:number,argument:number,secondPhase:boolean,variables:Int16Array,
-  options:{activeMissiles:()=>number;arena?:NativeBossFlightArena}){
+  options:{activeMissiles:()=>number;arena?:NativeBossFlightArena;startDance?:()=>NativeBossDanceEffect}){
   const {actor}=this,model=actor.model,body=actor.physics,work=actor.workView;
   this.reflectionReceiver(actor);
   if(!model||!body||!model.channels[0]||this.gravity===undefined||!this.booster?.current())throw Error('Native 009F10 flight actor owner unavailable');
   if(this.flight)throw Error('Native 009F10 flight action still running');
   let program:number|undefined,move:FlightMove|undefined,orbit:FlightOrbit|undefined,maneuver:FlightManeuver|undefined,sound=-1,boost=0;
+  let dance:NativeBossDanceEffect|undefined;
   switch(command){
    case 1:case 7:{
     const placement=actor.eventPlacement;
@@ -213,6 +217,13 @@ export class NativeBoss2Combat{
     break;
    }
    case 37:program=32;boost=-1;break;
+   case 27:
+    if(!options.startDance)throw Error('Native 0295F0 class 9 Dance effect owner unavailable');
+    dance=options.startDance();
+    variables[0]=argument+150;
+    this.armour=work.getInt16(190,true)===27?0:500;
+    program=20;boost=-1;
+    break;
    case 28:
     if(argument!==1)throw Error('Native 0298C0 unsupported class 9 death program '+argument);
     program=143;boost=-1;sound=302;
@@ -238,7 +249,7 @@ export class NativeBoss2Combat{
    body.gravity=f(body.gravity*f(.5));this.aiState.actionTicks=1;
   }
   if(words)this.flight={sequence:{words,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers:new Float32Array(8),timerIndex:0,
-   variables,propagateMotion:false},move,orbit,maneuver,deathBurstTicks:command===28?48:undefined,
+   variables,propagateMotion:false},move,orbit,maneuver,dance,deathBurstTicks:command===28?48:undefined,
    faceTarget:false,heading:work.getFloat32(176,true)};
   if(sound>=0)this.booster.sound(sound,[...model.position]);
   if(boost===1)this.startBooster(actor);
@@ -290,6 +301,7 @@ export class NativeBoss2Combat{
    },
    playCue:id=>this.booster!.sound(id,[...model.position]),
   },delta);
+  if(task.dance&&!finished)task.dance.move(clock);
   if(task.maneuver){
    if(!this.advanceManeuver(task,delta,finished))return false;
    this.flight=undefined;
@@ -297,7 +309,7 @@ export class NativeBoss2Combat{
   }
   if(task.orbit&&(!finished||task.orbit.kind==='target'))this.advanceOrbit(task.orbit,delta,model.position,body.position);
   if(!finished&&(!task.move||this.advanceFlightMove(task.move,delta)))return false;
-  this.flight=undefined;
+  this.clearFlightAction();
   return true;
  }
 
@@ -389,7 +401,7 @@ export class NativeBoss2Combat{
  }
 
  /** 00E360/00E3A0 retire the current task before replacing or releasing it. */
- clearFlightAction(){this.flight=undefined;}
+ clearFlightAction(){const task=this.flight;this.flight=undefined;task?.dance?.stop();}
 
  /** 003C90 → class 9 virtual +512 / 007910. Add commands to the caller's
   * ordinary AI queue so it keeps native ordering and capacity. */
@@ -549,7 +561,7 @@ export class NativeBoss2Combat{
    this.guard=2*this.armour;
   }
  }
- consumeWeaponHit(){
+ consumeWeaponHit(startDance?:()=>void){
   if(this.hitEffectCooldown)this.hitEffectCooldown--;
   const hit=this.pendingHit,work=this.actor.workView;
   if(!hit||work.getInt16(80,true)<=0||this.actor.stageFlags&1)return;
@@ -557,11 +569,21 @@ export class NativeBoss2Combat{
   if(priority===2)throw Error('Native 0379A0 class 9 weak-point cue unavailable');
   this.pendingHit=null;
   const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
-  const applied=this.hitArmour(priority,damage);
+  const applied=hit.selection<=3?this.hitArmour(priority,damage):
+   hit.selection===4&&this.hitDance(priority,damage,startDance);
   if(!this.hitEffectCooldown){
    this.hitEffectCooldown=4;
    return {origin:hit.origin,selection:hit.selection,damaging:applied};
   }
+ }
+ /** 0088F0 dispatches action 27 immediately and leaves action 26 queued. */
+ private hitDance(priority:number,damage:number,startDance:(()=>void)|undefined){
+  const action=this.actor.workView.getInt16(190,true);
+  if(!priority||(action!==25&&action!==39&&action!==83))return false;
+  if(!startDance)throw Error('Native 0088F0 class 9 Dance action owner unavailable');
+  this.queue.clear();this.queue.push(27,damage);this.queue.push(26,141);
+  startDance();this.hitLock=false;
+  return true;
  }
  private hitArmour(priority:number,damage:number){
   if(!priority||this.hitLock||this.actor.workView.getInt16(190,true)===83)return false;

@@ -11,7 +11,7 @@ import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bind
 import {applyNativeActorSurface} from '../../src/runtime/native-player-post-motion.ts';
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
-import {decodeNativePlacedCharacter,nativeEnemyShockTiming,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
+import {decodeNativePlacedCharacter,nativeEnemyShockTiming,nativePlacedEnemyCue,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
 import {NativeBoss2Combat,NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_BOOSTER_CUES} from '../../src/runtime/native-boss2-combat.ts';
 import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} from '../../src/runtime/native-big-bang-combat.ts';
 import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from '../../src/runtime/native-big-bang-ending.ts';
@@ -3277,8 +3277,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,items,kotodama,choices,aiCharacters,aiActions]=await Promise.all([
-   ...['maps','event','character','pchr','ptcl','enemy','item','kotodama'].map(name=>read(`data/_dat/${name}64.bnd`)),
+  const [maps,events,characters,models,effects,tuning,items,kotodama,params,choices,aiCharacters,aiActions]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','item','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
   const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b,g,h,contexts}=fixture(1,0);
@@ -3302,6 +3302,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
   const defeatDrops:{actor:NativePoolActor;groups:readonly[number,number]}[]=[],experience:number[]=[];
+  const dancePositions:WorldPoint[]=[],danceCues:number[]=[];
+  let danceEmitterStops=0,danceCueStops=0;
   const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
   const boostPositions:WorldPoint[]=[];
@@ -3321,9 +3323,19 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(19),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
+   retainAttackCue:(id,kind)=>{
+    const view=new DataView(params.buffer,params.byteOffset,params.byteLength);
+    danceCues.push(nativePlacedEnemyCue(view,Number(view.getBigUint64(24,true)),id,kind));
+    return {stop:()=>{danceCueStops++;}};
+   },
    enemyEffect:(id,position,heading)=>{
     effectIds.push(id);
     const emitter=particles.start(resources.effects.get(id)!,position,heading);
+    if(id===54&&emitter){
+     dancePositions.push([...position]);
+     return {...emitter,move:next=>{dancePositions.push([...next]);emitter.move(next);},
+      stop:()=>{danceEmitterStops++;emitter.stop();}};
+    }
     if(!emitter||id!==NATIVE_BOSS2_BOOSTER_EFFECT)return emitter;
     boostPositions.push([...position]);
     return {...emitter,move:(next,direction,size)=>{
@@ -3786,7 +3798,11 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
      enemies.updateControllers(0,clock,pose,motion);
      enemies.updateControllers(1,clock,pose,motion);
     };
-    const phase2=()=>enemies.updateControllers(2,clock,pose,motion);
+    const phase2=()=>{
+     enemies.updateControllers(2,clock,pose,motion);
+     particles.advanceEmitters(clock.integerDelta);
+     particles.advanceParticles(clock.integerDelta,clock.normalizedDelta);
+    };
     const until=(ready:()=>boolean,limit=160)=>{
      for(let tick=0;!ready()&&tick<limit;tick++){phase0();phase2();}
      assert.ok(ready(),JSON.stringify({action:action(),clip:channel.clip,armour:owner.armourHealth}));
@@ -3868,9 +3884,40 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     phase0();phase2();
     assert.equal(state.getInt16(80,true),primary-directDamage);
 
+    until(()=>action()===23);
+    until(()=>action()===39);phase0();
+    const beforeDance=state.getInt16(80,true);
+    assert.equal(beforeDance,primary-3*directDamage);
+    for(const selection of [5,6]){
+     assert.equal(hit(0,4,20,selection),true);
+     phase2();
+     assert.equal(state.getInt16(80,true),beforeDance);
+     assert.equal(action(),39);
+     phase0();
+    }
+    assert.equal(hit(0,4,20,4),true);phase2();
+    assert.equal(action(),27);
+    assert.deepEqual(danceCues,[153]);
+    assert.deepEqual(dancePositions[0],pose.bonePoint(registered.model!,0,[0,0,0]));
+    until(()=>action()===27&&channel.clip===23);
+    const danceTicks=(150+Math.trunc(20*state.getInt16(218,true)/100))*2;
+    for(let tick=1;tick<danceTicks;tick++){phase0();phase2();}
+    assert.equal(action(),27);assert.equal(danceCueStops,0);
+    until(()=>action()===26,8);
+    assert.equal(danceCueStops,1);assert.equal(danceEmitterStops,1);
+    assert.ok(dancePositions.length>=danceTicks);
+    assert.equal(state.getInt16(80,true),beforeDance);
+    assert.equal(owner.armourHealth,300);
+
+    until(()=>![23,25,26,37,39,83].includes(action()));
+    contact(4);until(()=>action()===39);phase0();
+    assert.equal(hit(0,4,20,4),true);phase2();
+    assert.equal(action(),27);
+    assert.deepEqual(danceCues,[153,153]);
     const deathCues=cues.length,deathEffects=effectIds.length;
     state.setInt16(80,0,true);
     until(()=>action()===28&&channel.clip===22);
+    assert.equal(danceCueStops,2);assert.equal(danceEmitterStops,2);
     assert.ok(cues.slice(deathCues).includes(302));
     until(()=>action()===29,350);
     assert.ok(effectIds.slice(deathEffects).includes(29));
