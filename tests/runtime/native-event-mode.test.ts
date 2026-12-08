@@ -3303,7 +3303,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
   const defeatDrops:{actor:NativePoolActor;groups:readonly[number,number]}[]=[],experience:number[]=[];
   const dancePositions:WorldPoint[]=[],danceCues:number[]=[];
-  let danceEmitterStops=0,danceCueStops=0;
+  let danceEmitterStops=0,danceCueStops=0,scissorCharges=0;
   const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
   const boostPositions:WorldPoint[]=[];
@@ -3312,6 +3312,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
+   scissorCharge:()=>{scissorCharges++;},
    boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g),
     armourSurface:actor=>shots.startBoss2ArmourSurface(actor)},
    defeat:{effect:unexpected,record:unexpected,
@@ -3789,7 +3790,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     // The registered controller owns the queue, actor HP and motion here.
     const owner=actors.players.controllers[0];
     assert.ok(owner instanceof NativeBoss2Combat);
-    const state=registered.workView,health=state.getInt16(84,true),primary=state.getInt16(80,true);
+    const state=registered.workView,primary=state.getInt16(80,true);
     const channel=registered.model!.channels[0]!,action=()=>state.getInt16(190,true);
     const phase0=()=>{
      for(const active of actors.ordered())if(active instanceof NativePoolActor&&active.model){
@@ -3808,10 +3809,27 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
      assert.ok(ready(),JSON.stringify({action:action(),clip:channel.clip,armour:owner.armourHealth}));
     };
     const contact=owner.reflectionReceiver(registered),damage=Math.trunc(state.getInt16(214,true)**2/100);
-    contact(4);
+    const scissor=(amount:number,selection:15|16)=>enemies.offerScissorHit(registered,playerPosition,[...registered.model!.position],amount,selection);
+    const firstGuard=owner.guardHealth,firstArmour=owner.armourHealth;
+    phase0();
+    assert.equal(scissor(100,15),true);assert.equal(scissor(100,16),false);
+    assert.equal(owner.guardHealth,firstGuard);
+    phase2();assert.equal(owner.guardHealth,firstGuard-100);
+    assert.equal(effectIds.at(-1),122);assert.equal(scissorCharges,0);
+    phase0();assert.equal(scissor(firstGuard-100,16),true);phase2();
+    assert.equal(owner.guardHealth,0);assert.equal(owner.armourHealth,firstArmour);
+    assert.equal(effectIds.at(-1),122);assert.equal(scissorCharges,0);
     until(()=>action()===25&&channel.clip===18);
     assert.equal(registered.attachments[0]!.stageFlags&1,0);
     until(()=>action()===39);
+    const beforeScissor=state.getInt16(84,true);
+    phase0();assert.equal(scissor(10,15),true);phase2();
+    assert.equal(owner.armourHealth,firstArmour-10);
+    assert.equal(state.getInt16(84,true),beforeScissor);
+    assert.equal(scissorCharges,1);
+    until(()=>action()===37);until(()=>action()===39);
+    const health=state.getInt16(84,true);
+    assert.equal(health,beforeScissor-20);
     const armour=owner.armourHealth;
     const pointAt=(angle:number):WorldPoint=>{
      const model=registered.model!,bearing=model.heading+angle;
@@ -3848,7 +3866,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(state.getInt16(84,true),health-2*damage);
     assert.equal(state.getInt16(80,true),primary);
     until(()=>action()===26&&channel.clip===20,540);
-    assert.equal(owner.armourHealth,armour);assert.equal(cues.includes(357),true);
+    assert.equal(owner.armourHealth,firstArmour);assert.equal(cues.includes(357),true);
     assert.equal(registered.attachments[0]!.stageFlags&1,1);
 
     // Supply the HP boundary while preserving the registered mode and actor.

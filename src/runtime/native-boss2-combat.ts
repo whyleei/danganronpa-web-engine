@@ -15,6 +15,7 @@ export const NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT=55;
 export const NATIVE_BOSS2_DEFEAT_EFFECT=29;
 export const NATIVE_BOSS2_DANCE_EFFECT=54;
 export const NATIVE_BOSS2_DANCE_CUE=50010;
+export const NATIVE_BOSS2_SCISSOR_EFFECT=122;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
 export const NATIVE_BOSS2_ACTION_CUES=[302,338,340,344,345,347,355,356,357,358] as const;
 
@@ -507,16 +508,16 @@ export class NativeBoss2Combat{
   this.pendingHit={selection,priority,damage,origin:[...origin]};
   return first;
  }
- /** 009920 owns the direct guard-hit virtual. Its caller has already
-  * passed 0371A0's resistance calculation. */
+ /** 009920 reduces the guard before attempting a damaging armour hit. */
  hitGuard(priority:number,damage:number){
   const action=this.actor.workView.getInt16(190,true);
-  if(!priority||this.hitLock||action===25||action===26||action===83)return;
+  if(!priority||this.hitLock||action===25||action===26||action===83)return false;
   this.guard=Math.max(0,this.guard-damage);
   if(!this.guard){
-   if(action===39)this.hitArmour(priority,damage);
-   else this.reflected=1;
+   if(action===39)return this.hitArmour(priority,damage);
+   this.reflected=1;
   }
+  return false;
  }
  /** 008120 replaces the previous task before the next 035990 dispatch. */
  queuePrimaryArmour(){
@@ -568,9 +569,11 @@ export class NativeBoss2Combat{
   const priority=hit.selection&&hit.priority===2?1:hit.priority;
   if(priority===2)throw Error('Native 0379A0 class 9 weak-point cue unavailable');
   this.pendingHit=null;
+  if(hit.selection===15||hit.selection===16)
+   return {origin:hit.origin,selection:hit.selection,damaging:this.hitGuard(priority,hit.damage)};
+  if(hit.selection<0||hit.selection>6)throw Error('Native 0371A0 class 9 unsupported hit kind '+hit.selection);
   const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
-  const applied=hit.selection<=3?this.hitArmour(priority,damage):
-   hit.selection===4&&this.hitDance(priority,damage,startDance);
+  const applied=hit.selection<=3?this.hitArmour(priority,damage):hit.selection===4&&this.hitDance(priority,damage,startDance);
   if(!this.hitEffectCooldown){
    this.hitEffectCooldown=4;
    return {origin:hit.origin,selection:hit.selection,damaging:applied};

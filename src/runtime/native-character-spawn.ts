@@ -21,7 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
@@ -3696,6 +3696,7 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(!controller)return false;
+  if(controller instanceof NativeBoss2Controller&&actors.owns(actor))return controller.offerArmourHit(selection,10,damage,origin);
   if(controller instanceof NativeBigBangController&&actors.owns(actor)){
    const {enemyEffect,scissorCharge}=this.bindings;
    if(!enemyEffect||!scissorCharge)throw Error('Native 017EF0 Big Bang scissor presentation unavailable');
@@ -3982,7 +3983,15 @@ export class NativePlacedEnemies<T> {
     boss2.armourSurface?.(actor);
     if(surviving)this.bindings.grenadeEffects!.sound(358,[...actor.model!.position]);
    }
-   if(contact)this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
+   if(contact){
+    if(contact.selection===15||contact.selection===16){
+     this.emitBoss2BiasedEffect(surfaceGlobals,NATIVE_BOSS2_SCISSOR_EFFECT,contact.origin,0,f(.5));
+     if(contact.damaging){
+      if(!this.bindings.scissorCharge)throw Error('Native 057400 class 9 scissor gauge owner unavailable');
+      this.bindings.scissorCharge();
+     }
+    }else this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
+   }
    controller.advanceFlightAction(clock,motion,()=>{
     const {enemyEffect}=this.bindings,body=actor.physics;
     if(!enemyEffect||!body)throw Error('Native 026530 class 9 death effect owner unavailable');
@@ -4052,16 +4061,20 @@ export class NativePlacedEnemies<T> {
  /** 0099C0 and 008120 bias a sample of posed bone 64 toward the camera. */
  private emitBoss2BoneEffect(actor:NativePoolActor,pose:NativeModelPose,clock:NativeWorldClock,
   globals:NativePlayerStartupGlobals,effect:number){
-  const {enemyEffect}=this.bindings,model=actor.model;
-  if(!enemyEffect||!model)throw Error('Native 108180 class 9 impact owner unavailable');
+  const model=actor.model;
+  if(!model)throw Error('Native 108180 class 9 impact model unavailable');
   pose.evaluate(model,clock);
-  const point=pose.bonePoint(model,64,[0,0,0]);
+  this.emitBoss2BiasedEffect(globals,effect,pose.bonePoint(model,64,[0,0,0]),model.heading,f(.3));
+ }
+ private emitBoss2BiasedEffect(globals:NativePlayerStartupGlobals,effect:number,point:WorldPoint,heading:number,bias:number){
+  const {enemyEffect}=this.bindings;
+  if(!enemyEffect)throw Error('Native 06AFE0 class 9 impact owner unavailable');
   const dx=f(globals.readFloat(0x802cc4)-point[0]),dy=f(globals.readFloat(0x802cc8)-point[1]),dz=f(globals.readFloat(0x802ccc)-point[2]);
   const length=f(Math.sqrt(f(f(f(dx*dx)+f(dy*dy))+f(dz*dz))));
-  const inverse=length>=f(.000001)?f(1/length):0,bias=f(.3);
+  const inverse=length>=f(.000001)?f(1/length):0;
   const position:WorldPoint=[f(point[0]+f(f(dx*inverse)*bias)),f(point[1]+f(f(dy*inverse)*bias)),
    f(point[2]+f((inverse?f(dz*inverse):1)*bias))];
-  enemyEffect(effect,position,model.heading);
+  enemyEffect(effect,position,heading);
  }
  observeDecoy(decoy:NativePoolActor,radius:number){
   const actors=this.factory.pool.lifecycle,collision=this.bindings.collision();
@@ -4295,7 +4308,8 @@ export class NativePlacedEnemies<T> {
   const preparation=this.boss2Preparation??=(async()=>{
    await this.prepareBoss2Booster();
    const {resources}=this.factory.pool;
-   for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT])
+   for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,
+    NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_SCISSOR_EFFECT])
     if(!resources.effects.has(id))await resources.effect(id);
    await this.prepareBossMissiles();
    await this.prepareBossShells();
