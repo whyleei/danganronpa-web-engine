@@ -44,6 +44,10 @@ runtimeFiles.set('/runtime/native-death-rescue.js','runtime/native-death-rescue.
 runtimeFiles.set('/runtime/native-continue-menu.js','runtime/native-continue-menu.js');
 runtimeFiles.set('/runtime/native-chapter-judgment.js','runtime/native-chapter-judgment.js');
 runtimeFiles.set('/runtime/native-chapter-result-mode.js','runtime/native-chapter-result-mode.js');
+runtimeFiles.set('/runtime/native-tentacle-mode.js','runtime/native-tentacle-mode.js');
+runtimeFiles.set('/runtime/native-tentacle-result.js','runtime/native-tentacle-result.js');
+runtimeFiles.set('/runtime/native-tentacle.js','runtime/native-tentacle.js');
+runtimeFiles.set('/runtime/native-tentacle-attacks.js','runtime/native-tentacle-attacks.js');
 runtimeFiles.set('/runtime/native-novel-mode.js','runtime/native-novel-mode.js');
 runtimeFiles.set('/runtime/native-save-slots.js','runtime/native-save-slots.js');
 runtimeFiles.set('/runtime/native-shop.js','runtime/native-shop.js');
