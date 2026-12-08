@@ -9,10 +9,19 @@ import type {NativeWorldActor,WorldPoint} from './native-world-state.ts';
  * reaction for profiles whose configured priority is 2. */
 export function nativeClassZeroHitPriority(profile:{left:number;right:number;action:number},heading:number,bearing:number,resistance:number){
  if(!resistance)return 0;
+ return nativeEnemyHitArc(profile,heading,bearing)?profile.action:Number(profile.action===2);
+}
+/** 03C8B0 repeats region 15's ENEMY64 profile for the higher region indices. */
+export function nativeEnemyHitProfile(tuning:DataView,index:number){
+ const at=82+Math.min(index,15)*8;
+ const radians=(degrees:number)=>Math.fround(Math.fround(degrees*Math.fround(6.2831855))/360);
+ return {left:radians(tuning.getInt16(at+2,true)),right:radians(tuning.getInt16(at+4,true)),action:tuning.getInt16(at,true)};
+}
+/** 0385E0's directed angular bounds, including equal endpoints. */
+export function nativeEnemyHitArc(profile:{left:number;right:number},heading:number,bearing:number){
  const f=Math.fround,angle=nativeAngleDifference(profile.left,nativeAngleDifference(heading,bearing));
  const directed=angle<0?f(f(Math.PI)-angle):angle;
- const inArc=profile.left===profile.right||directed<f(Math.abs(f(profile.left-profile.right))+f(.1));
- return inArc?profile.action:Number(profile.action===2);
+ return profile.left===profile.right||directed<f(Math.abs(f(profile.left-profile.right))+f(.1));
 }
 export type NativeAiQueueState={readIndex:number;count:number;commands:Int32Array;arguments:Int16Array;extras:Int16Array;history:Int32Array;variables:Int16Array};
 export type NativeAiCommand={command:number;argument:number;extra:number};

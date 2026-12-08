@@ -3446,11 +3446,11 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    const expectedDamage=Math.trunc(work.getInt16(214,true)**2/100);
    combat.reflect(4);combat.advance(false);
    assert.equal(combat.armourHealth,500);assert.equal(combat.exposureTicks,419);
-   combat.consumeReflectedHit();combat.advance(false);
+   combat.consumeWeaponHit();combat.advance(false);
    assert.equal(combat.armourHealth,500-expectedDamage);
    assert.deepEqual(armourImpacts,[[expectedDamage,true]]);assert.deepEqual(reactions,[expectedDamage]);
    combat.advance(false);
-   work.setInt16(190,83,true);combat.reflect(4);combat.advance(false);combat.consumeReflectedHit();combat.advance(false);
+   work.setInt16(190,83,true);combat.reflect(4);combat.advance(false);combat.consumeWeaponHit();combat.advance(false);
    assert.equal(combat.armourHealth,500-expectedDamage);
    work.setInt16(190,26,true);combat.advance(false);
    assert.equal(combat.armourHealth,300);assert.equal(combat.guardHealth,600);
@@ -3790,6 +3790,19 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(registered.attachments[0]!.stageFlags&1,0);
     until(()=>action()===39);
     const armour=owner.armourHealth;
+    const pointAt=(angle:number):WorldPoint=>{
+     const model=registered.model!,bearing=model.heading+angle;
+     return [model.position[0]+Math.cos(bearing),model.position[1]+Math.sin(bearing),model.position[2]];
+    };
+    const hit=(angle:number,region:number,damage:number,selection:number)=>{
+     const point=pointAt(angle);
+     return enemies.offerStandardHit(registered,point,point,region,damage,false,selection);
+    };
+    phase0();
+    assert.equal(hit(Math.PI,4,100,0),true);
+    assert.equal(hit(Math.PI,4,100,0),false);
+    phase2();
+    assert.equal(owner.armourHealth,armour);
     contact(4);phase0();
     assert.equal(owner.armourHealth,armour);assert.equal(state.getInt16(84,true),health);
     phase2();
@@ -3831,6 +3844,22 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     until(()=>action()===26&&channel.clip===20);
     assert.equal(owner.armourHealth,300);assert.equal(owner.guardHealth,600);
     assert.equal(actors.players.controllers[0],owner);
+
+    until(()=>![23,25,26,37,39,83].includes(action()));
+    contact(4);
+    until(()=>action()===39);
+    phase0();
+    const directSelection=0,directDamage=Math.trunc(state.getInt16(210+2*directSelection,true));
+    assert.ok(directDamage>0);
+    // The frontal priority-3 region replaces the guarded hit and keeps the
+    // mailbox's first-offer return value. After phase 2 only armour changes.
+    assert.equal(hit(Math.PI,4,100,directSelection),true);
+    assert.equal(hit(0,4,100,directSelection),false);
+    phase2();
+    assert.equal(owner.armourHealth,300-directDamage);
+    assert.equal(state.getInt16(80,true),primary);
+    phase0();phase2();
+    assert.equal(state.getInt16(80,true),primary-directDamage);
    }finally{enemies.discard(registered);actors.players.player=null;await contexts.pop();}
    assert.equal(actors.players.controllerCount,0);
    assert.equal(actors.placedCount,0);

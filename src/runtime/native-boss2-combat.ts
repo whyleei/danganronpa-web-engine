@@ -74,6 +74,7 @@ type BossActionQueue={
 };
 const exposed=(action:number)=>action===39||action===83;
 const blocksExposure=(action:number)=>action===23||action===25||action===26||action===37||exposed(action);
+type BossHit={priority:number;selection:number;damage:number;origin:WorldPoint};
 
 /** Class 9's distinct armour pools and pending-hit ordering. 00B430 seeds
  * them from ENEMY64; the actor work still owns the current action and HP. */
@@ -90,7 +91,8 @@ export class NativeBoss2Combat{
  private recoveryAction=0;
  private hitLock=false;
  private pendingReaction=0;
- private pendingReflectedDamage:number|null=null;
+ private pendingHit:BossHit|null=null;
+ private hitEffectCooldown=0;
  private armour:number;
  private guard:number;
  private booster?:BossBooster;
@@ -468,6 +470,13 @@ export class NativeBoss2Combat{
   if(actor!==this.actor||actor.allocationGeneration!==this.generation)throw Error('Native 00BAF1 shell receiver actor mismatch');
   return this.reflect;
  }
+ /** 0376A0/0377E0 keep the highest priority and report the first offer. */
+ offerArmourHit(selection:number,priority:number,damage:number,origin:Readonly<WorldPoint>){
+  if((this.pendingHit?.priority??-1)>=priority)return false;
+  const first=this.pendingHit===null;
+  this.pendingHit={selection,priority,damage,origin:[...origin]};
+  return first;
+ }
  /** 009920 owns the direct guard-hit virtual. Its caller has already
   * passed 0371A0's resistance calculation. */
  hitGuard(priority:number,damage:number){
@@ -495,7 +504,11 @@ export class NativeBoss2Combat{
     this.recoveryAction=39;
     this.reactionTicks=work.getInt16(84,true)>0?420:540;
    }
-   if(exposed(action)&&(reflected&4)&&this.pendingReflectedDamage===null)this.pendingReflectedDamage=work.getInt16(214,true);
+   if(exposed(action)&&(reflected&4)){
+    const model=this.actor.model;
+    if(!model)throw Error('Native 009CCB reflected hit actor unavailable');
+    this.offerArmourHit(2,10,work.getInt16(214,true),model.position);
+   }
    this.reflected=0;
   }
   if(exposed(action)){
@@ -516,20 +529,27 @@ export class NativeBoss2Combat{
    this.guard=2*this.armour;
   }
  }
- consumeReflectedHit(){
-  const raw=this.pendingReflectedDamage,work=this.actor.workView;
-  if(raw===null||work.getInt16(80,true)<=0||this.actor.stageFlags&1)return;
-  this.pendingReflectedDamage=null;
-  // 009CCB sends work+214 as the input damage as well as using weapon 2.
-  const damage=Math.trunc(Math.imul(raw,work.getInt16(214,true))/100);
-  this.hitArmour(10,damage);
+ consumeWeaponHit(){
+  if(this.hitEffectCooldown)this.hitEffectCooldown--;
+  const hit=this.pendingHit,work=this.actor.workView;
+  if(!hit||work.getInt16(80,true)<=0||this.actor.stageFlags&1)return;
+  const priority=hit.selection&&hit.priority===2?1:hit.priority;
+  if(priority===2)throw Error('Native 0379A0 class 9 weak-point cue unavailable');
+  this.pendingHit=null;
+  const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
+  const applied=this.hitArmour(priority,damage);
+  if(!this.hitEffectCooldown){
+   this.hitEffectCooldown=4;
+   return {origin:hit.origin,selection:hit.selection,damaging:applied};
+  }
  }
  private hitArmour(priority:number,damage:number){
-  if(!priority||this.hitLock||this.actor.workView.getInt16(190,true)===83)return;
+  if(!priority||this.hitLock||this.actor.workView.getInt16(190,true)===83)return false;
   this.armour-=damage;
   const broke=this.armour<=0;
   this.queue.impact(damage,!broke);
   if(broke){this.queue.react(damage);this.queue.push(26,141);}
   else this.pendingReaction=damage;
+  return true;
  }
 }

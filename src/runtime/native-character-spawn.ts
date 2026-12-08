@@ -13,7 +13,7 @@ import {nativeAccelerate,nativeAngleDifference,nativeBearing,nativeWrapAngle,typ
 import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type NativeAiMotionActor,type NativeAiSequenceBackend,type NativeAiSequenceState} from './native-ai-sequence.ts';
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import type {AiAction,NativeAiSelection} from './ai-selection.ts';
-import {consumeNativeAiCommand,dispatchNativeAiAction,dispatchNativeRampageAction,nativeAiActionCriterion,nativeAiAngleWithin,nativeAiTargetVisible,nativeAiWorkCondition,nativeClassZeroHitPriority,nativeEnemyTargetReachable,nativeRampageChargeReachable,nativeWaitSequence,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
+import {consumeNativeAiCommand,dispatchNativeAiAction,dispatchNativeRampageAction,nativeAiActionCriterion,nativeAiAngleWithin,nativeAiTargetVisible,nativeAiWorkCondition,nativeClassZeroHitPriority,nativeEnemyHitArc,nativeEnemyHitProfile,nativeEnemyTargetReachable,nativeRampageChargeReachable,nativeWaitSequence,type NativeAiCommand,type NativeAiQueueState} from './native-enemy-ai.ts';
 import type {NativeRandom} from './native-random.ts';
 import {nativePlanEnemyPursuit} from './native-enemy-pursuit.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
@@ -442,11 +442,7 @@ class PlacedEnemyController {
   this.defeatExperience=tuning.getInt16(56,true);
   this.heading=actor.model!.heading;
   this.smoothedHeading=this.heading;
-  this.profile=Array.from({length:46},(_,index)=>{
-   const at=82+Math.min(index,15)*8;
-   const radians=(degrees:number)=>Math.fround(Math.fround(degrees*Math.fround(6.2831855))/360);
-   return {left:radians(tuning.getInt16(at+2,true)),right:radians(tuning.getInt16(at+4,true)),action:tuning.getInt16(at,true)};
-  });
+  this.profile=Array.from({length:46},(_,index)=>nativeEnemyHitProfile(tuning,index));
  }
  placeHeading(heading:number){this.heading=this.smoothedHeading=heading;}
  setPatrolOrigin(x:number,y:number){this.patrolOrigin=[x,y,0];}
@@ -3353,7 +3349,6 @@ class NativeBoss2Controller extends NativeBoss2Combat{
  alternateArmour=true; // 03E320 initializes +5488 to 1.
  initialized=false;
  firstSelection=true;
- private pendingGuardedShot=false;
  private pendingHealth=0;
  private pendingHealthOffset=84;
  private pendingArmourImpact:boolean|undefined;
@@ -3379,19 +3374,17 @@ class NativeBoss2Controller extends NativeBoss2Combat{
   this.actions=actions;this.ai=ai;this.tuning=tuning;this.releaseActor=releaseActor;
  }
  cameraActor=()=>this.actor;
- /** 008860/0376A0 accepts the first priority-zero offer into the mailbox.
-  * In guarded actions 0371A0 dispatches those hits without armour damage. */
- offerGuardedShot(selection:number){
+ /** 008860 checks the class 9 action gate before the shared angular test. */
+ offerStandardHit(origin:Position,region:number,damage:number,selection:number){
   if(selection<0||selection>3)throw Error('Native 0371A0 class 9 weapon branch unavailable: '+selection);
-  const work=this.actor.workView,action=work.getInt16(190,true);
-  if((action===5||action===25||action===27||action===39||action===49||action===83)&&work.getInt16(210+2*selection,true))
-   throw Error('Native 008860 class 9 exposed hit priority unavailable');
-  if(this.pendingGuardedShot)return false;
-  this.pendingGuardedShot=true;
-  return true;
- }
- consumeGuardedShot(){
-  if(this.actor.workView.getInt16(80,true)>0&&!(this.actor.stageFlags&1))this.pendingGuardedShot=false;
+  const {model,workView:work}=this.actor,action=work.getInt16(190,true);
+  if(!model||!Number.isInteger(region)||region<0||region>=46)throw Error('Native 008860 class 9 hit region unavailable');
+  let priority=0;
+  if([5,25,27,39,49,83].includes(action)&&work.getInt16(210+2*selection,true)){
+   const profile=nativeEnemyHitProfile(this.tuning,region);
+   if(nativeEnemyHitArc(profile,model.heading,nativeBearing([...model.position],[...origin])))priority=profile.action;
+  }
+  return this.offerArmourHit(selection,priority,damage,origin);
  }
  private postHealth(damage:number,offset=this.alternateArmour?84:80){
   this.pendingHealth=Math.min(999999,this.pendingHealth+damage);this.pendingHealthOffset=offset;
@@ -3529,7 +3522,7 @@ export class NativePlacedEnemies<T> {
  offerStandardHit(actor:NativePoolActor,source:Position,origin:Position,region:number,damage:number,powered:boolean,selection=0){
   const actors=this.factory.pool.lifecycle;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
-  if(controller instanceof NativeBoss2Controller&&actors.owns(actor))return controller.offerGuardedShot(selection);
+  if(controller instanceof NativeBoss2Controller&&actors.owns(actor))return controller.offerStandardHit(origin,region,damage,selection);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
   return controller.offerStandardHit(source,origin,region,damage,powered,selection);
  }
@@ -3981,14 +3974,14 @@ export class NativePlacedEnemies<T> {
   if(!this.factory.pool.lifecycle.owns(actor)||!collision||!boss2||!surfaceGlobals)throw Error('Native 086100 class 9 owner unavailable');
   if(phase===1){advanceEnemyTimers(controller.timers,clock);return;}
   if(phase===2){
-   controller.consumeGuardedShot();
-   controller.consumeReflectedHit();
+   const contact=controller.consumeWeaponHit();
    const surviving=controller.takeArmourImpact();
    if(surviving!==undefined){
     this.emitBoss2BoneEffect(actor,pose,clock,surfaceGlobals,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT);
     boss2.armourSurface?.(actor);
     if(surviving)this.bindings.grenadeEffects!.sound(358,[...actor.model!.position]);
    }
+   if(contact)this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
    controller.advanceFlightAction(clock,motion);
    return;
   }
