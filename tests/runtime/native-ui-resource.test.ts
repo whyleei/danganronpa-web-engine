@@ -20,6 +20,7 @@ import {NativePortraits} from '../../src/runtime/native-portrait.ts';
 import {NativeScriptCountdown,NATIVE_COUNTDOWN_LAYOUT,NATIVE_COUNTDOWN_ATLAS} from '../../src/runtime/native-script-countdown.ts';
 import {isNativeChapterJudgment,NativeChapterJudgment,NATIVE_CHAPTER_RESULT_RESOURCES,readNativeChapterJudgment} from '../../src/runtime/native-chapter-judgment.ts';
 import {NativeChapterResultMode} from '../../src/runtime/native-chapter-result-mode.ts';
+import {NativeTentaclePresentation,NativeTentacleView,type NativeTentacleInput} from '../../src/runtime/native-tentacle.ts';
 import {NativeNovelMode,type NativeNovelBookmark} from '../../src/runtime/native-novel-mode.ts';
 import {executeNativeLinTeardown} from '../../src/runtime/native-mode-cleanup.ts';
 import {NativeSaveSlots,NATIVE_SAVE_BACKGROUNDS,restoreNativeSave,type NativeSaveRecord} from '../../src/runtime/native-save-slots.ts';
@@ -43,6 +44,79 @@ import {setImmediate as settleIo,setTimeout as delay} from 'node:timers/promises
 // @ts-expect-error Buildless input module uses the port's browser entry point.
 import {createGameInput} from '../../public/game-input.js';
 function backend(overrides:Partial<NativeUiResourceBackend<number>>={}){let serial=0;const freed:number[]=[];const owner=new NativeUiResources<number>({worldFlags:()=>0,resolve:(file,kind)=>nativeFlashResourcePath(file,kind,3),load:async()=>pak(),texture:async()=>({width:1024,height:64,resource:++serial}),releaseTexture:r=>freed.push(r),occupied:()=>false,...overrides});return {owner,freed};}
+test('Steam tentacle input distinguishes the two taps, first swipe and long-hold boundary',()=>{
+ const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1},view=new NativeTentacleView(),cues:number[]=[];
+ const input:NativeTentacleInput={device:1,held:0,effective:0,keyboard:0,pointers:[]};
+ const tick=(sample:Partial<NativeTentacleInput>={},running=true,delta=clock)=>view.update({...input,...sample},delta,running,id=>cues.push(id));
+ const pointer=(x:number,y:number,pressed:boolean)=>({x,y,held:true,pressed});
+ tick({pointers:[pointer(100,200,true),pointer(500,200,true)]});
+ tick({pointers:[pointer(100,155,false),pointer(500,196,false)]});
+ assert.deepEqual(tick().taps,[[100,200],[500,200]]); // distance exactly 45 remains a tap
+ tick({pointers:[pointer(100,200,true),pointer(500,200,true)]});
+ tick({pointers:[pointer(100,150,false),pointer(500,250,false)]});
+ assert.deepEqual(tick().swipe,{kind:'swipe',start:[100,200],end:[100,150]});
+ assert.equal(view.target,368);assert.equal(view.scroll,12);
+ for(let i=0;i<20;i++)tick();
+ assert.equal(view.scroll,368);
+ tick({pointers:[pointer(100,200,true)]});
+ tick({pointers:[pointer(100,150,false)]},true,{...clock,integerDelta:511});
+ assert.equal(tick().swipe,undefined);assert.equal(view.target,368);
+ tick({device:2,effective:0x40000000},false);
+ assert.equal(view.target,736);assert.equal(view.scroll,380);
+ tick({device:2,effective:0x10000000},false);
+ assert.equal(view.target,368);assert.equal(view.scroll,368);
+ assert.deepEqual(cues,[5,5,5]);
+});
+test('Steam tentacle presentation starts and pans the shared LLFS and BTX work from CPK',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const {owner,freed}=backend({
+   resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+   load:path=>reader.bytes(path),
+   texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {width:t.width,height:t.height,resource:t.rgba.length};}
+  });
+  const mode=await NativeTentaclePresentation.prepare(owner,0),view=new NativeTentacleView(),cues:number[]=[];
+  const [event,clear,gameover,target,dangerA,dangerB,heart]=owner.trace.map(({id})=>owner.get(id));
+  assert.equal(owner.trace.length,7);assert.notEqual(dangerA.id,dangerB.id);
+  assert.equal(dangerA.v.getUint32(288,true),4112);assert.equal(heart.v.getUint32(288,true),4114);
+  assert.equal(heart.names.get('i_wing_left')?.v.getInt16(30,true),128);
+  assert.equal(clear.bytes[4],0);assert.equal(gameover.bytes[4],0);
+  mode.enter(1,id=>cues.push(id));
+  assert.deepEqual(cues,[42]);assert.equal(event.bytes[292],1);
+  assert.equal(target.v.getUint32(288,true),4111);
+  assert.equal(target.names.get('i_circle_nomal')?.v.getInt16(16,true),target.textureSlot(7));
+  const clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
+  const input:NativeTentacleInput={device:1,held:0,effective:0,keyboard:0,pointers:[]};
+  const tick=(sample:Partial<NativeTentacleInput>={})=>view.update({...input,...sample},clock,true,id=>cues.push(id));
+  tick({held:0x80000});
+  const [background]=mode.phase5(view,clock,false);
+  assert.equal(event.v.getFloat32(64,true),-12);
+  assert.deepEqual(background.positions,[0,-12,960,-12,0,1268,960,1268]);
+  assert.deepEqual(background.uvs,[0,0,959/1024,0,0,1279/2048,959/1024,1279/2048]);
+  assert.ok(owner.advanceDisplayPass(0).length>0);
+  assert.deepEqual(mode.phase5(view,clock,true),[]);
+  tick({pointers:[{x:300,y:260,held:true,pressed:true}]});
+  const oldScroll=view.scroll;
+  tick();
+  const [marker]=mode.phase5(view,clock,true);
+  const top=260+oldScroll-view.scroll-256;
+  assert.equal(marker.bucket,4108);
+  assert.deepEqual(marker.positions,[44,top,556,top,44,top+512,556,top+512]);
+  for(let i=0;i<10;i++)assert.equal(mode.phase5(view,clock,true).length,1);
+  assert.deepEqual(mode.phase5(view,clock,true),[]);
+  const textureCount=owner.textures.size;
+  mode.dispose();mode.dispose();
+  assert.equal(owner.records.filter(Boolean).length,0);assert.equal(owner.textures.size,0);assert.equal(freed.length,textureCount);
+  const abort=new AbortController(),reason=new Error('cancel tentacle entry');
+  const cancelled=backend({
+   resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),
+   load:async path=>{if(path.endsWith('/tentacle_bg.btx'))abort.abort(reason);return reader.bytes(path);},
+   texture:async bytes=>{const t=decodeNativeUiTexture(bytes);return {width:t.width,height:t.height,resource:t.rgba.length};}
+  });
+  await assert.rejects(NativeTentaclePresentation.prepare(cancelled.owner,0,abort.signal),reason);
+  assert.equal(cancelled.owner.records.filter(Boolean).length,0);assert.equal(cancelled.owner.textures.size,0);
+ }finally{await reader.close();}
+});
 test('Steam novel LIN keeps successive lines on the original page and animates the real wait icon',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

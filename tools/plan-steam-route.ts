@@ -59,6 +59,7 @@ import {findAssetPath} from '../src/dataset.ts';
 import {nativeBreakableImpact,NATIVE_DETECT_OBJECT_MOTION_CUE,NATIVE_DETECT_REVEAL_CUE,NATIVE_FLAGGED_OBJECT_CUE,NATIVE_GACHA_CUES,NATIVE_PRESSURE_GATE_CUES,NATIVE_POWER_SWITCH_MODELS,NATIVE_POWER_SWITCH_EFFECTS,NATIVE_POWER_SWITCH_CUE,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT} from '../src/runtime/native-actor-placement.ts';
 import {NATIVE_CONTINUE_FILES} from '../src/runtime/native-continue-menu.ts';
 import {NATIVE_KOTODAMA_SHOP_FILES,NATIVE_SCISSOR_SHOP_FILES,NATIVE_SHOP_CUES,NATIVE_SHOP_FILES} from '../src/runtime/native-shop.ts';
+import {NATIVE_TENTACLE_FLASH,NATIVE_TENTACLE_SPRITES,nativeTentacleFlashFile,nativeTentacleTextureFile} from '../src/runtime/native-tentacle.ts';
 import {NATIVE_ACTOR_USE_INDICATOR} from '../src/runtime/actor-use.ts';
 import {NATIVE_PROFILE_FILE} from '../src/runtime/native-profile-overlay.ts';
 import {isNativeArchivePlacement,NATIVE_ARCHIVE_EFFECT,NativeSkillValues} from '../src/runtime/native-game-state.ts';
@@ -719,14 +720,10 @@ try{
    if(opcode===0x7030&&word(p)===0x31){
     // 0889A0 prepares the 087490 Flash instances and the 2FD460 texture table.
     scriptQueue.push(scriptName([0,0,105])); // 0892B0 state 52 opens the failure LIN.
-    for(const name of ['event','target','heart','clear','gameover','danger']){
-     const kind=name==='event'||name==='target'||name==='heart'?27:28;
-     const path=nativeFlashResourcePath('shokushu_'+name+'.pak',kind,3);
-     add(path,{format:'bin'});await flashAudio(path);
-    }
-    for(const name of ['alert_01','alert_02','alert_bg_00','alert_bg_01','alert_bg_02','bg','cursor','hart_00','hart_01',
-     'hit','komaru_00','komaru_01','komaru_02','syokusyu_00','syokusyu_01','cutin','gekitai','syokusyu','hand_000','hand_001','hand_002'])
-     add(nativeUiResourcePath('tentacle_'+name+'.btx',22,3),{format:'bin'});
+    const flashPaths=new Set(NATIVE_TENTACLE_FLASH.map(([name,kind])=>nativeFlashResourcePath(nativeTentacleFlashFile(name),kind,3)));
+    for(const path of flashPaths){add(path,{format:'bin'});await flashAudio(path);}
+    for(const [name] of NATIVE_TENTACLE_SPRITES)
+     add(nativeUiResourcePath(nativeTentacleTextureFile(name),22,3),{format:'bin'});
     await cue(resolveNativeBgm(sound,42)); // 08C300
     // 0879B0 uses fixed and randomized rows at 214910/214940. 0892B0 plays the result cues.
     for(const id of [5,438,439,440,441,442,443,444,445,446,454,455,456,1105])await cue(resolveNativeSe(sound,id),true);
