@@ -213,7 +213,7 @@ export class NativePlayerChasers<T>{
   }
   this.setMotionState(first,11);
  }
- private resetTraversalHistory(){
+ resetTraversalHistory(){
   for(const chaser of this.factory.pool.lifecycle.players.chasers){
    if(!chaser)continue;
    if(!(chaser instanceof NativePoolActor))throw Error('Native RECT00 chaser owner unavailable');

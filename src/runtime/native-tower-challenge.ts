@@ -54,7 +54,7 @@ type TowerState={resource:NativeEventDataResource;map:NativeMapCollision;config:
 export class NativeTowerChallenge {
  private state?:TowerState;
  private arena?:NativeBigBangArena;
- private counterCameraActive=false;
+ private arenaViewActive=false;
  private side?:SideTraversal;
  private crossing?:CrossingCamera;
  private targets?:NativeTargetChallenge;
@@ -140,13 +140,16 @@ export class NativeTowerChallenge {
   this.revision++;
   return !over;
  }
+ updateArenaInteraction(actor:NativePoolActor,clock:NativeWorldClock){
+  return this.arena?.updateInteraction(actor,clock)??'done';
+ }
  updateChallengeCamera(clock?:NativeWorldClock){
-  const counterView=this.arena?.publishCounterView()??false;
-  if(counterView!==this.counterCameraActive){
-   this.counterCameraActive=counterView;
+  const arenaView=this.arena?.publishArenaView(clock)??false;
+  if(arenaView!==this.arenaViewActive){
+   this.arenaViewActive=arenaView;
    this.revision++;
   }
-  if(counterView)return;
+  if(arenaView)return;
   if(this.targets){
    if(!clock)throw Error('Native 091FD0 target world sample unavailable');
    this.targets.update(this.player(),clock);
@@ -531,7 +534,7 @@ export class NativeTowerChallenge {
    this.crossing=undefined;this.revision++;
    this.globals.world.flags&=~0x1800;
   }
-  if(this.counterCameraActive){this.counterCameraActive=false;this.revision++;}
+  if(this.arenaViewActive){this.arenaViewActive=false;this.revision++;}
   this.arena?.dispose();this.arena=undefined;this.state=undefined;this.beams=[];this.ribbons=[];
  }
  private checkMap(state:TowerState){

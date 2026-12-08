@@ -60,6 +60,7 @@ export type NativePlayerUpdateOwners={
  requestGameOver?:(actor:NativePoolActor,withoutAttacker:boolean)=>void;
  prepareBigBangEndingChasers?:()=>void;
  startBigBangEnding?:()=>void;
+ arenaInteraction?:(actor:NativePoolActor,clock:NativeWorldClock)=>'active'|'done'|'return-form';
  playAimCue?:(id:number)=>void;
  shots?:Pick<NativePlayerShots<unknown>,'validateEntry'|'fire'>;
  kotodama?:Pick<NativeKotodamaReset,'shotMotionRate'> & Partial<Pick<NativeKotodamaReset,'controlDuration'>>;
@@ -412,6 +413,7 @@ export class NativePlayerUpdate{
   else if(state===18&&!hero&&this.owners?.scissors)this.owners.scissors.dodge(actor,clock);
   else if(state===19&&this.owners?.playerForm)this.owners.playerForm.begin(actor);
   else if(state===22)this.updateEnemyControl(actor,clock);
+  else if(state===23)this.updateArenaInteraction(actor,clock);
   else if(state===24)this.updateBigBangEnding(actor);
   else if(state===25)this.updateBigBangCounterRecovery(actor);
   else throw Error('Native0596B9 player movement state unavailable: '+state);
@@ -578,6 +580,21 @@ export class NativePlayerUpdate{
    actor.word(38,actor.u16(36));actor.word(36,0);
   }
   g.dword(0x2e4504,1);
+ }
+
+ /** 057060 polls the arena callback until it returns ownership to the player. */
+ private updateArenaInteraction(actor:NativePoolActor,clock:NativeWorldClock){
+  const owners=this.owners;
+  if(!owners?.arenaInteraction)throw Error('Native 057060 arena callback owner unavailable');
+  const result=owners.arenaInteraction(actor,clock);
+  if(result==='active')return;
+  actor.word(38,23);
+  if(result==='return-form'){
+   if(!owners.playerForm)throw Error('Native 057CA0 form owner unavailable');
+   this.g.word(0x317d90,0);
+   actor.word(36,19);owners.playerForm.begin(actor);
+   this.g.dword(0x7b9360,this.g.readDword(0x7b9360)|4);
+  }else actor.word(36,0);
  }
 
  /** 0570A0 enters the shared defeated-boss motion before requesting task 22. */

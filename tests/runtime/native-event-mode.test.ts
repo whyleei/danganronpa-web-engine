@@ -2206,6 +2206,9 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
   let bombVolume:(()=>number)|undefined,bombLoopStops=0;
   const distortion=new NativeScreenDistortion();
   const scissorImpacts:WorldPoint[]=[];let scissorRecharges=0;
+  const cameraInput=new NativeCameraInput(globals,()=>3,{frame:0,sampledFrame:0,x:0,y:0,width:1,height:1,sensitivity:5,captured:false},null);
+  const camera=new NativePlayerCamera(globals,actors.players,()=>b.world.flags,()=>actors.ordered(),()=>map,()=>1,cameraInput);
+  let enemyUpdates=true,restoredArenaViews=0;
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    enemyEffect:(id,position,heading)=>{
     assert.equal(id,122);scissorImpacts.push(position);
@@ -2215,6 +2218,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
     enableRanges:()=>publishNativeShotRanges(globals,data,1),flag:id=>flags.push(id),cue:id=>cues.push(id),armSurface,
     weakPointSurface:actor=>armSurface.start(actor),bombLoop:volume=>{bombVolume=volume;return {stop:()=>bombLoopStops++};},
     retreatSurface:actor=>armSurface.startRetreat(actor),
+    bombEnabled:()=>enemyUpdates,restoreInteractionView:()=>{camera.restorePublishedHistory();restoredArenaViews++;},
     landingDistortion:kind=>distortion.start([.5,.5],[32/960,32/544],2,kind==='defeat'?1:12,kind==='defeat'?90:8,18,235),
     effect:(id,position,size)=>particles.start(resources.effects.get(id)!,position,0,size)}});
   const lin=decodeLin(await read('data/_scr/ha/e84_203_005.lin'));
@@ -2883,6 +2887,7 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
     await aura.prepare();
     const command=new NativePlayerUpdate(globals,b.game,params,random,undefined,{
      actors,motion,collision:()=>map,updateWeaponCounter:()=>{},
+     arenaInteraction:(actor,sample)=>challenge.updateArenaInteraction(actor,sample),
      updateAlternateAura:(actor,id,replace)=>aura.update(actor,id,replace),
      playFootstep:id=>cues.push(id),
     });
@@ -2937,6 +2942,68 @@ test('Steam EVENT1128 places the Big Bang controller and runs the authored first
      assert.equal(enemies.offerFinisherHit(followUp,generation,[0,0,0],75),true);
      assert.equal(followUpState.getInt16(96,true),hp-100);
      assert.equal(scissorRecharges,1);assert.ok(particles.uses(resources.effects.get(122)!));
+
+     // Resume the already verified stagger at the end of clip 127. The actual
+     // CPK supplies the remaining player clips, collision and EV return point.
+     const bossModel=followUp.model!,bossChannel=bossModel.channels[0]!,playerChannel=alternate.model!.channels[0]!;
+     const playerBody=alternate.physics!,bone=new Float32Array(3);
+     assert.ok(playerBody.gravity>0);
+     followUpState.setUint16(144,14,true);followUpState.setUint16(152,0,true);
+     followUpState.setInt16(148,0,true);bossChannel.clip=127;bossChannel.flags|=1;
+     const beforeHop=cues.length;
+     tick();assert.equal(bossChannel.clip,128);
+     pose.evaluate(bossModel,clock);pose.bonePosition(bossModel,10,bone,0);
+     placement.place(alternate,[bone[0],bone[1]-4,-6],0);
+     tick();assert.equal(alternate.u16(36),23,JSON.stringify({bone:Array.from(bone),player:Array.from(playerBody.position),stage:followUpState.getUint16(152,true)}));
+     assert.equal(followUpState.getUint16(152,true),10);
+     assert.ok(globals.readDword(0x7b9360)&4);
+     let lastLanding:WorldPoint|undefined;
+     const traverse=()=>{
+      if(alternate.u16(36)===23){
+       const before=playerChannel.clip;
+       command.update(alternate,clock);
+       if(before===151&&playerChannel.clip===152)lastLanding=[...playerBody.position];
+      }
+      solver.advance(playerBody,[],clock);
+      for(let i=0;i<3;i++)alternate.model!.position[i]=playerBody.position[i];
+      tick();
+      challenge.updateChallengeCamera(clock);
+     };
+     const clips=new Set<number>();
+     for(let i=0;i<300&&alternate.u16(36)===23;i++){traverse();clips.add(playerChannel.clip);}
+     assert.equal(alternate.u16(36),0);
+     assert.deepEqual([...clips],[150,151,152]);
+     assert.deepEqual(lastLanding,[-4,-24,-5]);
+     assert.ok(playerBody.flags&0x80);
+     assert.equal(followUpState.getUint8(72),1);
+     playerBody.pendingMovement[0]=-10;challenge.updateChallengeCamera(clock);
+     assert.equal(playerBody.position[0],-5.5);assert.equal(playerBody.pendingMovement[0],0);
+
+     followUpState.setUint8(73,1);enemyUpdates=false;
+     const held=followUpState.getInt16(148,true);
+     traverse();
+     assert.equal(followUpState.getInt16(148,true),held);
+     assert.equal(followUpState.getUint8(72),0);
+     enemyUpdates=true;traverse();
+     assert.equal(followUpState.getInt16(148,true),0);
+     alternate.word(36,12);traverse();
+     assert.equal(followUpState.getInt16(148,true),1);
+     alternate.word(36,0);traverse();
+     assert.equal(alternate.u16(36),23);
+     assert.equal(followUpState.getUint16(152,true),11);
+     clips.clear();
+     for(let i=0;i<300&&alternate.u16(36)===23;i++){traverse();clips.add(playerChannel.clip);}
+     assert.equal(alternate.u16(36),0);
+     assert.deepEqual([...clips],[150,151,152]);
+     const arenaResource=contexts.events.find(entry=>entry.id===1128)?.resource as NativeEventDataResource;
+     const returnPoint=arenaResource.runtime.point(1128,3,2);
+     assert.ok(returnPoint);assert.deepEqual(lastLanding,returnPoint.origin);
+     assert.equal(playerBody.flags&0x80,0);
+     assert.equal(globals.readDword(0x7b9360)&4,0);
+     assert.equal(globals.readDword(0x7ebbc4)&2,0);
+     assert.equal(restoredArenaViews,1);
+     assert.deepEqual(Array.from(camera.state.current),Array.from(camera.state.output));
+     assert.deepEqual(cues.slice(beforeHop).filter(id=>id===1176||id===1177),[1176,1177,1176,1177]);
     }finally{
      challenge.clear();enemies.discard(followUp);
      aura.update(alternate,0);

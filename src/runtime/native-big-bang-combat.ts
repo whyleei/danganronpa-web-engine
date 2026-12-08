@@ -145,7 +145,7 @@ export class NativeBigBangImpact {
 
 export const NATIVE_BIG_BANG_MODELS=[84,270,309,317,318,319,320,322] as const;
 export const NATIVE_BIG_BANG_EFFECTS=[152,153,154,155,156,157,158,159,160,161,162,164,177,178] as const;
-export const NATIVE_BIG_BANG_CUES=[565,567,568,569,570,571,572,573,574,575,576,578,579,580,581,582,583,584,586,1174,1175] as const;
+export const NATIVE_BIG_BANG_CUES=[565,567,568,569,570,571,572,573,574,575,576,578,579,580,581,582,583,584,586,1174,1175,1176,1177] as const;
 
 export type NativeBigBangBindings={
  globals:NativePlayerStartupGlobals; motion:NativeModelMotion; pose:()=>NativeModelPose|undefined;
@@ -157,6 +157,7 @@ export type NativeBigBangBindings={
  retreatSurface?:(actor:NativePoolActor)=>void;
  bombLoop?:(volume:()=>number)=>{stop:()=>void};
  bombEnabled?:()=>boolean;
+ restoreInteractionView?:()=>void;
  landingDistortion:(kind:'retreat'|'defeat'|'counter')=>void;
 };
 
@@ -183,18 +184,27 @@ type BigBangBomb={
 
 function bombVector(to:WorldPoint,from:WorldPoint):WorldPoint{return [f(to[0]-from[0]),f(to[1]-from[1]),f(to[2]-from[2])];}
 function bombDistance([x,y,z]:WorldPoint){return f(Math.sqrt(f(f(f(x*x)+f(y*y))+f(z*z))));}
+function planarDistance(a:WorldPoint,b:WorldPoint){
+ const x=f(a[0]-b[0]),y=f(a[1]-b[1]);
+ return f(Math.sqrt(f(f(x*x)+f(y*y))));
+}
 function bombFacing(angle:number,target:number,limit:number){
  const delta=nativeAngleDifference(angle,target);
  return f(angle+(Math.abs(delta)<=f(Math.PI/1800)?0:Math.max(-limit,Math.min(limit,delta))));
 }
 
 export type NativeSweepRibbon={positions:readonly number[];alpha:number;endAlpha:number};
+type ArenaInteraction={
+ actor:NativePoolActor;generation:number;mode:0|1|2;started:boolean;landed:boolean;
+ flight:number;speed:number;returnViewTime:number;
+};
 /** 08CD30/093400 installs this arena for the live boss selected by 040190. */
 export class NativeBigBangArena {
  private readonly actors:NativeActorPool<unknown>['lifecycle'];
  private readonly placement:NativeActorPlacement;
  private readonly bindings:NativeBigBangBindings;
  private readonly boss:NativePoolActor;
+ private readonly returnPoint?:WorldPoint;
  private readonly hazard:readonly [NativePoolActor,NativePoolActor,NativePoolActor];
  private readonly bounds:readonly [number,number,number,number];
  private previous:WorldPoint=[0,0,0];
@@ -203,11 +213,15 @@ export class NativeBigBangArena {
  private writes=0;
  private remaining=0;
  private counterView=false;
+ private landing?:{position:WorldPoint;bounds:readonly [number,number,number,number]};
+ private interaction?:ArenaInteraction;
+ private hopView?:{elapsed:number;duration:number};
  private closed=false;
  constructor(pool:Pick<NativeActorPool<unknown>,'lifecycle'|'allocate'>,placement:NativeActorPlacement,bindings:NativeBigBangBindings,boss:NativePoolActor,resource:NativeEventDataResource){
   this.actors=pool.lifecycle;this.placement=placement;this.bindings=bindings;this.boss=boss;
   const rect=resource.volumes.find(volume=>volume.group===5&&volume.id===1);
   if(!resource.ready||!rect)throw Error('Native 093400 Big Bang arena RECT00 unavailable');
+  this.returnPoint=resource.runtime.point(resource.id,3,2)?.origin;
   const {cornerA:a,cornerB:b}=rect;
   this.bounds=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
   const models:NativePoolActor[]=[];
@@ -231,8 +245,140 @@ export class NativeBigBangArena {
  get live(){return !this.closed;}
  /** 0182F0(5) publishes the 090740 view through the existing camera registers. */
  setCounterView(active:boolean){this.counterView=active;}
- publishCounterView(){
-  if(!this.counterView||this.closed)return false;
+ private ownsInteraction(interaction:ArenaInteraction){
+  const {actor,generation}=interaction;
+  return this.actors.players.player===actor&&this.actors.owns(actor)&&actor.allocationGeneration===generation;
+ }
+ prepareUpperLanding(){
+  this.landing={position:[-4,-24,-5],bounds:[-5.5,-24.75,-3.25,-23.25]};
+ }
+ /** 058900 validates the published player before lending the arena callback. */
+ beginInteraction(actor:NativePoolActor,mode:1|2){
+  if(this.closed||this.actors.players.player!==actor||!this.actors.owns(actor))throw Error('Native 058900 arena player owner unavailable');
+  const action=actor.u16(36);
+  if((actor.id>=1&&actor.id<=3)||(![0,2,15,18].includes(action)&&(mode!==2||action!==17)))return false;
+  const {model,physics:body}=actor;
+  if(!model?.channels[0]||!body)throw Error('Native 08DD00 arena player parts unavailable');
+  for(const clip of [150,151,152])if(!this.bindings.motion.findClip(model,clip))throw Error('Native 08DD00 missing traversal clip '+clip);
+  if(mode===2){
+   const point=this.returnPoint;
+   if(!point)throw Error('Native 093400 missing Big Bang return point');
+   if(!this.bindings.restoreInteractionView)throw Error('Native 08DA90 missing camera and chaser return owner');
+   const [x,y]=point;
+   this.landing={position:point,bounds:[f(x-.5),f(y-.5),f(x+.5),f(y+.5)]};
+  }
+  if(!this.landing)throw Error('Native 08DD00 missing arena landing');
+  const g=this.bindings.globals;
+  this.interaction={actor,generation:actor.allocationGeneration,mode,started:false,landed:false,flight:0,speed:0,returnViewTime:0};
+  actor.stageFlags|=1;actor.word(34,actor.i16(34)+1920);
+  g.dword(0x7b9360,g.readDword(0x7b9360)|4);
+  actor.word(38,action);actor.word(36,23);
+  return true;
+ }
+ /** 08F850 dispatches the loaned action. Body motion stays in the common pool. */
+ updateInteraction(actor:NativePoolActor,clock:NativeWorldClock):'active'|'done'|'return-form'{
+  const interaction=this.interaction;
+  if(!interaction)return 'done';
+  if(!this.ownsInteraction(interaction)||interaction.actor!==actor)throw Error('Native 08F850 stale arena player');
+  const {mode}=interaction;
+  if(!mode)return 'done';
+  const g=this.bindings.globals;
+  if(mode===1)g.dword(0x2e4504,1);
+  const active=this.advanceHop(interaction,mode,clock);
+  if(mode===2){
+   interaction.landed=false;
+   this.hopView=undefined; // 08DBA0 switches off view 4 before the phase-4 publisher.
+   interaction.returnViewTime=f(interaction.returnViewTime+clock.floatingDelta);
+   this.blendView([.0319038,-13.681314,-6.547843,.022593521,-16.481298,-5.9000001],Math.min(1,f(interaction.returnViewTime/1920)));
+   if(!active){
+    this.bindings.restoreInteractionView!();
+    actor.physics!.flags&=~0x80;
+    g.dword(0x7b9360,g.readDword(0x7b9360)&~4);
+    g.dword(0x7ebbc4,g.readDword(0x7ebbc4)&~2);
+    this.interaction=undefined;
+    if(this.boss.workView.getInt16(96,true)<=0)return 'return-form';
+   }
+  }
+  return active?'active':'done';
+ }
+ private advanceHop(interaction:ArenaInteraction,mode:1|2,clock:NativeWorldClock){
+  const {actor}=interaction,{model,physics:body}=actor;
+  const channel=model?.channels[0],boss=this.boss.model,landing=this.landing;
+  if(!model||!channel||!body||!boss||!landing)throw Error('Native 08DD00 lost arena traversal parts');
+  const angleTo=(target:WorldPoint)=>f(Math.atan2(f(target[1]-model.position[1]),f(target[0]-model.position[0])));
+  model.heading=bombFacing(model.heading,angleTo(boss.position),f(f(.13962634)*clock.normalizedDelta));
+  const request=(clip:number,stop=false)=>requestNativePlayerMotion(actor,clip,0,stop,false,this.bindings.motion);
+  const g=this.bindings.globals,target=landing.position;
+  if(!interaction.started){
+   if(mode===1)g.dword(0x7ebbc4,g.readDword(0x7ebbc4)|2);
+   request(150);interaction.started=true;
+  }else if(channel.clip===150&&(channel.flags&1)){
+   const gravity=body.gravity,height=mode===1?3.5:1;
+   const velocity=(rise:number)=>f(Math.sqrt(f(f(2*rise)*gravity)));
+   const halfTicks=(v:number)=>f(f(f(f(2*v)/gravity)*f(1/240))*.5);
+   const launch=velocity(height),ascent=f(halfTicks(launch)*1920);
+   const descent=f(halfTicks(velocity(f(f(height+body.position[2])-target[2])))*1920);
+   const flight=f(ascent+descent);
+   if(!(flight>0)||!Number.isFinite(flight))throw Error('Native 08DEB1 invalid arena flight inputs');
+   request(151);this.bindings.cue(1176);
+   body.verticalVelocity=launch;body.flags|=0x80;
+   interaction.flight=flight;interaction.speed=f(planarDistance(body.position,target)/flight);
+   this.hopView={elapsed:0,duration:f(f(flight/32)+30)};
+  }else if(channel.clip===151){
+   interaction.flight=f(interaction.flight-clock.integerDelta);
+   const step=f(clock.integerDelta*.125),gravity=body.gravity,position=body.position;
+   const fall=f(f(f(step*gravity)*step)*.5);
+   const nextHeight=()=>f(f(f(step*body.verticalVelocity)-fall)+position[2]);
+   position[2]=nextHeight();body.verticalVelocity=f(body.verticalVelocity-f(step*gravity));
+   if(body.verticalVelocity<0){
+    const next=nextHeight();
+    if(target[2]>next){position[2]=next;body.verticalVelocity=0;}
+   }
+   const angle=angleTo(target);
+   position[0]=f(position[0]+f(f(f(Math.cos(angle))*interaction.speed)*clock.floatingDelta));
+   position[1]=f(position[1]+f(f(f(Math.sin(angle))*interaction.speed)*clock.floatingDelta));
+   if(planarDistance(position,target)<f(.015))target.forEach((n,i)=>position[i]=n);
+   if(interaction.flight<=0){
+    request(152,true);this.bindings.cue(1177);
+    target.forEach((n,i)=>position[i]=n);
+   }
+   const [left,top,right,bottom]=landing.bounds;
+   if(position[0]>=left&&position[0]<=right&&position[1]>=top&&position[1]<=bottom&&position[2]<target[2])position[2]=target[2];
+  }else if(channel.clip===152&&(channel.flags&1)){
+   interaction.mode=0;interaction.landed=true;
+   return false;
+  }
+  return true;
+ }
+ private blendView(target:readonly number[],t:number){
+  const g=this.bindings.globals,weight=f(f(3-f(2*t))*f(t*t));
+  target.forEach((n,i)=>{
+   const address=0x802cc4+4*i,previous=g.readFloat(address);
+   g.float(address,f(previous+f(f(f(n)-previous)*weight)));
+  });
+  publishNativeCameraLook(g);
+ }
+ /** 092650 applies landed movement after the world solve, then runs the camera task. */
+ publishArenaView(clock?:NativeWorldClock){
+  if(this.closed)return false;
+  const interaction=this.interaction;
+  if(interaction&&this.ownsInteraction(interaction)&&interaction.landed){
+   const body=interaction.actor.physics!;
+   const [left,top,right,bottom]=this.landing!.bounds;
+   const {position,pendingMovement}=body;
+   position[0]=Math.max(left,Math.min(right,f(position[0]+pendingMovement[0])));
+   position[1]=Math.max(top,Math.min(bottom,f(position[1]+pendingMovement[1])));
+   pendingMovement[0]=pendingMovement[1]=0;
+  }
+  if(this.hopView){
+   if(!clock)throw Error('Native 090850 arena camera sample unavailable');
+   const view=this.hopView;
+   view.elapsed=Math.min(view.duration,f(view.elapsed+clock.normalizedDelta));
+   this.bindings.globals.float(0x802cbc,1);
+   this.blendView([-9.684639,-20.452747,-3.3307343,-8.2836685,-22.861969,-3.6007886],f(view.elapsed/view.duration));
+   return true;
+  }
+  if(!this.counterView)return false;
   const player=this.actors.players.player,heading=this.boss.model?.heading;
   if(!(player instanceof NativePoolActor)||!player.physics||heading===undefined)
    throw Error('Native 090740 counter camera actor unavailable');
@@ -313,6 +459,15 @@ export class NativeBigBangArena {
  }
  dispose(){
   if(this.closed)return;
+  const interaction=this.interaction;
+  if(interaction&&this.ownsInteraction(interaction)){
+   if(interaction.actor.physics)interaction.actor.physics.flags&=~0x80;
+   if(interaction.mode&&interaction.actor.u16(36)===23){interaction.actor.word(38,23);interaction.actor.word(36,0);}
+   const g=this.bindings.globals;
+   g.dword(0x7b9360,g.readDword(0x7b9360)&~4);
+   g.dword(0x7ebbc4,g.readDword(0x7ebbc4)&~2);
+  }
+  this.interaction=undefined;this.hopView=undefined;
   this.stopHazard();this.closed=true;
   for(const actor of this.hazard)this.actors.release(actor);
  }
@@ -965,24 +1120,47 @@ export class NativeBigBangController<T=unknown>{
   if(channel.clip===127&&(channel.flags&1)){
    this.request(128,true);
    work.setUint16(152,1,true);
+   this.arena?.prepareUpperLanding();
    return;
   }
   if(stage===1){
-   const position=player.physics?.position;
-   if(!position)throw Error('Native 019751 Big Bang player body unavailable');
-   const [x,y]=this.bone(this.model,10,[0,0,0],clock);
-   const dx=f(position[0]-x),dy=f(position[1]-y);
-   const distance=f(Math.sqrt(f(f(dx*dx)+f(dy*dy))));
-   // 058900 rejects Komaru (PCHR 1–3) and these busy player actions.
-   if(distance<14&&(player.id<1||player.id>3)&&[0,2,15,18].includes(player.u16(36)))
-    throw Error('Native 01979A Big Bang close-range finisher target unavailable');
    work.setUint8(120,4);
    const elapsed=work.getInt16(148,true)+clock.integerDelta;
    work.setInt16(148,elapsed,true);
    if(elapsed>=9600){work.setUint16(152,2,true);this.request(129);}
+   const position=player.physics?.position;
+   if(!position)throw Error('Native 019751 Big Bang player body unavailable');
+   const distance=planarDistance(position,this.bone(this.model,10,[0,0,0],clock));
+   if(distance<14){
+    if(!this.arena?.live)throw Error('Native 01979A Big Bang arena unavailable');
+    if(this.arena.beginInteraction(player,1)){
+     work.setUint16(152,10,true);work.setInt16(148,19200,true);
+     this.actor.stageFlags&=~1;
+    }
+   }
   }else if(stage===2){
    work.setUint8(120,4);
    if(channel.flags&1)this.idle();
+  }else if(stage===10){
+   work.setUint8(120,4);
+   if(work.getUint8(73)){
+    if(!this.bindings.bombEnabled)throw Error('Native 01981F Big Bang enemy manager unavailable');
+    if(this.bindings.bombEnabled()){work.setInt16(148,0,true);work.setUint8(73,0);}
+    return;
+   }
+   const remaining=work.getInt16(148,true)-clock.integerDelta;
+   work.setInt16(148,remaining,true);
+   if(remaining>=512)work.setUint8(72,1);
+   if(remaining<=0){
+    if(!this.arena?.live)throw Error('Native 019889 Big Bang arena unavailable');
+    if(this.arena.beginInteraction(player,2)){
+     work.setUint16(152,11,true);work.setInt16(148,640,true);
+    }else work.setInt16(148,1,true);
+   }
+  }else if(stage===11){
+   const remaining=work.getInt16(148,true)-clock.integerDelta;
+   work.setInt16(148,remaining,true);
+   if(remaining<=0){this.request(129);work.setUint16(152,2,true);}
   }
  }
  private counterArm(){

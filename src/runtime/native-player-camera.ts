@@ -19,6 +19,14 @@ export function initializeNativeCameraStaticState(g:NativePlayerStartupGlobals){
  * actors and controller slots. Kernels and PSM9 collision are reused. */
 export class NativePlayerCamera{
  readonly globals:NativePlayerStartupGlobals;readonly players:NativePlayerOwners;readonly state:NativeCameraState;readonly trace:string[]=[];initializations=0;updates=0;
+ /** 057F20 seeds each history with the current view when a task returns the camera. */
+ restorePublishedHistory(){
+  const g=this.globals;
+  const snapshot=[0x802cc4,0x802cc8,0x802ccc,0x802cd0,0x802cd4,0x802cd8,0x802cdc,0x802ce0,0x802cbc,0x802ce4].map(at=>g.readFloat(at));
+  for(const frame of [this.state.current,this.state.goal,this.state.resolved,this.state.output])frame.set(snapshot);
+  this.state.resetCount=0;
+  g.float(0x802cb0,.05);g.dword(0x2e4504,1);
+ }
  private readonly hitJoint=new Float32Array(3);
  private traversalTuning?:DataView;
  private scissorCamera?:{lock:Pick<NativePlayerScissors<unknown>,'lockTarget'|'cycleLock'>;height:number;targetHeight:number};
