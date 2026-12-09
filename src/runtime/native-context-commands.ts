@@ -182,8 +182,8 @@ export class NativeContextCommands {
   for(const row of resource.placements){
    if(row.type!=='particle'||!row.data[2560]||(chunk!==undefined&&row.chunk!==chunk))continue;
    const task=resource.runtime.tasks[row.chunk];
-   if(!task?.active||task.type!==39)throw Error('Native POST_PTC task unavailable');
-   if(group>0&&task.group!==group)continue;
+   if(task?.type!==39)throw Error('Native POST_PTC task unavailable');
+   if(!task.active||(group>0&&task.group!==group))continue;
    if(task.records[row.index]!==row.data||!task.particleEmitters)throw Error('Native POST_PTC placement record mismatch');
    yield {row,task,emitters:task.particleEmitters};
   }
@@ -225,10 +225,14 @@ export class NativeContextCommands {
  private startParticleRecords(records:Iterable<ParticlePlacement>,undo?:(stop:()=>void)=>void){
   const owner=this.particleResources,world=this.particleWorld;
   if(!owner||!world)throw Error('Native 06ECB0 particle runtime owner unavailable');
-  const rows:{emitters:(NativeEmitterHandle|null)[];index:number;asset:PreparedNativeEffect<unknown>;position:Placement['position'];heading:number;size:number}[]=[];
+  const rows:{emitters:(NativeEmitterHandle|null)[];index:number;effect?:{asset:PreparedNativeEffect<unknown>;position:Placement['position'];heading:number;size:number}}[]=[];
   for(const {row,emitters} of records){
    const id=owner.effectId(nativeEventEffectNameBytes(row.data));
-   if(id===null)continue;
+   if(id===null){
+    // 06ECB0 returns zero and its callers still publish that handle.
+    rows.push({emitters,index:row.index});
+    continue;
+   }
    const asset=owner.effects.get(id);
    if(!asset)throw Error('Native 06AFE0 particle effect is not resident: '+id);
    const position=[...row.position] as Placement['position'];
@@ -241,11 +245,12 @@ export class NativeContextCommands {
    const v=new DataView(row.data.buffer,row.data.byteOffset,row.data.byteLength),heading=v.getFloat32(92,true),size=v.getFloat32(96,true);
    if(!Number.isFinite(heading)||!Number.isFinite(size))throw Error('Native 06ECB0 invalid particle transform');
    world.runtime.prepare(asset);
-   rows.push({emitters,index:row.index,asset,position,heading,size});
+   rows.push({emitters,index:row.index,effect:{asset,position,heading,size}});
   }
   for(const row of rows){
    const previous=row.emitters[row.index];
-   const emitter=world.runtime.start(row.asset,row.position,row.heading,row.size)??null;
+   const effect=row.effect;
+   const emitter=effect?world.runtime.start(effect.asset,effect.position,effect.heading,effect.size)??null:null;
    row.emitters[row.index]=emitter;
    undo?.(()=>{
     emitter?.cancelBeforeUpdate();

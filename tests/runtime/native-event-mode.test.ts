@@ -216,6 +216,23 @@ test('Steam EVENT649 restores a published POST_PTC handle after cancelling a new
      assert.strictEqual(handles[0],first);
      assert.equal(runtime.pools.emitterCount,1);
 
+     const authoredName=placement.data.slice(2560,2592);
+     placement.data.fill(0,2560,2592);placement.data[2560]=0x81;
+     try{
+      const undoMissing=await commands.startEventPlacements(resource);
+      assert.equal(handles[0],null);
+      assert.equal(runtime.pools.emitterCount,1);
+      undoMissing();
+      assert.strictEqual(handles[0],first);
+     }finally{placement.data.set(authoredName,2560);}
+     task.active=false;
+     try{
+      await commands.prepareEventPlacements(resource,task,()=>resource.ready);
+      await commands.startEventPlacements(resource);
+      assert.strictEqual(handles[0],first);
+      assert.equal(runtime.pools.emitterCount,1);
+     }finally{task.active=true;}
+
      const effect=resources.effects.get(45)!;
      const fillers=Array.from({length:255},()=>runtime.start(effect,[0,0,0])!);
      assert.ok(fillers.every(Boolean));
