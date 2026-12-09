@@ -5,7 +5,7 @@ import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
 import {sampleNativeEventCurve,sampleNativeEventTransform,evaluateNativeEventCamera,applyNativeEventMotionSelection,nativeEventAngleDelta} from '../../src/runtime/native-event-animation.ts';
 import {bindNativeEventModelAttachment,endNativeEventModel,releaseNativeEventModel,sampleNativeEventModel} from '../../src/runtime/native-event-model.ts';
 import {endNativeEventCharacter,sampleNativeEventCharacter} from '../../src/runtime/native-event-character.ts';
-import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle} from '../../src/runtime/native-event-particle.ts';
+import {endNativeEventParticle,nativeEventEffectNameBytes,sampleNativeEventParticle} from '../../src/runtime/native-event-particle.ts';
 import {NativeActorPlacement} from '../../src/runtime/native-actor-placement.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeEventDataResource} from '../../src/runtime/native-event-resource.ts';
@@ -187,7 +187,7 @@ test('Steam e04_174 EVTPTC and EVTMDL borrow only the live event model pose',{sk
     const modelId=tables.modelIdFromEventRecord(parent.records[0]);
     await preload(modelId);new DataView(parent.memory.buffer).setInt32(104,modelId,true);
     const effects=new NativeBpeRuntime(NativeRandom.seeded(1));
-    const row=particle.records[0],effect=resources.effectId(nativeEventParticleName(row))!;
+    const row=particle.records[0],effect=resources.effectId(nativeEventEffectNameBytes(row))!;
     assert.equal(effect,62);if(!resources.effects.has(effect))await resources.effect(effect);
     const emitterSamples:{position:WorldPoint;heading:number;size:number}[]=[];
     const owner={resources,collision:()=>collision,pose:()=>pose,runtime:{start:(...args:Parameters<typeof effects.start>):NativeEmitterHandle|undefined=>{
@@ -222,6 +222,31 @@ test('Steam e04_174 EVTPTC and EVTMDL borrow only the live event model pose',{sk
      occupied.forEach(handle=>handle.cancelBeforeUpdate());
      sampleNativeEventParticle(particle,tasks,active,owner,clock);
      assert.equal(particle.eventParticle,null);
+     endNativeEventParticle(particle);
+
+     const unmatched=row.slice();
+     unmatched.fill(0,2560,2592);unmatched[2560]=0x81;
+     particle.records[0]=unmatched;
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(particle.eventParticle,undefined);
+
+     // Keep the real PTCL/BPE data and exercise the planar yaw threshold.
+     const curve=row.slice(),curveFields=new DataView(curve.buffer);
+     curve[752]=2;curve[2596]=0;curve[2597]&=~2;curve[2600]|=4;
+     curveFields.setInt16(756+128,2,true);
+     for(const [axis,end] of [-.000001,0,100].entries()){
+      const at=756+132+128*axis;
+      curveFields.setFloat32(at,0,true);curveFields.setFloat32(at+4,end,true);
+     }
+     curveFields.setInt16(1784+128,1,true);curveFields.setFloat32(1784+132,0,true);
+     curveFields.setFloat32(1784+132+128,1,true);
+     particle.records[0]=curve;
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(emitterSamples.at(-1)?.position[2],12.5);
+     assert.equal(emitterSamples.at(-1)?.heading,0);
+     curveFields.setFloat32(756+132+4,-1,true);
+     sampleNativeEventParticle(particle,tasks,active,owner,clock);
+     assert.equal(emitterSamples.at(-1)?.heading,Math.fround(Math.PI));
      endNativeEventParticle(particle);
 
      sampleNativeEventModel(parent,tasks,active,modelOwner,clock);

@@ -5,7 +5,8 @@ class Table {
  need(p:number,n:number){if(!Number.isSafeInteger(p)||p<0||n<0||p+n>this.bytes.length)throw Error('Native character preload table outside source');}
  ptr(p:number){this.need(p,8);const n=this.v.getBigUint64(p,true);if(n>BigInt(this.bytes.length))throw Error('Native preload pointer outside source');return Number(n);}
  i16(p:number){this.need(p,2);return this.v.getInt16(p,true);}
- str(p:number){if(!p)return '';this.need(p,1);let end=p;while(end<this.bytes.length&&this.bytes[end]&&end-p<256)end++;if(end===this.bytes.length||end-p===256)throw Error('Native preload name unterminated');return new TextDecoder('shift_jis',{fatal:true}).decode(this.bytes.subarray(p,end));}
+ nameBytes(p:number){this.need(p,1);let end=p;while(end<this.bytes.length&&this.bytes[end]&&end-p<256)end++;if(end===this.bytes.length||end-p===256)throw Error('Native preload name unterminated');return this.bytes.subarray(p,end);}
+ str(p:number){return p?new TextDecoder('shift_jis',{fatal:true}).decode(this.nameBytes(p)):'';}
  row(id:number,stride:number,header=24){const base=this.ptr(header);this.need(header+8,4);const count=this.v.getUint32(header+8,true);if(!Number.isInteger(id)||id<0||id>=count)throw Error('Native preload table ID outside range: '+id+' stride'+stride+' header'+header+' count'+count);this.need(base+id*stride,stride);return base+id*stride;}
 }
 export type NativePreloadState={settingsByte:number;worldFlags:number;flag:(id:number)=>number;work22:()=>number};
@@ -62,13 +63,19 @@ export class NativeCharacterResources<T>{
   }
   return {file:this.effectTable.str(this.effectTable.ptr(at)),flags:this.effectTable.bytes[at+72],names};
  }
- /** B7BE0 resolves the authored effect name in the PTCL64 recipe table. */
- effectId(name:string){
+ /** B7BE0/108BD0 compare the authored EV name bytes in the PTCL64 recipe table. */
+ effectId(name:string|Uint8Array){
   this.live();
+  if(!name.length)return null;
   const table=this.effectTable,count=table.v.getUint32(32,true);
   for(let id=1;id<count;id++){
-   const at=table.row(id,144);
-   if(table.str(table.ptr(at+80))===name)return id;
+   const at=table.row(id,144),ptr=table.ptr(at+80);
+   if(typeof name==='string'){
+    if(table.str(ptr)===name)return id;
+   }else if(ptr){
+    const entry=table.nameBytes(ptr);
+    if(entry.length===name.length&&name.every((byte,index)=>byte===entry[index]))return id;
+   }
   }
   return null;
  }

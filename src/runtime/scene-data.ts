@@ -295,8 +295,8 @@ export class NativeEventFile {
    const {type,sizes,destinations,length}=contract;
    for(const [i,data]of this.records(c,sizes,destinations,length,127).entries()){
     const v=new DataView(data.buffer),position=[80,84,88].map(o=>v.getFloat32(o,true)) as [number,number,number];if(position.some(n=>!Number.isFinite(n)))throw new Error('Nonfinite EV8 position');
-    // POST_OBJ and POST_WCM consume raw bytes. This name is display metadata.
-    const name=new Bytes(data).str(2560,type==='tbx'?64:32,type!=='object'&&type!=='wcm');
+    // POST_OBJ, POST_WCM and POST_PTC consume raw bytes. This name is display metadata.
+    const name=new Bytes(data).str(2560,type==='tbx'?64:type==='particle'?length-2560:32,type!=='object'&&type!=='wcm'&&type!=='particle');
     const rotationDegrees=type==='object'||type==='particle'?v.getFloat32(92,true)*180/Math.PI:v.getInt16(type==='tbx'?2624:2592,true);
     out.push({chunk,index:i,type,group:v.getUint16(8,true),id:v.getUint16(10,true),name,position,rotationDegrees,data});
    }

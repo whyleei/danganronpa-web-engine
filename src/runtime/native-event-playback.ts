@@ -7,7 +7,7 @@ import type {NativeEventSample} from './event-timeline.ts';
 import {endNativeEventModel,releaseNativeEventModel,sampleNativeEventModel,type NativeEventModelBindings} from './native-event-model.ts';
 import {endNativeEventCharacter,sampleNativeEventCharacter,type NativeEventCharacterBindings} from './native-event-character.ts';
 import {endNativeEventSound,sampleNativeEventSound,type EventSoundBindings} from './native-event-sound.ts';
-import {endNativeEventParticle,nativeEventParticleName,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
+import {endNativeEventParticle,nativeEventEffectNameBytes,sampleNativeEventParticle,type NativeEventParticleBindings} from './native-event-particle.ts';
 import type {NativeContextCommands} from './native-context-commands.ts';
 import {nativeEventMapName} from './native-map-table.ts';
 import type {NativeEventCamera} from './native-event-animation.ts';
@@ -116,7 +116,7 @@ export class NativeEventPlayback {
     if(!owner)throw Error('Native 073710 EVTPTC shared particle owner unavailable');
     resource.attachConsumer(()=>endNativeEventParticle(task));
     for(const row of task.records){
-     const name=nativeEventParticleName(row),id=name?owner.resources.effectId(name):null;
+     const id=owner.resources.effectId(nativeEventEffectNameBytes(row));
      if(id!==null&&!owner.resources.effects.has(id))await owner.resources.effect(id);
      if(!current())throw Error('Native EVTPTC resource preparation cancelled');
     }

@@ -16,10 +16,11 @@ export type NativeEventParticleBindings={
  pose?:()=>Pick<NativeModelPose,'evaluate'|'bonePoint'>|undefined;
 };
 
-export function nativeEventParticleName(row:Uint8Array){
- const field=row.subarray(2560,2592),end=field.indexOf(0);
- if(row.length!==2668||end<0)throw Error('Invalid native EVTPTC record/name');
- return new TextDecoder('shift_jis',{fatal:true}).decode(field.subarray(0,end));
+/** EVTPTC and POST_PTC pass the same +2560 name field to B7BE0. */
+export function nativeEventEffectNameBytes(row:Uint8Array){
+ const end=row.indexOf(0,2560);
+ if((row.length!==2668&&row.length!==2600)||end<0)throw Error('Invalid native event effect record/name');
+ return row.subarray(2560,end);
 }
 
 /** 06E200 borrows the first active task in the authored group and caches its part. */
@@ -56,7 +57,7 @@ export function sampleNativeEventParticle(task:NativeEventTask,tasks:readonly Na
  if(sample.setup||handle===null||handle&&!handle.alive())return;
  const v=new DataView(row.buffer,row.byteOffset,row.byteLength);
  if(!handle){
-  const name=nativeEventParticleName(row),id=name?owner.resources.effectId(name):null;
+  const id=owner.resources.effectId(nativeEventEffectNameBytes(row));
   if(id===null)return;
   const effect=owner.resources.effects.get(id);
   if(!effect)throw Error('Native 070300 EVTPTC effect is not resident: '+id);
@@ -74,8 +75,9 @@ export function sampleNativeEventParticle(task:NativeEventTask,tasks:readonly Na
   let tangent=0;
   if(row[752]>1){
    const previous=sampleNativeEventCurve(row,756,3,f(t-f(t*f(.001))));
-   const dx=f(x-previous[0]),dy=f(y-previous[1]),dz=f(z-previous[2]);
-   if(f(Math.sqrt(f(f(f(dx*dx)+f(dy*dy))+f(dz*dz))))>f(.0000001))tangent=f(Math.atan2(dy,dx));
+   // 103310 measures planar movement before 1032A0 computes yaw.
+   const dx=f(x-previous[0]),dy=f(y-previous[1]);
+   if(f(Math.sqrt(f(f(dx*dx)+f(dy*dy))))>f(.0000001))tangent=f(Math.atan2(dy,dx));
   }
   heading=mode===0?tangent:mode===1?yaw:mode===2?f(tangent+yaw):0;
   size=row[752]?stretch:1;

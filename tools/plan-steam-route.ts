@@ -12,7 +12,7 @@ import {NATIVE_FINISHER_MODELS,NATIVE_FINISHER_MODEL_TEXTURES,NATIVE_FINISHER_MO
 import {NATIVE_PLAYER_FINISHER_CUES} from '../src/runtime/native-player-finisher.ts';
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
-import {nativeEventParticleName} from '../src/runtime/native-event-particle.ts';
+import {nativeEventEffectNameBytes} from '../src/runtime/native-event-particle.ts';
 import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_RESULT_TALK_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
 import {isNativeChapterJudgment,NATIVE_CHAPTER_COMMENTARY,NATIVE_CHAPTER_JUDGMENT_CUES,NATIVE_CHAPTER_RESULT_RESOURCES} from '../src/runtime/native-chapter-judgment.ts';
 import {NATIVE_SAVE_BACKGROUNDS,NATIVE_SAVE_SLOT_CUES} from '../src/runtime/native-save-slots.ts';
@@ -319,7 +319,7 @@ try{
     const motion=tables.objectMotion(placement);
     if(motion)characterFile(motion.file);
    }else if(placement.type==='particle'){
-    const id=effectResources.effectId(placement.name);
+    const id=effectResources.effectId(nativeEventEffectNameBytes(placement.data));
     if(id!==null)effect(id);
    }else if(placement.type==='tbx'){
     itemTable??=new NativeItemTable(await readTable('item'));
@@ -505,7 +505,7 @@ try{
     for(const bank of tables.eventCharacterMotionSets(track.map(({data})=>data)))motionFiles(tables.motionSet(bank));
    }
    else if(first?.type==='OBJTYP_EVTPTC')for(const record of track){
-    const name=nativeEventParticleName(record.data),id=name?effectResources.effectId(name):null;
+    const id=effectResources.effectId(nativeEventEffectNameBytes(record.data));
     if(id!==null)effect(id);
    }
    else if(first?.type==='OBJTYP_EVTSE')for(const record of track){

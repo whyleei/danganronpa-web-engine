@@ -9,6 +9,7 @@ import type {NativeWorldClock} from './native-world-loop.ts';
 import type {NativeCharacterPreloader,NativeCharacterResources,PreparedNativeEffect} from './native-character-preload.ts';
 import type {NativeBpeRuntime,NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeMapCollision} from './native-map-collision.ts';
+import {nativeEventEffectNameBytes} from './native-event-particle.ts';
 import type {NativeWorldActor} from './native-world-state.ts';
 import {NativePoolActor} from './native-actor-pool.ts';
 import type {NativePointDrops} from './native-point-drops.ts';
@@ -179,7 +180,7 @@ export class NativeContextCommands {
  }
  private *particleRecords(resource:NativeEventDataResource,group=0,chunk?:number):Generator<ParticlePlacement>{
   for(const row of resource.placements){
-   if(row.type!=='particle'||!row.name||(chunk!==undefined&&row.chunk!==chunk))continue;
+   if(row.type!=='particle'||!row.data[2560]||(chunk!==undefined&&row.chunk!==chunk))continue;
    const task=resource.runtime.tasks[row.chunk];
    if(!task?.active||task.type!==39)throw Error('Native POST_PTC task unavailable');
    if(group>0&&task.group!==group)continue;
@@ -201,7 +202,7 @@ export class NativeContextCommands {
   const runtime=this.particleWorld?.runtime;
   if(validateForEvent&&!runtime)throw Error('Native 0709B0 particle world unavailable');
   for(const {row,task} of records){
-   const id=owner.effectId(row.name);
+   const id=owner.effectId(nativeEventEffectNameBytes(row.data));
    if(id===null)continue;
    if(!owner.effects.has(id))await owner.effect(id);
    if(!task.active||!current())throw Error('Native particle task disposed during preparation');
@@ -226,7 +227,7 @@ export class NativeContextCommands {
   if(!owner||!world)throw Error('Native 06ECB0 particle runtime owner unavailable');
   const rows:{emitters:(NativeEmitterHandle|null)[];index:number;asset:PreparedNativeEffect<unknown>;position:Placement['position'];heading:number;size:number}[]=[];
   for(const {row,emitters} of records){
-   const id=owner.effectId(row.name);
+   const id=owner.effectId(nativeEventEffectNameBytes(row.data));
    if(id===null)continue;
    const asset=owner.effects.get(id);
    if(!asset)throw Error('Native 06AFE0 particle effect is not resident: '+id);

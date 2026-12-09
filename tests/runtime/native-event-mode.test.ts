@@ -200,6 +200,10 @@ test('Steam EVENT649 restores a published POST_PTC handle after cancelling a new
      await resource.prepare();
      const task=resource.runtime.tasks.find(t=>t.type===39)!;
      assert.ok(task);
+     const placement=resource.placements.find(row=>row.type==='particle'&&row.data===task.records[0]);
+     // The display name must not affect PTCL preparation or emission.
+     assert.ok(placement);
+     placement.name='';
      for(const other of resource.runtime.tasks)if(other!==task)other.active=false;
      const handles=task.particleEmitters!;
      assert.equal(handles.length,1);
