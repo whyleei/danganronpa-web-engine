@@ -3419,7 +3419,7 @@ type PlacedEnemyBindings={
  callbacksEnabled?:()=>boolean;
  surfaceGlobals?:NativePlayerStartupGlobals;
  bigBang?:NativeBigBangBindings;
- boss2?:{arenaOrigin:()=>WorldPoint|null;flag:(id:number,value:0|1)=>void;armourSurface?:(actor:NativePoolActor)=>void};
+ boss2?:{arenaOrigin:()=>WorldPoint|null;dialogueWork:()=>number;flag:(id:number,value:0|1)=>void;armourSurface?:(actor:NativePoolActor)=>void};
  grenadeEffects?:NativeGrenadeEffects;
  contactProjectileSpread?:number;
  projectileImpact?:(position:WorldPoint,selection:number,damaging:boolean,cameraBias?:number)=>void;
@@ -3989,6 +3989,7 @@ export class NativePlacedEnemies<T> {
   const {actor,actions}=controller,{boss2,surfaceGlobals}=this.bindings;
   if(!this.factory.pool.lifecycle.owns(actor)||!collision||!boss2||!surfaceGlobals)throw Error('Native 086100 class 9 owner unavailable');
   if(phase===1){advanceEnemyTimers(controller.timers,clock);return;}
+  const publishDialogue=()=>controller.publishDialogue(controller.alternateArmour,boss2.dialogueWork(),controller.ai.random.inclusive,boss2.flag);
   if(phase===2){
    const contact=controller.consumeWeaponHit(()=>this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,
     undefined,()=>this.startBoss2Dance(actor,pose,clock)));
@@ -4007,6 +4008,7 @@ export class NativePlacedEnemies<T> {
      }
     }else this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
    }
+   publishDialogue();
    controller.advanceFlightAction(clock,motion,()=>{
     const {enemyEffect}=this.bindings,body=actor.physics;
     if(!enemyEffect||!body)throw Error('Native 026530 class 9 death effect owner unavailable');
@@ -4033,6 +4035,7 @@ export class NativePlacedEnemies<T> {
    if(action===29)return; // 041C40 retains the class 9 controller (+4752).
    if(action!==28)controller.queueDefeat();
    if(!controller.actionPending)this.queueBoss2Flight(actor,controller,actions,false);
+   publishDialogue();
    return;
   }
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 03CF60 class 9 absent-target transition unavailable');
@@ -4047,6 +4050,7 @@ export class NativePlacedEnemies<T> {
    const camera:WorldPoint=[surfaceGlobals.readFloat(0x802cc4),surfaceGlobals.readFloat(0x802cc8),surfaceGlobals.readFloat(0x802ccc)];
    this.queueBoss2Flight(actor,controller,actions,controller.alternateArmour,{center,camera,target:player,randomInclusive:controller.ai.random.inclusive});
   }
+  publishDialogue();
   controller.advance(controller.alternateArmour);
  }
  /** 0295F0/026250 own the effect and sound until action 27 returns. */

@@ -3313,7 +3313,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
    scissorCharge:()=>{scissorCharges++;},
-   boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g),
+   boss2:{arenaOrigin:mapMetadata.bossArenaOrigin,dialogueWork:()=>b.game.work[9],flag:(id,value)=>writeNativeScriptFlag(b.game.flags,id,value,g),
     armourSurface:actor=>shots.startBoss2ArmourSurface(actor)},
    defeat:{effect:unexpected,record:unexpected,
     drop:(actor,weak,kind)=>{
@@ -3644,6 +3644,18 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(combat.advanceFlightAction(clock,motion),false);
     assert.ok(model.position[0]<13.999);
     combat.clearFlightAction();
+
+    const dialogueSignals:number[]=[];
+    const flag=(id:number)=>dialogueSignals.push(id);
+    const flagRolls:number[][]=[];
+    const roll=(min:number,max:number)=>{flagRolls.push([min,max]);return max;};
+    for(const [action,busy] of [[14,1],[14,0],[97,0]] as const){
+     combat.startFlightAction(action,0,true,queue.variables,{activeMissiles:()=>0});
+     combat.publishDialogue(true,busy,roll,flag);
+     combat.publishDialogue(true,0,roll,flag);
+     combat.clearFlightAction();
+    }
+    assert.deepEqual(dialogueSignals,[1486,1489]);assert.deepEqual(flagRolls,[[0,2]]);
     assert.equal(combat.actionPending,false);
 
     work.setFloat32(196,enemy.getInt16(32,true)*Math.fround(.01),true);
@@ -3791,7 +3803,15 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.deepEqual(seen.slice(0,7),[78,1,79,54,12,87,78]);
     assert.ok(orbitTicks>60&&returned,JSON.stringify(seen));
     assert.ok(seen.includes(98)&&seen.includes(100)&&seen.includes(58),JSON.stringify(seen));
-    assert.deepEqual(liveFlags(),[1490]);
+    assert.deepEqual(liveFlags(),[1480,1482,1490]);
+    const checkDialogueFlag=(offset:number,id:number)=>{
+     const command=decodeLinInstructionAt(lin,offset);
+     assert.equal(command.opcode,0x7032);assert.equal(command.operands[0]*256+command.operands[1],id);
+     assert.equal(decodeLinInstructionAt(lin,command.nextOffset).opcode,0x704f);
+     const vm=new LinMachine(lin,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,entryOffset:offset,stateOwnership:'shared'});
+     assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,command.nextOffset+6);
+    };
+    checkDialogueFlag(410,1480);checkDialogueFlag(510,1482);
     assert.ok(cues.slice(cueStart).filter(id=>id===NATIVE_BOSS_MISSILE_LAUNCH_CUE).length>=2);
     assert.equal(registered.model!.u32(248)&0x40000,0x40000);
     assert.ok([...actors.ordered()].some(part=>part.id===268&&part.model?.parent===registered.model));
@@ -3831,7 +3851,10 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     phase0();assert.equal(scissor(firstGuard-100,16),true);phase2();
     assert.equal(owner.guardHealth,0);assert.equal(owner.armourHealth,firstArmour);
     assert.equal(effectIds.at(-1),122);assert.equal(scissorCharges,0);
+    b.game.work[9]=1;
     until(()=>action()===25&&channel.clip===18);
+    assert.ok(liveFlags().includes(1493));checkDialogueFlag(1227,1493);
+    b.game.work[9]=0;
     assert.equal(registered.attachments[0]!.stageFlags&1,0);
     assert.equal(owner.playerSeparationRadius,Math.fround(3.7));
     const exposureModel=registered.model!,exposureZ=exposureModel.position[2];
@@ -3894,6 +3917,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     state.setInt16(84,0,true);
     phase0();phase2();
     assert.equal(action(),23);assert.equal(owner.exposureTicks,20);
+    assert.ok(liveFlags().includes(1491));checkDialogueFlag(1064,1491);
     assert.equal(registered.attachments[0],null);assert.equal(actors.owns(face),false);
     assert.ok(effectIds.slice(transitionEffects).includes(55));
     assert.equal(cues.slice(transitionCues).filter(id=>id===355).length,1);

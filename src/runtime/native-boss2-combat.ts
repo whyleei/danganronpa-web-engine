@@ -35,6 +35,10 @@ const flightPrograms=new Map<number,Int32Array>([
  [143,clipProgram(125)],
 ]);
 const launcherCommands=new Map<number,number>([[53,-1],[54,340],[86,-1],[87,-1],[88,345],[89,-1],[90,347],[91,-1]]);
+const shellDialogue=[1480,1481,1498],sweepDialogue=[1486,1487,1489];
+const actionDialogue=new Map([
+ [13,shellDialogue],[15,shellDialogue],[14,sweepDialogue],[97,sweepDialogue],[58,[1482,1500]]
+]);
 type FlightMove={point:WorldPoint;speed:number;blend:number};
 type OrbitBase={center:WorldPoint;radius:number;speed:number;correction:number};
 type FlightOrbit=OrbitBase&({kind:'target';target:NativePoolActor;generation:number;avoidance:number}
@@ -109,6 +113,9 @@ export class NativeBoss2Combat{
  private boostEmitter?:NativeEmitterHandle;
  private flight?:FlightAction;
  private orbitBlend=0;
+ private dialoguePending=false;
+ private readonly dialogueConsumed=new Set<number>();
+ private shellVolleys=0;
  constructor(actor:NativePoolActor,tuning:DataView,queue:BossActionQueue){
   this.actor=actor;this.queue=queue;this.generation=actor.allocationGeneration;this.gravity=actor.physics?.gravity;
   this.firstArmour=tuning.getInt16(0xd2,true);this.secondArmour=tuning.getInt16(0xd4,true);
@@ -256,6 +263,8 @@ export class NativeBoss2Combat{
   if(words===undefined)throw Error('Native 02A300 class 9 action program unavailable');
   this.setActionCamera(command,model.position[2]);
   actor.stageFlags&=~1;body.flags&=~1;body.gravity=this.gravity;work.setInt16(190,command,true);
+  this.dialoguePending=true;
+  if(command===13||command===15)this.shellVolleys++;
   if(orbit?.kind==='sweep'||maneuver){body.flags|=1;}
   if(maneuver?.kind==='rise'){
    body.contactFlags=0;this.aiState.ascentActive=true;
@@ -268,6 +277,32 @@ export class NativeBoss2Combat{
   if(sound>=0)this.booster.sound(sound,[...model.position]);
   if(boost===1)this.startBooster(actor);
   if(boost===-1)this.stopBooster();
+ }
+
+ /** 008360 consumes the 009FBB signal once, after the common action update. */
+ publishDialogue(alternateArmour:boolean,dialogueWork:number,randomInclusive:(minimum:number,maximum:number)=>number,
+  flag:(id:number,value:1)=>void){
+  if(!this.dialoguePending)return;
+  this.dialoguePending=false;
+  const action=this.actor.workView.getUint16(190,true);
+  const once=(id:number)=>{
+   if(this.dialogueConsumed.has(id))return false;
+   flag(id,1);this.dialogueConsumed.add(id);return true;
+  };
+  if(!alternateArmour&&once(1491))return;
+  if(action===25){
+   if(!alternateArmour&&once(1488))return;
+   if(once(1493))return;
+  }
+  if(this.shellVolleys>=2&&once(1492))return;
+  if(dialogueWork)return;
+  if(action===11)flag(1483,1);
+  else if(action===25)flag(1494+randomInclusive(0,3),1);
+  else{
+   const group=actionDialogue.get(action);
+   if(group&&!once(group[0]))flag(group[randomInclusive(0,group.length-1)],1);
+   // Action 12 reads +154C. The Steam constructor and 009320 leave it untouched.
+  }
  }
  /** 009FC2/009FE0 establish the defaults. Actions 25–27/39/83 use the low view. */
  private setActionCamera(command:number,z:number){
@@ -555,6 +590,7 @@ export class NativeBoss2Combat{
     this.queue.clear();this.queue.push(25,139);this.queue.push(39,140);
     this.recoveryAction=39;
     this.reactionTicks=work.getInt16(84,true)>0?420:540;
+    this.dialogueConsumed.add(1492); // 009C75 retires the pending repeat-volley flag.
    }
    if(exposed(action)&&(reflected&4)){
     const model=this.actor.model;

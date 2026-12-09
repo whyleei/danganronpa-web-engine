@@ -707,6 +707,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    callbacksEnabled:()=>!!playerStartup.readByte(0x3173d0),
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),surfaceGlobals:playerStartup,
    boss2:{arenaOrigin:()=>publisher.activeMetadata?.bossArenaOrigin()??null,
+    dialogueWork:()=>binding.game.work[9],
     flag:(id,value)=>writeNativeScriptFlag(binding.game.flags,id,value,globals),
     armourSurface:shots?actor=>shots.startBoss2ArmourSurface(actor):undefined},
    bigBang:{globals:playerStartup,motion:motionOwner,pose:()=>eventPose,params:combatParams,paramBase:combatParamBase,
