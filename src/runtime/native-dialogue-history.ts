@@ -14,6 +14,23 @@ export class NativeDialogueHistory {
  setVoice(speaker:number,bank:number,line:number){
   this.view.setInt32(VOICE,speaker,true);this.view.setInt32(VOICE+4,bank,true);this.view.setInt32(VOICE+8,line,true);
  }
+ get count(){return this.view.getUint16(HEADER+2,true);}
+ /** C2300 starts at the newest four entries, using the saved ring cursor. */
+ read(index:number){
+  const count=this.count,next=this.view.getUint16(HEADER,true);
+  if(count>CAPACITY||next>=CAPACITY||!Number.isInteger(index)||index<0||index>=count)
+   throw Error('Native dialogue history index outside saved ring');
+  const row=ROWS+ROW_BYTES*((next-count+index+CAPACITY)%CAPACITY);
+  let sourceText='';
+  for(let at=row+8;at<row+ROW_BYTES;at+=2){
+   const code=this.view.getUint16(at,true);
+   if(!code)break;
+   sourceText+=String.fromCharCode(code);
+  }
+  const speaker=this.view.getInt16(row,true),line=this.view.getInt16(row+6,true);
+  const voice=line<0?null:{speaker:this.view.getInt16(row+2,true),bank:this.view.getInt16(row+4,true),line,volume:100};
+  return {speaker,sourceText,voice};
+ }
  recordDisplayed(source:string){
   if(!(this.view.getUint16(0x76075e-BASE,true)&1)&&!this.bytes[0x76a194-BASE]&&!this.bytes[0x76a195-BASE])this.record(source);
  }
@@ -21,7 +38,7 @@ export class NativeDialogueHistory {
   const v=this.view,speaker=v.getInt32(SPEAKER,true),id=speaker<0?72:speaker;
   const voiceId=id>=21&&id<=26?20:id>=28&&id<=53?27:id;
   const standard=this.standardRule(voiceId),alternateColor=speaker>=0&&!this.standardRule(speaker);
-  const indent=standard?'':'#I2#.',colors:number[]=[];
+  const fontPrefix=standard?'':'#I2#.',colors:number[]=[];
   let text='',lines=0,units=0;
   // AB620 mode 1 translates CLT directives to persistent font-rule tokens.
   for(let at=0;at<source.length;units++){
@@ -39,10 +56,10 @@ export class NativeDialogueHistory {
     text+='#R'+String(rule).padStart(2,'0')+'#.';
    }
   }
-  text=indent+text;
+  text=fontPrefix+text;
   if(lines>1){
    const first=text.indexOf('\n'),priorRule=[...text.slice(0,first).matchAll(/#R(\d{1,2})/g)].at(-1)?.[1];
-   text=text.slice(0,first+1)+indent+(priorRule===undefined?'':'#R'+priorRule.padStart(2,'0')+'#.')+text.slice(first+1);
+   text=text.slice(0,first+1)+fontPrefix+(priorRule===undefined?'':'#R'+priorRule.padStart(2,'0')+'#.')+text.slice(first+1);
   }
   const slot=v.getUint16(HEADER,true),count=v.getUint16(HEADER+2,true);
   if(slot>=CAPACITY||count>CAPACITY||text.length>=(ROW_BYTES-8)/2)throw Error('Native A2870 dialogue history outside storage');

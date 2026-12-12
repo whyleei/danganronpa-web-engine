@@ -50,7 +50,7 @@ export class NativeDialogueView {
 export class NativeDialoguePresentation {
  /** The browser provides atlas delivery and upload; the UI bank owns the
   * resulting leases. Font metrics borrow those exact dimensions. */
- static async loadResourceFonts(ui,{read,prepareAtlas,folder='ha',extraRules=[]}){
+ static async loadResourceFonts(ui,{read,prepareAtlas,folder='ha',extraRules=[],extraFonts=[]}){
   const fontRules=new NativeFontRules(await read(NATIVE_DIALOGUE_FILES.fontRules));
   const fonts=new Map(),atlases=new Map();
   const dispose=()=>{
@@ -60,6 +60,7 @@ export class NativeDialoguePresentation {
   };
   try{
    const ids=dialogueFontIds(fontRules);
+   for(const font of extraFonts)ids.add(font);
    for(const rule of extraRules)ids.add(fontRules.rule(rule).font);
    for(const id of ids){
     const name=NATIVE_DIALOGUE_FILES.fontNames[id];

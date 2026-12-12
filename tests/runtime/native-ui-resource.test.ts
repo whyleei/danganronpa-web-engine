@@ -10,6 +10,8 @@ import {bindNativeRuntimeStorage,initializeNativeScriptStorage,NATIVE_RUNTIME_ST
 import {NativeFlashTable,bindNativeMainHudTextures} from '../../src/runtime/native-flash-table.ts';
 import {decodeNativeUiTexture,layoutNativeDialogue,nativeDialogueSpeakerStyle,nativeScriptDialogueOrigin,nativeUiPak,NATIVE_DIALOGUE_FILES,NativeBitmapFont,NativeFontRules,type NativeUiAudioAction} from '../../src/runtime/dialogue-window.ts';
 import {commitNativeDialogueCursor,DialogueHost} from '../../src/runtime/dialogue-host.ts';
+import {NativeDialogueHistory} from '../../src/runtime/native-dialogue-history.ts';
+import {NativeDialogueLog} from '../../src/runtime/native-dialogue-log.ts';
 import {NativeGameUi,initializeNativeUiStaticState} from '../../src/runtime/native-ui-boot.ts';
 import {llfs,pak} from '../fixtures/native-ui.ts';
 import {NATIVE_RESULT_TALK_FILE,NativeLinFlash,NativeLinFlashTable,readNativeChapterSavePrompt,readNativeSavePrompt} from '../../src/runtime/native-lin-flash.ts';
@@ -2016,6 +2018,96 @@ test('Steam 7030/35 runs the authored bonus messages, input wait and Flash slot 
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
 });
+test('Steam dialogue wait opens the CPK history UI, scrolls, replays its voice and releases the panel',{skip:!existsSync('dataset.local.json')},async t=>{
+ const doc=Object.assign(new EventTarget(),{querySelector:()=>null}),canvas=new EventTarget();
+ const pad={connected:false,axes:[0,0,0,0],buttons:Array.from({length:17},()=>({pressed:false}))};
+ for(const [key,value] of Object.entries({document:doc,window:new EventTarget(),
+  HTMLButtonElement:class {},HTMLElement:class {},navigator:{getGamepads:()=>[pad]}})){
+  const previous=Object.getOwnPropertyDescriptor(globalThis,key);
+  Object.defineProperty(globalThis,key,{value,configurable:true});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,key,previous);else Reflect.deleteProperty(globalThis,key);});
+ }
+ const input=createGameInput(canvas);
+ const reader=await localCpkReader(),read=(path:string)=>reader.bytes(path);
+ try{
+  const [params,flash,uv,raw,fontRules]=await Promise.all(['data/_dat/params64.bnd','data/_dat/FlashTexUV64.bnd',
+   'data/_flash/bt_ico_uv_pc.bnu','data/_scr/ha/e00_005_000.lin',NATIVE_DIALOGUE_FILES.fontRules].map(read));
+  const file=readPreparedLin(prepareLinArtifact(raw)),style=nativeDialogueSpeakerStyle(params);
+  const {memory,fade,dialogueWindow}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const history=new NativeDialogueHistory(memory,id=>!style(id).speakerAlternate);
+  for(const index of [0,1,2,3,4,4]){
+   const text=file.texts[index];assert.ok(text!==null);
+   history.setSpeaker(index===0?72:17);history.setVoice(17,0,index===4?2:-1);history.record(text);
+  }
+  let decoded=0,locked=false,hidden=false,visible=false,geometry=0,stopVoices=0,delayLoad=false,resumeLoad:(()=>void)|undefined;
+  const voice:{speaker:number;bank:number;line:number;signal:AbortSignal}[]=[],cues:number[]=[];
+  const {owner,freed}=backend({worldFlags:()=>fade.worldFlags,load:async path=>{
+   if(delayLoad)await new Promise<void>(resolve=>{resumeLoad=resolve;});
+   return read(path);
+  },texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};
+  }});
+  const log=new NativeDialogueLog(owner,history,new NativeFlashTable(flash),{
+   read,buttonUv:()=>uv,device:()=>2,chapter:()=>1,fade,palette:readFadePalette(params),
+   enter(){assert.equal(locked,false);locked=true;return ()=>{locked=false;};},
+   hideDialogue(){hidden=true;return ()=>{hidden=false;};},setVisible:state=>{visible=state;},cue:id=>cues.push(id),
+   voice:(entry,signal)=>{voice.push({...entry,signal});return new Promise(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));},
+   stopVoices:()=>{stopVoices++;},
+  });
+  const dialogue=new DialogueHost({windowState:dialogueWindow,onHistory:()=>log.open()});
+  const wait=decodeLinInstructions(file).find(command=>command.opcode===0x700c&&command.offset>244);assert.ok(wait);
+  const vm=new LinMachine(file,{work:new Int32Array(48),flags:new Uint32Array(64),entryOffset:wait.offset,host:dialogue});
+  const tick=(input:Parameters<typeof log.advance>[1]={})=>{
+   if(fade.worldFlags&0x400000)advanceFade(fade,32);
+   log.advance(32,input);geometry+=owner.advanceDisplayPass(0).length+owner.advanceDisplayPass(1).length;
+  };
+  try{
+   canvas.dispatchEvent(Object.assign(new Event('mousedown'),{button:1}));
+   assert.equal(input.sample(0,false).dialogueLog,true);assert.equal(input.sample(0,false).dialogueLog,false);
+   pad.connected=true;pad.buttons[3].pressed=true;
+   assert.equal(input.sample(0,false).dialogueLog,true);assert.equal(input.device,'gamepad');
+   assert.equal(input.sample(0,false).dialogueLog,false);
+   pad.connected=false;
+   doc.dispatchEvent(Object.assign(new Event('keydown'),{code:'KeyS',repeat:false}));
+   dialogue.active=true;
+   assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,wait.nextOffset);
+   assert.ok(dialogue.updateScript(32,{history:input.sample(0,false).dialogueLog}).hold);
+   assert.ok(log.active&&locked&&dialogue.waiting);
+   for(let i=0;i<450&&log.selection?.phase!=='browse';i++){tick();await delay(2);}
+   assert.deepEqual(log.selection,{phase:'browse',top:2,selected:5});
+   assert.ok(visible&&hidden&&geometry>0);
+   assert.ok(log.text().length>=4&&log.text().every(item=>item.opacity===1&&item.baseRule===29));
+   const fonts=new Map<number,NativeBitmapFont>();
+   for(const [i,name] of NATIVE_DIALOGUE_FILES.fontNames.entries()){
+    const prefix='data/_font/ha/'+name,atlas=decodeBtx(await read(prefix+'.btx'),prefix+'.btx');
+    fonts.set(i,new NativeBitmapFont(await read(prefix+'.table'),atlas.width,atlas.height));
+   }
+   const rules=new NativeFontRules(fontRules);
+   const rendered=log.text().flatMap(item=>layoutNativeDialogue(item.sourceText,rules,fonts,item).glyphs);
+   assert.ok(rendered.length>0&&rendered.every(glyph=>Number.isFinite(glyph.x)&&Number.isFinite(glyph.y)));
+   const fontChange=layoutNativeDialogue('#I2#.a#R01#.b',rules,fonts,{baseRule:29});
+   assert.deepEqual(fontChange.glyphs.map(glyph=>glyph.font),[2,rules.rule(1).font]);
+   tick({confirm:true});tick({confirm:true});assert.equal(voice.length,1);
+   assert.deepEqual([voice[0].speaker,voice[0].bank,voice[0].line],[17,0,2]);
+   tick({direction:-1});assert.equal(log.selection?.selected,1);assert.equal(log.selection?.top,1);
+   tick({up:true});assert.equal(log.selection?.selected,0);assert.equal(log.selection?.top,0);
+   tick({confirm:true});assert.equal(cues.at(-1),0);
+   tick({cancel:true});assert.ok(voice[0].signal.aborted);
+   for(let i=0;i<300&&log.active;i++)tick();
+   assert.ok(!log.active&&!visible&&!hidden&&!locked&&dialogue.waiting);
+   assert.equal(vm.pc,wait.nextOffset);
+   assert.equal(stopVoices,2);assert.equal(owner.textures.size,0);assert.equal(freed.length,decoded);
+   delayLoad=true;assert.ok(log.open());
+   for(let i=0;i<180&&!resumeLoad;i++){tick();await delay(2);}
+   assert.ok(resumeLoad&&hidden&&locked);
+   log.clear();const beforeCancel=decoded;resumeLoad();
+   for(let i=0;i<180&&(decoded===beforeCancel||decoded!==freed.length);i++)await delay(2);
+   assert.ok(decoded>beforeCancel&&!hidden&&!locked&&!visible&&!log.active);
+   assert.equal(owner.textures.size,0);assert.equal(freed.length,decoded);
+  }finally{log.clear();owner.dispose();}
+ }finally{input.dispose();await reader.close();}
+});
+
 test('Steam 7006 runs the five original help movies and the device-specific instruction sheet',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

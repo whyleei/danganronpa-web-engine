@@ -27,7 +27,7 @@ const unavailable=address=>{throw Error('Native '+address+' owner unavailable');
 export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}={}){
  let pendingUi=[],pendingFinisherBackground=[],displayUi=[],displayTextures=new Set();
  let preparedUi=0,inputEdge=false,choiceDirection=0,dialogueAdvanceDelivered=false,teardown;
- let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueRevealHeld=false,dialogueSkipHeld=false,rescuePressed=false,rescueSkipPressed=false;
+ let dialogueAdvanceHeld=false,dialogueAutoToggle=false,dialogueLog=false,dialogueRevealHeld=false,dialogueSkipHeld=false,rescuePressed=false,rescueSkipPressed=false;
  let menuInput={},archiveCancel=false,archivePadDirection=0,finisherFireEdge=false,passwordTick=false;
  const session=await createSteamSession({
   canvas,controller,input:true,onProgress:message=>notify({message}),
@@ -39,7 +39,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    if(advance&&session.dialogue.canAdvance)dialogueAdvanceDelivered=true;
    const direction=choiceDirection;choiceDirection=0;
    const toggleAuto=dialogueAutoToggle;dialogueAutoToggle=false;
-   return {advance,advanceHeld:dialogueAdvanceHeld,toggleAuto,forceReveal:dialogueRevealHeld,
+   const history=dialogueLog;dialogueLog=false;
+   return {advance,advanceHeld:dialogueAdvanceHeld,toggleAuto,history,forceReveal:dialogueRevealHeld,
     skipWait:dialogueSkipHeld,choiceDirection:direction};
   },
   takeArchiveInput:()=>{
@@ -600,6 +601,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
    rescueSkipPressed=input.startPressed;
    dialogueAdvanceHeld=input.dialogueAdvanceHeld;
    dialogueAutoToggle=input.toggleDialogueAuto;
+   dialogueLog=input.dialogueLog;
    dialogueRevealHeld=input.running;
    dialogueSkipHeld=input.scriptAccelerate;
    const touchFinisher=inputEdge&&session.finisherVisible&&session.gameInput.device==='touch';

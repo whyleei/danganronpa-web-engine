@@ -93,7 +93,7 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
   if(source[at]==='<'){const m=/^<CLT\s*(\d*)>/.exec(source.slice(at));if(!m)throw new Error('Unsupported native dialogue text control');if(m[1]){stack.push(Number(m[1]));rule=select(Number(m[1]));}else{if(!stack.length)throw new Error('Native dialogue color stack underflow');stack.pop();rule=select(stack.at(-1)??0);}at+=m[0].length;continue;}
   if(source[at]==='#'){
    // B9610 dispatches R (rule), c (RGB), i (spacing), u (horizontal scale), and . (delimiter).
-   const control=/^#(?:R(\d+)(?:\.(\d+))?|c([0-9a-fA-F]{1,3})|i(-?\d+)|u(\d+)|\.)/.exec(source.slice(at));
+   const control=/^#(?:R(\d+)(?:\.(\d+))?|c([0-9a-fA-F]{1,3})|i(-?\d+)|u(\d+)|I(\d+)|\.)/.exec(source.slice(at));
    if(control){
     if(control[1]){rule=rules.rule(Number(control[1]),Number(control[2]??0));horizontalSize=undefined;}
     else if(control[3]){
@@ -101,6 +101,7 @@ export function layoutNativeDialogue(source:string,rules:NativeFontRules,fonts:R
      rule={...rule,color:(rgb&0xf00)<<12|(rgb&0xf0)<<8|(rgb&0xf)<<4};
     }else if(control[4])spacing=16*Number(control[4]);
     else if(control[5])horizontalSize=10*Number(control[5]);
+    else if(control[6])rule={...rule,font:Number(control[6])}; // B7F30 changes the glyph bank until the next rule.
     at+=control[0].length;continue;
    }
   }

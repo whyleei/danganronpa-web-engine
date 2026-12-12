@@ -8,7 +8,7 @@ export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
 type Glyph={value:string;color:number|null;revealUnits:number;endOffset:number};
 type DialogueLineState={active:boolean;revealing:boolean;revealTicks:number;dwellTicks:number};
-export type DialogueInput={forceReveal?:boolean;skipWait?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;choiceDirection?:number};
+export type DialogueInput={forceReveal?:boolean;skipWait?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;history?:boolean;choiceDirection?:number};
 export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number;line?:DialogueLineState};
 export const NATIVE_DIALOGUE_ADVANCE_CUE=3;
 export const NATIVE_DIALOGUE_AUTO_CUE=2;
@@ -41,6 +41,7 @@ export type DialogueOptions={
  onSpeaker?:(speaker:number,previous:number)=>void;
  history?:Pick<NativeDialogueHistory,'setSpeaker'|'recordDisplayed'>;
  onWait?:()=>void;
+ onHistory?:()=>boolean;
  onAdvance?:(wasActive:boolean)=>void;
  autoAdvance?:{enabled:()=>boolean;allowed:()=>boolean;voiceBusy:()=>boolean;toggle:()=>void};
  oneShotTicks?:readonly [number,number,number];
@@ -351,7 +352,8 @@ export class DialogueHost implements LinHost {
    if(confirm){
     this.waiting=false;this.active=false;this.revision++;
     this.options.onAdvance?.(wasActive);
-   }else if(wasActive&&input.toggleAuto&&auto?.allowed())auto.toggle();
+   }else if(wasActive&&input.history&&this.options.onHistory?.())return {hold:true};
+   else if(wasActive&&input.toggleAuto&&auto?.allowed())auto.toggle();
    else if(!wasActive)this.waitTicks=Math.max(0,this.waitTicks-nativeDelta);
    return {hold:true};
   }
