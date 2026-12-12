@@ -51,6 +51,19 @@ test('7019 retries source PC until presentation ready and text waits native 640 
  for(let i=0;i<19;i++){tick();assert.equal(host.textIndex,-1);}tick();assert.equal(host.textIndex,0);
  tick({forceReveal:true});tick();tick({advance:true});tick();assert.equal(host.visible,false);assert.equal(tick()?.kind,'return');
 });
+test('7019 close releases the shared name latch and only hides the manual prompt in the native branches',()=>{
+ const {memory,dialogueWindow}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const views:number[][]=[];let hides=0,auto=false;
+ const host=new DialogueHost({windowState:dialogueWindow,onSpeaker:(next,previous)=>views.push([next,previous]),
+  hideManualPrompt:()=>{hides++;},autoAdvance:{enabled:()=>auto,allowed:()=>true,voiceBusy:()=>false,toggle:()=>{}},
+ });
+ const {vm}=create([...op(0x7015,1),...op(0x7019,0),...op(0x7019,0),...op(0x7019,0)],[],host);
+ vm.step();assert.equal(memory[0x769af4-0x760750],1);
+ vm.step();assert.equal(memory[0x769af4-0x760750],0);assert.equal(hides,1);
+ auto=true;vm.step();assert.equal(hides,1);
+ memory[0x7670a4-0x760750]=1;vm.step();assert.equal(hides,2);
+ assert.deepEqual(views,[[1,-1],[-1,1]]);
+});
 test('native text-speed threshold, whitespace skipping and CLT nesting preserve source semantics',()=>{
  const host=new DialogueHost({textSpeed:32}),{tick}=create([...op(0x7001,0,0),...op(0x700c)],['\n\u3000<CLT 03>황<CLT 06>청<CLT>금<CLT>'],host);tick();tick();assert.equal(host.text,'');tick();assert.equal(host.text,'\n\u3000황');tick();tick();assert.equal(host.text,'\n\u3000황청');
  assert.deepEqual(host.runs.map(r=>[r.text,r.color]),[['\n\u3000','normal'],['황','yellow'],['청','blue']]);

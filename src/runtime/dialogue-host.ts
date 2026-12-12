@@ -1,4 +1,4 @@
-import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
+import {decodeLinInstructionAt,type LinFile,type LinInstruction} from '../formats/lin.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';
 import {NATIVE_SCRIPT_DIALOGUE_FLAG,type NativeScriptGlobals} from './native-script-globals.ts';
 import {recordNativeLinTextMetadata} from './native-lin-scan.ts';
@@ -9,7 +9,7 @@ export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null
 type Glyph={value:string;color:number|null;revealUnits:number;endOffset:number};
 type DialogueLineState={active:boolean;revealing:boolean;revealTicks:number;dwellTicks:number};
 export type DialogueInput={forceReveal?:boolean;skipWait?:boolean;advance?:boolean;advanceHeld?:boolean;toggleAuto?:boolean;history?:boolean;choiceDirection?:number};
-export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number;line?:DialogueLineState};
+export type DialogueWindowState={open:boolean;openingTicks:number;waiting?:boolean;waitTicks?:number;speakerActive?:boolean;resultMode?:boolean;line?:DialogueLineState};
 export const NATIVE_DIALOGUE_ADVANCE_CUE=3;
 export const NATIVE_DIALOGUE_AUTO_CUE=2;
 /** AB9A0 stores B88B0's 1/16-pixel cursor and decrements the active hold. */
@@ -39,6 +39,7 @@ export type DialogueOptions={
  /** Native09DA90→E33A0 /09D810→E32F0/E3270/E3340 presentation calls. */
  onWindow?:(visible:boolean)=>void;
  onSpeaker?:(speaker:number,previous:number)=>void;
+ hideManualPrompt?:()=>void;
  history?:Pick<NativeDialogueHistory,'setSpeaker'|'recordDisplayed'>;
  onWait?:()=>void;
  onHistory?:()=>boolean;
@@ -96,16 +97,21 @@ export function decodeDialogueTiming(data:Uint8Array):readonly [number,number,nu
 export class DialogueHost implements LinHost {
  speakerId=-1;sourceText='';fullText='';text='';runs:DialogueRun[]=[];
  textIndex=-1;revision=0;
- private glyphs:Glyph[]=[];private cursor=0;private accumulated=0;private speakerActive=false;
+ private glyphs:Glyph[]=[];private cursor=0;private accumulated=0;private localSpeakerActive=false;
  private trailingRevealUnits=0;private lastDelta=0;
  private pageSource='';private currentSource='';private previousRuns:DialogueRun[]=[];
  private centered=false;
- private lineOrigin?:{machine:LinMachine;offset:number};
+ private lineOrigin?:{machine:LinMachine;file:LinFile;offset:number};
  private options:DialogueOptions;private localTextSpeed=1;
  private localWindow={open:false,openingTicks:0,waiting:false,waitTicks:0};
  private readonly localLine:DialogueLineState={active:false,revealing:false,revealTicks:0,dwellTicks:0};
- private get windowState(){return this.options.windowState??this.localWindow;}
+ private get windowState():DialogueWindowState{return this.options.windowState??this.localWindow;}
  private get line(){return this.options.windowState?.line??this.localLine;}
+ private get speakerActive(){return this.windowState.speakerActive??this.localSpeakerActive;}
+ private set speakerActive(value:boolean){
+  if(this.windowState.speakerActive===undefined)this.localSpeakerActive=value;
+  else this.windowState.speakerActive=value;
+ }
  get active(){return this.line.active;}
  set active(value:boolean){this.line.active=value;}
  get revealing(){return this.line.revealing;}
@@ -145,7 +151,7 @@ export class DialogueHost implements LinHost {
   return {sourceText:this.pageSource+this.currentSource.slice(0,end),x:87,y:53,
    nativeLineScale:this.options.scriptText?.settingsByte===0?61:55,centerSource:this.centered?this.currentSource:undefined};
  }
- get profileLineOwner(){return this.active?this.lineOrigin?.machine:undefined;}
+ get profileLineOwner(){const line=this.lineOrigin;return this.active&&line&&line.file===line.machine.file?line.machine:undefined;}
  setTextSpeed(speed:number){if(!Number.isInteger(speed)||speed<0||speed>0x7fffffff)throw new Error('Invalid dialogue text speed');this.textSpeed=speed;}
  /** External 2706/2707/2709 are input-device queries (A0F70/116F90),
   * so this host deliberately supplies no fabricated flag values. */
@@ -172,6 +178,7 @@ export class DialogueHost implements LinHost {
      }
      else if(this.visible&&!this.options.resultWindow?.close())this.options.onWindow?.(false);
      if(this.speakerActive)this.options.onSpeaker?.(-1,this.speakerId);
+     if(this.windowState.resultMode||!this.options.autoAdvance?.enabled())this.options.hideManualPrompt?.();
      this.speakerActive=false;this.visible=false;this.active=false;this.waiting=false;this.revealing=false;
      this.openingTicks=0;this.waitTicks=0;this.clearLine();
     }
@@ -195,7 +202,7 @@ export class DialogueHost implements LinHost {
      this.centered=state.counters[1]!==0;
      state.counters[1]=0;
     }else{this.pageSource='';this.previousRuns=[];}
-    this.lineOrigin={machine:vm,offset:c.offset};this.textIndex=index;this.currentSource=source;this.sourceText=this.pageSource+source;
+    this.lineOrigin={machine:vm,file:vm.file,offset:c.offset};this.textIndex=index;this.currentSource=source;this.sourceText=this.pageSource+source;
     this.glyphs=parsed.glyphs;this.trailingRevealUnits=parsed.trailingRevealUnits;this.fullText=prefix+parsed.glyphs.map(g=>g.value).join('');
     this.cursor=0;this.text=prefix;this.runs=this.previousRuns;this.accumulated=0;this.waitTicks=0;this.line.revealTicks=this.line.dwellTicks=0;this.revealing=true;this.active=true;this.revision++;return {yield:true};
    }
@@ -406,19 +413,22 @@ export class DialogueHost implements LinHost {
   * reveals the previous line and re-arms its authored 700C after return. */
  takeProfileLine(owner:LinMachine){
   const origin=this.lineOrigin;
-  if(origin?.machine!==owner||!this.active)throw Error('Native ADFE0 profile source dialogue unavailable');
-  const {sourceText,fullText,textIndex,speakerId,speakerActive,visible,glyphs,trailingRevealUnits}=this;
-  if(visible)this.options.onWindow?.(false);
+  if(this.profileLineOwner!==owner||!origin)throw Error('Native ADFE0 profile source dialogue unavailable');
+  const {sourceText,fullText,textIndex,speakerId,speakerActive,glyphs,trailingRevealUnits}=this;
+  this.options.onWindow?.(false);
   if(speakerActive)this.options.onSpeaker?.(-1,speakerId);
+  this.options.hideManualPrompt?.();
   this.visible=false;this.speakerActive=false;this.openingTicks=0;this.clearActiveLine();
   return ()=>{
+   if(owner.file!==origin.file)throw Error('Native AEEB0 profile source LIN changed during return');
    origin.machine.resumeProfileLine(origin.offset);
-   if(visible)this.options.onWindow?.(true);
-   if(speakerActive)this.options.onSpeaker?.(speakerId,this.speakerActive?this.speakerId:-1);
-   this.visible=visible;this.speakerActive=speakerActive;this.speakerId=speakerId;
+   if(speakerActive)this.options.onSpeaker?.(speakerId,-1);
+   this.options.onWindow?.(true);
+   this.visible=true;this.speakerActive=speakerActive;this.speakerId=speakerId;
    this.lineOrigin=origin;this.sourceText=sourceText;this.fullText=this.text=fullText;this.textIndex=textIndex;
    this.glyphs=glyphs;this.trailingRevealUnits=trailingRevealUnits;this.cursor=glyphs.length;this.runs=runsFor(glyphs);
    this.line.revealTicks=glyphs.reduce((units,glyph)=>units+glyph.revealUnits,trailingRevealUnits)*this.lastDelta;
+   this.line.dwellTicks=0;
    this.active=true;this.revealing=this.waiting=false;this.openingTicks=this.waitTicks=this.accumulated=0;this.revision++;
   };
  }

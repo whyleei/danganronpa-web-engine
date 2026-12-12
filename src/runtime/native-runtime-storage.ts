@@ -26,6 +26,8 @@ export function bindNativeRuntimeStorage(memory:Uint8Array){
  };
  const dialogueWindow:DialogueWindowState={
   get open(){return v.getUint8(0x7670a0-base)!==0;},set open(value){v.setUint8(0x7670a0-base,Number(value));},
+  get speakerActive(){return v.getUint8(0x769af4-base)!==0;},set speakerActive(value){v.setUint8(0x769af4-base,Number(value));},
+  get resultMode(){return v.getUint8(0x7670a4-base)!==0;},
   get openingTicks(){return v.getInt16(0x767098-base,true);},set openingTicks(value){v.setInt16(0x767098-base,value,true);},
   get waiting(){return !!(v.getUint8(0x76075c-base)&0x10);},
   set waiting(value){const at=0x76075c-base;v.setUint8(at,(v.getUint8(at)&~0x10)|(value?0x10:0));},

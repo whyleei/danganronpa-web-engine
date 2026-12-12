@@ -121,8 +121,8 @@ export class NativeProfileOverlay<T>{
      // 09D0F0 pushes AEEB0 above the fade-from-color task.
      task.push(this.fade(false));
      task.push(restorePhase=>{
-      if(restorePhase===0){g.word(0x76a2e8,0);restore();}
-      else if(restorePhase===1)this.pop();
+      if(restorePhase===0)g.word(0x76a2e8,0);
+      else if(restorePhase===1){restore();this.pop();}
       return 0;
      });
     });

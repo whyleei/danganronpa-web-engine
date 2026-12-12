@@ -1257,6 +1257,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    windowReady:dialoguePlayback.windowReady,
    suppressNormalWindow:dialoguePlayback.suppressNormalWindow,
    resultWindow:{open:ready=>linFlash.openResultTalk(ready),close:()=>linFlash.closeResultTalk()},
+   hideManualPrompt:()=>uiResources.transitionDialogueIndicator(false),
    onWindow:open=>{
     dialoguePlayback.onWindow(open);
     if(autoDialogueAllowed()&&autoDialogueEnabled()&&(!open||!(playerStartup.readDword(0x7ebba4)&0x40000000)))
