@@ -182,17 +182,17 @@ export class ScriptSession {
   }
   private runWorldCallbacks(contexts:NativeScriptContexts,callbacks:Iterable<WorldTrigger>):LinEvent {
     const parentDepth=this.host.depth;
-    let event=this.machine.pending!;
+    const terminal=this.machine.pending!;
+    let event=terminal,returned=false;
     for(const trigger of callbacks){
-      contexts.callWorldCallback(trigger);
+      contexts.callWorldCallback(trigger,returned);
       event=this.machine.run(2048).event;
-      if(event.kind!=='yield'||event.reason!=='context-return'||this.host.depth!==parentDepth)break;
-      // A7DD0 resumes the scan of the same parent's table after an immediate
-      // return. A callback that keeps its borrowed slot holds later rows.
-      event=this.machine.step();
-      if(event.kind!=='boundary')throw Error('Native A7DD0 returned outside the parent wait');
+      if(event.kind!=='yield'||event.reason!=='context-return'||this.host.depth!==parentDepth)return event;
+      // A7DD0 keeps scanning after an immediate return. A rewritten parent
+      // PC belongs to the ordinary dispatcher on its next update.
+      returned=true;
     }
-    return event;
+    return returned&&this.machine.pc===terminal.offset?this.machine.step():event;
   }
   private async prepare(ids: [number, number, number], token: number, signal: AbortSignal) {
     try {

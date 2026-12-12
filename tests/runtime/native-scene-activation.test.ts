@@ -123,6 +123,38 @@ test('overlapping callbacks can reach 700E and replace the borrowed and owned sl
  assert.equal(session.update(32)?.kind,'boundary');
  assert.equal(scan.work[6],10);
 });
+test('A7DD0 scans the current registry and defers dispatch of a rewritten parent PC',async()=>{
+ const {ctx,scan,host,file}=fixture([
+  ...op(0x701a,6,1,0,1),...op(0x701b,0,8),
+  ...op(0x7000,0,0),...op(0x7011),
+  ...op(0x701a,7,0,0,11),...op(0x7011),
+  ...op(0x701a,8,0,0,22),...op(0x7011),
+  ...op(0x7018,0,8),...op(0x7025),
+ ]);
+ const instructions=decodeLinInstructions(file);
+ const resource=new NativeEventDataResource(7,4,rect());
+ await ctx.loadEvent(7,async()=>resource);
+ await resource.prepare();
+ const volume=resource.volumes[0];
+ const trigger=(index:number)=>({
+  eventId:7,group:51,id:index,action:0,entryOffset:instructions[index].offset,
+  minimum:[-2,-4] as [number,number],maximum:[3,5] as [number,number],centerZ:3,zTolerance:.2,volume,
+ });
+ const first=trigger(2),displaced=trigger(4),replacement=trigger(6);
+ ctx.installCallbacks([first,displaced]);
+ const session=new ScriptSession(file,{...scan,entryOffset:instructions.at(-1)!.offset,host:{execute:c=>{
+  if(c.offset===first.entryOffset){ctx.setPcAt(7,file.bytecodeOffset);ctx.installCallbacks([first,replacement],7);}
+  return undefined;
+ }}},host,async()=>file);
+ assert.equal(session.update(32)?.kind,'boundary');
+ function* activeRows(){for(let i=0;i<ctx.callbacks.length;i++)yield ctx.callbacks[i];}
+ const scanned=session.update(32,activeRows);
+ assert.equal(scanned?.kind,'yield');assert.equal(ctx.pc,file.bytecodeOffset);
+ assert.deepEqual([...scan.work.subarray(6,9)],[0,0,22]);
+ assert.equal(session.update(32)?.kind,'boundary');
+ assert.deepEqual([...scan.work.subarray(6,9)],[1,0,22]);
+ await ctx.pop();assert.equal(resource.ready,false);
+});
 test('borrow creates empty registry even when parent has callbacks; unrelated EV clears child only',async()=>{const {ctx,g,scan}=fixture([...op(0x7023,0,7),...op(0x701b,0,8),...op(0x7024,51,2),...op(0x7018,0,8),...op(0x7025)]);g.world.flags=0x100000;const resource=new NativeEventDataResource(7,4,rect());await ctx.loadEvent(7,async()=>resource,event=>{registerNativeEventCallbacks(ctx,event,resource,scan);});ctx.borrow(ctx.file.bytecodeOffset);assert.equal(ctx.callbacks.length,0);registerNativeEventCallbacks(ctx,{id:8,flags:0,resource},resource,scan);assert.equal(ctx.callbacks.length,0);assert.equal(ctx.callbacksAt(7).length,1);await ctx.pop();assert.equal(ctx.callbacks.length,1);});
 test('EV preparation and callback failures remain failures on duplicate loads',async()=>{for(const flags of [0,4]){const {ctx,g}=fixture(op(0x7025));g.world.flags=0x100000;const create=async()=>({flags,prepare:async()=>{if(!flags)throw Error('decoder failed');},dispose:()=>{}}),expected=flags?/A8450/:/decoder failed/;await assert.rejects(()=>ctx.loadEvent(7,create),expected);await assert.rejects(()=>ctx.loadEvent(7,async()=>{throw Error('must not create replacement');}),expected);}});
 test('legacy transition cannot erase sidecar resources or replace their context owner',async()=>{const {ctx,host,g,file}=fixture(op(0x7025));let disposed=0;await ctx.loadEvent(7,async()=>({flags:0,prepare:async()=>{},dispose:()=>{disposed++;}}));const before=host.state.globals.slice();assert.throws(()=>host.commit([5,0,0],file),/explicit pop/);assert.deepEqual(host.state.globals,before);assert.equal(disposed,0);assert.throws(()=>new NativeScriptContexts(host,g,async()=>file.data),/already bound/);await ctx.pop();assert.equal(disposed,1);await ctx.pushOwned([5,0,0]);assert.deepEqual(ctx.coordinates,[5,0,0]);});

@@ -380,7 +380,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   if(candidate.kind==='live'&&candidate.actor.u16(36)===1)return;
   if(contexts.deferTraversalCallbacks(!!(player.stageFlags&0x40),binding.game.flags))return;
   const [x,y]=player.model.position,z=player.physics.position[2];
-  for(const trigger of contexts.callbacks){
+  for(let i=0;i<contexts.callbacks.length;i++){
+   const trigger=contexts.callbacks[i];
    if(!nativeTriggerContains(trigger,[x,y,z]))continue;
    worldCallbackCount++;
    lastWorldCallback={event:trigger.eventId,group:trigger.group,id:trigger.id,pc:trigger.entryOffset};

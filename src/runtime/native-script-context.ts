@@ -75,9 +75,10 @@ export class NativeScriptContexts {
  }
  /** A7DD0 at the parked 7025. Store the callback resource on the same
   * borrowed slot as the current VM, without extending its EV ownership. */
- callWorldCallback(trigger:WorldTrigger){
+ callWorldCallback(trigger:WorldTrigger,continuingScan=false){
   const depth=this.host.depth,frame=this.frame(),execution=frame.execution;
-  if(!execution||execution.machine.pending?.kind!=='boundary'||!this.callbacks.includes(trigger))
+  const pending=execution?.machine.pending;
+  if(!execution||(continuingScan?pending!==undefined:pending?.kind!=='boundary')||!this.callbacks.includes(trigger))
    throw Error('Native A7DD0 requires the active terminal LIN callback registry');
   execution.machine.enterBorrowed(trigger.entryOffset);
   if(this.host.depth!==depth-1||this.execution?.machine!==execution.machine)
