@@ -59,7 +59,7 @@ import {NativeBpeRuntime} from '../../src/runtime/native-bpe-runtime.ts';
 import {NativeRandom} from '../../src/runtime/native-random.ts';
 import {NativeAiSelection} from '../../src/runtime/ai-selection.ts';
 import {nativeEnemyMotionClip} from '../../src/runtime/native-ai-sequence.ts';
-import {nativeAiTargetVisible,nativeRampageChargeReachable,type NativeAiQueueState} from '../../src/runtime/native-enemy-ai.ts';
+import {nativeAiTargetVisible,nativeEnemyHitProfile,nativeRampageChargeReachable,type NativeAiQueueState} from '../../src/runtime/native-enemy-ai.ts';
 import {NativeWorldPickups,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupAssetsReady,prepareNativePickup,rollNativeEnemyDrops} from '../../src/runtime/native-world-pickups.ts';
 import {NativePointDrops} from '../../src/runtime/native-point-drops.ts';
 import {NativeBodySolver,nativePhysicsBootConfiguration} from '../../src/runtime/native-body-solver.ts';
@@ -3428,21 +3428,87 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.equal(wallCharger.workView.getInt16(190,true),52);
    assert.deepEqual([...wallQueue.commands.subarray(0,wallQueue.count)],[52]);
    actors.releaseController(0);
-   // Supply the native 55/190 entry. Flight, effect and drop markers come from the real motion bank.
+   // Supply hit samples for the authored regions. Both vulnerability windows and 31 → 55 come from the controller.
+   globals.byte(0x7eaac4,1);
    const layer=await enemies.create(boss.data,boss.chunk);
    assert.ok(layer instanceof NativePoolActor);
    const mineController=actors.players.controllers[0];
-   assert.ok(mineController&&'queue' in mineController);
-   const mineQueue=mineController.queue as NativeAiQueueState;
-   mineQueue.commands.set([55,46]);mineQueue.arguments.set([190,171]);mineQueue.count=2;
+   assert.ok(mineController&&'actionPending' in mineController&&'wave' in mineController);
    const mineBody=layer.physics!,mineModel=layer.model!,initialGravity=mineBody.gravity;
+   const action=()=>layer.workView.getInt16(190,true),health=()=>layer.workView.getInt16(80,true);
+   const tickBoss=()=>{
+    enemies.updateControllers(0,clock,pose,motion);
+    advancePoseAndSequence();
+   };
+   const reachAction=(command:number)=>{
+    for(let tick=0;tick<500&&action()!==command;tick++)tickBoss();
+    assert.equal(action(),command);
+   };
+   const authoredTuning=new DataView(tuning.buffer,tuning.byteOffset+Number(new DataView(tuning.buffer,tuning.byteOffset,tuning.byteLength).getBigUint64(24,true))+232*(76-5),232);
+   const hitRegion=(region:number,damage:number)=>{
+    const angle=mineModel.heading+nativeEnemyHitProfile(authoredTuning,region).left+.05;
+    const origin:WorldPoint=[mineModel.position[0]+4*Math.cos(angle),mineModel.position[1]+4*Math.sin(angle),mineModel.position[2]];
+    assert.ok(enemies.offerStandardHit(layer,origin,origin,region,damage,false,0));
+    advancePoseAndSequence();
+   };
+   enemies.updateControllers(0,clock,pose,motion);
+   const originalHp=health();
+   assert.equal(originalHp,4000);
+   const authoredBounds=publishBounds(layer);
+   assert.ok(layer.flags&4);
+   assert.equal(authoredBounds.count,42);
+   assert.deepEqual(Array.from({length:12},(_,i)=>mineBody.i16(112+4*i)),[148,10,31,53,76,105,106,107,127,133,139,145]);
+   hitRegion(0,1000);
+   assert.equal(health(),originalHp);assert.equal(action(),31);
+   for(const wave of [0,1]){
+    assert.equal(mineController.wave,wave);
+    const stillActive=()=>[...actors.ordered()].filter(actor=>actor instanceof NativePoolActor&&actor.id>=106&&actor.id<=116&&
+     actor.model?.parent===mineModel&&actor.model.channels[0]?.clip===1);
+    let enabledParts=stillActive();
+    assert.equal(enabledParts.length,wave===0?3:6);
+    if(wave===0){
+     const body=pool.allocateBody()!,weapon=pool.allocate(4,1)!;
+     globals.aimingBody=body;body.halfX=.03;
+     const region=enabledParts.find(part=>part.id!==110&&part.id!==111)!.id-105;
+     const origin=[...authoredBounds.ends.subarray(region*6,region*6+3)];
+     globals.byte(0x317360,1);globals.dword(0x313cf0,100);globals.float(0x317390,1);
+     globals.float(0x317370,data.value(96)*.01);
+     origin.forEach((n,i)=>{globals.float(0x317340+4*i,n);globals.float(0x317350+4*i,n+(i===0?1:0));});
+     weapon.word(1370,0);shots.fire(weapon,false,pose,clock);
+     const round=[...actors.ordered()].find(actor=>actor.id===256);
+     assert.ok(round instanceof NativePoolActor);
+     round.update!(round,clock);
+     assert.ok(shots.active);
+     shots.collide(solver,[mineBody],clock,{game,enemies});
+     advancePoseAndSequence();
+     assert.equal(shots.active,false);
+     enabledParts=stillActive();
+     assert.equal(enabledParts.length,2);
+     globals.aimingBody=null;pool.releaseBody(body);actors.release(weapon);
+    }
+    for(const part of enabledParts)hitRegion(part.id-105,1);
+    assert.equal(stillActive().length,0);assert.equal(health(),originalHp-wave*1000);
+    reachAction(25);reachAction(39);
+    const core=[...actors.ordered()].find(actor=>actor instanceof NativePoolActor&&actor.characterId===150);
+    assert.ok(core?.model&&!(core.model.flags&1));
+    hitRegion(0,1000);
+    reachAction(26);
+    assert.equal(health(),originalHp-(wave+1)*1000);
+    reachAction(21);
+    assert.equal(core.model.flags&1,1);
+    assert.equal(mineController.wave,wave+1);
+   }
+   assert.equal(game.flags[1498>>>5]>>>(1498&31)&1,1);
+   assert.equal(game.flags[1499>>>5]>>>(1499&31)&1,1);
+   assert.ok(enemyEffectIds.includes(43)&&enemyEffectIds.includes(144)&&enemyEffectIds.includes(145));
+   reachAction(55);
    const layerRecord=new DataView(boss.data.buffer,boss.data.byteOffset,boss.data.byteLength);
    const home=[layerRecord.getFloat32(100,true),layerRecord.getFloat32(104,true)];
    const sites=Array.from({length:6},(_,slot)=>[layerRecord.getFloat32(120+20*slot,true),layerRecord.getFloat32(124+20*slot,true)]);
    const spawned=new Map<NativePoolActor,WorldPoint>(),seenSites=new Set<string>(),mineCues=cues.length;
    let airborne=false;
    player.flags&=~1;
-   for(let tick=0;tick<550&&layer.workView.getInt16(190,true)!==46;tick++){
+   for(let tick=0;tick<550&&mineController.actionPending;tick++){
     for(const item of actors.ordered())if(item instanceof NativePoolActor&&item.physics&&item.model&&(item===layer||item.id===117)){
      solver.advance(item.physics,[],clock);
      for(let i=0;i<3;i++)item.model.position[i]=item.physics.position[i];
@@ -3461,12 +3527,17 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    }
    assert.ok(airborne);
    assert.deepEqual([...mineModel.position].slice(0,2),home);
-   assert.equal(layer.workView.getInt16(190,true),46);
+   assert.equal(layer.workView.getInt16(190,true),55);
+   assert.equal(mineController.actionPending,false);
    assert.equal(mineBody.gravity,initialGravity);assert.equal(mineBody.flags&0x90,0);assert.equal(layer.stageFlags&1,0);
    assert.equal(spawned.size,6);assert.equal(seenSites.size,6);
    assert.deepEqual(cues.slice(mineCues).filter(id=>[526,527,1041].includes(id)),[526,1041,527]);
    actors.releaseController(0);
    assert.ok([...spawned.keys()].every(actor=>!actors.owns(actor)));
+   assert.deepEqual(hitKinds[0],[0,false]);
+   assert.ok(hitKinds.some(([selection,damaging])=>selection===0&&damaging));
+   hitKinds.length=0;
+   globals.byte(0x7eaac4,0);
    player.flags|=1;
    actors.players.player=null;
    cues.length=0;

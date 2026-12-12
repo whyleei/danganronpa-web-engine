@@ -14,6 +14,8 @@ import {nativeEnemyMotionClip,requestNativeAiMotion,updateNativeAiSequence,type 
 import {applyNativeActorMotion} from './native-player-post-motion.ts';
 import {nativeCapsuleContacts} from './native-actor-bounds.ts';
 import {nativeBearing,nativeAngleDifference,nativeTurn} from './player-controller.ts';
+import {nativeEnemyHitArc,nativeEnemyHitProfile} from './native-enemy-ai.ts';
+import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {NATIVE_BOSS12_PARTS} from './native-boss12-assets.ts';
 
 // 015A50(46) → 02A300 installs program 196: request the opening pose, wait, finish.
@@ -29,9 +31,15 @@ const chargeRecoveryProgram=Int32Array.of(24,514,44,0,28,17,0,0,8,2,49,24,527,45
 const missileProgram=Int32Array.of(34,0,0,45,24,519,28,120,0,0,11,0,28,23,0,0,11,0,75); // 185
 const mineProgram=Int32Array.of(45,28,132,0,0,11,0,24,526,44,0,28,32,0,0,8,2,49,24,527,45,28,137,0,0,
  59,106,0,0,59,139,1,128,59,139,2,146,59,139,3,134,59,139,4,140,11,0,75); // 190
+const exposeCoreProgram=Int32Array.of(24,532,28,161,0,0,11,0,75); // 191
+const openCoreProgram=Int32Array.of(28,162,0,0,11,0,28,162,0,0,11,0,28,162,0,0,11,0,28,162,0,0,11,0,75); // 192
+const closeCoreProgram=Int32Array.of(24,533,24,534,28,163,0,0,11,0,75); // 194
+const rotorCounts=[3,6,11,11] as const;
 const f=Math.fround;
 const turnPerSample=Math.fround(Math.fround(3*Math.fround(2*Math.PI))/360);
 type PartLease={actor:NativePoolActor;generation:number};
+type BossRotor=PartLease&{bone:number;active:boolean;health:number};
+type BossHit={priority:number;origin:WorldPoint;selection:number;damage:number};
 type BossImpulse={velocity:WorldPoint;active:boolean;preserve:boolean};
 type BossCharge={hit:boolean;ticks:number};
 type BossMinePass={destination:WorldPoint;usedSites:Set<number>;gravity:number;flightTicks:number};
@@ -39,6 +47,7 @@ type BossAction={target:PartLease;tracking:boolean;locomotion:boolean;turnTicks:
  impulse:BossImpulse|null;quietLandingTicks:number};
 type BossCue=(id:number,point:WorldPoint)=>void;
 type BossEffect=(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;
+type BossCoreFrame={motion:NativeModelMotion;clock:NativeWorldClock;pose:NativeModelPose;effect:BossEffect;flag:(id:number,value:0|1)=>void};
 export type NativeBossBodySolve=(body:NativeBody)=>void;
 
 function planarDistance(x:number,y:number){return f(Math.sqrt(f(f(x*x)+f(y*y))));}
@@ -54,6 +63,7 @@ export class NativeBoss12Combat<T>{
  readonly playerSeparationRadius=Math.fround(4.8); // 014F0F → player separation work.
  readonly actor:NativePoolActor;
  private readonly parts:PartLease[]=[];
+ private readonly rotors:BossRotor[]=[];
  private readonly sequenceModels=new Map<number,PartLease>();
  private readonly sequenceEffects=new Map<number,{bone:number;handle:NativeEmitterHandle}>();
  private readonly floor:NativeFloorSample={height:0,polygon:-1,part:0,slope:0,mask:0,surface:0,count:0};
@@ -63,20 +73,40 @@ export class NativeBoss12Combat<T>{
  private readonly characters:Uint8Array;
  private ready=false;
  private action:BossAction|null=null;
- constructor(actor:NativePoolActor,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,characters:Uint8Array,timers:Float32Array){
+ private waveIndex=0;
+ private readonly rotorHealth:number;
+ private readonly maximumCoreHealth:number;
+ private healthDelta=0;
+ private coreHealth=0;
+ private coreExposed=false;
+ private coreHit=false;
+ private coreGlow:NativeEmitterHandle|null=null;
+ private pendingHit:BossHit|null=null;
+ private pendingRotor:BossRotor|null=null;
+ private pendingCore=false;
+ private hitEffectTicks=0;
+ private rider:PartLease|null=null;
+ private riderProp:PartLease|null=null;
+ constructor(actor:NativePoolActor,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,characters:Uint8Array,timers:Float32Array,tuning:DataView){
   this.actor=actor;this.factory=factory;this.placement=placement;this.characters=characters;
+  this.rotorHealth=tuning.getInt16(210,true);this.maximumCoreHealth=tuning.getInt16(216,true);
   this.sequence={words:null,pc:0,lastOpcode:0,delay:0,initialDelay:0,timers,timerIndex:0,
    variables:new Int16Array(actor.work.buffer,actor.work.byteOffset+236,8),propagateMotion:true};
  }
  get initialized(){return this.ready;}
  get targetingPlayer(){return this.initialized;}
  get actionPending(){return this.action!==null;}
+ get wave(){return this.waveIndex;}
  get cameraEnabled(){return this.initialized;}
  cameraActor=()=>this.actor;
  scriptDefeated=()=>this.actor.workView.getInt16(190,true)===29;
  releaseActor=()=>{this.factory.releaseAttachments(this.actor);this.factory.pool.lifecycle.release(this.actor);};
  dispose(){
   this.finishAction();
+  this.coreGlow?.stop();this.coreGlow=null;
+  this.coreExposed=this.pendingCore=false;
+  this.pendingHit=this.pendingRotor=null;
+  this.rotors.length=0;this.rider=this.riderProp=null;
   this.ready=false;
   const actors=this.factory.pool.lifecycle;
   for(const {actor,generation} of this.parts.splice(0).reverse()){
@@ -113,17 +143,13 @@ export class NativeBoss12Combat<T>{
     const part=attach(pool.allocate(id),actor,bone);
     part.physics!.contactFlags=0;part.physics!.flags|=0x8000;
    }
-   const selected=new Set<number>();
-   while(selected.size<3)selected.add(random.inclusive(0,NATIVE_BOSS12_PARTS.length-1)); // 016D30: wave zero picks three distinct parts.
-   for(const [index,[id,motionId,bone]] of NATIVE_BOSS12_PARTS.entries()){
+   for(const [id,motionId,bone] of NATIVE_BOSS12_PARTS){
     const part=attach(pool.allocate(id),actor,bone);
     pool.bindMotion(part,motionId);
     part.physics!.flags=0x8001;part.physics!.groundHeight=start[2];
-    part.model!.flags=0x2000;part.model!.word(144,0x4040);
-    part.model!.float(120,1.2);part.model!.scaleZ=1.2;
-    requestNativeActorMotion(part,selected.has(index)?1:0);
-    part.model!.channels[0]!.flags|=0x20;
+    this.rotors.push({actor:part,generation:part.allocationGeneration,bone,active:false,health:this.rotorHealth});
    }
+   this.beginRotorWave(random,cue,start);
    const arm=actor.attachments[2];
    if(!arm?.model)throw Error('Native 014790 class 12 character arm unavailable');
    const carried=attachCharacter(197,arm,2,49);
@@ -131,17 +157,102 @@ export class NativeBoss12Combat<T>{
    requestNativePlayerMotion(carried,150,0,true,true,motion);
    const rider=attachCharacter(150,actor,148,53);
    rider.model!.dword(248,rider.model!.u32(248)|0x40000);rider.model!.flags|=1;
-   attach(pool.allocate(321,1),actor,2).model!.flags|=1;
+   this.rider={actor:rider,generation:rider.allocationGeneration};
+   const riderProp=attach(pool.allocate(321,1),actor,2);
+   riderProp.model!.flags|=1;
+   this.riderProp={actor:riderProp,generation:riderProp.allocationGeneration};
    for(const part of [actor.attachments[1],actor.attachments[0]]){
     const channel=part?.model?.channels[0];
     if(part&&channel&&channel.clip!==0){requestNativeActorMotion(part,0);channel.flags|=0x20;}
    }
    placement.place(actor,start,0);body.flags=0x8060;body.maxDrop=100;model.flags|=0x42;
    for(let id=1480;id<=1500;id++)flag(id,id===1492?1:0);
-   cue(529,start);
    actor.workView.setInt16(190,60,true);
    this.ready=true;
   }catch(error){this.dispose();throw error;}
+ }
+ /** 016D30 resets the same eleven actor leases before selecting the next set. */
+ beginRotorWave(random:NativeRandom,cue:BossCue,position:WorldPoint=[...this.actor.model!.position]){
+  this.hideCorePresentation();
+  if(this.rotors.some(rotor=>rotor.active))return;
+  if(this.coreHit){this.waveIndex=Math.min(this.waveIndex+1,3);this.coreHit=false;}
+  const chosen=new Set<number>();
+  while(chosen.size<rotorCounts[this.waveIndex])chosen.add(random.inclusive(0,this.rotors.length-1));
+  this.rotors.forEach((rotor,index)=>{
+   const part=rotor.actor,model=part.model!,channel=model.channels[0]!;
+   rotor.active=chosen.has(index);rotor.health=this.rotorHealth;
+   part.physics!.contactFlags=0;
+   model.flags=0x2000;model.word(144,0x4040);model.float(120,1.2);model.scaleZ=1.2;
+   if(channel.clip!==Number(rotor.active))requestNativeActorMotion(part,Number(rotor.active));
+   channel.flags|=0x20;
+  });
+  cue(529,position);
+ }
+ /** 013F20 latches regions before validating the ENEMY64 arc and resistance. */
+ offerHit(origin:WorldPoint,region:number,damage:number,selection:number,tuning:DataView){
+  if(!this.ready||region<0)return false;
+  if(selection>3)throw Error('Native class 12 hit selector unavailable: '+selection);
+  const rotor=this.rotors[region-1];
+  if(rotor?.active)this.pendingRotor=rotor;
+  if(region===0&&this.coreExposed)this.pendingCore=true;
+  const resistance=this.actor.workView.getInt16(210+2*selection,true),model=this.actor.model!;
+  const profile=nativeEnemyHitProfile(tuning,region);
+  const bearing=nativeBearing([...model.position],origin);
+  const priority=region<=this.rotors.length&&resistance&&nativeEnemyHitArc(profile,model.heading,bearing)?profile.action:0;
+  if(this.pendingHit&&this.pendingHit.priority>=priority)return false;
+  const accepted=this.pendingHit===null;
+  this.pendingHit={priority,origin:[...origin],selection,damage:Math.trunc(Math.imul(damage,resistance)/100)};
+  return accepted;
+ }
+ private towardEye(point:WorldPoint,distance:number,globals:NativePlayerStartupGlobals){
+  const delta=point.map((n,i)=>f(globals.readFloat(0x802cc4+4*i)-n));
+  const length=f(Math.sqrt(f(f(delta[0]*delta[0])+f(f(delta[1]*delta[1])+f(delta[2]*delta[2])))));
+  return point.map((n,i)=>f(n+(length?f(f(delta[i]/length)*distance):0))) as WorldPoint;
+ }
+ /** 0371A0 → 014F70. The existing mode queue consumes the resulting native actions. */
+ consumeHit(frame:BossCoreFrame,globals:NativePlayerStartupGlobals,impact:(origin:WorldPoint,selection:number,damaging:boolean,bias?:number)=>void){
+  if(this.hitEffectTicks>0)this.hitEffectTicks--;
+  const hit=this.pendingHit;
+  this.pendingHit=null;
+  if(!hit)return null;
+  const actor=this.actor,command=actor.workView.getInt16(190,true);
+  if(actor.workView.getInt16(80,true)<=0||actor.stageFlags&1)return null;
+  if(hit.selection!==0||!hit.priority){this.presentHit(hit,false,impact);return null;}
+  const {pose,clock,effect}=frame,model=actor.model!,rotor=this.pendingRotor,core=this.pendingCore&&this.coreExposed;
+  this.pendingRotor=null;this.pendingCore=false;
+  let damage=hit.damage,transition:'expose'|'close'|null=null;
+  if(rotor?.active){
+   damage=1000; // 014F70 overwrites the ordinary damage when a rotor is latched.
+   rotor.health=Math.max(0,rotor.health-damage);
+   if(rotor.health===0){
+    rotor.active=false;
+    requestNativeActorMotion(rotor.actor,0);
+    rotor.actor.model!.channels[0]!.flags|=0x20;
+    if(![25,26,28,29,39].includes(command)&&!this.rotors.some(part=>part.active))transition='expose';
+   }
+   pose.evaluate(model,clock);
+   const point=pose.bonePoint(model,rotor.bone,[0,0,0]);
+   effect(144,this.towardEye(point,1,globals),model.heading);
+  }
+  if(core){
+   const rider=this.rider?.actor.model;
+   if(!rider)throw Error('Native 015356 class 12 core model unavailable');
+   pose.evaluate(rider,clock);
+   effect(145,this.towardEye(pose.bonePoint(rider,5,[0,0,0]),1.5,globals),rider.heading);
+   this.coreHit=true;
+   this.coreHealth-=damage;
+   this.healthDelta=Math.min(999999,this.healthDelta+damage);
+   if(this.coreHealth<=0&&command===39)transition='close';
+  }
+  this.presentHit(hit,core||!!rotor,impact);
+  if(transition)this.finishAction();
+  return transition;
+ }
+ /** 0379A0 / 03D880 limit repeated impact cues on the same controller. */
+ private presentHit(hit:BossHit,damaging:boolean,impact:(origin:WorldPoint,selection:number,damaging:boolean,bias?:number)=>void){
+  if(this.hitEffectTicks)return;
+  impact(hit.origin,hit.selection,damaging,0);
+  this.hitEffectTicks=4;
  }
  private setProgram(words:Int32Array){
   Object.assign(this.sequence,{words,pc:0,lastOpcode:0,delay:0,initialDelay:0});
@@ -188,12 +299,29 @@ export class NativeBoss12Combat<T>{
    if(once)channel.flags|=0x20;
   }
  }
- startAction(command:number,argument:number,target:NativePoolActor,cue:BossCue){
+ startAction(command:number,argument:number,target:NativePoolActor,cue:BossCue,frame:BossCoreFrame){
   if(this.actionPending)throw Error('Native 015A50 class 12 action still active');
   const actor=this.actor;
   let program:Int32Array,turnTicks=0,charge:BossCharge|null=null,impulse:BossImpulse|null=null,minePass:BossMinePass|null=null;
   if(command===46&&(argument===196||argument===171))program=argument===196?openingProgram:idleProgram;
   else if(command===12&&argument===185)program=missileProgram;
+  else if(command===25&&argument===191){
+   program=exposeCoreProgram;
+   this.coreHealth=this.maximumCoreHealth;
+   this.animateHeads(2,true);
+   frame.flag(1499,1);
+   const model=actor.model!;
+   frame.pose.evaluate(model,frame.clock);
+   this.coreGlow=frame.effect(43,frame.pose.bonePoint(model,104,[0,0,0]),model.heading)??null;
+  }else if(command===39&&argument===192){
+   program=openCoreProgram;
+   this.presentCore(frame.motion,173,1);
+  }else if(command===26&&argument===194){
+   program=closeCoreProgram;
+   this.presentCore(frame.motion,174,2);
+   frame.flag(1498,1);
+   this.coreGlow?.stop();this.coreGlow=null;
+  }
   else if(command===11&&argument===182){
    program=chargeProgram;
    const heading=actor.model!.heading,speed=f(actor.workView.getFloat32(60,true)*f(.01));
@@ -227,9 +355,21 @@ export class NativeBoss12Combat<T>{
    if(command===53)this.animateHeads(1,false);
    cue(535,[...actor.model!.position]);
   }else throw Error('Native 015A50 class 12 action unavailable: '+command+'/'+argument);
+  if(command!==39&&command!==26)this.hideCorePresentation();
+  this.coreExposed=command===25||command===39;
   actor.workView.setInt16(190,command,true);
   this.setProgram(program);
   this.action={target:{actor:target,generation:target.allocationGeneration},tracking:false,locomotion:true,turnTicks,charge,minePass,impulse,quietLandingTicks:0};
+ }
+ private hideCorePresentation(){
+  for(const lease of [this.rider,this.riderProp])if(lease?.actor.model)lease.actor.model.flags|=1;
+ }
+ private presentCore(motion:NativeModelMotion,clip:number,propClip:number){
+  const rider=this.rider?.actor,prop=this.riderProp?.actor;
+  if(!rider?.model||!prop?.model)throw Error('Native 016A68 class 12 core presentation unavailable');
+  rider.model.flags&=~1;prop.model.flags&=~1;
+  if(rider.model.channels[0]!.clip!==clip)requestNativePlayerMotion(rider,clip,0,true,false,motion);
+  if(prop.model.channels[0]!.clip!==propClip)requestNativeActorMotion(prop,propClip);
  }
  private actionTarget(action:BossAction){
   const {actor,generation}=action.target;
@@ -240,8 +380,16 @@ export class NativeBoss12Combat<T>{
  /** 02AA70 applies the target and motion settings left by the action program. */
  advanceActor(clock:NativeWorldClock,pose:NativeModelPose,collision:NativeMapCollision){
   const {action,actor}=this;
-  if(!action)return;
   const model=actor.model!,body=actor.physics!,work=actor.workView;
+  if(this.healthDelta>0){
+   work.setInt16(80,Math.max(0,work.getInt16(80,true)-this.healthDelta),true);
+   this.healthDelta=0;
+  }
+  if(this.coreGlow?.alive()){
+   pose.evaluate(model,clock);
+   this.coreGlow.move(pose.bonePoint(model,104,[0,0,0]),model.heading);
+  }
+  if(!action)return;
   if(action.tracking&&!action.turnTicks){
    const target=this.actionTarget(action);
    if(model.position[0]!==target[0]||model.position[1]!==target[1]){

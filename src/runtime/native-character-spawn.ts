@@ -3430,7 +3430,7 @@ class NativeBoss12Controller<T> extends NativeBoss12Combat<T>{
  constructor(actor:NativePoolActor,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,characters:Uint8Array,
   tuning:DataView,ai:ClassZeroAi,projectiles:NativeEnemyProjectilePool<T>){
   const timers=new Float32Array(8);
-  super(actor,factory,placement,characters,timers);
+  super(actor,factory,placement,characters,timers,tuning);
   this.timers=timers;this.queue=enemyActionQueue(actor);this.tuning=tuning;this.ai=ai;this.projectiles=projectiles;
  }
  override dispose(){
@@ -3565,6 +3565,7 @@ export class NativePlacedEnemies<T> {
   const actors=this.factory.pool.lifecycle;
   const controller=actors.players.controllers.find(c=>c?.actor===actor);
   if(controller instanceof NativeBoss2Controller&&actors.owns(actor))return controller.offerStandardHit(origin,region,damage,selection);
+  if(controller instanceof NativeBoss12Controller&&actors.owns(actor))return controller.offerHit([...origin],region,damage,selection,controller.tuning);
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FC20 enemy controller unavailable');
   return controller.offerStandardHit(source,origin,region,damage,powered,selection);
  }
@@ -4180,17 +4181,29 @@ export class NativePlacedEnemies<T> {
  }
  private updateBoss12(controller:NativeBoss12Controller<T>,phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion,
   collision:NativeMapCollision|null,player:NativeWorldActor|null,solveBody?:NativeBossBodySolve){
-  const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle,{grenadeEffects,enemyEffect}=this.bindings;
-  if(!actors.owns(actor)||!collision||!grenadeEffects||!enemyEffect)throw Error('Native 086100 class 12 owner unavailable');
+  const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle;
+  const {grenadeEffects,enemyEffect,boss12Flag,surfaceGlobals,projectileImpact}=this.bindings;
+  if(!actors.owns(actor)||!collision||!grenadeEffects||!enemyEffect||!boss12Flag||!surfaceGlobals||!projectileImpact)
+   throw Error('Native 086100 class 12 owner unavailable');
+  const coreFrame={motion,clock,pose,effect:enemyEffect,flag:boss12Flag};
   if(phase===1){advanceEnemyTimers(timers,clock);return;}
-  if(phase===2){controller.advanceAction(motion,clock,pose,collision,grenadeEffects.sound,enemyEffect,solveBody);return;}
+  if(phase===2){
+   const transition=controller.consumeHit(coreFrame,surfaceGlobals,projectileImpact);
+   if(transition){
+    queue.readIndex=0;queue.count=transition==='expose'?5:3;
+    queue.commands.set(transition==='expose'?[25,39,26,21,31]:[26,21,31]);
+    queue.arguments.set(transition==='expose'?[191,192,194,0,0]:[194,0,0]);
+    queue.extras.fill(0,0,queue.count);
+   }else controller.advanceAction(motion,clock,pose,collision,grenadeEffects.sound,enemyEffect,solveBody);
+   return;
+  }
   if(!controller.initialized){
-   const {boss12Flag}=this.bindings;
-   if(!boss12Flag)throw Error('Native 014790 class 12 flag owner unavailable');
    controller.initialize(motion,ai.random,boss12Flag,grenadeEffects.sound);
   }
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 03CF60 class 12 absent-target action unavailable');
   controller.advanceActor(clock,pose,collision);
+  if(actor.workView.getInt16(80,true)===0&&actor.workView.getInt16(190,true)===39)
+   throw Error('Native 013A30/014030 class 12 defeat action unavailable');
   const model=actor.model!,channel=model.channels[0]!;
   const chargeWall=controller.advanceChargeContact(clock,pose,enemyEffect);
   if(chargeWall){
@@ -4239,8 +4252,19 @@ export class NativePlacedEnemies<T> {
    controller.firstSelection=false;
   }
   consumeNativeAiCommand(queue,({command,argument})=>{
-   if(command===31){actor.workView.setInt16(190,31,true);return;} // Initial wave is still 0.
-   controller.startAction(command,argument,player,grenadeEffects.sound);
+   if(command===21){
+    controller.beginRotorWave(ai.random,grenadeEffects.sound);
+    actor.workView.setInt16(190,21,true);
+    return;
+   }
+   if(command===31){
+    actor.workView.setInt16(190,31,true);
+    if(controller.wave>=2&&this.projectiles?.activeBossMines(actor)===0){
+     queue.readIndex=0;queue.count=1;queue.commands[0]=55;queue.arguments[0]=190;queue.extras[0]=0;
+    }
+    return;
+   }
+   controller.startAction(command,argument,player,grenadeEffects.sound,coreFrame);
   });
  }
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion,solveBody?:NativeBossBodySolve){
