@@ -3431,9 +3431,9 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
   const boostPositions:WorldPoint[]=[];
-  const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:unexpected,
+  const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,playerForm:unexpected,
    roll:unexpected,ownsAmmo:unexpected,showPrompt:unexpected,grant:unexpected,showReward:unexpected,
-   rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,collectFlag:unexpected});
+   rejection:{active:unexpected,show:unexpected,clear:unexpected},play:unexpected,playPositioned:unexpected,collectFlag:unexpected});
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:random,
    scissorCharge:()=>{scissorCharges++;},
@@ -10179,9 +10179,9 @@ test('Steam selector25 draws weighted gacha rewards and launches pickups from li
    const actors=pool.lifecycle,placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion();
    const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random),cues:number[]=[],launched:NativePoolActor[]=[];
    const pickups=new NativeWorldPickups(pool,placement,motion,particles,{
-    difficulty:()=>difficulty,validateRecovery:()=>{},roll:random.inclusive,ownsAmmo:()=>true,showPrompt:()=>{},
+    difficulty:()=>difficulty,playerForm:()=>1,roll:random.inclusive,ownsAmmo:()=>true,showPrompt:()=>{},
     grant:()=>assert.fail('Unexpected reward grant'),showReward:()=>assert.fail('Unexpected reward HUD'),
-    rejection:{active:()=>false,show:()=>assert.fail('Unexpected refusal'),clear:()=>{}},play:id=>cues.push(id),collectFlag:()=>{}
+    rejection:{active:()=>false,show:()=>assert.fail('Unexpected refusal'),clear:()=>{}},play:id=>cues.push(id),playPositioned:()=>assert.fail('Unexpected spatial cue'),collectFlag:()=>{}
    });
    const commands=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async path=>path.endsWith('.ev8')&&difficulty===1?prepareEventArtifact(await read(path)):read(path),{create:()=>null,tag:()=>{}},null);
@@ -12544,9 +12544,9 @@ test('Steam 702C skill pickups use the shared reward task and return their actor
     control:active=>sequence.push(active?'lock':'unlock'),cue:cue=>sequence.push(cue),trophy:id=>sequence.push(`trophy:${id}`),
     pauseDialogue:()=>{sequence.push('pause');return ()=>sequence.push('resume');}});
    const pickups=new NativeWorldPickups(pool,placement,new NativeModelMotion(),effects,{
-    difficulty:()=>0,validateRecovery:()=>assert.fail('Unexpected recovery'),roll:()=>assert.fail('Unexpected RNG'),ownsAmmo:()=>false,
+    difficulty:()=>0,playerForm:()=>assert.fail('Unexpected recovery'),roll:()=>assert.fail('Unexpected RNG'),ownsAmmo:()=>false,
     showPrompt:()=>sequence.push('prompt'),showReward:()=>assert.fail('Unexpected stock reward'),grant:()=>assert.fail('Unexpected stock grant'),
-    acquireSkill:index=>reward.collect(index),play:()=>assert.fail('Unexpected pickup cue'),
+    acquireSkill:index=>reward.collect(index),play:()=>assert.fail('Unexpected pickup cue'),playPositioned:()=>assert.fail('Unexpected spatial cue'),
     rejection:{active:()=>false,show:()=>assert.fail('Unexpected rejection'),clear:()=>{}},
     collectFlag:id=>{b.game.flags[id>>>5]|=1<<(id&31);},
    });
@@ -12632,12 +12632,14 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     {worldFlags:()=>b.world.flags,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
    const placement=new NativeActorPlacement(()=>map,()=>0,()=>0),motion=new NativeModelMotion(),effects=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
    const notice=new NativePickupNotice(layout,itemNames,systemText,3);
-   const cues:number[]=[],rewards:number[][]=[],trophies:number[]=[];let prompts=0,rolled=0,rolls=0;
+   const cues:number[]=[],rewards:number[][]=[],trophies:number[]=[],recoverySounds:WorldPoint[]=[];let prompts=0,rolled=0,rolls=0;
    const random=NativeRandom.seeded(0);
-   const pickups=new NativeWorldPickups(pool,placement,motion,effects,{difficulty:()=>0,validateRecovery:()=>{},
+   b.game.nativeBoot.playerModelId=1;
+   const pickups=new NativeWorldPickups(pool,placement,motion,effects,{difficulty:()=>0,playerForm:()=>b.game.nativeBoot.playerModelId,
     roll:(low,high)=>{rolls++;return rolled=random.inclusive(low,high);},
     ownsAmmo:slot=>b.game.stock[slot]!==-1||!!(b.game.work[22]&4),
     showPrompt:()=>{prompts++;},showReward:(kind,amount)=>rewards.push([kind,amount]),play:id=>cues.push(id),
+    playPositioned:(id,position)=>{assert.equal(id,807);cues.push(id);recoverySounds.push([...position]);},
     rejection:{active:()=>notice.active,show:kind=>notice.show(kind),clear:()=>notice.clear()},
     grant(kind,amount){
      if(kind>=16&&kind<=18){const result=b.game.awardPickupMedals(amount,skillValues);trophies.push(...result.trophies);return result.applied;}
@@ -12700,6 +12702,14 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     const health=new NativeItemTable(itemTable).forPlacement(healthRow)!;
     assert.equal(health.kind,1);assert.equal(health.modelId,497);
     await prepareNativePickup(resources,effects,health);
+    const recoveryStarts:number[][]=[],recoveryMoves:number[][]=[];
+    const startEffect=effects.start.bind(effects);
+    effects.start=(resource,position,heading,size)=>{
+     const handle=startEffect(resource,position,heading,size);
+     if(!handle||resource!==resources.effects.get(60))return handle;
+     recoveryStarts.push([...position]);
+     return {...handle,move:(point,yaw,scale)=>{recoveryMoves.push([...point]);handle.move(point,yaw,scale);}};
+    };
     const {actor:heart}=pickups.create(healthRow,health,0)!;
     const marker=[...pool.lifecycle.ordered()].find(a=>a!==player&&a!==heart);
     assert.ok(heart instanceof NativePoolActor&&marker instanceof NativePoolActor);
@@ -12709,6 +12719,7 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     player.workView.setUint32(100,0x100,true);heart.update!(heart,clock);
     pickups.activate(player);pickups.finish();
     assert.equal(b.game.playerHealth,2);assert.deepEqual(rewards.at(-1),[1,1]);assert.deepEqual(cues.slice(-2),[20,807]);
+    assert.deepEqual(recoverySounds,[[...player.model!.position]]);assert.deepEqual(recoveryStarts,recoverySounds);
     assert.equal(effects.pools.emitterCount,2);
     let peak=0;
     for(let n=0;n<300;n++){
@@ -12716,6 +12727,36 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
      effects.advanceEmitters(32);effects.advanceParticles(32,1);peak=Math.max(peak,effects.pools.particleCount);
     }
     assert.ok(peak>0);assert.equal(effects.pools.emitterCount,0);assert.equal(pool.lifecycle.size,1);
+
+    const takeHeart=()=>{
+     const pickup=pickups.create(healthRow,health,0)!;
+     b.game.changePlayerHealth(-1,3);
+     for(let i=0;i<3;i++)player.model!.position[i]=pickup.actor.model!.position[i];
+     player.workView.setUint32(100,0x100,true);pickup.actor.update!(pickup.actor,clock);
+     pickups.activate(player);pickups.finish();assert.equal(b.game.playerHealth,2);
+     return pickup;
+    };
+    b.game.nativeBoot.playerModelId=5;
+    const alone=takeHeart();
+    assert.equal(cues.at(-1),20);assert.equal(recoveryStarts.length,1);assert.equal(recoverySounds.length,1);
+    alone.discard();
+
+    if(!resources.models.has(1))await resources.model(1);
+    const companion=pool.allocate(1)!;
+    pool.lifecycle.players.chasers[0]=companion;
+    [5,7,11].forEach((value,i)=>{companion.model!.position[i]=value;});
+    const alternate=takeHeart();
+    assert.deepEqual(recoverySounds.at(-1),[5,7,11]);assert.deepEqual(recoveryStarts.at(-1),[5,7,11]);
+    companion.model!.position[0]=13;pickups.finish();assert.deepEqual(recoveryMoves.at(-1),[13,7,11]);
+    const moveCount=recoveryMoves.length;
+    pool.lifecycle.release(companion);
+    pickups.finish();assert.equal(recoveryMoves.length,moveCount);
+    b.game.nativeBoot.playerModelId=1;
+    pickups.finish();assert.deepEqual(recoveryMoves.at(-1),[...player.model!.position]);
+    alternate.discard();
+    for(let i=0;i<300&&effects.pools.emitterCount;i++){effects.advanceEmitters(32);effects.advanceParticles(32,1);}
+    assert.equal(effects.pools.emitterCount,0);assert.equal(pool.lifecycle.size,1);
+
     const medalRow=new NativeEventFile(extra).placements().find(row=>row.type==='tbx'&&row.group===3&&row.id===4)!;
     const medal=new NativeItemTable(itemTable).forPlacement(medalRow)!;
     assert.equal(medal.kind,16);assert.deepEqual(medal.medalRange,[30,50]);
@@ -12856,8 +12897,8 @@ test('actual 7030/10 and 0F execute EVENT765 PLIST pickup, cooldown and rebound 
     path=>reader.bytes(path),async path=>decodeBtx(await reader.bytes(path)),async path=>reader.index.assets.some(a=>a.path===path),()=>{});
    const pool=new NativeActorPool(resources,{player:null,chasers:[null,null],attachments:Array(80).fill(null),attachmentCount:0,controllers:Array(17).fill(null),controllerCount:0,selectedController:-1,markerByte:0},
     {worldFlags:()=>0,scale:()=>1,stateExit:new Map(),releasePlayerAttachments:()=>{throw Error('Unexpected player attachment cleanup');}});
-   const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,validateRecovery:()=>{},
-    roll:random.inclusive,ownsAmmo:()=>false,showPrompt:()=>{},grant:()=>0,showReward:()=>{},play:()=>{},
+   const pickups=new NativeWorldPickups(pool,placement,motion,particles,{difficulty:()=>0,playerForm:()=>1,
+    roll:random.inclusive,ownsAmmo:()=>false,showPrompt:()=>{},grant:()=>0,showReward:()=>{},play:()=>{},playPositioned:()=>assert.fail('Unexpected spatial cue'),
     rejection:{active:()=>false,show:()=>{},clear:()=>{}},collectFlag:()=>{}});
    const controller=new NativePointDrops(h.state.globals,random),game=b.game;
    commands.bindPickups({prepare:item=>prepareNativePickup(resources,particles,item),create:(placement,item,flag)=>pickups.create(placement,item,flag)});

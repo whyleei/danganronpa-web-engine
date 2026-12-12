@@ -78,7 +78,7 @@ function distanceSquared(a:NativePoolActor,b:NativePoolActor,vertical:boolean){
 
 type PickupBindings={
  difficulty:()=>number;
- validateRecovery:()=>void;
+ playerForm:()=>number;
  roll:(low:number,high:number)=>number;
  ownsAmmo:(slot:number)=>boolean;
  showPrompt:()=>void;
@@ -87,6 +87,7 @@ type PickupBindings={
  showReward:(kind:number,amount:number)=>void;
  rejection:{active:()=>boolean;show:(kind:number)=>void;clear:()=>void};
  play:(cue:number)=>void;
+ playPositioned:(cue:number,position:PickupPoint)=>void;
  collectFlag:(flag:number)=>void;
 };
 
@@ -96,7 +97,7 @@ export class NativeWorldPickups<T>{
  private candidate?:Lease;
  private collected?:Lease;
  private rejected?:Lease;
- private healthAura?:NativeEmitterHandle;
+ private healthAura?:{player:NativePoolActor;generation:number;emitter:NativeEmitterHandle};
  private pool:NativeActorPool<T>;
  private placement:NativeActorPlacement;
  private motion:NativeModelMotion;
@@ -326,7 +327,6 @@ export class NativeWorldPickups<T>{
   if(amount===undefined||kind!==11&&!nativePickupSupported(kind))throw Error(`Native 05DCD0 pickup type ${kind} unavailable`);
   // 05DCD0 assigns the collected actor and plays 894 without a stock or HUD award.
   if(kind===11)kind=0;
-  if(item.kind===1)this.bindings.validateRecovery();
   if(kind>=12&&kind<=14)[kind,amount]=this.resolveRandomAmmo(actor,item,difficulty);
   if(kind>=16&&!amount){
    if(!item.medalRange)throw Error('Native 044B60 medal range unavailable');
@@ -345,9 +345,22 @@ export class NativeWorldPickups<T>{
   if(kind)this.bindings.showReward(kind,applied);
   this.bindings.play(kind===0?894:kind===1?20:kind===2?24:kind>=16?21:19);
   if(kind===1){
-   this.healthAura=this.effects.start(this.effect(60),[...player.model!.position]);
-   this.bindings.play(807);
+   const position=this.recoveryPosition(player);
+   if(position){
+    const emitter=this.effects.start(this.effect(60),position);
+    this.healthAura=emitter&&{player,generation:player.allocationGeneration,emitter};
+    this.bindings.playPositioned(807,position);
+   }
   }
+ }
+
+ /** 05DCD0/058100 select 7EBC08 for forms 1–3 and 7EBC10 otherwise. */
+ private recoveryPosition(player:NativePoolActor):[number,number,number]|undefined{
+  const primary=((this.bindings.playerForm()-1)&0xffff)<=2;
+  const source=primary?player:this.pool.lifecycle.players.chasers[0];
+  if(!source?.model||!this.pool.lifecycle.owns(source))return;
+  const [x,y,z]=source.model.position;
+  return [x,y,z];
  }
 
  /** 0449C0 filters owned slots, then performs the original 500 swaps.
@@ -371,7 +384,13 @@ export class NativeWorldPickups<T>{
  /** 086100 → 058100 → 044B90. Save the flag and start the exit clip once. */
  finish(){
   const player=this.pool.lifecycle.players.player,aura=this.healthAura;
-  if(aura){if(!aura.alive())this.healthAura=undefined;else if(player?.model)aura.move([...player.model.position]);}
+  if(aura){
+   if(player!==aura.player||aura.player.allocationGeneration!==aura.generation||!aura.emitter.alive())this.healthAura=undefined;
+   else{
+    const position=this.recoveryPosition(aura.player);
+    if(position)aura.emitter.move(position);
+   }
+  }
   const collected=this.collected;
   this.collected=undefined;
   if(!this.live(collected))return;

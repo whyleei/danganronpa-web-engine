@@ -406,10 +406,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   commands.bindGacha({difficulty:()=>playerStartup.readByte(0x7eaac4),play:playEffect,
    drop:(actor,item)=>pickups.dropFromGacha(item,actor,globals.random)});
   pickups=new NativeWorldPickups(actorPool,placement,motionOwner,particleRuntime,{
-   difficulty:()=>playerStartup.readByte(0x7eaac4),validateRecovery:()=>{
-    const id=binding.game.nativeBoot.playerModelId;
-    if(id<1||id>3)throw Error('Native 05DCD0 alternate-player recovery owner unavailable');
-   },
+   difficulty:()=>playerStartup.readByte(0x7eaac4),playerForm:()=>binding.game.nativeBoot.playerModelId,
    roll:globals.random.inclusive,
    ownsAmmo:slot=>gameUi.hasKotodama(slot),
    showPrompt:()=>gameUi.showPickupPrompt(),showReward:(kind,amount)=>gameUi.showPickupReward(kind,amount),
@@ -426,7 +423,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
      amount+=[3,4,5].reduce((sum,id)=>sum+skills.get(binding.game,id),0);
     }
     return binding.game.grantItem(kind,amount,itemGrantBindings);
-   },play:playEffect,
+   },play:playEffect,playPositioned:playPositionedEffect,
    rejection:{active:()=>!!pickupNotice?.active,show:kind=>{
     if(!pickupNotice)throw Error('Native 05D7C0 pickup notice owner unavailable');
     pickupNotice.show(kind);
