@@ -41,7 +41,7 @@ import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSIL
  NATIVE_BOSS_MISSILE_LAUNCH_CUE,NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,
  NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,NATIVE_BOSS_SHELL_CUES,NATIVE_BOSS_SHELL_LAUNCH_CUES} from '../src/runtime/native-enemy-grenades.ts';
 import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NATIVE_BOSS2_BOOSTER_CUES,NATIVE_BOSS2_ACTION_CUES,NATIVE_BOSS2_RESCUE_CUE,NATIVE_BOSS2_RESCUE_EFFECT} from '../src/runtime/native-boss2-combat.ts';
-import {NATIVE_BOSS12_TYPE,NATIVE_BOSS12_CHILDREN,NATIVE_BOSS12_MODELS,NATIVE_BOSS12_MOTIONS,NATIVE_BOSS12_EFFECTS,NATIVE_BOSS12_CUES} from '../src/runtime/native-boss12-assets.ts';
+import {NATIVE_BOSS12_TYPE,NATIVE_BOSS12_CHILDREN,NATIVE_BOSS12_MODELS,NATIVE_BOSS12_MOTIONS,NATIVE_BOSS12_EFFECTS,NATIVE_BOSS12_CUES,NATIVE_BOSS12_MISSILE_DROPS} from '../src/runtime/native-boss12-assets.ts';
 import {nativeBallEnemy,nativeControlEnemyStyle,nativeFlyingEnemy,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_BALL_CUES,NATIVE_BALL_FALL_MODEL,NATIVE_BALL_FALL_EFFECT,NATIVE_FLYING_CUES,NATIVE_FLYING_APPROACH_MODEL,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
 import {NATIVE_PICKUP_FILE_BOX_CUE,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
@@ -387,6 +387,8 @@ try{
      }
      for(const id of NATIVE_BOSS12_EFFECTS)effect(id);
      for(const id of NATIVE_BOSS12_CUES)await cue(resolveNativeSe(sound,id),true);
+     itemTable??=new NativeItemTable(await readTable('item'));
+     for(const id of NATIVE_BOSS12_MISSILE_DROPS)if(id)await planPickup(itemTable.recipe(id));
     }
     const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType),ordinary=nativeOrdinaryEnemy(enemyType),grenade=nativeGrenadeEnemy(enemyType),ball=nativeBallEnemy(enemyType),flying=nativeFlyingEnemy(enemyType);
     if(placement.type==='character'&&!hazardAssetsPlanned&&

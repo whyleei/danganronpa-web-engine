@@ -3194,11 +3194,11 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,kotodama,params,choices,aiCharacters,aiActions]=await Promise.all([
-   ...['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)),
+  const [maps,events,characters,models,effects,tuning,kotodama,params,items,choices,aiCharacters,aiActions]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','kotodama','params','item'].map(name=>read(`data/_dat/${name}64.bnd`)),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
-  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,h,contexts}=fixture(1,0),game=b.game;
+  const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b,g,h,contexts}=fixture(1,0),game=b.game;
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(108).file),1000);
   const event=new NativeEventFile(await read('data/_evt/'+tables.event(1126).file));
   const boss=event.placements().find(row=>row.type==='character')!;
@@ -3219,12 +3219,13 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
   const bigBangTuning=nativeBigBangTuning(paramView,Number(paramView.getBigUint64(24,true)));
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id),id=>publishedFlags.push(id),random,bigBangTuning);
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
-   surfaceGlobals:globals,contactProjectileSpread:1,
+   surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:NativeRandom.seeded(9),
    boss12Flag:(id,value)=>writeNativeScriptFlag(game.flags,id,value,g),
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(9),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
    enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+   projectileDrops:{prepare:async ids=>{for(const id of ids)await prepareNativePickup(resources,particles,recipes.recipe(id));},drop:unexpected},
    projectileImpact:(position,selection,damaging)=>{
     hitKinds.push([selection,damaging]);shots.enemyProjectileImpact(position,selection,damaging);
    }});
@@ -3270,22 +3271,49 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.ok(rotors.every(actor=>actor.model?.parent===placed.model));
    enemies.updateControllers(0,clock,pose,motion);
    assert.equal(placed.workView.getInt16(190,true),46);
-   for(let tick=0;tick<62;tick++){
-    if(tick>0)enemies.updateControllers(0,clock,pose,motion);
+   const advancePoseAndSequence=()=>{
     for(const actor of actors.ordered())if(actor instanceof NativePoolActor&&actor.model){
      actor.model.flags&=~0x1000;motion.update(actor.model,clock);
     }
     enemies.updateControllers(1,clock,pose,motion);
     enemies.updateControllers(2,clock,pose,motion);
+   };
+   for(let tick=0;tick<62;tick++){
+    if(tick>0)enemies.updateControllers(0,clock,pose,motion);
+    advancePoseAndSequence();
    }
    assert.equal(placed.model!.channels[0]!.clip,0);
    for(const rotor of rotors){
     pose.evaluate(rotor.model!,clock);
     assert.ok(pose.bonePoint(rotor.model!,0,[0,0,0]).every(Number.isFinite));
    }
-   assert.throws(()=>enemies.updateControllers(0,clock,pose,motion),/Native 13610 class 12 action selection unavailable: 15$/);
+   const actionHistory:number[]=[],startHeading=placed.model!.heading;
+   let missile:NativePoolActor|undefined;
+   for(let tick=0;tick<300&&!missile;tick++){
+    enemies.updateControllers(0,clock,pose,motion);
+    const action=placed.workView.getInt16(190,true);
+    if(actionHistory.at(-1)!==action)actionHistory.push(action);
+    const missileActor=[...actors.ordered()].find(actor=>actor.id===83);
+    if(missileActor instanceof NativePoolActor)missile=missileActor;
+    else advancePoseAndSequence();
+   }
+   assert.deepEqual(actionHistory,[31,54,12]);
+   assert.notEqual(placed.model!.heading,startHeading);
+   assert.ok(missile);
+   assert.deepEqual([...missile.model!.position],pose.bonePoint(placed.model!,35,[0,0,0]));
+   const missileMarker=[...actors.ordered()].find(actor=>actor.id===269);
+   assert.equal(missileMarker?.model?.parent,missile.model);
+   assert.ok(cues.includes(519)&&cues.includes(520)&&cues.includes(535));
+   advancePoseAndSequence();
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.ok(Math.abs(Math.hypot(...missile.physics!.pendingMovement)-.1)<1e-6);
+   solver.advance(missile.physics!,[],clock);
+   for(let i=0;i<3;i++)missile.model!.position[i]=missile.physics!.position[i];
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.ok(cues.includes(521));
    await contexts.pop();
    assert.ok(actors.owns(placed)); // The placed controller belongs to the world, beyond the LIN lease.
+   assert.ok(actors.owns(missile));
    actors.releaseController(0);
    const survivors=[...actors.ordered()];
    assert.equal(survivors.length,1);assert.equal(survivors[0],player);

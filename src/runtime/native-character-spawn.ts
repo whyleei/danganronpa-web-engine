@@ -22,13 +22,13 @@ import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
 import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NATIVE_BOSS2_RESCUE_EFFECT,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
-import {NATIVE_BOSS12_TYPE} from './native-boss12-assets.ts';
+import {NATIVE_BOSS12_MISSILE_DROPS,NATIVE_BOSS12_TYPE} from './native-boss12-assets.ts';
 import {NativeBoss12Combat} from './native-boss12-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
 import {NativeEnemyGrenades,NativeEnemyProjectilePool,NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_ENEMY_GRENADE_MODELS,NATIVE_ENEMY_GRENADE_MOTION,NATIVE_ENEMY_GRENADE_EXPLOSION,NATIVE_GRENADE_DEATH_EFFECTS,NATIVE_BALL_PROJECTILE_MODELS,NATIVE_BALL_PROJECTILE_EFFECTS,NATIVE_FLYING_PROJECTILE_MODELS,NATIVE_FLYING_PROJECTILE_EFFECTS,NATIVE_HAZARD_SPLASH_MODELS,type NativeGrenadeEffects} from './native-enemy-grenades.ts';
-import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
+import {NATIVE_BOSS12_MISSILE,NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSILE_EFFECTS,NATIVE_BOSS_MISSILE_DROPS,
  NATIVE_BOSS_MISSILE_BLAST_EFFECT,NATIVE_BOSS_MISSILE_LAUNCH_CUE,NATIVE_BOSS_MISSILE_RIGHT_AUX_CUE,
  NATIVE_BOSS_SHELL_MODELS,NATIVE_BOSS_SHELL_EFFECTS,NATIVE_BOSS_SHELL_LAUNCH_CUES,type NativeBossShellPattern} from './native-enemy-grenades.ts';
 /** 0247F0 cap check precedes022920 world100000 resource-only branch.
@@ -3424,12 +3424,18 @@ class NativeBoss12Controller<T> extends NativeBoss12Combat<T>{
  readonly timers:Float32Array;
  readonly tuning:DataView;
  readonly ai:ClassZeroAi;
+ private readonly projectiles:NativeEnemyProjectilePool<T>;
  firstSelection=true;
  constructor(actor:NativePoolActor,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,characters:Uint8Array,
-  tuning:DataView,ai:ClassZeroAi){
+  tuning:DataView,ai:ClassZeroAi,projectiles:NativeEnemyProjectilePool<T>){
   const timers=new Float32Array(8);
   super(actor,factory,placement,characters,timers);
-  this.timers=timers;this.queue=enemyActionQueue(actor);this.tuning=tuning;this.ai=ai;
+  this.timers=timers;this.queue=enemyActionQueue(actor);this.tuning=tuning;this.ai=ai;this.projectiles=projectiles;
+ }
+ override dispose(){
+  const initialized=this.initialized;
+  super.dispose();
+  if(initialized)this.projectiles.clearBossRegistry(); // 013250 clears off_1402E27E0 after releasing the parts.
  }
 }
 
@@ -3900,11 +3906,11 @@ export class NativePlacedEnemies<T> {
   for(let i=0;i<2;i++)work.setFloat32(192+i*4,Math.fround(tuning.getInt16(30+i*2,true)*Math.fround(.01)),true);
 
   if(type===NATIVE_BOSS12_TYPE){
-   if(!ai)throw Error('Native 03F350 class 12 AI owner unavailable');
+   if(!ai||!this.projectiles)throw Error('Native 03F350 class 12 AI or projectile owner unavailable');
    body.flags&=~4;
    bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
    actor.stateId=3;
-   owners.controllers[slot]=new NativeBoss12Controller(actor,this.factory,placement,characters,tuning,ai);
+   owners.controllers[slot]=new NativeBoss12Controller(actor,this.factory,placement,characters,tuning,ai,this.projectiles);
    owners.controllerCount++;
    actors.registerPlacedActor(actor);
    return;
@@ -4171,36 +4177,54 @@ export class NativePlacedEnemies<T> {
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 040DD0 reinforcement controller unavailable');
   controller.retireReinforcement();
  }
- private updateBoss12(controller:NativeBoss12Controller<T>,phase:0|1|2,clock:NativeWorldClock,motion:NativeModelMotion,
+ private updateBoss12(controller:NativeBoss12Controller<T>,phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion,
   collision:NativeMapCollision|null,player:NativeWorldActor|null){
-  const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle;
-  if(!actors.owns(actor)||!collision)throw Error('Native 086100 class 12 owner unavailable');
+  const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle,{grenadeEffects}=this.bindings;
+  if(!actors.owns(actor)||!collision||!grenadeEffects)throw Error('Native 086100 class 12 owner unavailable');
   if(phase===1){advanceEnemyTimers(timers,clock);return;}
-  if(phase===2){controller.advanceOpening(motion,clock.normalizedDelta);return;}
+  if(phase===2){controller.advanceAction(motion,clock.normalizedDelta,grenadeEffects.sound);return;}
   if(!controller.initialized){
-   const {boss12Flag,grenadeEffects}=this.bindings;
-   if(!boss12Flag||!grenadeEffects)throw Error('Native 014790 class 12 flag or cue owner unavailable');
+   const {boss12Flag}=this.bindings;
+   if(!boss12Flag)throw Error('Native 014790 class 12 flag owner unavailable');
    controller.initialize(motion,ai.random,boss12Flag,grenadeEffects.sound);
   }
-  if(controller.actionPending)return;
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 03CF60 class 12 absent-target action unavailable');
+  controller.advanceActor(clock);
+  const model=actor.model!,channel=model.channels[0]!;
+  if(actor.workView.getInt16(190,true)===12&&(channel.flags&4)&&(channel.commands&0x02000000)){
+   if(!this.projectiles)throw Error('Native 017270 missile registry unavailable');
+   pose.evaluate(model,clock);
+   const muzzle=pose.bonePoint(model,35,[0,0,0]),base=pose.bonePoint(model,34,[0,0,0]),tip=pose.bonePoint(model,36,[0,0,0]);
+   tip[2]=base[2]; // 01732E–017333 uses bone 34's height for the firing axis.
+   const missile=this.projectiles.launchBossMissile(actor,player,muzzle,base,tip,actor.workView.getInt16(200,true),NATIVE_BOSS12_MISSILE);
+   if(missile)grenadeEffects.sound(520,[...model.position]);
+  }
+  if(controller.actionPending)return;
   if(queue.readIndex>=queue.count){
-   const model=actor.model!,dx=f(player.model.position[0]-model.position[0]),dy=f(player.model.position[1]-model.position[1]);
+   const dx=f(player.model.position[0]-model.position[0]),dy=f(player.model.position[1]-model.position[1]);
    const choices:AiAction[]=[];
    chooseEnemyActions(actor,player,ai,queue,f(f(dx*dx)+f(dy*dy)),controller.firstSelection,
     ()=>ai.scanDisabled()||!nativeAiTargetVisible(actor,model.heading,player,collision,()=>actors.ordered(),this.shockFloor,
      tuning.getInt16(18,true),tuning.getInt16(26,true)),action=>choices.push(action));
-   if(!controller.firstSelection||choices.length!==1||![1,22].includes(choices[0].id))
-    throw Error('Native 13610 class 12 action selection unavailable: '+choices.map(choice=>choice.id).join(','));
-   // 13610 queues the wave gate before the actual opening animation.
-   queue.commands[0]=31;queue.arguments[0]=0;
-   queue.commands[1]=46;queue.arguments[1]=196;queue.count=2;
+   if(!choices.length)throw Error('Native 13610 class 12 empty action selection unavailable');
+   const append=(command:number,argument:number)=>{
+    if(queue.count>=64)return;
+    const index=queue.count++;
+    queue.commands[index]=command;queue.arguments[index]=argument;queue.extras[index]=0;
+   };
+   for(const {id} of choices){
+    append(31,0);
+    if(id===1||id===22)append(46,196);
+    else if(id===14){append(53,100);append(11,182);append(86,183);append(31,0);append(46,171);}
+    else if(id===15){append(54,60);append(12,185);append(31,0);append(46,171);}
+    else throw Error('Native 13610 class 12 action selection unavailable: '+id);
+    queue.history.copyWithin(0,1);queue.history[7]=id;
+   }
    controller.firstSelection=false;
   }
   consumeNativeAiCommand(queue,({command,argument})=>{
-   if(command===31){actor.workView.setInt16(190,31,true);return;} // Initial wave is 0. 015A50 cannot start a mine pass yet.
-   if(command!==46||argument!==196)throw Error('Native 015A50 class 12 opening command unavailable');
-   controller.startOpening();
+   if(command===31){actor.workView.setInt16(190,31,true);return;} // Initial wave is still 0.
+   controller.startAction(command,argument,player,grenadeEffects.sound);
   });
  }
  updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
@@ -4225,7 +4249,7 @@ export class NativePlacedEnemies<T> {
   for(const [slot,controller] of controllers.entries()){
    if(!controller)continue;
    if(controller instanceof NativeBoss2Controller){this.updateBoss2(controller,phase,clock,pose,motion,collision,player);continue;}
-   if(controller instanceof NativeBoss12Controller){this.updateBoss12(controller,phase,clock,motion,collision,player);continue;}
+   if(controller instanceof NativeBoss12Controller){this.updateBoss12(controller,phase,clock,pose,motion,collision,player);continue;}
    if(controller instanceof NativeBigBangController){
     if(!actors.owns(controller.actor))throw Error('Native 041150 Big Bang controller actor released');
     continue;
@@ -4387,9 +4411,10 @@ export class NativePlacedEnemies<T> {
   }
   const type=this.chars.getInt16(row+2,true),ordinary=nativeOrdinaryEnemy(type),scout=nativeScoutEnemy(type),grenade=nativeGrenadeEnemy(type),jump=type===NATIVE_JUMP_ENEMY_TYPE,shield=nativeShieldEnemy(type),rescue=nativeRescueKind(type)!==null;
   if(type===NATIVE_BOSS12_TYPE){
-   const {boss12Flag,loadAi,grenadeEffects}=this.bindings;
-   if(!boss12Flag||!loadAi||!grenadeEffects)throw Error('Native 03F350 class 12 owners unavailable');
-   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.ai??=loadAi()]);
+   const {boss12Flag,loadAi,grenadeEffects,projectileDrops}=this.bindings;
+   if(!boss12Flag||!loadAi||!grenadeEffects||!projectileDrops)throw Error('Native 03F350 class 12 owners unavailable');
+   const [tuning,ai]=await Promise.all([this.enemyRow(id),this.ai??=loadAi(),
+    projectileDrops.prepare(NATIVE_BOSS12_MISSILE_DROPS.filter(drop=>drop>0))]);
    return {row,tuning,ai};
   }
   if(type===73){
