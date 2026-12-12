@@ -34,6 +34,7 @@ const mineProgram=Int32Array.of(45,28,132,0,0,11,0,24,526,44,0,28,32,0,0,8,2,49,
 const exposeCoreProgram=Int32Array.of(24,532,28,161,0,0,11,0,75); // 191
 const openCoreProgram=Int32Array.of(28,162,0,0,11,0,28,162,0,0,11,0,28,162,0,0,11,0,28,162,0,0,11,0,75); // 192
 const closeCoreProgram=Int32Array.of(24,533,24,534,28,163,0,0,11,0,75); // 194
+const deathProgram=Int32Array.of(28,125,0,0,11,0,75); // 143
 const rotorCounts=[3,6,11,11] as const;
 const f=Math.fround;
 const turnPerSample=Math.fround(Math.fround(3*Math.fround(2*Math.PI))/360);
@@ -44,7 +45,7 @@ type BossImpulse={velocity:WorldPoint;active:boolean;preserve:boolean};
 type BossCharge={hit:boolean;ticks:number};
 type BossMinePass={destination:WorldPoint;usedSites:Set<number>;gravity:number;flightTicks:number};
 type BossAction={target:PartLease;tracking:boolean;locomotion:boolean;turnTicks:number;charge:BossCharge|null;minePass:BossMinePass|null;
- impulse:BossImpulse|null;quietLandingTicks:number};
+ impulse:BossImpulse|null;quietLandingTicks:number;deathBurstTicks:number|null};
 type BossCue=(id:number,point:WorldPoint)=>void;
 type BossEffect=(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;
 type BossCoreFrame={motion:NativeModelMotion;clock:NativeWorldClock;pose:NativeModelPose;effect:BossEffect;flag:(id:number,value:0|1)=>void};
@@ -87,6 +88,7 @@ export class NativeBoss12Combat<T>{
  private hitEffectTicks=0;
  private rider:PartLease|null=null;
  private riderProp:PartLease|null=null;
+ private coreAnchor:WorldPoint|null=null;
  constructor(actor:NativePoolActor,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,characters:Uint8Array,timers:Float32Array,tuning:DataView){
   this.actor=actor;this.factory=factory;this.placement=placement;this.characters=characters;
   this.rotorHealth=tuning.getInt16(210,true);this.maximumCoreHealth=tuning.getInt16(216,true);
@@ -94,7 +96,7 @@ export class NativeBoss12Combat<T>{
    variables:new Int16Array(actor.work.buffer,actor.work.byteOffset+236,8),propagateMotion:true};
  }
  get initialized(){return this.ready;}
- get targetingPlayer(){return this.initialized;}
+ get targetingPlayer(){return this.initialized&&![28,29].includes(this.actor.workView.getInt16(190,true));}
  get actionPending(){return this.action!==null;}
  get wave(){return this.waveIndex;}
  get cameraEnabled(){return this.initialized;}
@@ -191,7 +193,7 @@ export class NativeBoss12Combat<T>{
  /** 013F20 latches regions before validating the ENEMY64 arc and resistance. */
  offerHit(origin:WorldPoint,region:number,damage:number,selection:number,tuning:DataView){
   if(!this.ready||region<0)return false;
-  if(selection>3)throw Error('Native class 12 hit selector unavailable: '+selection);
+  if(selection>6)throw Error('Native class 12 hit selector unavailable: '+selection);
   const rotor=this.rotors[region-1];
   if(rotor?.active)this.pendingRotor=rotor;
   if(region===0&&this.coreExposed)this.pendingCore=true;
@@ -217,7 +219,9 @@ export class NativeBoss12Combat<T>{
   if(!hit)return null;
   const actor=this.actor,command=actor.workView.getInt16(190,true);
   if(actor.workView.getInt16(80,true)<=0||actor.stageFlags&1)return null;
-  if(hit.selection!==0||!hit.priority){this.presentHit(hit,false,impact);return null;}
+  // Virtual +288/+296/+304 forward the other damage rounds to +272.
+  // +312/+320/+328 resolve to 041D00 and leave the damage state unchanged.
+  if(hit.selection>3||!hit.priority){this.presentHit(hit,false,impact);return null;}
   const {pose,clock,effect}=frame,model=actor.model!,rotor=this.pendingRotor,core=this.pendingCore&&this.coreExposed;
   this.pendingRotor=null;this.pendingCore=false;
   let damage=hit.damage,transition:'expose'|'close'|null=null;
@@ -299,10 +303,39 @@ export class NativeBoss12Combat<T>{
    if(once)channel.flags|=0x20;
   }
  }
+ /** 013A30 → 014030 cancels an open core action before dispatching 28 and 29. */
+ beginDefeat(){
+  const work=this.actor.workView;
+  if(work.getInt16(80,true)>0||work.getInt16(190,true)!==39)return false;
+  work.setInt16(84,0,true);
+  this.finishAction();
+  return true;
+ }
+ private detachDefeatedRider(frame:BossCoreFrame){
+  const rider=this.rider?.actor,model=this.actor.model!;
+  if(!rider?.model)throw Error('Native 01689D class 12 defeat rider unavailable');
+  frame.pose.evaluate(model,frame.clock);
+  const position=frame.pose.bonePoint(model,148,[0,0,0]);
+  const previous=this.coreAnchor??position;
+  rider.model.parent=null;rider.model.word(224,-1);
+  this.placement.place(rider,position,0);
+  this.placement.heading(rider,nativeBearing(previous,position));
+ }
+ /** 039AC0(29) leaves the canonical corpse installed for the LIN owner. */
+ publishDefeat(motion:NativeModelMotion){
+  this.actor.physics!.flags|=0x80;
+  const rider=this.rider?.actor;
+  if(!rider?.model)throw Error('Native 016A68 class 12 defeated rider unavailable');
+  rider.model.flags&=~1;
+  if(rider.model.channels[0]!.clip!==181)requestNativePlayerMotion(rider,181,0,true,false,motion);
+  if(this.riderProp?.actor.model)this.riderProp.actor.model.flags|=1;
+  this.actor.workView.setInt16(190,29,true);
+ }
  startAction(command:number,argument:number,target:NativePoolActor,cue:BossCue,frame:BossCoreFrame){
   if(this.actionPending)throw Error('Native 015A50 class 12 action still active');
   const actor=this.actor;
   let program:Int32Array,turnTicks=0,charge:BossCharge|null=null,impulse:BossImpulse|null=null,minePass:BossMinePass|null=null;
+  let deathBurstTicks:number|null=null;
   if(command===46&&(argument===196||argument===171))program=argument===196?openingProgram:idleProgram;
   else if(command===12&&argument===185)program=missileProgram;
   else if(command===25&&argument===191){
@@ -321,6 +354,12 @@ export class NativeBoss12Combat<T>{
    this.presentCore(frame.motion,174,2);
    frame.flag(1498,1);
    this.coreGlow?.stop();this.coreGlow=null;
+  }else if(command===28&&argument===1){
+   program=deathProgram;
+   deathBurstTicks=48;
+   this.detachDefeatedRider(frame);
+   this.presentCore(frame.motion,181,3);
+   cue(536,[...actor.model!.position]);
   }
   else if(command===11&&argument===182){
    program=chargeProgram;
@@ -355,11 +394,12 @@ export class NativeBoss12Combat<T>{
    if(command===53)this.animateHeads(1,false);
    cue(535,[...actor.model!.position]);
   }else throw Error('Native 015A50 class 12 action unavailable: '+command+'/'+argument);
-  if(command!==39&&command!==26)this.hideCorePresentation();
+  if(command!==39&&command!==26&&command!==28)this.hideCorePresentation();
   this.coreExposed=command===25||command===39;
   actor.workView.setInt16(190,command,true);
   this.setProgram(program);
-  this.action={target:{actor:target,generation:target.allocationGeneration},tracking:false,locomotion:true,turnTicks,charge,minePass,impulse,quietLandingTicks:0};
+  this.action={target:{actor:target,generation:target.allocationGeneration},tracking:false,locomotion:true,turnTicks,charge,minePass,impulse,
+   quietLandingTicks:0,deathBurstTicks};
  }
  private hideCorePresentation(){
   for(const lease of [this.rider,this.riderProp])if(lease?.actor.model)lease.actor.model.flags|=1;
@@ -384,6 +424,10 @@ export class NativeBoss12Combat<T>{
   if(this.healthDelta>0){
    work.setInt16(80,Math.max(0,work.getInt16(80,true)-this.healthDelta),true);
    this.healthDelta=0;
+  }
+  if(this.coreExposed&&work.getInt16(80,true)>0){
+   pose.evaluate(model,clock);
+   this.coreAnchor=pose.bonePoint(model,148,[0,0,0]);
   }
   if(this.coreGlow?.alive()){
    pose.evaluate(model,clock);
@@ -495,12 +539,21 @@ export class NativeBoss12Combat<T>{
   }else if(impulse.active)pass.flightTicks=f(pass.flightTicks-clock.normalizedDelta);
  }
  /** 026AE0 runs the turn update even when the sampled program has ended. */
- advanceAction(motion:NativeModelMotion,clock:NativeWorldClock,pose:NativeModelPose,collision:NativeMapCollision,cue:BossCue,effect:BossEffect,solveBody?:NativeBossBodySolve){
+ advanceAction(frame:BossCoreFrame,collision:NativeMapCollision,cue:BossCue,random:NativeRandom,solveBody?:NativeBossBodySolve){
   const {action,actor}=this;
   if(!action)return;
+  const {motion,clock,pose,effect}=frame;
   const view=aiMotionActor(actor,motion,[aiMotionActor(actor.attachments[0],motion),aiMotionActor(actor.attachments[1],motion)]);
   const model=actor.model!;
   if(!view)throw Error('Native class 12 action model unavailable');
+  if(action.deathBurstTicks!==null){
+   if(action.deathBurstTicks>0)action.deathBurstTicks--;
+   else{
+    action.deathBurstTicks=32;
+    const [x,y,z]=actor.physics!.position;
+    effect(29,[f(x+random.float(-1.5,1.5)),f(y+random.float(-1.5,1.5)),f(z+random.float(.5,2.5))],model.heading);
+   }
+  }
   const finished=updateNativeAiSequence(this.sequence,{
    trackTarget:(source,mode)=>{
     if(source!==0||mode!==0)throw Error('Native class 12 tracking mode unavailable');

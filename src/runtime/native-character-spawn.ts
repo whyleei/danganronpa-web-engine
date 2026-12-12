@@ -69,7 +69,7 @@ export function createNativePlacedCharacter(record:Uint8Array,chunk:number,owner
 type Position=readonly [number,number,number];
 type ControllerProfile={left:number;right:number;action:number};
 type StandardHit={priority:number;damage:number;bearing:number;origin:Position;powered:boolean;selection:number;deathRescueTicks?:number};
-type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind|9)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind|15)=>void}};
+type ClassZeroFrame={clock:NativeWorldClock;pose:NativeModelPose;motion:NativeModelMotion;collision:NativeMapCollision;player:NativePoolActor|null;chasers:Readonly<NativePlayerOwners['chasers']>;actors:()=>Iterable<NativeWorldActor>;pool:readonly NativePoolActor[];controllers:Readonly<NativePlayerOwners['controllers']>;scissorCharge?:()=>void;shotOrigin?:Position;propagateShock:(actor:NativePoolActor,direct:boolean)=>void;notifyHit:(actor:NativePoolActor,bearing:number,radius:number)=>void;claimControl:(controller:PlacedEnemyController)=>void;releaseControl:()=>void;controlInput?:NativePlayerStartupGlobals;impact?:(position:Position,selection:number,damaging?:boolean)=>void;weakShot?:{show:()=>void;charge:()=>void;spark:(position:Position)=>void};enemyEffect?:(id:number,position:WorldPoint,heading:number)=>NativeEmitterHandle|undefined;contactProjectiles?:Pick<NativeEnemyProjectilePool<unknown>,'attachBall'|'detachBall'|'attachFlying'|'detachFlying'|'hasFlyingCharge'|'advanceFlyingCharge'|'startHazardSplash'>;flyingWindupTicks?:number;flyingProjectileSpeeds?:readonly[number,number];flyingApproachSpeed?:number;blast?:(actor:NativePoolActor,radius:number,mask:number,damage:number)=>void;defeat?:{effect:(position:Position,selection:number)=>void;drop?:(actor:NativePoolActor,weak:boolean,kind:PlacedEnemyKind|9|12)=>void;experience:(amount:number,weak:boolean)=>void;record:(actor:NativePoolActor,kind:PlacedEnemyKind|15)=>void}};
 type ClassZeroAi={selection:NativeAiSelection;random:NativeRandom;difficulty:()=>0|1|2;levelSetting:()=>number;maximumHealth:()=>number;scanDisabled:()=>boolean};
 function enemyActionQueue(actor:NativePoolActor):NativeAiQueueState{
  return {readIndex:0,count:0,commands:new Int32Array(64),arguments:new Int16Array(64),extras:new Int16Array(64),history:new Int32Array(8),
@@ -3468,7 +3468,7 @@ type PlacedEnemyBindings={
  shock?:EnemyShock;
  impact?:ClassZeroFrame['impact'];
  weakShot?:ClassZeroFrame['weakShot'];
- prepareDrops?:(record:Uint8Array,kind:PlacedEnemyKind|9)=>Promise<void>;
+ prepareDrops?:(record:Uint8Array,kind:PlacedEnemyKind|9|12)=>Promise<void>;
  projectileDrops?:{prepare:(ids:readonly number[])=>Promise<void>;drop:(source:NativePoolActor,id:number)=>void};
  defeat?:ClassZeroFrame['defeat'];
 };
@@ -3928,7 +3928,7 @@ export class NativePlacedEnemies<T> {
    if(floor.height===collision.noFloor)body.flags|=0x80;
    actor.stateId=3;
    bindNativePlayerMotionBanks(pool,actor,characters,this.chars.getInt16(row+26,true));
-   const controller=new NativeBoss2Controller(actor,tuning,ai,()=>this.release(actor),()=>this.finishBoss2Defeat(actor,tuning),()=>{
+   const controller=new NativeBoss2Controller(actor,tuning,ai,()=>this.release(actor),()=>this.finishFlyingBossDefeat(actor,tuning,9),()=>{
     if(!this.projectiles)throw Error('Native 0086F0 class 9 missile owner unavailable');
     this.projectiles.clearBossMissileTargets(actor);
    });
@@ -4136,13 +4136,13 @@ export class NativePlacedEnemies<T> {
   return {move:sample=>emitter?.move(point(sample)),stop:()=>{emitter?.stop();cue?.stop();}};
  }
  /** 039AC0(29) awards the common drops and experience, then freezes the body. */
- private finishBoss2Defeat(actor:NativePoolActor,tuning:DataView){
+ private finishFlyingBossDefeat(actor:NativePoolActor,tuning:DataView,kind:9|12){
   const {defeat}=this.bindings,body=actor.physics,placement=actor.eventPlacement;
-  if(!defeat||!body||!placement)throw Error('Native 039AC0 class 9 defeat owner unavailable');
+  if(!defeat||!body||!placement)throw Error(`Native 039AC0 class ${kind} defeat owner unavailable`);
   const recipe=new DataView(placement.buffer,placement.byteOffset,placement.byteLength);
   if(!(body.floorMask&0x0d000000)&&recipe.getInt16(3144,true)!==1){
-   if(!defeat.drop)throw Error('Native 038B30 class 9 drop owner unavailable');
-   defeat.drop(actor,false,9);
+   if(!defeat.drop)throw Error(`Native 038B30 class ${kind} drop owner unavailable`);
+   defeat.drop(actor,false,kind);
   }
   defeat.experience(tuning.getInt16(56,true),false);
   body.flags|=0x80;
@@ -4194,16 +4194,19 @@ export class NativePlacedEnemies<T> {
     queue.commands.set(transition==='expose'?[25,39,26,21,31]:[26,21,31]);
     queue.arguments.set(transition==='expose'?[191,192,194,0,0]:[194,0,0]);
     queue.extras.fill(0,0,queue.count);
-   }else controller.advanceAction(motion,clock,pose,collision,grenadeEffects.sound,enemyEffect,solveBody);
+   }else controller.advanceAction(coreFrame,collision,grenadeEffects.sound,ai.random,solveBody);
    return;
   }
   if(!controller.initialized){
    controller.initialize(motion,ai.random,boss12Flag,grenadeEffects.sound);
   }
+  if(controller.scriptDefeated())return;
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 03CF60 class 12 absent-target action unavailable');
   controller.advanceActor(clock,pose,collision);
-  if(actor.workView.getInt16(80,true)===0&&actor.workView.getInt16(190,true)===39)
-   throw Error('Native 013A30/014030 class 12 defeat action unavailable');
+  if(controller.beginDefeat()){
+   queue.readIndex=0;queue.count=2;
+   queue.commands.set([28,29]);queue.arguments.set([1,0]);queue.extras.fill(0,0,2);
+  }
   const model=actor.model!,channel=model.channels[0]!;
   const chargeWall=controller.advanceChargeContact(clock,pose,enemyEffect);
   if(chargeWall){
@@ -4252,6 +4255,11 @@ export class NativePlacedEnemies<T> {
    controller.firstSelection=false;
   }
   consumeNativeAiCommand(queue,({command,argument})=>{
+   if(command===29){
+    this.finishFlyingBossDefeat(actor,tuning,12);
+    controller.publishDefeat(motion);
+    return;
+   }
    if(command===21){
     controller.beginRotorWave(ai.random,grenadeEffects.sound);
     actor.workView.setInt16(190,21,true);
@@ -4454,7 +4462,7 @@ export class NativePlacedEnemies<T> {
    const {boss12Flag,loadAi,grenadeEffects,projectileDrops}=this.bindings;
    if(!boss12Flag||!loadAi||!grenadeEffects||!projectileDrops)throw Error('Native 03F350 class 12 owners unavailable');
    const [tuning,ai]=await Promise.all([this.enemyRow(id),this.ai??=loadAi(),
-    projectileDrops.prepare(NATIVE_BOSS12_MISSILE_DROPS.filter(drop=>drop>0))]);
+    projectileDrops.prepare(NATIVE_BOSS12_MISSILE_DROPS.filter(drop=>drop>0)),this.bindings.prepareDrops?.(record,12)]);
    return {row,tuning,ai};
   }
   if(type===73){

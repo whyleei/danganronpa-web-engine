@@ -389,6 +389,8 @@ try{
      for(const id of NATIVE_BOSS12_CUES)await cue(resolveNativeSe(sound,id),true);
      itemTable??=new NativeItemTable(await readTable('item'));
      for(const id of NATIVE_BOSS12_MISSILE_DROPS)if(id)await planPickup(itemTable.recipe(id));
+     const groups=nativeEnemyDropGroups(placement.data,12);
+     if(groups)for(const item of nativeEnemyDropDependencies(itemTable,groups))await planPickup(item);
     }
     const shield=nativeShieldEnemy(enemyType),scout=nativeScoutEnemy(enemyType),ordinary=nativeOrdinaryEnemy(enemyType),grenade=nativeGrenadeEnemy(enemyType),ball=nativeBallEnemy(enemyType),flying=nativeFlyingEnemy(enemyType);
     if(placement.type==='character'&&!hazardAssetsPlanned&&

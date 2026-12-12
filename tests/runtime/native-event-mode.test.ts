@@ -3194,8 +3194,8 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,kotodama,params,items,choices,aiCharacters,aiActions]=await Promise.all([
-   ...['maps','event','character','pchr','ptcl','enemy','kotodama','params','item'].map(name=>read(`data/_dat/${name}64.bnd`)),
+  const [maps,events,characters,models,effects,tuning,kotodama,params,items,level,choices,aiCharacters,aiActions]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','kotodama','params','item','level'].map(name=>read(`data/_dat/${name}64.bnd`)),
    ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
   ]);
   const tables=new NativeSceneTables(maps,events,characters,models),recipes=new NativeItemTable(items),{b,g,h,contexts}=fixture(1,0),game=b.game;
@@ -3215,12 +3215,27 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
   const random=NativeRandom.seeded(9),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
   const data=new NativeKotodamaReset(kotodama);data.reset(game);
   const cues:number[]=[],enemyEffectIds:number[]=[],hitKinds:(number|boolean)[][]=[],publishedFlags:number[]=[];
+  const defeatExperience:number[]=[],defeatDrops:number[][]=[];
   const paramView=new DataView(params.buffer,params.byteOffset,params.byteLength);
   const bigBangTuning=nativeBigBangTuning(paramView,Number(paramView.getBigUint64(24,true)));
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id),id=>publishedFlags.push(id),random,bigBangTuning);
+  const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,projectileRandom:NativeRandom.seeded(9),
    boss12Flag:(id,value)=>writeNativeScriptFlag(game.flags,id,value,g),
+   prepareDrops:async(record,kind)=>{
+    const groups=nativeEnemyDropGroups(record,kind);
+    if(groups)for(const item of nativeEnemyDropDependencies(recipes,groups))if(item.modelId>0)await prepareNativePickup(resources,particles,item);
+   },
+   defeat:{effect:unexpected,record:unexpected,drop:(actor,weak,kind)=>{
+    assert.equal(kind,12);assert.equal(weak,false);
+    const groups=nativeEnemyDropGroups(actor.eventPlacement!,kind)!;
+    defeatDrops.push([...groups]);
+    assert.deepEqual(rollNativeEnemyDrops(recipes,groups,weak,0,random),[]);
+   },experience:(amount,weak)=>{
+    assert.equal(weak,false);defeatExperience.push(amount);
+    game.awardEnemyExperience(amount,weak,b.world.flags,level);
+   }},
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(9),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
@@ -3229,7 +3244,6 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    projectileImpact:(position,selection,damaging)=>{
     hitKinds.push([selection,damaging]);shots.enemyProjectileImpact(position,selection,damaging);
    }});
-  const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
   try{
    const character=tables.characterByName(boss.name),bodyModel=character.body;
@@ -3445,10 +3459,10 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
     assert.equal(action(),command);
    };
    const authoredTuning=new DataView(tuning.buffer,tuning.byteOffset+Number(new DataView(tuning.buffer,tuning.byteOffset,tuning.byteLength).getBigUint64(24,true))+232*(76-5),232);
-   const hitRegion=(region:number,damage:number)=>{
+   const hitRegion=(region:number,damage:number,selection=0)=>{
     const angle=mineModel.heading+nativeEnemyHitProfile(authoredTuning,region).left+.05;
     const origin:WorldPoint=[mineModel.position[0]+4*Math.cos(angle),mineModel.position[1]+4*Math.sin(angle),mineModel.position[2]];
-    assert.ok(enemies.offerStandardHit(layer,origin,origin,region,damage,false,0));
+    assert.ok(enemies.offerStandardHit(layer,origin,origin,region,damage,false,selection));
     advancePoseAndSequence();
    };
    enemies.updateControllers(0,clock,pose,motion);
@@ -3460,10 +3474,10 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.deepEqual(Array.from({length:12},(_,i)=>mineBody.i16(112+4*i)),[148,10,31,53,76,105,106,107,127,133,139,145]);
    hitRegion(0,1000);
    assert.equal(health(),originalHp);assert.equal(action(),31);
+   const stillActive=()=>[...actors.ordered()].filter(actor=>actor instanceof NativePoolActor&&actor.id>=106&&actor.id<=116&&
+     actor.model?.parent===mineModel&&actor.model.channels[0]?.clip===1);
    for(const wave of [0,1]){
     assert.equal(mineController.wave,wave);
-    const stillActive=()=>[...actors.ordered()].filter(actor=>actor instanceof NativePoolActor&&actor.id>=106&&actor.id<=116&&
-     actor.model?.parent===mineModel&&actor.model.channels[0]?.clip===1);
     let enabledParts=stillActive();
     assert.equal(enabledParts.length,wave===0?3:6);
     if(wave===0){
@@ -3532,8 +3546,44 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.equal(mineBody.gravity,initialGravity);assert.equal(mineBody.flags&0x90,0);assert.equal(layer.stageFlags&1,0);
    assert.equal(spawned.size,6);assert.equal(seenSites.size,6);
    assert.deepEqual(cues.slice(mineCues).filter(id=>[526,527,1041].includes(id)),[526,1041,527]);
+   // The final shot's contact sample reduces the remaining HP. The original LIN then observes the same controller.
+   assert.equal(stillActive().length,11);
+   for(const part of stillActive())hitRegion(part.id-105,1);
+   reachAction(25);reachAction(39);
+   const check=decodeLinInstructions(lin).find(c=>c.opcode===0x7030&&c.operands[1]===0xd)!;
+   assert.equal(check.offset,3424);
+   const {jump,label}=readLinArgumentBlock(lin,check);
+   const checkDefeat=(defeated:boolean)=>{
+    const runner=new LinMachine(lin,{host:commands,work:game.work,flags:game.flags,nativeGlobals:g,stateOwnership:'shared'});
+    runner.enterBorrowed(check.offset);
+    assert.equal(runner.step().kind,defeated?'yield':'continue');
+    assert.equal(runner.pc,defeated?jump.nextOffset:label.nextOffset);
+   };
+   checkDefeat(false);
+   const save=new DataView(game.bytes.buffer,game.bytes.byteOffset,game.bytes.byteLength);
+   const experienceBefore=save.getInt32(0x28,true),remainingHp=health();
+   hitRegion(0,remainingHp,6);
+   tickBoss();
+   assert.equal(health(),remainingHp);
+   hitRegion(0,health()*2,2); // Class 12's authored resistance halves the shock round.
+   reachAction(28);
+   assert.equal(health(),0);assert.equal(layer.workView.getInt16(84,true),0);
+   assert.deepEqual(defeatExperience,[]);checkDefeat(false);
+   const rider=[...actors.ordered()].find(actor=>actor instanceof NativePoolActor&&actor.characterId===150);
+   assert.ok(rider instanceof NativePoolActor&&rider.model);
+   assert.equal(rider.model.parent,null);assert.equal(rider.model.i16(224),-1);
+   assert.equal(rider.model.channels[0]!.clip,181);
+   reachAction(29);
+   checkDefeat(true);
+   assert.ok(enemyEffectIds.includes(29)&&cues.includes(536));
+   assert.equal(mineBody.flags&0x80,0x80);
+   assert.equal(mineModel.flags&1,0);assert.ok(actors.owns(layer));
+   for(let i=0;i<4;i++)tickBoss();
+   assert.deepEqual(defeatExperience,[3000]);assert.deepEqual(defeatDrops,[[1,2]]);
+   assert.equal(save.getInt32(0x28,true),experienceBefore+3000);
    actors.releaseController(0);
    assert.ok([...spawned.keys()].every(actor=>!actors.owns(actor)));
+   assert.equal(actors.owns(rider),false);
    assert.deepEqual(hitKinds[0],[0,false]);
    assert.ok(hitKinds.some(([selection,damaging])=>selection===0&&damaging));
    hitKinds.length=0;
