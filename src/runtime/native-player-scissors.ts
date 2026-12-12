@@ -92,6 +92,16 @@ export class NativePlayerScissors<T>{
   this.releaseTrails(this.active.trails);
   this.active=undefined;
  }
+ /** 058C70 frees the attack/dodge trails and charge model before stopping +224. */
+ releaseScriptEffects(player:NativePoolActor){
+  const action=this.active?.player===player?this.active:undefined;
+  if(action)this.releaseTrails(action.trails);
+  this.releaseCharge(player);
+  if(action){
+   action.emitter?.stop();
+   this.active=undefined;
+  }
+ }
  private releaseCharge(player:NativePoolActor){
   if(this.chargeVisual?.player!==player)return;
   this.releaseTrail(this.chargeVisual.lease);this.chargeVisual=undefined;

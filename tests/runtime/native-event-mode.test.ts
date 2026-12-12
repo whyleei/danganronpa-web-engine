@@ -9200,13 +9200,22 @@ test('Steam form movies replace real player and companion parts at the native cu
    start:async id=>{music.push(id);playingCue=id;},stop:()=>assert.fail('Unexpected form transition stop')}});
   const motion=new NativeModelMotion(),pose=new NativeModelPose(pool),attackCues:number[]=[];
   const hitKinds:number[]=[],effectsPlayed:number[]=[];
+  const chargedStopsWithLiveTrail:boolean[]=[];
   const finisherDefeats:NativePoolActor[]=[];
   const particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const scissors=new NativePlayerScissors(pool,globals,params,characters,motion,NativeRandom.seeded(0),{
    cue:id=>attackCues.push(id),positioned:id=>attackCues.push(id),collision:()=>map,
    retainLock:a=>enemies.scissorLockLive(a),
    hit:(...args)=>{hitKinds.push(args[4]);return enemies.offerScissorHit(...args);},
-   effect:(id,position,heading)=>{effectsPlayed.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
+   effect:(id,position,heading)=>{
+    effectsPlayed.push(id);
+    const handle=particles.start(resources.effects.get(id)!,position,heading);
+    if(!handle||id!==NATIVE_CHARGED_SCISSOR_EFFECT)return handle;
+    return {...handle,stop:()=>{
+     chargedStopsWithLiveTrail.push([...actors.ordered()].some(actor=>actor.id===285));
+     handle.stop();
+    }};
+   },
   });
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,
    loadTuning:()=>read('data/_dat/enemy64.bnd'),playAttackCue:id=>attackCues.push(id),
@@ -9560,6 +9569,37 @@ test('Steam form movies replace real player and companion parts at the native cu
      assert.equal(actor.u16(36),0);assert.equal(actor.workView.getInt16(154,true),0);
      assert.equal(actors.size,onlyPlayerParts);assert.ok(attackCues.includes(136));
      assert.ok(effectsPlayed.includes(NATIVE_CHARGED_SCISSOR_EFFECT));
+
+     const controlFile=decodeLin(await read('data/_scr/ha/e61_008_002.lin'));
+     const freeze=decodeLinInstructionAt(controlFile,505);
+     assert.equal(freeze.opcode,0x7030);assert.deepEqual([...freeze.operands],[0,19,0,1,0,0,0,0]);
+     const controlVm=new LinMachine(controlFile,{work:b.game.work,flags:b.game.flags});
+     const control=new GameplayHost({scriptControl:paused=>playerUpdate.setScriptControl(paused)});
+     // 058C70's entry requires two live channels. Supply the second pooled
+     // channel for this focused interruption of the alternate form.
+     actor.model!.channels[1]??=pool.allocateChannel();
+     globals.word(0x80352c,2);actor.workView.setInt16(152,0,true);
+     scissors.advanceCharge(actor,clock);
+     const liveCharge=[...actors.ordered()].find(a=>a.id===286)!;
+     assert.ok(liveCharge&&actors.owns(liveCharge));
+     assert.deepEqual(control.execute(freeze,controlVm),{yield:false});
+     assert.equal(actor.u16(36),12);assert.equal(actors.owns(liveCharge),false);
+     playerUpdate.setScriptControl(false);actor.word(36,0);
+     globals.word(0x80352c,0);actor.workView.setInt16(154,3,true);
+     const earlierEffects=effectsPlayed.length;
+     for(let tick=0;tick<180&&effectsPlayed.length===earlierEffects;tick++)chargeFrames(false);
+     assert.equal(effectsPlayed.at(-1),NATIVE_CHARGED_SCISSOR_EFFECT);
+     assert.ok(effectsPlayed.length>earlierEffects);
+     const trail=[...actors.ordered()].find(a=>a.id===285)!;
+     assert.ok(trail&&actors.owns(trail));
+     const priorStops=chargedStopsWithLiveTrail.length;
+     assert.deepEqual(control.execute(freeze,controlVm),{yield:false});
+     assert.equal(actor.u16(36),12);assert.equal(actors.owns(trail),false);
+     assert.deepEqual(chargedStopsWithLiveTrail.slice(priorStops),[false]);
+     assert.equal(actors.size,onlyPlayerParts);
+     playerUpdate.setScriptControl(false);actor.word(36,0);
+     actor.workView.setInt16(154,0,true);
+
      const finisher=await read('data/_dat/chokkin64.bnd'),table=new DataView(finisher.buffer,finisher.byteOffset,finisher.byteLength);
      const styleDamage=table.getInt32(Number(table.getBigUint64(24,true)),true);
      for(const lethal of [false,true]){

@@ -46,7 +46,7 @@ export type NativePlayerUpdateOwners={
  playerForm?:Pick<NativePlayerFormChange<unknown>,'request'|'begin'|'beginArenaReturn'>;
  updateAlternateAura?:(actor:NativePoolActor,effect:number,replace:boolean)=>void;
  alternateGauge?:{gain:(charge:number)=>void;recharge:(progress:number,threshold:number,random:NativeRandom)=>void;drain?:(progress:number)=>void};
- scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'held'|'update'|'dodgePressed'|'dodge'|'advanceCharge'|'chargedAttack'|'releaseAction'|'maintainLock'|'requestLock'|'lockTarget'>;
+ scissors?:Pick<NativePlayerScissors<unknown>,'pressed'|'held'|'update'|'dodgePressed'|'dodge'|'advanceCharge'|'chargedAttack'|'releaseAction'|'releaseScriptEffects'|'maintainLock'|'requestLock'|'lockTarget'>;
  finisher?:Pick<NativePlayerFinisher,'request'|'update'|'cancel'>;
  playIdleVoice?:(id:number)=>void;
  playFootstep?:(id:number)=>void;
@@ -368,6 +368,7 @@ export class NativePlayerUpdate{
    for(const channel of [0,1])if(player.model!.channels[channel]!.clip!==25)
     requestNativePlayerMotion(player,25,channel,false,false,owners.motion);
    player.word(38,player.u16(36));player.word(36,12);
+   owners.scissors?.releaseScriptEffects(player);
   }
   for(const chaser of chasers)if(chaser instanceof NativePoolActor){
    const work=chaser.workView,flags=work.getUint32(112,true);
