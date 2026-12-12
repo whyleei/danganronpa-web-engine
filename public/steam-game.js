@@ -438,7 +438,7 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
        (!auraHandled&&players.player.workView.getUint32(220,true)))unavailable('058100 active player effect owner');
     }
     session.pickups.finish();
-    session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner);
+    session.placedEnemies.updateControllers(2,clock,poses,session.motionOwner,body=>currentSolver().advance(body,[],clock));
     if(g.readDword(0x313cd0))unavailable('031EB0 active transition effect');
    }
    session.towerChallenge.updateChallengeCamera(clock);

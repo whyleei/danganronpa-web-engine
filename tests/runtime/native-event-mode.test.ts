@@ -3276,7 +3276,7 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
      actor.model.flags&=~0x1000;motion.update(actor.model,clock);
     }
     enemies.updateControllers(1,clock,pose,motion);
-    enemies.updateControllers(2,clock,pose,motion);
+    enemies.updateControllers(2,clock,pose,motion,body=>{solver.advance(body,[],clock);});
    };
    for(let tick=0;tick<62;tick++){
     if(tick>0)enemies.updateControllers(0,clock,pose,motion);
@@ -3428,6 +3428,46 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.equal(wallCharger.workView.getInt16(190,true),52);
    assert.deepEqual([...wallQueue.commands.subarray(0,wallQueue.count)],[52]);
    actors.releaseController(0);
+   // Supply the native 55/190 entry. Flight, effect and drop markers come from the real motion bank.
+   const layer=await enemies.create(boss.data,boss.chunk);
+   assert.ok(layer instanceof NativePoolActor);
+   const mineController=actors.players.controllers[0];
+   assert.ok(mineController&&'queue' in mineController);
+   const mineQueue=mineController.queue as NativeAiQueueState;
+   mineQueue.commands.set([55,46]);mineQueue.arguments.set([190,171]);mineQueue.count=2;
+   const mineBody=layer.physics!,mineModel=layer.model!,initialGravity=mineBody.gravity;
+   const layerRecord=new DataView(boss.data.buffer,boss.data.byteOffset,boss.data.byteLength);
+   const home=[layerRecord.getFloat32(100,true),layerRecord.getFloat32(104,true)];
+   const sites=Array.from({length:6},(_,slot)=>[layerRecord.getFloat32(120+20*slot,true),layerRecord.getFloat32(124+20*slot,true)]);
+   const spawned=new Map<NativePoolActor,WorldPoint>(),seenSites=new Set<string>(),mineCues=cues.length;
+   let airborne=false;
+   player.flags&=~1;
+   for(let tick=0;tick<550&&layer.workView.getInt16(190,true)!==46;tick++){
+    for(const item of actors.ordered())if(item instanceof NativePoolActor&&item.physics&&item.model&&(item===layer||item.id===117)){
+     solver.advance(item.physics,[],clock);
+     for(let i=0;i<3;i++)item.model.position[i]=item.physics.position[i];
+    }
+    enemies.updateControllers(0,clock,pose,motion);
+    for(const item of actors.ordered())if(item instanceof NativePoolActor&&item.id===117){
+     if(!spawned.has(item)){
+      const origin:WorldPoint=[...item.model!.position];spawned.set(item,origin);
+      assert.deepEqual(origin,pose.bonePoint(mineModel,149,[0,0,0]));
+     }
+     const xy=[item.model!.position[0],item.model!.position[1]];
+     if(sites.some(site=>site[0]===xy[0]&&site[1]===xy[1]))seenSites.add(xy.join(','));
+    }
+    if(mineBody.verticalVelocity>0&&mineBody.position[2]>mineBody.groundHeight)airborne=true;
+    advancePoseAndSequence();
+   }
+   assert.ok(airborne);
+   assert.deepEqual([...mineModel.position].slice(0,2),home);
+   assert.equal(layer.workView.getInt16(190,true),46);
+   assert.equal(mineBody.gravity,initialGravity);assert.equal(mineBody.flags&0x90,0);assert.equal(layer.stageFlags&1,0);
+   assert.equal(spawned.size,6);assert.equal(seenSites.size,6);
+   assert.deepEqual(cues.slice(mineCues).filter(id=>[526,527,1041].includes(id)),[526,1041,527]);
+   actors.releaseController(0);
+   assert.ok([...spawned.keys()].every(actor=>!actors.owns(actor)));
+   player.flags|=1;
    actors.players.player=null;
    cues.length=0;
    const source=pool.allocate(bodyModel)!,weapon=pool.allocate(4,1)!;

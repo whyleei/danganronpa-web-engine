@@ -247,6 +247,11 @@ export class NativeEnemyProjectilePool<T>{
    entry.source.generation===owner.allocationGeneration&&entry.body.generation===entry.body.actor.allocationGeneration&&
    this.pool.lifecycle.owns(entry.body.actor)).length;
  }
+ /** 0155C0 counts only the existing mine tasks belonging to this boss lease. */
+ activeBossMines(owner:NativePoolActor){
+  return this.entries.filter(entry=>entry?.kind==='mine'&&entry.source.actor===owner&&
+   this.live(entry.source)&&this.live(entry.body)).length;
+ }
  /** 0086F0 clears targeting on surviving missiles fired by this controller. */
  clearBossMissileTargets(owner:NativePoolActor){
   for(const entry of this.entries)if(entry?.kind==='missile'&&entry.source.actor===owner&&

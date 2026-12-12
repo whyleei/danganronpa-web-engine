@@ -23,7 +23,7 @@ import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
 import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NATIVE_BOSS2_RESCUE_EFFECT,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
 import {NATIVE_BOSS12_MISSILE_DROPS,NATIVE_BOSS12_TYPE} from './native-boss12-assets.ts';
-import {NativeBoss12Combat} from './native-boss12-combat.ts';
+import {NativeBoss12Combat,type NativeBossBodySolve} from './native-boss12-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
@@ -4179,11 +4179,11 @@ export class NativePlacedEnemies<T> {
   controller.retireReinforcement();
  }
  private updateBoss12(controller:NativeBoss12Controller<T>,phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion,
-  collision:NativeMapCollision|null,player:NativeWorldActor|null){
+  collision:NativeMapCollision|null,player:NativeWorldActor|null,solveBody?:NativeBossBodySolve){
   const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle,{grenadeEffects,enemyEffect}=this.bindings;
   if(!actors.owns(actor)||!collision||!grenadeEffects||!enemyEffect)throw Error('Native 086100 class 12 owner unavailable');
   if(phase===1){advanceEnemyTimers(timers,clock);return;}
-  if(phase===2){controller.advanceAction(motion,clock,pose,collision,grenadeEffects.sound,enemyEffect);return;}
+  if(phase===2){controller.advanceAction(motion,clock,pose,collision,grenadeEffects.sound,enemyEffect,solveBody);return;}
   if(!controller.initialized){
    const {boss12Flag}=this.bindings;
    if(!boss12Flag)throw Error('Native 014790 class 12 flag owner unavailable');
@@ -4209,6 +4209,11 @@ export class NativePlacedEnemies<T> {
    tip[2]=base[2]; // 01732E–017333 uses bone 34's height for the firing axis.
    const missile=this.projectiles.launchBossMissile(actor,player,muzzle,base,tip,actor.workView.getInt16(200,true),NATIVE_BOSS12_MISSILE);
    if(missile)grenadeEffects.sound(520,[...model.position]);
+  }
+  if(actor.workView.getInt16(190,true)===55){
+   if(!this.projectiles)throw Error('Native 016FA0 mine registry unavailable');
+   controller.launchMarkedMine(ai.random,this.projectiles.activeBossMines(actor),grenadeEffects.sound,
+    (site,damage)=>this.launchBossMine(actor,site,damage,pose,clock));
   }
   if(controller.actionPending)return;
   if(queue.readIndex>=queue.count){
@@ -4238,7 +4243,7 @@ export class NativePlacedEnemies<T> {
    controller.startAction(command,argument,player,grenadeEffects.sound);
   });
  }
- updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion){
+ updateControllers(phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion,solveBody?:NativeBossBodySolve){
   if(this.bindings.callbacksEnabled?.()===false)return;
   if(phase===0&&this.rescueVoiceCooldown)this.rescueVoiceCooldown--;
   const actors=this.factory.pool.lifecycle,{controllers,player,chasers}=actors.players;
@@ -4260,7 +4265,7 @@ export class NativePlacedEnemies<T> {
   for(const [slot,controller] of controllers.entries()){
    if(!controller)continue;
    if(controller instanceof NativeBoss2Controller){this.updateBoss2(controller,phase,clock,pose,motion,collision,player);continue;}
-   if(controller instanceof NativeBoss12Controller){this.updateBoss12(controller,phase,clock,pose,motion,collision,player);continue;}
+   if(controller instanceof NativeBoss12Controller){this.updateBoss12(controller,phase,clock,pose,motion,collision,player,solveBody);continue;}
    if(controller instanceof NativeBigBangController){
     if(!actors.owns(controller.actor))throw Error('Native 041150 Big Bang controller actor released');
     continue;
