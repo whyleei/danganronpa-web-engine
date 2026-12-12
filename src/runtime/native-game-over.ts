@@ -188,7 +188,7 @@ export class NativeGameOver {
    if(phase===0){
     if(!scene.ready)return 1;
     lastFrame=g.readDword(0x802c90);
-    scene.start(source,sample(),lastFrame);
+    scene.start(source,sample(),lastFrame,this.liveActor(this.attackerLease));
     g.word(0x802be8,g.readWord(0x802be8)&~2);
     startFadeFromColor(this.fade,0,0,this.palette);
     if(party){this.showingRescue=true;this.rescue!.owner.showDanger();}

@@ -1585,12 +1585,13 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   if(input)gameOver.bindCinematic(new NativeDeathCinematic({
    eventCamera:binding.eventCamera,pool:actorPool,placement,creation:playerCreation,preload:characterPreloader,
    motion:motionOwner,characters,tables,readEvent:bytes,work22:()=>binding.game.work[22],cue:playEffect,
+   boss2ArmourPresent:attacker=>placedEnemies.boss2ArmourPresent(attacker),
    rescueVoice:()=>playEffect(binding.game.flags[474>>>5]&(1<<(474&31))?globals.random.inclusive(822,823):globals.random.inclusive(819,821)),
-   effect(id,actor,bone,clock){
+   effect(id,actor,bone,clock,heading){
     const resource=characterResources.effects.get(id);
     if(!eventPose||!actor.model||!resource)throw Error('Native 04BC30 death effect owner unavailable');
     eventPose.evaluate(actor.model,clock);
-    return particleRuntime.start(resource,eventPose.bonePoint(actor.model,bone,[0,0,0]));
+    return particleRuntime.start(resource,eventPose.bonePoint(actor.model,bone,[0,0,0]),heading);
    },
   }));
   if(deathRescue){

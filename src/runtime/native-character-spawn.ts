@@ -3693,6 +3693,11 @@ export class NativePlacedEnemies<T> {
   if(!(controller instanceof PlacedEnemyController))throw Error('Native 03FF60 rescue hit controller unavailable');
   controller.offerDeathRescue(ticks);
  }
+ boss2ArmourPresent(actor:NativePoolActor){
+  const actors=this.factory.pool.lifecycle,controller=actors.players.controllers.find(entry=>entry?.actor===actor);
+  if(!actors.owns(actor)||!(controller instanceof NativeBoss2Controller))throw Error('Native 04F5B0 class 9 attacker controller unavailable');
+  return controller.alternateArmour;
+ }
  offerHeavyImpact(actor:NativePoolActor,origin:Position,damage:number){
   const actors=this.factory.pool.lifecycle,controller=actors.players.controllers.find(entry=>entry?.actor===actor);
   if(!controller)return;

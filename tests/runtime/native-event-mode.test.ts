@@ -3841,6 +3841,69 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     // The registered controller owns the queue, actor HP and motion here.
     const owner=actors.players.controllers[0];
     assert.ok(owner instanceof NativeBoss2Combat);
+    const runDefeat=async(armoured:boolean,prepared:boolean)=>{
+     assert.equal(enemies.boss2ArmourPresent(registered),armoured);
+     const prior=new Set(actors.ordered()),sourceHit=target.hitSource,sourceDamage=target.u16(1370),sourceHidden=target.bytes[1372];
+     const savedFrame=globals.readDword(0x802c90);
+     const played:number[]=[],effects:[number,number][]=[],opened:string[]=[];
+     const outstanding=new Set<object>();
+     const deathParticles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(3));
+     const scene=new NativeDeathCinematic({eventCamera:b.eventCamera,pool,placement,creation:factory,preload:bossPreloader,motion,characters,tables,
+      async readEvent(path){opened.push(path);const source=await read(path);return prepared?prepareEventArtifact(source):source;},
+      work22:()=>0,boss2ArmourPresent:actor=>enemies.boss2ArmourPresent(actor),
+      cue:id=>played.push(id),effect(id,actor,bone,sample,heading){
+       assert.ok(actor.model&&resources.effects.has(id));
+       pose.evaluate(actor.model,sample);
+       const handle=deathParticles.start(resources.effects.get(id)!,pose.bonePoint(actor.model,bone,[0,0,0]),heading);
+       assert.ok(handle);
+       const token={};outstanding.add(token);effects.push([id,bone]);
+       return {...handle,stop:()=>{outstanding.delete(token);handle.stop();}};
+      }});
+     const fade={...b.fade,worldFlags:0},freshActors=()=>Array.from(actors.ordered()).filter(a=>!prior.has(a)) as NativePoolActor[];
+     let parked=false;
+     const gameOver=new NativeGameOver(globals,actors,characters,fade,readFadePalette(params),unexpected,{
+      menu:{prepare:()=>{},open:()=>true,advance:()=>undefined,dispose:()=>{}},
+      enter:()=>{parked=true;},leave:()=>{parked=false;},select:unexpected,
+     });
+     gameOver.bindCinematic(scene);
+     let checkedArmour=false;
+     try{
+      target.word(1370,8);target.bytes[1372]=0;target.hitSource={actor:registered,generation:registered.allocationGeneration};
+      gameOver.request(target);
+      assert.deepEqual(gameOver.presentation?.cues,[1154,1155]);
+      for(let frame=0;frame<700&&!gameOver.continuing;frame++){
+       if(!(globals.readWord(0x802be8)&2)){
+        globals.dword(0x802c90,globals.readDword(0x802c90)+1);
+        for(const a of freshActors())if(a.model){a.model.flags&=~0x1000;motion.update(a.model,clock);}
+        deathParticles.advanceEmitters(32);deathParticles.advanceParticles(32,1);
+       }
+       gameOver.advance(32);advanceFade(fade,32);
+       if(gameOver.deathWorld&&!scene.active)await scene.settled();
+       if(scene.active){
+        const copy=freshActors().find(a=>a.characterId===73);
+        assert.ok(copy?.model);
+        assert.equal(copy.model.channels[0]?.clip,24);
+        assert.equal(!!copy.attachments[0],armoured);
+        assert.equal(!!registered.attachments[0],armoured);
+        checkedArmour=true;
+       }
+      }
+      assert.ok(gameOver.continuing&&parked&&checkedArmour);
+      assert.deepEqual(effects.filter(([id])=>id===72||id===39),[[72,27],[72,54],[39,0]]);
+      assert.equal(played.filter(id=>id===343).length,1);
+      assert.deepEqual(opened,[1154,1155].map(id=>'data/_evt/'+tables.event(id).file));
+      assert.deepEqual(freshActors(),[]);
+      assert.equal(outstanding.size,0);
+     }finally{
+      gameOver.dispose();await gameOver.settled();
+      target.word(1370,sourceDamage);target.bytes[1372]=sourceHidden;target.hitSource=sourceHit;
+      globals.dword(0x802c90,savedFrame);
+     }
+     assert.equal(parked,false);
+     assert.equal(actors.players.player,target);
+     assert.equal(actors.players.controllers[0],owner);
+    };
+    await runDefeat(true,false);
     assert.equal(owner.playerSeparationRadius,Math.fround(2.9));
     assert.deepEqual(globals.controllerFocus?.point?.slice(0,2),[...registered.model!.position].slice(0,2));
     const state=registered.workView,primary=state.getInt16(80,true);
@@ -3940,6 +4003,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(action(),23);assert.equal(owner.exposureTicks,20);
     assert.ok(liveFlags().includes(1491));checkDialogueFlag(1064,1491);
     assert.equal(registered.attachments[0],null);assert.equal(actors.owns(face),false);
+    await runDefeat(false,true);
     assert.ok(effectIds.slice(transitionEffects).includes(55));
     assert.equal(cues.slice(transitionCues).filter(id=>id===355).length,1);
     until(()=>action()===23&&channel.clip===21);

@@ -14,10 +14,10 @@ import type {NativeEventCamera} from './native-event-animation.ts';
 
 export const NATIVE_DEATH_EVENT_PAIRS=[[1134,1135],[1136,1137],[1138,1139],[1140,1141],[1144,1145],[1146,1147],[1142,1143],[1148,1149],[1150,1151],
  [1152,1153],[1154,1155],[1156,1157],[1158,1159],[1160,1161],[1162,1163]] as const;
-export const NATIVE_DEATH_RUNTIME_VARIANTS=[0,1,2,3,4,5,6,7,8,13,14] as const;
-export const NATIVE_DEATH_CHARACTERS=[6,30,31,32,34,48,49,9,35,17,37,71,16,19,38,70,20,76,81] as const;
+export const NATIVE_DEATH_RUNTIME_VARIANTS=[0,1,2,3,4,5,6,7,8,10,13,14] as const;
+export const NATIVE_DEATH_CHARACTERS=[6,30,31,32,34,48,49,9,35,17,37,71,16,19,38,70,20,73,76,81] as const;
 export const NATIVE_DEATH_ATTACHMENT=19;
-export const NATIVE_DEATH_EFFECTS={attachment:59,rampage:105} as const;
+export const NATIVE_DEATH_EFFECTS={attachment:59,rampage:105,boss2Launch:72,boss2Impact:39} as const;
 export const NATIVE_DEATH_VARIANT_13={character:197,attachments:[[90,29],[95,98]]} as const;
 const basicAttackerCues=[151,1135,1137,1140,1141,1142,894];
 const shieldAttackerCues=[216,1135,1137,1140,1141,1142,894];
@@ -27,10 +27,11 @@ const rescuedPlayerClips=[87,89,87,89,87,89,87,105,107,91,91,91,91,91,101];
 const attackerCues=[basicAttackerCues,basicAttackerCues,basicAttackerCues,basicAttackerCues,shieldAttackerCues,shieldAttackerCues,
  [188,1150,1152,1153,1155,1156],[-1,1143,1144,1145],[264,1146,1147,1149]];
 const bigBangCues=[-1,576];
+const boss2Cues=[-1,341,343];
 const variant13Cues=[-1,524];
 const heroCues=[-1,1136,78,1148],companionCues=[75,1124];
-export const NATIVE_DEATH_CUES=[...new Set([1118,788,789,...heroCues,...companionCues,...attackerCues.flat(),...variant13Cues,...bigBangCues])].filter(id=>id>=0);
-const classByCharacter=new Map([[9,1],[35,24],[17,4],[37,26],[71,35],[16,3],[19,5],[38,27],[70,34],[20,6],[76,12]]);
+export const NATIVE_DEATH_CUES=[...new Set([1118,788,789,...heroCues,...companionCues,...attackerCues.flat(),...boss2Cues,...variant13Cues,...bigBangCues])].filter(id=>id>=0);
+const classByCharacter=new Map([[9,1],[35,24],[17,4],[37,26],[71,35],[16,3],[19,5],[38,27],[70,34],[20,6],[73,9],[76,12]]);
 type Source={variant:number;characterType:number};
 type ActorLease={actor:NativePoolActor;generation:number};
 type CameraEvent={resource:NativeEventDataResource;timeline:NativeEventTimeline};
@@ -38,7 +39,8 @@ type Bindings<T>={
  eventCamera:NativeEventCamera;pool:NativeActorPool<T>;placement:NativeActorPlacement;
  creation:NativePlayerCreation<T>;preload:NativeCharacterPreloader;motion:NativeModelMotion;
  characters:Uint8Array;tables:NativeSceneTables;readEvent:(path:string)=>Promise<Uint8Array>;
- work22:()=>number;cue:(id:number)=>void;effect:(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock)=>NativeEmitterHandle|undefined;
+ work22:()=>number;cue:(id:number)=>void;effect:(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock,heading:number)=>NativeEmitterHandle|undefined;
+ boss2ArmourPresent?:(attacker:NativePoolActor)=>boolean;
  rescueVoice?:()=>void;
 };
 
@@ -103,7 +105,8 @@ export class NativeDeathCinematic<T>{
       if(this.closed)return;
      }
     }
-    const effects=source.variant===8?Object.values(NATIVE_DEATH_EFFECTS):[NATIVE_DEATH_EFFECTS.attachment];
+    const {attachment,rampage,boss2Launch,boss2Impact}=NATIVE_DEATH_EFFECTS;
+    const effects=source.variant===8?[attachment,rampage]:source.variant===10?[attachment,boss2Launch,boss2Impact]:[attachment];
     for(const effect of effects){
      if(!b.pool.resources.effects.has(effect))await b.pool.resources.effect(effect);
      if(this.closed)return;
@@ -126,7 +129,7 @@ export class NativeDeathCinematic<T>{
    }
   })().finally(()=>{this.preparing=undefined;});
  }
- start(source:Source,clock:NativeWorldClock,frame:number){
+ start(source:Source,clock:NativeWorldClock,frame:number,attacker:NativePoolActor|null=null){
   if(!this.ready||this.playing||!this.cameraEvents.length)throw Error('Native 04DC90 departure before death resources prepared');
   const b=this.bindings,bits=b.work22(),playerBank=bits&1?5:bits&2?8:1;
   const ids=[1,4,source.characterType],banks=[playerBank,this.banks(4),this.banks(source.characterType)];
@@ -161,6 +164,11 @@ export class NativeDeathCinematic<T>{
     }
     return actor;
    });
+   // 04F5B0 reads the live controller before removing the duplicate's armour.
+   if(source.variant===10){
+    if(!attacker||!b.boss2ArmourPresent)throw Error('Native 04F5B0 class 9 attacker controller unavailable');
+    if(!b.boss2ArmourPresent(attacker))b.creation.releaseAttachment(this.actors[2],0);
+   }
    if(source.variant===13)this.attachVariant13(this.actors[2]);
    this.player=this.actors[0];
    const companion=this.actors[1].model!;
@@ -218,6 +226,13 @@ export class NativeDeathCinematic<T>{
   if(!attacker)throw Error('Native 04C340 death actor lost its primary channel');
   if(this.variant===8&&(attacker.flags&4)&&(attacker.commands&0x80000000))
    this.startEffect(NATIVE_DEATH_EFFECTS.rampage,enemy,25,clock);
+  if(this.variant===10&&(attacker.flags&4)){
+   if(attacker.commands&0x40000000){
+    this.startEffect(NATIVE_DEATH_EFFECTS.boss2Launch,enemy,27,clock);
+    this.startEffect(NATIVE_DEATH_EFFECTS.boss2Launch,enemy,54,clock);
+   }
+   if(attacker.commands&0x80000000)this.startEffect(NATIVE_DEATH_EFFECTS.boss2Impact,enemy,0,clock);
+  }
   this.motionCues(clock);
   if(this.waitingForRescue){
    if(!channel)throw Error('Native 04C490 rescue player channel missing');
@@ -267,7 +282,7 @@ export class NativeDeathCinematic<T>{
  finishFade(){this.bindings.cue(789);}
  private motionCues(clock:NativeWorldClock){
   const b=this.bindings;
-  const attacker=this.variant===14?bigBangCues:this.variant===13?variant13Cues:attackerCues[this.variant];
+  const attacker=this.variant===14?bigBangCues:this.variant===13?variant13Cues:this.variant===10?boss2Cues:attackerCues[this.variant];
   const markerCues=[heroCues,companionCues,attacker];
   for(let i=0;i<markerCues.length;i++){
    const actor=i===0?this.player:this.actors[i],channel=actor?.model?.channels[0];
@@ -275,12 +290,12 @@ export class NativeDeathCinematic<T>{
    markerCues[i].forEach((id,index)=>{
     if(id<0||!(channel.commands&(256<<index)))return;
     b.cue(id);
-    if(id===1124&&this.attachment)this.startEffect(NATIVE_DEATH_EFFECTS.attachment,this.attachment,2,clock);
+    if(id===1124&&this.attachment)this.startEffect(NATIVE_DEATH_EFFECTS.attachment,this.attachment,2,clock,0);
    });
   }
  }
- private startEffect(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock){
-  const emitter=this.bindings.effect(id,actor,bone,clock);
+ private startEffect(id:number,actor:NativePoolActor,bone:number,clock:NativeWorldClock,heading=actor.model?.heading??0){
+  const emitter=this.bindings.effect(id,actor,bone,clock,heading);
   if(emitter)this.emitters.push(emitter);
  }
  private async releaseEvents(){
