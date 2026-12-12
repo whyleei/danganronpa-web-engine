@@ -3426,6 +3426,7 @@ class NativeBoss12Controller<T> extends NativeBoss12Combat<T>{
  readonly ai:ClassZeroAi;
  private readonly projectiles:NativeEnemyProjectilePool<T>;
  firstSelection=true;
+ chargeRetried=false;
  constructor(actor:NativePoolActor,factory:NativePlayerCreation<T>,placement:NativeActorPlacement,characters:Uint8Array,
   tuning:DataView,ai:ClassZeroAi,projectiles:NativeEnemyProjectilePool<T>){
   const timers=new Float32Array(8);
@@ -4179,18 +4180,28 @@ export class NativePlacedEnemies<T> {
  }
  private updateBoss12(controller:NativeBoss12Controller<T>,phase:0|1|2,clock:NativeWorldClock,pose:NativeModelPose,motion:NativeModelMotion,
   collision:NativeMapCollision|null,player:NativeWorldActor|null){
-  const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle,{grenadeEffects}=this.bindings;
-  if(!actors.owns(actor)||!collision||!grenadeEffects)throw Error('Native 086100 class 12 owner unavailable');
+  const {actor,ai,timers,tuning,queue}=controller,actors=this.factory.pool.lifecycle,{grenadeEffects,enemyEffect}=this.bindings;
+  if(!actors.owns(actor)||!collision||!grenadeEffects||!enemyEffect)throw Error('Native 086100 class 12 owner unavailable');
   if(phase===1){advanceEnemyTimers(timers,clock);return;}
-  if(phase===2){controller.advanceAction(motion,clock.normalizedDelta,grenadeEffects.sound);return;}
+  if(phase===2){controller.advanceAction(motion,clock,pose,collision,grenadeEffects.sound,enemyEffect);return;}
   if(!controller.initialized){
    const {boss12Flag}=this.bindings;
    if(!boss12Flag)throw Error('Native 014790 class 12 flag owner unavailable');
    controller.initialize(motion,ai.random,boss12Flag,grenadeEffects.sound);
   }
   if(!(player instanceof NativePoolActor)||!player.model)throw Error('Native 03CF60 class 12 absent-target action unavailable');
-  controller.advanceActor(clock);
+  controller.advanceActor(clock,pose,collision);
   const model=actor.model!,channel=model.channels[0]!;
+  const chargeWall=controller.advanceChargeContact(clock,pose,enemyEffect);
+  if(chargeWall){
+   // 0158F9 clears the old action queue. 015939–01596E permits a single retry if the charge missed.
+   const retry=!chargeWall.hit&&!controller.chargeRetried;
+   queue.readIndex=0;queue.count=retry?4:1;
+   queue.commands.set(retry?[52,53,11,86]:[52]);
+   queue.arguments.set(retry?[184,100,182,183]:[184]);
+   queue.extras.fill(0,0,queue.count);
+   controller.chargeRetried||=retry;
+  }
   if(actor.workView.getInt16(190,true)===12&&(channel.flags&4)&&(channel.commands&0x02000000)){
    if(!this.projectiles)throw Error('Native 017270 missile registry unavailable');
    pose.evaluate(model,clock);

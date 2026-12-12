@@ -3214,7 +3214,7 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   const random=NativeRandom.seeded(9),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(random);
   const data=new NativeKotodamaReset(kotodama);data.reset(game);
-  const cues:number[]=[],hitKinds:(number|boolean)[][]=[],publishedFlags:number[]=[];
+  const cues:number[]=[],enemyEffectIds:number[]=[],hitKinds:(number|boolean)[][]=[],publishedFlags:number[]=[];
   const paramView=new DataView(params.buffer,params.byteOffset,params.byteLength);
   const bigBangTuning=nativeBigBangTuning(paramView,Number(paramView.getBigUint64(24,true)));
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id),id=>publishedFlags.push(id),random,bigBangTuning);
@@ -3224,7 +3224,7 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(9),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
-   enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
+   enemyEffect:(id,position,heading)=>{enemyEffectIds.push(id);return particles.start(resources.effects.get(id)!,position,heading);},
    projectileDrops:{prepare:async ids=>{for(const id of ids)await prepareNativePickup(resources,particles,recipes.recipe(id));},drop:unexpected},
    projectileImpact:(position,selection,damaging)=>{
     hitKinds.push([selection,damaging]);shots.enemyProjectileImpact(position,selection,damaging);
@@ -3318,6 +3318,116 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    const survivors=[...actors.ordered()];
    assert.equal(survivors.length,1);assert.equal(survivors[0],player);
    assert.equal(actors.players.controllerCount,0);
+   const publishBounds=(actor:NativePoolActor)=>{
+    const model=actor.model!,body=actor.physics!;
+    const shapes=Array.from({length:body.view.getInt32(1584,true)},(_,i)=>({
+     boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
+     localA:body.point(296+24*i),localB:body.point(308+24*i),
+    }));
+    model.flags&=~0x1000;
+    const bounds=refreshNativeActorBounds(actor,{shapes:()=>shapes,volumes:()=>({
+     count:0,ends:new Float32Array(actor.bytes.buffer,256,46*6),radii:new Float32Array(actor.bytes.buffer,72,46)}),
+     evaluatePose:()=>pose.evaluate(model,clock),bonePosition:(_model,bone,out,at)=>pose.bonePosition(model,bone,out,at)})!;
+    actor.bytes[68]=bounds.count;
+    return bounds;
+   };
+   // Supply the native queue's 11/182 entry directly with the real POST_ENM row.
+   const charger=await enemies.create(boss.data,boss.chunk);
+   assert.ok(charger instanceof NativePoolActor);
+   const chargeController=actors.players.controllers[0];
+   assert.ok(chargeController&&'queue' in chargeController);
+   const chargeQueue=chargeController.queue as NativeAiQueueState;
+   chargeQueue.commands.set([11,86]);chargeQueue.arguments.set([182,183]);chargeQueue.count=2;
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(charger.workView.getInt16(190,true),11);
+   assert.ok(charger.physics!.flags&0x10);
+   for(let tick=0;tick<600&&!cues.includes(513);tick++){
+    advancePoseAndSequence();
+    enemies.updateControllers(0,clock,pose,motion);
+   }
+   assert.ok(cues.includes(512)&&cues.includes(513),`charge cues ${cues}, clip ${charger.model!.channels[0]!.clip}`);
+   const chargeParts=[...actors.ordered()].filter(actor=>[262,263].includes(actor.id));
+   assert.equal(chargeParts.length,2);
+   assert.ok(chargeParts.every(actor=>actor.model?.parent===charger.model));
+   await preloader.prepare(1);
+   const chargePlayer=(await factory.createCharacter(1))!;
+   player.flags&=~1;
+   actors.players.player=chargePlayer;
+   game.nativeBoot.playerModelId=1;
+   bindNativePlayerMotionBanks(pool,chargePlayer,characters,1);
+   chargePlayer.workView.setInt32(248,-1,true);
+   pose.evaluate(charger.model!,clock);
+   placement.place(chargePlayer,pose.bonePoint(charger.model!,114,[0,0,0]),0);
+   publishBounds(chargePlayer);
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(chargePlayer.i16(1368),1);assert.equal(chargePlayer.i16(1370),8);
+   assert.equal(chargePlayer.hitSource?.actor,charger);assert.ok(chargePlayer.stageFlags&8);
+   const chargeImpactCount=enemyEffectIds.filter(id=>id===58).length;
+   assert.ok(chargeImpactCount>0);
+   const maximum=nativeMaximumHealth(params,game);
+   game.changePlayerHealth(maximum,maximum);
+   const damageUpdate=new NativePlayerUpdate(globals,game,params,NativeRandom.seeded(0),undefined,{
+    actors,motion,collision:()=>map,playHitVoice:id=>cues.push(id),updateWeaponCounter:()=>{},
+   });
+   damageUpdate.bindPose(pose);
+   damageUpdate.update(chargePlayer,clock);
+   assert.equal(game.playerHealth,maximum-1);
+   const before=[...charger.physics!.position];
+   solver.advance(charger.physics!,[],clock);
+   assert.notDeepEqual([...charger.physics!.position],before);
+   for(let i=0;i<3;i++)charger.model!.position[i]=charger.physics!.position[i];
+   chargePlayer.stageFlags&=~9;
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(chargePlayer.stageFlags&8,0);
+   assert.equal(enemyEffectIds.filter(id=>id===58).length,chargeImpactCount);
+   actors.players.player=player;
+   player.flags|=1;
+   factory.releaseAttachments(chargePlayer);
+   actors.release(chargePlayer);
+   for(let tick=0;tick<602&&charger.workView.getInt16(190,true)!==86;tick++){
+    advancePoseAndSequence();
+    enemies.updateControllers(0,clock,pose,motion);
+   }
+   assert.equal(charger.workView.getInt16(190,true),86);
+   assert.equal(charger.physics!.flags&0x10,0);
+   assert.ok(chargeParts.every(actor=>actor instanceof NativePoolActor&&!actors.owns(actor)));
+   actors.releaseController(0);
+   // Supply the body's contact bit to exercise the native wall recovery and retry queue.
+   const wallCharger=await enemies.create(boss.data,boss.chunk);
+   assert.ok(wallCharger instanceof NativePoolActor);
+   const wallController=actors.players.controllers[0];
+   assert.ok(wallController&&'queue' in wallController);
+   const wallQueue=wallController.queue as NativeAiQueueState;
+   wallQueue.commands[0]=11;wallQueue.arguments[0]=182;wallQueue.count=1;
+   enemies.updateControllers(0,clock,pose,motion);
+   wallCharger.physics!.contactFlags|=4;
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(wallCharger.workView.getInt16(190,true),52);
+   assert.equal(enemyEffectIds.filter(id=>id===58).length,chargeImpactCount+2);
+   assert.deepEqual([...wallQueue.commands.subarray(0,wallQueue.count)],[52,53,11,86]);
+   assert.equal(wallCharger.physics!.flags&0x10,0);
+   advancePoseAndSequence();
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.ok(wallCharger.physics!.verticalVelocity>0&&cues.includes(514));
+   for(let tick=0;tick<240&&wallCharger.workView.getInt16(190,true)===52;tick++){
+    solver.advance(wallCharger.physics!,[],clock);
+    for(let i=0;i<3;i++)wallCharger.model!.position[i]=wallCharger.physics!.position[i];
+    advancePoseAndSequence();
+    enemies.updateControllers(0,clock,pose,motion);
+   }
+   assert.ok(cues.includes(527));
+   assert.ok(enemyEffectIds.includes(106)&&enemyEffectIds.includes(139));
+   assert.equal(wallCharger.workView.getInt16(190,true),53);
+   for(let tick=0;tick<300&&wallCharger.workView.getInt16(190,true)===53;tick++){
+    advancePoseAndSequence();
+    enemies.updateControllers(0,clock,pose,motion);
+   }
+   assert.equal(wallCharger.workView.getInt16(190,true),11);
+   wallCharger.physics!.contactFlags|=4;
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(wallCharger.workView.getInt16(190,true),52);
+   assert.deepEqual([...wallQueue.commands.subarray(0,wallQueue.count)],[52]);
+   actors.releaseController(0);
    actors.players.player=null;
    cues.length=0;
    const source=pool.allocate(bodyModel)!,weapon=pool.allocate(4,1)!;
@@ -3341,19 +3451,6 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.equal(enemies.offerProjectileHit(mine,6),true);
    enemies.updateControllers(0,clock,pose,motion);
    assert.deepEqual(hitKinds,[[1,true],[6,false]]);
-   const publishBounds=(actor:NativePoolActor)=>{
-    const model=actor.model!,body=actor.physics!;
-    const shapes=Array.from({length:body.view.getInt32(1584,true)},(_,i)=>({
-     boneA:body.i16(112+4*i),boneB:body.i16(114+4*i),radius:body.f32(1400+4*i),
-     localA:body.point(296+24*i),localB:body.point(308+24*i),
-    }));
-    model.flags&=~0x1000;
-    const bounds=refreshNativeActorBounds(actor,{shapes:()=>shapes,volumes:()=>({
-     count:0,ends:new Float32Array(actor.bytes.buffer,256,46*6),radii:new Float32Array(actor.bytes.buffer,72,46)}),
-     evaluatePose:()=>pose.evaluate(model,clock),bonePosition:(_model,bone,out,at)=>pose.bonePosition(model,bone,out,at)})!;
-    actor.bytes[68]=bounds.count;
-    return bounds;
-   };
    const bounds=publishBounds(mine),muzzle=[bounds.ends[0]-.2,bounds.ends[1],(bounds.ends[2]+bounds.ends[5])/2];
    // Supply a single vertical capsule just outside the proximity radius but
    // within the former 1.45 probe. The real player radius is left intact.
