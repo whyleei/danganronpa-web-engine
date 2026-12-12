@@ -28,6 +28,7 @@ export type DialogueOptions={
  /** A port UI can prepare its window asynchronously. Native 7019 retries its
   * original PC until E3190 says the normal window can open. */
  windowReady?:()=>boolean;
+ suppressNormalWindow?:()=>boolean;
  resultWindow?:{open:(ready:()=>void)=>boolean;close:()=>boolean};
  /** Optional view over the shared script storage. */
  windowState?:DialogueWindowState;
@@ -157,7 +158,7 @@ export class DialogueHost implements LinHost {
       const result=this.options.resultWindow;
       if(!result)throw Error('Native 7019 result dialogue task owner unavailable');
       if(!result.open(()=>{this.visible=true;this.revision++;}))return {yield:true,nextOffset:c.offset};
-     }else if(!this.visible){
+     }else if(!this.visible&&!this.options.suppressNormalWindow?.()){
       if(this.options.windowReady&&!this.options.windowReady())return {yield:true,nextOffset:c.offset};
       this.options.onWindow?.(true);this.visible=true;
      }

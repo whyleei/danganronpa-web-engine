@@ -1226,6 +1226,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    nativeGlobals:globals,windowState:binding.dialogueWindow,scriptText:binding.scanMetadata,
    scriptIndicator:{show:(page,right,bottom)=>gameUi.showScriptDialogueIcon(page,right,bottom),hide:()=>gameUi.hideScriptDialogueIcon()},
    windowReady:dialoguePlayback.windowReady,
+   suppressNormalWindow:dialoguePlayback.suppressNormalWindow,
    resultWindow:{open:ready=>linFlash.openResultTalk(ready),close:()=>linFlash.closeResultTalk()},
    onWindow:open=>{
     dialoguePlayback.onWindow(open);

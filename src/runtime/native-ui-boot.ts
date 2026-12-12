@@ -412,11 +412,13 @@ export class NativeGameUi<T>{
  eventDialoguePlayback(){
   const g=this.globals,flags=()=>this.game.gameFlags.flags;
   const scriptOnly=()=>!!(g.readDword(0x76075c)&0x10000);
+  const suppressNormalWindow=()=>!!(g.readDword(0x7ebba4)&0x40000000);
   return {
-   windowReady:()=>scriptOnly()||!!(g.readDword(0x7ebba4)&0x40000000)||this.ui.dialogueWindowReady(flags(),g.readByte(0x2fcf68)!==0),
+   suppressNormalWindow,
+   windowReady:()=>this.ui.dialogueWindowReady(flags(),g.readByte(0x2fcf68)!==0),
    onWindow:(open:boolean)=>{
     this.live();
-    if(scriptOnly()||open&&(g.readDword(0x7ebba4)&0x40000000))return;
+    if(scriptOnly()||open&&suppressNormalWindow())return;
     this.ui.transitionDialogueWindow(flags(),open);
    },
    advanceUiPlayback:()=>{

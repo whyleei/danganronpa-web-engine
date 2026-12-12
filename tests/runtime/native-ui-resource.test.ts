@@ -240,7 +240,7 @@ test('Steam tentacle result waits for authored Flash and runs the failure LIN in
   const gameUi=new NativeGameUi(owner,b.game,g,new NativeFlashTable(await reader.bytes('data/_dat/FlashTexUV64.bnd')),()=>2);
   const window=gameUi.eventDialoguePlayback();
   const dialogue=new DialogueHost({nativeGlobals:globals,windowState:b.dialogueWindow,scriptText:b.scanMetadata,
-   windowReady:window.windowReady,onWindow:window.onWindow,onSpeaker:(next,previous)=>gameUi.changeDialogueSpeaker(names,next,previous)
+   windowReady:window.windowReady,suppressNormalWindow:window.suppressNormalWindow,onWindow:window.onWindow,onSpeaker:(next,previous)=>gameUi.changeDialogueSpeaker(names,next,previous)
   });
   const voices:number[]=[],waits:number[]=[];
   const gameplay=new GameplayHost({stopBgm:()=>{},voice:async voice=>{
@@ -903,6 +903,46 @@ test('Steam 7030/26 opens the authored kill list, scrolls, and commits its selec
    }finally{archive.clear();owner.dispose();}
   }
  }finally{await reader.close();}
+});
+test('Steam 7019 advances under the suppression flag without publishing an open protected window',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ const b=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+ const g=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+ let uploaded=0;
+ const {owner}=backend({resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:path=>reader.bytes(path),
+  texture:async source=>{const {width,height}=decodeNativeUiTexture(source);return {width,height,resource:++uploaded};}});
+ try{
+  const flash=new NativeFlashTable(await reader.bytes('data/_dat/FlashTexUV64.bnd'));
+  const playback=new NativeGameUi(owner,b.game,g,flash,()=>2).eventDialoguePlayback();
+  const source=await reader.bytes('data/_scr/ha/e00_000_200.lin');
+  await owner.prepareGlobals();
+  owner.initializeRootLinUi();
+  const record=owner.get(owner.protectedHandles[0]);
+  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+   const command=decodeLinInstructions(file).find(c=>c.opcode===0x7019&&c.operands[0]===1);
+   assert.ok(command);
+   const checks:boolean[]=[],opens:boolean[]=[];
+   const dialogue=new DialogueHost({windowState:b.dialogueWindow,
+    suppressNormalWindow:playback.suppressNormalWindow,
+    windowReady:()=>{checks.push(true);return playback.windowReady();},
+    onWindow:open=>{opens.push(open);playback.onWindow(open);}});
+   const enter=()=>new LinMachine(file,{entryOffset:command.offset,work:b.game.work,flags:b.game.flags,stateOwnership:'shared',host:dialogue});
+   g.dword(0x7ebba4,0x40000000);
+   const before=record.v.getUint32(128,true),suppressed=enter();
+   assert.equal(suppressed.step().kind,'yield');assert.equal(suppressed.pc,command.nextOffset);
+   assert.equal(b.dialogueWindow.open,false);assert.equal(b.dialogueWindow.openingTicks,640);
+   assert.equal(record.v.getUint32(128,true),before);
+   assert.deepEqual(checks,[]);assert.deepEqual(opens,[]);
+   g.dword(0x7ebba4,0);
+   const normal=enter();
+   assert.equal(normal.step().kind,'yield');assert.equal(normal.pc,command.nextOffset);
+   assert.equal(b.dialogueWindow.open,true);
+   assert.deepEqual(checks,[true]);assert.deepEqual(opens,[true]);
+   assert.equal(record.movie.frames[record.v.getUint32(128,true)].label,'fl_in');
+   playback.onWindow(false);
+   dialogue.reset();
+  }
+ }finally{owner.dispose();await reader.close();}
 });
 test('Steam 700C submits both protected indicators and observes native auto timing and voice completion',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
