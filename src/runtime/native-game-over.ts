@@ -152,11 +152,12 @@ export class NativeGameOver {
    }else if(phase===1&&!(this.fade.worldFlags&0x400000)){
     queue.pop();
    }else if(phase===2){
-    if(this.captured!.variant<0){
+    if(this.captured!.variant<0||!this.attackerLease){
+     // 04DC90 skips camera loads when 040190 found no directed attacker.
+     this.captured={...this.captured!,cues:[-1,-1]};
      if(!this.continueMode)throw Error('Native04DC90/04E370 continue screen unavailable');
      this.openContinue(queue);
-    }
-    else this.openCinematic(queue,this.captured!);
+    }else this.openCinematic(queue,this.captured!);
    }
    return 0;
   });

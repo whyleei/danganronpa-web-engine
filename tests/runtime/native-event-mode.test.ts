@@ -1499,7 +1499,7 @@ test('Steam 7030/15 clears the old fade and transfers a timer failure from the s
   const [source,characters,params,sound]=await Promise.all([
    'data/_scr/ha/e53_001_001.lin','data/_dat/character64.bnd','data/_dat/params64.bnd','data/_dat/sound64.bnd',
   ].map(path=>reader.bytes(path)));
-  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+  for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))])for(const directed of [false,true]){
    const {b,g,h,contexts}=fixture(1,0,{},async()=>source),{pool,players}=createNativePlayerFixture();
    await contexts.pop();h.commit([53,1,1],file);contexts.attachCurrent(file);
    const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
@@ -1519,12 +1519,13 @@ test('Steam 7030/15 clears the old fade and transfers a timer failure from the s
     assert.deepEqual([...failure.operands],[0,0x15,0,0,0,0,0,0]);
     session.machine.enterBorrowed(failure.offset);
     b.world.flags=0x800008;b.fade.progress=4096;globals.dword(0x7ebbc0,3);
+    if(directed)globals.dword(0x7ebbc4,4);
     const health=b.game.playerHealth;
     assert.equal(players.player,null);
     assert.deepEqual(session.update(32),{kind:'teardown',offset:309});
     assert.equal(presentationClears,1);
     assert.equal(b.world.flags,8);assert.equal(b.fade.progress,0);assert.equal(globals.readDword(0x7ebbc0),0);
-    assert.deepEqual(gameOver.presentation,{variant:-1,characterType:-1,cues:[-1,-1]});
+    assert.deepEqual(gameOver.presentation,directed?{variant:14,characterType:81,cues:[1162,1163]}:{variant:-1,characterType:-1,cues:[-1,-1]});
     await session.settled();assert.equal(h.depth,8);assert.equal(session.phase,'returned');assert.equal(clearCount,1);
     assert.equal(b.game.playerHealth,health);assert.equal(session.update(32),undefined);
     for(let frame=0;frame<33;frame++){
@@ -1532,6 +1533,7 @@ test('Steam 7030/15 clears the old fade and transfers a timer failure from the s
      if(b.world.flags&0x400000)advanceFade(b.fade,32);
     }
     assert.equal(menus,1);assert.equal(gameOver.continuing,true);assert.ok(globals.readWord(0x802be8)&2);
+    assert.deepEqual(gameOver.presentation?.cues,[-1,-1]);
    }finally{gameOver.dispose();ui.dispose();}
   }
  }finally{await reader.close();}
