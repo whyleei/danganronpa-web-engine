@@ -12,7 +12,7 @@ import {applyNativeActorSurface} from '../../src/runtime/native-player-post-moti
 import {writeNativeScriptFlag} from '../../src/runtime/native-script-globals.ts';
 import {NativeCharacterPreloader,NativeCharacterResources} from '../../src/runtime/native-character-preload.ts';
 import {decodeNativePlacedCharacter,nativeEnemyShockTiming,nativePlacedEnemyCue,NativePlacedEnemies,tagNativePlacedActor,NATIVE_ENEMY_NOTICE_MODEL} from '../../src/runtime/native-character-spawn.ts';
-import {NativeBoss2Combat,NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_BOOSTER_CUES} from '../../src/runtime/native-boss2-combat.ts';
+import {NativeBoss2Combat,NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_BOOSTER_CUES,NATIVE_BOSS2_RESCUE_CUE,NATIVE_BOSS2_RESCUE_EFFECT} from '../../src/runtime/native-boss2-combat.ts';
 import {applyNativeBigBangWeakPoint,nativeBigBangTuning,NativeBigBangImpact} from '../../src/runtime/native-big-bang-combat.ts';
 import {NativeBigBangEnding,NATIVE_BIG_BANG_END_LIN} from '../../src/runtime/native-big-bang-ending.ts';
 import {NativeScreenDistortion} from '../../src/runtime/native-screen-effects.ts';
@@ -3326,6 +3326,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
   const defeatDrops:{actor:NativePoolActor;groups:readonly[number,number]}[]=[],experience:number[]=[];
   const dancePositions:WorldPoint[]=[],danceCues:number[]=[];
+  const rescuePositions:WorldPoint[]=[],rescueCues:number[]=[];
+  let rescueCueStops=0,rescueEffectStops=0;
   let danceEmitterStops=0,danceCueStops=0,scissorCharges=0;
   const data=new NativeKotodamaReset(kotodama);data.reset(b.game);
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id));
@@ -3349,12 +3351,21 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
    retainAttackCue:(id,kind)=>{
     const view=new DataView(params.buffer,params.byteOffset,params.byteLength);
+    if(id===NATIVE_BOSS2_RESCUE_CUE){
+     rescueCues.push(nativePlacedEnemyCue(view,Number(view.getBigUint64(24,true)),id,kind));
+     return {stop:()=>{rescueCueStops++;}};
+    }
     danceCues.push(nativePlacedEnemyCue(view,Number(view.getBigUint64(24,true)),id,kind));
     return {stop:()=>{danceCueStops++;}};
    },
    enemyEffect:(id,position,heading)=>{
     effectIds.push(id);
     const emitter=particles.start(resources.effects.get(id)!,position,heading);
+    if(id===NATIVE_BOSS2_RESCUE_EFFECT&&emitter){
+     rescuePositions.push([...position]);
+     return {...emitter,move:next=>{rescuePositions.push([...next]);emitter.move(next);},
+      stop:()=>{rescueEffectStops++;emitter.stop();}};
+    }
     if(id===54&&emitter){
      dancePositions.push([...position]);
      return {...emitter,move:next=>{dancePositions.push([...next]);emitter.move(next);},
@@ -3843,7 +3854,9 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     // The registered controller owns the queue, actor HP and motion here.
     const owner=actors.players.controllers[0];
     assert.ok(owner instanceof NativeBoss2Combat);
-    const runDefeat=async(armoured:boolean,prepared:boolean)=>{
+    const rescueParams=new DataView(params.buffer,params.byteOffset,params.byteLength);
+    const rescueDuration=rescueParams.getInt32(Number(rescueParams.getBigUint64(24,true))+1316,true);
+    const runDefeat=async(armoured:boolean,prepared:boolean,rescueInput=false)=>{
      assert.equal(enemies.boss2ArmourPresent(registered),armoured);
      const prior=new Set(actors.ordered()),sourceHit=target.hitSource,sourceDamage=target.u16(1370),sourceHidden=target.bytes[1372];
      const savedFrame=globals.readDword(0x802c90);
@@ -3862,43 +3875,68 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
        return {...handle,stop:()=>{outstanding.delete(token);handle.stop();}};
       }});
      const fade={...b.fade,worldFlags:0},freshActors=()=>Array.from(actors.ordered()).filter(a=>!prior.has(a)) as NativePoolActor[];
-     let parked=false;
+     const rescueUi=new NativeUiResources({worldFlags:()=>b.world.flags,resolve:(file,kind)=>nativeUiResourcePath(file,kind,3),load:read,
+      texture:async data=>{const image=decodeNativeUiTexture(data);return {width:image.width,height:image.height,resource:image};},
+      releaseTexture:()=>{},occupied:()=>false});
+     const rescue=new NativeDeathRescue(rescueUi,b.game,globals,params,{cue:id=>played.push(id),startClock:()=>undefined,hud:()=>{}});
+     const previousChaser=globals.readWord(0x7b9366),previousSpeed=globals.readFloat(0x7b93cc),previousHealth=b.game.playerHealth;
+     let parked=false,revived=false;
      const gameOver=new NativeGameOver(globals,actors,characters,fade,readFadePalette(params),unexpected,{
       menu:{prepare:()=>{},open:()=>true,advance:()=>undefined,dispose:()=>{}},
       enter:()=>{parked=true;},leave:()=>{parked=false;},select:unexpected,
      });
      gameOver.bindCinematic(scene);
+     if(rescueInput){
+      globals.word(0x7b9366,4);globals.float(0x7b93cc,1);
+      gameOver.bindRescue({owner:rescue,spendBattery:unexpected,revive(player,attacker){
+       assert.equal(player,target);assert.equal(attacker,registered);assert.equal(parked,false);
+       b.game.changePlayerHealth(1-b.game.playerHealth,1);
+       enemies.offerDeathRescue(attacker!,rescueDuration);revived=true;
+      }});
+     }
      let checkedArmour=false;
+     const clips=new Set<number>();
      try{
       target.word(1370,8);target.bytes[1372]=0;target.hitSource={actor:registered,generation:registered.allocationGeneration};
       gameOver.request(target);
       assert.deepEqual(gameOver.presentation?.cues,[1154,1155]);
-      for(let frame=0;frame<700&&!gameOver.continuing;frame++){
+      for(let frame=0;frame<1300&&!gameOver.continuing&&(!revived||gameOver.presentation);frame++){
        if(!(globals.readWord(0x802be8)&2)){
         globals.dword(0x802c90,globals.readDword(0x802c90)+1);
         for(const a of freshActors())if(a.model){a.model.flags&=~0x1000;motion.update(a.model,clock);}
         deathParticles.advanceEmitters(32);deathParticles.advanceParticles(32,1);
        }
-       gameOver.advance(32);advanceFade(fade,32);
-       if(gameOver.deathWorld&&!scene.active)await scene.settled();
+       const sample=rescue.status,press=sample.stage==='attempt'&&sample.remaining-32<=sample.timing!.narrowStart;
+       gameOver.advance(32,{rescue:press});advanceFade(fade,32);
+       if(gameOver.deathWorld){if(!scene.active)await scene.settled();await rescue.settled();}
        if(scene.active){
         const copy=freshActors().find(a=>a.characterId===73);
         assert.ok(copy?.model);
-        assert.equal(copy.model.channels[0]?.clip,24);
+        clips.add(copy.model.channels[0]!.clip);
         assert.equal(!!copy.attachments[0],armoured);
         assert.equal(!!registered.attachments[0],armoured);
         checkedArmour=true;
        }
       }
-      assert.ok(gameOver.continuing&&parked&&checkedArmour);
-      assert.deepEqual(effects.filter(([id])=>id===72||id===39),[[72,27],[72,54],[39,0]]);
-      assert.equal(played.filter(id=>id===343).length,1);
+      assert.ok(checkedArmour);
+      assert.deepEqual([...clips],rescueInput?[24,25]:[24]);
+      if(rescueInput){
+       assert.ok(revived&&!parked&&!gameOver.presentation);
+       assert.equal(b.game.playerHealth,1);assert.ok(played.includes(1122));
+       assert.ok(target.physics!.ignoreMask&0x1000000);
+      }else{
+       assert.ok(gameOver.continuing&&parked);
+       assert.deepEqual(effects.filter(([id])=>id===72||id===39),[[72,27],[72,54],[39,0]]);
+       assert.equal(played.filter(id=>id===343).length,1);
+      }
       assert.deepEqual(opened,[1154,1155].map(id=>'data/_evt/'+tables.event(id).file));
       assert.deepEqual(freshActors(),[]);
       assert.equal(outstanding.size,0);
      }finally{
-      gameOver.dispose();await gameOver.settled();
+      gameOver.dispose();await gameOver.settled();rescueUi.dispose();
       target.word(1370,sourceDamage);target.bytes[1372]=sourceHidden;target.hitSource=sourceHit;
+      globals.word(0x7b9366,previousChaser);globals.float(0x7b93cc,previousSpeed);
+      if(rescueInput)b.game.changePlayerHealth(previousHealth-b.game.playerHealth,1);
       globals.dword(0x802c90,savedFrame);
      }
      assert.equal(parked,false);
@@ -4014,6 +4052,32 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(state.getInt16(80,true),primary);
     until(()=>action()===26&&channel.clip===20);
     assert.equal(owner.armourHealth,300);assert.equal(owner.guardHealth,600);
+    assert.equal(actors.players.controllers[0],owner);
+
+    const bossHealth=state.getInt16(80,true),bossGeneration=registered.allocationGeneration;
+    await runDefeat(false,true,true);
+    const body=registered.physics!;
+    body.position[2]=Math.fround(body.groundHeight+5);
+    registered.stageFlags|=1;
+    phase2();
+    assert.equal(action(),49);assert.equal(body.position[2],body.groundHeight);
+    assert.equal(registered.stageFlags&1,0);
+    assert.deepEqual(rescueCues,[NATIVE_BOSS2_RESCUE_CUE]);
+    for(let tick=0;tick<3;tick++){phase0();phase2();}
+    assert.equal(channel.clip,21);assert.equal(action(),49);
+    assert.equal(rescuePositions.length,1);
+    assert.deepEqual(rescuePositions[0],pose.bonePoint(registered.model!,66,[0,0,0]));
+    enemies.offerDeathRescue(registered,rescueDuration);
+    const stunDelay=Math.trunc(rescueDuration*1.5+90)*2;
+    for(let tick=0;tick<stunDelay;tick++){phase0();phase2();}
+    assert.equal(action(),49);assert.equal(rescueCueStops,0);
+    phase0();phase2();
+    assert.equal(rescueCueStops,1);assert.equal(rescueEffectStops,1);
+    assert.deepEqual(rescueCues,[NATIVE_BOSS2_RESCUE_CUE]);
+    assert.ok(rescuePositions.length>1);
+    until(()=>action()===67&&channel.clip===20);
+    assert.equal(state.getInt16(80,true),bossHealth);
+    assert.equal(registered.allocationGeneration,bossGeneration);
     assert.equal(actors.players.controllers[0],owner);
 
     until(()=>![23,25,26,37,39,83].includes(action()));

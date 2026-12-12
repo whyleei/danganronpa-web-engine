@@ -21,7 +21,7 @@ import {findNativeCameraWorldActor} from './native-camera-collision.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import type {NativePlayerOwners} from './native-scene-lifecycle.ts';
-import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
+import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NATIVE_BOSS2_RESCUE_EFFECT,NativeBoss2Combat,type NativeBossDanceEffect,type NativeBossFlightArena} from './native-boss2-combat.ts';
 import type {NativeEventDataResource} from './native-event-resource.ts';
 import {nativeControllerCameraActor} from './native-scene-lifecycle.ts';
 import {NativeBigBangController,NATIVE_BIG_BANG_MODELS,NATIVE_BIG_BANG_EFFECTS,type NativeBigBangBindings} from './native-big-bang-combat.ts';
@@ -3690,6 +3690,7 @@ export class NativePlacedEnemies<T> {
   if(!actors.owns(actor))return;
   const controller=actors.players.controllers.find(entry=>entry?.actor===actor);
   if(!controller)return;
+  if(controller instanceof NativeBoss2Controller){controller.offerDeathRescue(ticks);return;}
   if(!(controller instanceof PlacedEnemyController))throw Error('Native 03FF60 rescue hit controller unavailable');
   controller.offerDeathRescue(ticks);
  }
@@ -4014,12 +4015,22 @@ export class NativePlacedEnemies<T> {
     }else this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
    }
    publishDialogue();
+   const {enemyEffect,retainAttackCue}=this.bindings;
    controller.advanceFlightAction(clock,motion,()=>{
-    const {enemyEffect}=this.bindings,body=actor.physics;
+    const body=actor.physics;
     if(!enemyEffect||!body)throw Error('Native 026530 class 9 death effect owner unavailable');
     const [x,y,z]=body.position,{random}=controller.ai;
     enemyEffect(NATIVE_BOSS2_DEFEAT_EFFECT,[f(x+random.float(-1.5,1.5)),f(y+random.float(-1.5,1.5)),f(z+random.float(.5,2.5))],body.heading);
-   });
+   },actor.workView.getInt16(190,true)===49&&enemyEffect&&retainAttackCue?{
+    retainCue:(id,position)=>retainAttackCue(id,9,position),
+    point:bone=>{
+     const model=actor.model;
+     if(!model)throw Error('Native 02AA70 class 9 rescue model unavailable');
+     pose.evaluate(model,clock);
+     return pose.bonePoint(model,bone,[0,0,0]);
+    },
+    emit:enemyEffect,
+   }:undefined);
    const point=controller.cameraFocus();
    if(point)surfaceGlobals.controllerFocus={point,source:{actor,generation:actor.allocationGeneration}};
    return;
@@ -4335,7 +4346,7 @@ export class NativePlacedEnemies<T> {
    await this.prepareBoss2Booster();
    const {resources}=this.factory.pool;
    for(const id of [NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,
-    NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_SCISSOR_EFFECT])
+    NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_SCISSOR_EFFECT,NATIVE_BOSS2_RESCUE_EFFECT])
     if(!resources.effects.has(id))await resources.effect(id);
    await this.prepareBossMissiles();
    await this.prepareBossShells();

@@ -16,6 +16,8 @@ export const NATIVE_BOSS2_DEFEAT_EFFECT=29;
 export const NATIVE_BOSS2_DANCE_EFFECT=54;
 export const NATIVE_BOSS2_DANCE_CUE=50010;
 export const NATIVE_BOSS2_SCISSOR_EFFECT=122;
+export const NATIVE_BOSS2_RESCUE_EFFECT=43;
+export const NATIVE_BOSS2_RESCUE_CUE=289;
 export const NATIVE_BOSS2_BOOSTER_CUES=[335,336] as const;
 export const NATIVE_BOSS2_ACTION_CUES=[302,338,340,344,345,347,355,356,357,358] as const;
 
@@ -31,7 +33,9 @@ const flightPrograms=new Map<number,Int32Array>([
  [129,clipProgram(17)],[130,clipProgram(23)],[131,Int32Array.of(8,8,28,28,0,0,11,0,75)],[132,clipProgram(32)],
  [133,Int32Array.of(28,156,0,1,8,120,75)],
  [134,clipProgram(134)],[135,clipProgram(135)],[136,clipProgram(136)],[137,clipProgram(137)],[138,clipProgram(165)],
- [20,NATIVE_DANCE_ACTION_SEQUENCE],[32,clipProgram(52)],[139,clipProgram(138)],[140,clipProgram(139)],[141,clipProgram(140)],
+ [20,NATIVE_DANCE_ACTION_SEQUENCE],[32,clipProgram(52)],[64,Int32Array.of(29,51,0,0,11,0,75)],
+ [176,Int32Array.of(73,NATIVE_BOSS2_RESCUE_CUE,29,49,0,1,8,1,59,NATIVE_BOSS2_RESCUE_EFFECT,0,66,9,0,74,75)],
+ [139,clipProgram(138)],[140,clipProgram(139)],[141,clipProgram(140)],
  [143,clipProgram(125)],
 ]);
 const launcherCommands=new Map<number,number>([[53,-1],[54,340],[86,-1],[87,-1],[88,345],[89,-1],[90,347],[91,-1]]);
@@ -46,7 +50,13 @@ type FlightOrbit=OrbitBase&({kind:'target';target:NativePoolActor;generation:num
 type FlightManeuver={kind:'rise';point:WorldPoint;velocity:number}
  |{kind:'dive';direction:WorldPoint;start:WorldPoint;span:number;height:number;endZ:number;speed:number;blend:number;braking:boolean};
 export type NativeBossDanceEffect={move:(clock:NativeWorldClock)=>void;stop:()=>void};
-type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;dance?:NativeBossDanceEffect;deathBurstTicks?:number;faceTarget:boolean;heading:number};
+type RetainedCue={stop():void};
+type RescuePresentation={
+ retainCue(id:number,position:()=>WorldPoint):RetainedCue|undefined;
+ point(bone:number):WorldPoint;
+ emit(id:number,point:WorldPoint,heading:number):NativeEmitterHandle|undefined;
+};
+type FlightAction={sequence:NativeAiSequenceState;move?:FlightMove;orbit?:FlightOrbit;maneuver?:FlightManeuver;dance?:NativeBossDanceEffect;cue?:RetainedCue;effect?:{handle:NativeEmitterHandle;bone:number};deathBurstTicks?:number;faceTarget:boolean;heading:number};
 export type NativeBossFlightArena={center:WorldPoint;camera:WorldPoint;target?:NativePoolActor;
  randomInclusive?:(minimum:number,maximum:number)=>number};
 
@@ -86,7 +96,7 @@ type BossActionQueue={
 };
 const exposed=(action:number)=>action===39||action===83;
 const blocksExposure=(action:number)=>action===23||action===25||action===26||action===37||exposed(action);
-type BossHit={priority:number;selection:number;damage:number;origin:WorldPoint};
+type BossHit={priority:number;selection:number;damage:number;origin:WorldPoint;rescueDuration?:number};
 
 /** Class 9's distinct armour pools and pending-hit ordering. 00B430 seeds
  * them from ENEMY64; the actor work still owns the current action and HP. */
@@ -237,6 +247,11 @@ export class NativeBoss2Combat{
     break;
    }
    case 37:program=32;boost=-1;break;
+   case 49:
+    variables[0]=Math.trunc(f(f(argument*1.5)+90));
+    program=176;boost=-1;
+    break;
+   case 67:program=64;break;
    case 27:
     if(!options.startDance)throw Error('Native 0295F0 class 9 Dance effect owner unavailable');
     dance=options.startDance();
@@ -330,12 +345,16 @@ export class NativeBoss2Combat{
 
  /** 041C40 → 041C00 → 03D880 runs 02BFE0 before displacement and finishes
   * on either the sequence terminator or the authored move's step threshold. */
- advanceFlightAction(clock:NativeWorldClock,motion:NativeModelMotion,deathBurst?:()=>void){
+ advanceFlightAction(clock:NativeWorldClock,motion:NativeModelMotion,deathBurst?:()=>void,rescue?:RescuePresentation){
   const task=this.flight;
   if(!task)return true;
   const {actor}=this,model=actor.model,body=actor.physics,channel=model?.channels[0];
   this.reflectionReceiver(actor);
   if(!model||!body||!channel)throw Error('Native 0270D0 flight actor released');
+  if(task.effect){
+   if(!rescue)throw Error('Native 02AA70 class 9 effect pose owner unavailable');
+   task.effect.handle.move(rescue.point(task.effect.bone));
+  }
   if(task.deathBurstTicks!==undefined){
    if(task.deathBurstTicks<=0){
     if(!deathBurst)throw Error('Native 026530 class 9 death effect owner unavailable');
@@ -355,6 +374,16 @@ export class NativeBoss2Combat{
     return channel.flags;
    },
    playCue:id=>this.booster!.sound(id,[...model.position]),
+   retainCue:id=>{
+    if(!rescue)throw Error('Native 02BFE0 class 9 retained cue owner unavailable');
+    task.cue?.stop();task.cue=rescue.retainCue(id,()=>[...model.position]);
+   },
+   stopRetainedCue:()=>{task.cue?.stop();task.cue=undefined;},
+   startEffect:(id,slot,bone)=>{
+    if(!rescue||slot!==0)throw Error('Native 02BAD0 class 9 effect owner unavailable');
+    const handle=rescue.emit(id,rescue.point(bone),model.heading);
+    if(handle)task.effect={handle,bone};
+   },
   },delta);
   if(task.dance&&!finished)task.dance.move(clock);
   if(task.maneuver){
@@ -456,7 +485,7 @@ export class NativeBoss2Combat{
  }
 
  /** 00E360/00E3A0 retire the current task before replacing or releasing it. */
- clearFlightAction(){const task=this.flight;this.flight=undefined;task?.dance?.stop();}
+ clearFlightAction(){const task=this.flight;this.flight=undefined;task?.dance?.stop();task?.cue?.stop();task?.effect?.handle.stop();}
 
  /** 003C90 → class 9 virtual +512 / 007910. Add commands to the caller's
   * ordinary AI queue so it keeps native ordering and capacity. */
@@ -557,9 +586,17 @@ export class NativeBoss2Combat{
  }
  /** 0376A0/0377E0 keep the highest priority and report the first offer. */
  offerArmourHit(selection:number,priority:number,damage:number,origin:Readonly<WorldPoint>){
-  if((this.pendingHit?.priority??-1)>=priority)return false;
+  return this.offerHit({selection,priority,damage,origin:[...origin]});
+ }
+ /** 04DAF0 calls the same priority-10 hit mailbox as other scripted impacts. */
+ offerDeathRescue(duration:number){
+  if(!Number.isInteger(duration)||duration<=0)throw Error('Native 038A90 class 9 rescue duration unavailable');
+  return this.offerHit({selection:12,priority:10,damage:0,origin:[0,0,0],rescueDuration:duration});
+ }
+ private offerHit(hit:BossHit){
+  if((this.pendingHit?.priority??-1)>=hit.priority)return false;
   const first=this.pendingHit===null;
-  this.pendingHit={selection,priority,damage,origin:[...origin]};
+  this.pendingHit=hit;
   return first;
  }
  /** 009920 reduces the guard before attempting a damaging armour hit. */
@@ -621,11 +658,22 @@ export class NativeBoss2Combat{
   if(this.hitEffectCooldown)this.hitEffectCooldown--;
   const hit=this.pendingHit,work=this.actor.workView;
   if(!hit||work.getInt16(80,true)<=0)return;
-  if(hit.selection===17)this.actor.stageFlags&=~1;
+  if(hit.selection===12||hit.selection===17)this.actor.stageFlags&=~1;
   if(this.actor.stageFlags&1)return;
   const priority=hit.selection&&hit.priority===2?1:hit.priority;
   if(priority===2)throw Error('Native 0379A0 class 9 weak-point cue unavailable');
   this.pendingHit=null;
+  if(hit.selection===12){
+   const body=this.actor.physics;
+   if(!body||hit.rescueDuration===undefined||!startAction)throw Error('Native 00B4B0 class 9 rescue owner unavailable');
+   body.position[2]=body.groundHeight;
+   const action=work.getInt16(190,true);
+   if(action!==49&&action!==92){
+    this.queue.clear();this.queue.push(49,hit.rescueDuration);this.queue.push(67,0);
+    startAction();
+   }
+   return;
+  }
   if(hit.selection===15||hit.selection===16)
    return {origin:hit.origin,selection:hit.selection,damaging:this.hitGuard(priority,hit.damage)};
   if(hit.selection===17){this.hitFinisher(hit.damage,startAction);return;}
