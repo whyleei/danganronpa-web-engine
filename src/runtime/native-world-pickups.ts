@@ -315,13 +315,21 @@ export class NativeWorldPickups<T>{
   if(!this.live(this.candidate)||player!==this.pool.lifecycle.players.player){this.candidate=undefined;return;}
   const candidate=this.candidate,{actor,item}=candidate;
   if(this.live(this.collected))throw Error('Native 058100 previous pickup still pending');
+  let kind=item.kind;
+  if(kind===15){
+   // 05E11F acknowledges the file box without scheduling 058100 collection.
+   this.candidate=undefined;
+   this.bindings.play(23);
+   return;
+  }
   const difficulty=this.bindings.difficulty();
-  let kind=item.kind,amount=item.amounts[difficulty];
+  let amount=item.amounts[difficulty];
   if(kind===19){
    if(amount===undefined||!this.bindings.acquireSkill)throw Error('Native 05DCD0 skill reward owner unavailable');
    this.bindings.acquireSkill(amount);
    this.collected=candidate;
    this.candidate=undefined;
+   actor.stageFlags|=0x10;
    return;
   }
   if(amount===undefined||kind!==11&&!nativePickupSupported(kind))throw Error(`Native 05DCD0 pickup type ${kind} unavailable`);

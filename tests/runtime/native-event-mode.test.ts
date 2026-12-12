@@ -12571,6 +12571,7 @@ test('Steam 702C skill pickups use the shared reward task and return their actor
     actor.update!(actor,{integerDelta:32,floatingDelta:32,normalizedDelta:1});
     pickups.activate(player);
     assert.equal(b.game.hasAcquiredSkill(skill),true);assert.equal(b.game.hasSkill(skill),false);
+    assert.equal(actor.stageFlags&0x10,0x10);
     assert.equal(b.game.flags[flag>>>5]&(1<<(flag&31)),0);
     pickups.finish();
     assert.equal(pool.lifecycle.owns(actor),false);
@@ -12756,6 +12757,20 @@ test('actual 702C resolves the POST_TBX item name, collects ammo and honors the 
     alternate.discard();
     for(let i=0;i<300&&effects.pools.emitterCount;i++){effects.advanceEmitters(32);effects.advanceParticles(32,1);}
     assert.equal(effects.pools.emitterCount,0);assert.equal(pool.lifecycle.size,1);
+
+    const fileBoxRecipe=new NativeItemTable(itemTable).recipe(35);
+    assert.equal(fileBoxRecipe.kind,15);assert.equal(fileBoxRecipe.modelId,388);
+    await prepareNativePickup(resources,effects,fileBoxRecipe);
+    const fileBox=pickups.create(healthRow,fileBoxRecipe,310)!;
+    const rewardCount=rewards.length;
+    for(let i=0;i<3;i++)player.model!.position[i]=fileBox.actor.model!.position[i];
+    player.workView.setUint32(100,0x100,true);fileBox.actor.update!(fileBox.actor,clock);
+    pickups.activate(player);pickups.finish();
+    assert.equal(cues.at(-1),23);assert.equal(rewards.length,rewardCount);
+    assert.equal(fileBox.actor.stageFlags&0x10,0);assert.equal(b.game.flags[310>>>5]&(1<<(310&31)),0);
+    assert.equal(pool.lifecycle.owns(fileBox.actor),true);assert.notEqual(fileBox.actor.model!.channels[0]!.clip,2);
+    const cueCount=cues.length;pickups.activate(player);pickups.finish();assert.equal(cues.length,cueCount);
+    fileBox.discard();assert.equal(pool.lifecycle.size,1);
 
     const medalRow=new NativeEventFile(extra).placements().find(row=>row.type==='tbx'&&row.group===3&&row.id===4)!;
     const medal=new NativeItemTable(itemTable).forPlacement(medalRow)!;
