@@ -4160,6 +4160,10 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     enemies.offerHeavyImpact(registered,guardedContact,100);phase2();
     assert.equal(owner.armourHealth,guardedArmour);
     assert.equal(meleeImpacts.length,1);assert.equal(meleeCues.length,1);
+    const blastEffects=effectIds.length,blastCues=cues.length;
+    assert.equal(hit(0,4,9999,8),true);phase2();
+    assert.equal(owner.armourHealth,guardedArmour);
+    assert.equal(effectIds.length,blastEffects);assert.equal(cues.length,blastCues);
     contact(4);phase0();phase2();
     assert.equal(state.getInt16(80,true),primary);
     until(()=>action()===26&&channel.clip===20);

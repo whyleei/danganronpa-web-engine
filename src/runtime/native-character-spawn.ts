@@ -3389,7 +3389,7 @@ class NativeBoss2Controller extends NativeBoss2Combat{
  }
  /** 008860 checks the class 9 action gate before the shared angular test. */
  offerStandardHit(origin:Position,region:number,damage:number,selection:number){
-  if(!Number.isInteger(selection)||selection<0||selection>6)throw Error('Native 0371A0 class 9 weapon branch unavailable: '+selection);
+  if(!Number.isInteger(selection)||selection<0||(selection>6&&selection!==8))throw Error('Native 0371A0 class 9 weapon branch unavailable: '+selection);
   const {model,workView:work}=this.actor,action=work.getInt16(190,true);
   if(!model||!Number.isInteger(region)||region<0||region>=46)throw Error('Native 008860 class 9 hit region unavailable');
   let priority=0;
@@ -3467,6 +3467,11 @@ export class NativePlacedEnemies<T> {
   this.bindings=bindings;
   if(bindings.surfaceGlobals)this.projectiles=new NativeEnemyProjectilePool(factory.pool,bindings.placement,bindings.surfaceGlobals,(actor,origin,region,forced,hitKind)=>{
    const target=factory.pool.lifecycle.players.controllers.find(c=>c?.actor===actor);
+   if(target instanceof NativeBoss2Controller&&!forced){
+    // 064A50 → 03FC20 uses the regular hit slot and power 9999 for a null attacker.
+    target.offerStandardHit(origin,region,9999,8);
+    return;
+   }
    if(!(target instanceof PlacedEnemyController))return; // 02F5F0 skips an absent work+264 controller.
    if(forced){
     if(!bindings.grenadeEffects)throw Error('Native02FA5D grenade enemy damage table unavailable');
