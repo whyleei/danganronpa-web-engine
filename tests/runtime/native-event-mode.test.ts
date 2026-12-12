@@ -3226,9 +3226,15 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
   const pose=new NativeModelPose(pool),motion=new NativeModelMotion(),clock={integerDelta:32,floatingDelta:32,normalizedDelta:1};
   const solver=new NativeBodySolver(new NativeBodyFloorProbe(map,0),nativePhysicsBootConfiguration());
   try{
-   const bodyModel=tables.characterByName(boss.name).body;
-   for(const id of [bodyModel,1,4,256])await resources.model(id);
-   await enemies.prepareBossMines();await shots.prepare();
+   const character=tables.characterByName(boss.name),bodyModel=character.body;
+   const preloader=new NativeCharacterPreloader(characters,resources,state);
+   await preloader.prepare(character.id);
+   for(const id of [90,95,106,116,117,143,244,312,321])assert.ok(resources.models.has(id));
+   for(const id of [79,89])assert.ok(resources.motions.has(id));
+   for(const id of [106,139,NATIVE_BOSS_MINE_EFFECT])assert.ok(resources.effects.has(id));
+   assert.equal([...actors.ordered()].length,0);
+   for(const id of [1,4,256])await resources.model(id);
+   await shots.prepare();
    const source=pool.allocate(bodyModel)!,player=pool.allocate(1)!,weapon=pool.allocate(4,1)!;
    placement.place(source,boss.position,2);player.flags|=1;
    const recipe=new DataView(boss.data.buffer,boss.data.byteOffset,boss.data.byteLength);

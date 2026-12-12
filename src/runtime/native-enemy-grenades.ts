@@ -11,6 +11,7 @@ import type {NativeRandom} from './native-random.ts';
 import type {WorldPoint} from './native-world-state.ts';
 import type {NativeEmitterHandle} from './native-bpe-runtime.ts';
 import type {NativeModelPose} from './native-model-pose.ts';
+import {NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES} from './native-boss12-assets.ts';
 
 export const NATIVE_ENEMY_GRENADE_MODELS=[43,258] as const;
 export const NATIVE_ENEMY_GRENADE_MOTION=48;
@@ -25,9 +26,7 @@ export const NATIVE_FLYING_PROJECTILE_EFFECTS=[46,86,87,88,89] as const;
 export const NATIVE_FLYING_PROJECTILE_CUES=[180,247,248] as const;
 export const NATIVE_HAZARD_SPLASH_MODELS=[673,679] as const;
 export const NATIVE_HAZARD_SPLASH_CUE=670;
-export const NATIVE_BOSS_MINE_MODELS=[117,312] as const;
-export const NATIVE_BOSS_MINE_EFFECT=151;
-export const NATIVE_BOSS_MINE_CUES=[1042,1043] as const;
+export {NATIVE_BOSS_MINE_MODELS,NATIVE_BOSS_MINE_EFFECT,NATIVE_BOSS_MINE_CUES} from './native-boss12-assets.ts';
 export const NATIVE_BOSS_MISSILE_MODELS=[83,269] as const;
 export const NATIVE_BOSS_MISSILE_BOUNDS=56;
 export const NATIVE_BOSS_MISSILE_BLAST_EFFECT=106;

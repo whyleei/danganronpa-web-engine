@@ -1,5 +1,6 @@
 import {decodeNativeEffect} from './native-effect-resource.ts';
 import {decodeNativeBnc} from './bnc-model.ts';import {BncAnimation} from './bnc-animation.ts';
+import {NATIVE_BOSS12_TYPE,NATIVE_BOSS12_CHILDREN,NATIVE_BOSS12_MODELS,NATIVE_BOSS12_MOTIONS,NATIVE_BOSS12_EFFECTS} from './native-boss12-assets.ts';
 class Table {
  readonly bytes:Uint8Array;readonly v:DataView;constructor(bytes:Uint8Array){this.bytes=bytes;this.v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);}
  need(p:number,n:number){if(!Number.isSafeInteger(p)||p<0||n<0||p+n>this.bytes.length)throw Error('Native character preload table outside source');}
@@ -228,6 +229,14 @@ export class NativeCharacterPreloader{
  if(id>=1&&id<=3){if(variant){const mode=this.state.work22(),index=mode&1?1:mode&2?2:0;for(const bank of [[1,6],[5,7],[8,6]][index])await this.prepareMotionSet(bank);}if(this.state.flag(499)){await this.resources.model(11);await this.resources.model(13);}if(this.state.flag(500)===1){for(const n of [237,238,239])await this.resources.motion(n);await this.resources.model(250);}}
  else{const bank=read(26);if(bank>0)await this.prepareMotionSet(bank);}
  this.trace.push({character:id,stage:'dependencies'});const list=this.chars.ptr(56);if(list){const key=read(2);for(let i=0;i<65536;i++){const p=this.chars.ptr(list+i*8);if(!p)break;if(this.chars.i16(p)!==key)continue;for(let q=p+2,j=0;j<65536;j++,q+=4){const value=this.chars.i16(q);if(!value)break;await this.prepareDependency(value,this.chars.i16(q+2));}break;}}
+ if(read(2)===NATIVE_BOSS12_TYPE){
+  // 014790 and the mine action allocate these directly. Keep browser I/O
+  // in the prepass so the first controller frame can bind resident parts.
+  for(const model of NATIVE_BOSS12_MODELS)await this.resources.model(model);
+  for(const motion of NATIVE_BOSS12_MOTIONS)if(!this.resources.motions.has(motion))await this.resources.motion(motion);
+  for(const child of NATIVE_BOSS12_CHILDREN)await this.prepare(child,0);
+  for(const effect of NATIVE_BOSS12_EFFECTS)await this.resources.effect(effect);
+ }
  this.trace.push({character:id,stage:'ready'});}finally{this.visiting.delete(id);}}
 }
 
