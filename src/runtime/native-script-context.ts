@@ -30,12 +30,17 @@ export class NativeScriptContexts {
  get borrowed(){return this.view.getUint8(this.at()+28)===1&&!this.frame().externalFile;}
  get coordinates(){return this.host.coordinates;}
  get events():readonly NativeContextEvent[]{return this.frame().events;}
- /** 09EDB0 checks the current slot, installed event mode, then older frames. */
+ /** 09EDB0 checks the current LIN, the installed event or global slots,
+  * and then older LIN frames. An empty global slot does not stop the search. */
  eventForTimeControl(id:number):NativeContextResource|undefined{
   const local=this.events.find(event=>event.id===id)?.resource;
   if(local)return local;
   if(this.activeEvent)return this.activeEvent;
-  if(this.globals.scriptFlags&0x40000000)throw Error('Native 09EDB0 detached EV lookup unavailable');
+  for(let slot=0x769a70-BASE;slot<0x769af0-BASE;slot+=32){
+   if(this.view.getUint8(slot+24)!==(id&255))continue;
+   if(this.view.getBigUint64(slot,true))throw Error('Native 09EDB0 populated global EV slot owner unavailable');
+   break;
+  }
   for(let depth=this.host.depth+1;depth<8;depth++){
    const resource=this.frames[depth]?.events.find(event=>event.id===id)?.resource;
    if(resource)return resource;

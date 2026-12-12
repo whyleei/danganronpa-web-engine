@@ -83,6 +83,7 @@ export class EventScriptSession {
    const routed:LinHost={
     execute:(c,m)=>{const effect=this.adapters.dialogue?.execute(c,m)??host.execute(c,m);if(effect)return effect;if(c.opcode===0x7029){
      const id=c.operands[0]*256+c.operands[1],mode=c.operands[2];
+     if(mode>1)return {yield:false};
      if(contexts&&this.adapters.timeControl){
       const resource=contexts.eventForTimeControl(id);
       if(!(resource instanceof NativeEventDataResource))throw Error('Native 09EDB0 event clock owner unavailable');

@@ -480,7 +480,16 @@ test('Steam 7029 resolves the current slot before the installed EV and older LIN
    active.timeControl.releaseRequested=false;
    run();assert.equal(local.timeControl.releaseRequested,true);assert.equal(active.timeControl.releaseRequested,false);
    await contexts.releaseEvent(65);contexts.activeEvent=null;
+   const storage=new DataView(h.state.globals.buffer,h.state.globals.byteOffset,h.state.globals.byteLength);
+   const detached=0x769a70-0x760750;
+   storage.setUint8(detached+24,65);
+   g.scriptFlags=(g.scriptFlags|0x40000000)>>>0;
    run();assert.equal(older.timeControl.releaseRequested,true);
+   storage.setBigUint64(detached,1n,true);
+   assert.throws(()=>contexts.eventForTimeControl(65),/populated global EV slot/);
+   const ignored={...command,operands:Uint8Array.of(0,65,2)};
+   assert.deepEqual(host.execute(ignored,vm),{yield:false});
+   storage.setBigUint64(detached,0n,true);
   }finally{contexts.activeEvent=null;await active.dispose();await contexts.pop(0);await contexts.pop(0);}
  }finally{await reader.close();}
 });

@@ -995,9 +995,12 @@ export class NativeContextCommands {
   }
   if(c.opcode===0x7029){
    if(!m||m.file!==this.contexts.file)throw Error('Native 09EDB0 LIN/context owner mismatch');
+   const mode=c.operands[2];
+   // 09EF12–09EF33 only dereferences the resolved event for modes 0 and 1.
+   if(mode>1)return {yield:false};
    const resource=this.contexts.eventForTimeControl(word(c.operands));
    if(!(resource instanceof NativeEventDataResource))throw Error('Native 09EDB0 event clock owner unavailable');
-   controlNativeEventTime(resource.timeControl,c.operands[2]);
+   controlNativeEventTime(resource.timeControl,mode);
    return {yield:false};
   }
   if(selector===0xf)return this.pointDrop(c,m);
