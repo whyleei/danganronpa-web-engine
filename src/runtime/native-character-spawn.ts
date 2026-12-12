@@ -3218,8 +3218,12 @@ class PlacedEnemyController {
    if(target.stageFlags&1)continue;
    if(!(target.flags&1)){
     const controller=frame.controllers.find(c=>c?.actor===target);
-    if(controller&&!(controller instanceof PlacedEnemyController))throw Error('Native03FF60 enemy melee reaction owner unavailable');
-    controller?.offerEnemyMelee([...model.position],impact,damage);
+    if(controller instanceof NativeBoss2Controller){
+     const mask=target.flags&this.attackMask;
+     if(mask&0x804)controller.offerArmourHit(this.attackKind,10,mask&0x800?damage:Math.imul(damage,this.kind===3?200:20),impact);
+    }
+    else if(controller instanceof PlacedEnemyController)controller.offerEnemyMelee([...model.position],impact,damage);
+    else if(controller)throw Error('Native03FF60 enemy melee reaction owner unavailable');
     break;
    }
    if(target!==frame.player&&!frame.chasers.includes(target))throw Error('Native035A00 player-side reaction owner unavailable');
@@ -3268,7 +3272,9 @@ class PlacedEnemyController {
    if(mask&1)this.attack!.playCue(81);
   }else if(mask&0x804){
    const controller=frame.controllers.find(c=>c?.actor===target);
-   if(controller instanceof PlacedEnemyController)controller.offerHeavyImpact(impact,mask&0x800?damage:Math.imul(damage,20));
+   const power=mask&0x800?damage:Math.imul(damage,20);
+   if(controller instanceof NativeBoss2Controller)controller.offerArmourHit(10,10,power,impact);
+   else if(controller instanceof PlacedEnemyController)controller.offerHeavyImpact(impact,power);
   }
   return true;
  }
@@ -3702,6 +3708,7 @@ export class NativePlacedEnemies<T> {
  offerHeavyImpact(actor:NativePoolActor,origin:Position,damage:number){
   const actors=this.factory.pool.lifecycle,controller=actors.players.controllers.find(entry=>entry?.actor===actor);
   if(!controller)return;
+  if(controller instanceof NativeBoss2Controller&&actors.owns(actor)){controller.offerArmourHit(10,10,damage,origin);return;}
   if(!(controller instanceof PlacedEnemyController)||!actors.owns(actor))throw Error('Native 03FF60 heavy impact controller unavailable');
   controller.offerHeavyImpact(origin,damage);
  }
@@ -4012,6 +4019,11 @@ export class NativePlacedEnemies<T> {
       if(!this.bindings.scissorCharge)throw Error('Native 057400 class 9 scissor gauge owner unavailable');
       this.bindings.scissorCharge();
      }
+    }else if(contact.selection===7){
+     const {impact,grenadeEffects}=this.bindings,model=actor.model;
+     if(!impact||!grenadeEffects||!model)throw Error('Native 0379A0 class 9 melee presentation unavailable');
+     impact(contact.origin,7);
+     grenadeEffects.sound(101,[...model.position]);
     }else this.bindings.projectileImpact?.(contact.origin,contact.selection,contact.damaging,0);
    }
    publishDialogue();

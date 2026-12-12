@@ -677,6 +677,15 @@ export class NativeBoss2Combat{
   if(hit.selection===15||hit.selection===16)
    return {origin:hit.origin,selection:hit.selection,damaging:this.hitGuard(priority,hit.damage)};
   if(hit.selection===17){this.hitFinisher(hit.damage,startAction);return;}
+  // 0371A0: the class 9 slots for 7, 8 and 10 all reach 0099C0.
+  // Kind 10 reuses kind 7's susceptibility and 0379A0 only presents kind 7.
+  if(hit.selection===7||hit.selection===8||hit.selection===10){
+   const resistance=work.getInt16(hit.selection===8?226:224,true);
+   const damage=Math.trunc(Math.imul(hit.damage,resistance)/100);
+   const damaging=this.hitArmour(priority,damage);
+   if(hit.selection===7)return {origin:hit.origin,selection:7,damaging};
+   return;
+  }
   if(hit.selection<0||hit.selection>6)throw Error('Native 0371A0 class 9 unsupported hit kind '+hit.selection);
   const damage=Math.trunc(Math.imul(hit.damage,work.getInt16(210+2*hit.selection,true))/100);
   const applied=hit.selection<=3?this.hitArmour(priority,damage):hit.selection===4&&this.hitDance(priority,damage,startAction);

@@ -34,7 +34,7 @@ import {bindNativePlayerMotionBanks,requestNativeActorMotion,requestNativePlayer
 import {refreshNativeActorBounds} from '../../src/runtime/native-actor-bounds.ts';
 import {NativeModelMotion} from '../../src/runtime/native-model-motion.ts';
 import {NativeModelPose} from '../../src/runtime/native-model-pose.ts';
-import {NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
+import {NATIVE_PLAYER_HIT_EFFECT,NativePlayerUpdate} from '../../src/runtime/native-player-update.ts';
 import {NativePlayerFormChange,NativePlayerAura,NATIVE_FORM_EFFECT,NATIVE_FORM_MOVIES} from '../../src/runtime/native-player-form-change.ts';
 import {NativePlayerScissors,NATIVE_CHARGED_SCISSOR_EFFECT,NATIVE_SCISSOR_CHARGE_AURAS,NATIVE_SCISSOR_EFFECT,NATIVE_SCISSOR_MODELS} from '../../src/runtime/native-player-scissors.ts';
 import {NativePlayerFinisher} from '../../src/runtime/native-player-finisher.ts';
@@ -3423,6 +3423,7 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
   const selectedDrop=NATIVE_BOSS_MISSILE_DROPS[NativeRandom.seeded(seed).inclusive(0,3)];
   const random=NativeRandom.seeded(seed),particles=new NativeBpeRuntime<ReturnType<typeof decodeBtx>>(NativeRandom.seeded(0));
   const cues:number[]=[],effectIds:number[]=[],impacts:number[]=[],drops:number[]=[],guards:number[]=[];
+  const meleeImpacts:WorldPoint[]=[],meleeCues:WorldPoint[]=[];
   const defeatDrops:{actor:NativePoolActor;groups:readonly[number,number]}[]=[],experience:number[]=[];
   const dancePositions:WorldPoint[]=[],danceCues:number[]=[];
   const rescuePositions:WorldPoint[]=[],rescueCues:number[]=[];
@@ -3447,7 +3448,8 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     experience:(amount,weak)=>{assert.equal(weak,false);experience.push(amount);}},
    loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(19),
     difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
-   grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
+   grenadeEffects:{enemyDamage:0,explode:unexpected,sound:(id,position)=>{cues.push(id);if(id===101)meleeCues.push(position);}},
+   impact:(position,selection)=>{assert.equal(selection,7);meleeImpacts.push([...position]);shots.enemyImpact(position,selection);},
    retainAttackCue:(id,kind)=>{
     const view=new DataView(params.buffer,params.byteOffset,params.byteLength);
     if(id===NATIVE_BOSS2_RESCUE_CUE){
@@ -4147,6 +4149,17 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(cues.slice(transitionCues).filter(id=>id===355).length,1);
     until(()=>action()===23&&channel.clip===21);
     until(()=>action()===83);
+    const guardedArmour=owner.armourHealth,guardedContact=pointAt(0),guardedPosition=[...registered.model!.position];
+    await resources.effect(NATIVE_PLAYER_HIT_EFFECT);
+    assert.equal(owner.offerArmourHit(7,10,100,guardedContact),true);
+    enemies.offerHeavyImpact(registered,guardedContact,100); // Equal priority preserves the first contact.
+    phase2();
+    assert.equal(owner.armourHealth,guardedArmour);
+    assert.deepEqual(meleeImpacts,[guardedContact]);
+    assert.deepEqual(meleeCues,[guardedPosition]);
+    enemies.offerHeavyImpact(registered,guardedContact,100);phase2();
+    assert.equal(owner.armourHealth,guardedArmour);
+    assert.equal(meleeImpacts.length,1);assert.equal(meleeCues.length,1);
     contact(4);phase0();phase2();
     assert.equal(state.getInt16(80,true),primary);
     until(()=>action()===26&&channel.clip===20);
@@ -4244,6 +4257,16 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
     assert.equal(hit(0,4,20,4),true);phase2();
     assert.equal(action(),27);
     assert.deepEqual(danceCues,[153,153]);
+    const heavyDamage=Math.trunc(20*state.getInt16(224,true)/100),heavyPoint=pointAt(0);
+    const currentArmour=owner.armourHealth,currentHp=state.getInt16(80,true);
+    assert.ok(heavyDamage>0);
+    enemies.offerHeavyImpact(registered,heavyPoint,20);phase2();
+    assert.equal(owner.armourHealth,currentArmour-heavyDamage);
+    assert.equal(state.getInt16(80,true),currentHp);
+    assert.equal(effectIds.at(-1),74);assert.equal(cues.at(-1),358);
+    assert.equal(meleeCues.length,1);
+    phase0();phase2();
+    assert.equal(state.getInt16(80,true),currentHp-heavyDamage);
     const deathCues=cues.length,deathEffects=effectIds.length;
     state.setInt16(80,0,true);
     until(()=>action()===28&&channel.clip===22);
