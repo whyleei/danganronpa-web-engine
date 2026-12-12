@@ -1,6 +1,6 @@
 import { identityMatrix,requireMatrix } from './model-transform.ts';
 import type {NativeUiQuadWork,NativeUiSolidWork} from './native-ui-resource.ts';
-import {orderNativeParticleSprites,type NativeParticleSprite} from './native-bpe-runtime.ts';
+import {nativeParticleBatches,NATIVE_PARTICLE_CAPACITY,type NativeParticleSprite} from './native-bpe-runtime.ts';
 import type {NativeTowerBeam} from './native-tower-challenge.ts';
 import type {NativeSweepRibbon} from './native-big-bang-combat.ts';
 import type {NativeShadowCaster} from './native-model-pose.ts';
@@ -56,6 +56,8 @@ export class Renderer3D {
   private frameHasModelLight=false;private drawingLightBank=0;
   private uiMesh?:number;
   private uiVertices?:Float32Array;
+  private particleMesh?:{id:number;vertices:Float32Array};
+  private readonly particleTransform=identityMatrix();
   private readonly viewProjection=identityMatrix();
   private readonly shadowStage:WebGLUniformLocation;private readonly shadowProjection:WebGLUniformLocation;
   private readonly shadowSampler:WebGLUniformLocation;
@@ -431,28 +433,56 @@ export class Renderer3D {
     return ribbons.length;
   }
   /** FE6B0 type 9, using 120D10's alpha, additive and reverse-subtract states. */
+  private ensureParticleMesh(){
+    if(this.particleMesh)return this.particleMesh;
+    const indices=new Uint16Array(6*NATIVE_PARTICLE_CAPACITY);
+    for(let i=0;i<NATIVE_PARTICLE_CAPACITY;i++){
+      const v=i*4;
+      indices.set([v,v+1,v+2,v+2,v+1,v+3],i*6);
+    }
+    const vertices=new Float32Array(4*17*NATIVE_PARTICLE_CAPACITY);
+    const id=this.upload({positions:new Float32Array(4*3*NATIVE_PARTICLE_CAPACITY),indices});
+    const gl=this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.meshes.get(id)!.vertices);
+    gl.bufferData(gl.ARRAY_BUFFER,vertices.byteLength,gl.DYNAMIC_DRAW);
+    return this.particleMesh={id,vertices};
+  }
+  /** Build 11F560's ordered quads in one vertex upload and submit each batch. */
   drawParticleSprites<T extends {width:number;height:number}>(sprites:readonly NativeParticleSprite<T>[],camera:{yaw:number;pitch:number},resolve:(texture:T)=>number){
     if(!sprites.length)return 0;
-    this.ensureQuad();
-    const gl=this.gl,model=identityMatrix();
+    if(sprites.length>NATIVE_PARTICLE_CAPACITY)throw Error('Particle submission exceeds the shared pool');
+    const {id,vertices}=this.ensureParticleMesh(),gl=this.gl;
     const heading=camera.yaw+Math.PI/2,ch=Math.cos(heading),sh=Math.sin(heading);
     const cp=Math.cos(-camera.pitch),sp=Math.sin(-camera.pitch);
+    const batches=nativeParticleBatches(sprites);
+    let at=0;
+    for(const {start,end} of batches)for(let j=start;j<end;j++){
+      const {texture,position,angle,scale,atlas:[x,y,w,h],color,groundPlane}=sprites[j];
+      if(color.length!==4||color.some(n=>!Number.isFinite(n)))throw Error('Invalid particle tint');
+      const u=x/texture.width,v=y/texture.height,r=(x+w)/texture.width,b=(y+h)/texture.height;
+      const c=Math.cos(angle),s=Math.sin(angle);
+      for(let i=0;i<4;i++,at+=17){
+        // 11F560 maps the positive local corner to the atlas origin.
+        const dx=(i&1?-1:1)*scale[0],dy=(i&2?-1:1)*scale[1];
+        const horizontal=c*dx-s*dy,vertical=s*dx+c*dy;
+        const across=groundPlane?-vertical:sp*vertical;
+        vertices[at]=position[0]+ch*horizontal+sh*across;
+        vertices[at+1]=position[1]+sh*horizontal-ch*across;
+        vertices[at+2]=position[2]+(groundPlane?0:cp*vertical);
+        vertices[at+3]=i&1?r:u;
+        vertices[at+4]=i&2?b:v;
+        vertices.set(color,at+5);
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.meshes.get(id)!.vertices);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices,0,at);
     // 11E490 → shader 8 multiplies the sampled RGBA without an alpha test.
     gl.useProgram(this.program);gl.uniform1i(this.preserveZeroAlpha,1);
     gl.enable(gl.DEPTH_TEST);
     try{
-      for(const sprite of orderNativeParticleSprites(sprites)){
-        const {texture,position,angle,scale,atlas:[x,y,w,h],color,blend}=sprite;
-        const u=x/texture.width,v=y/texture.height,r=(x+w)/texture.width,b=(y+h)/texture.height;
-        const c=Math.cos(angle),s=Math.sin(angle),positions:number[]=[];
-        for(let i=0;i<4;i++){
-          // 11F560 maps the positive local corner to the atlas origin.
-          const dx=(i&1?-1:1)*scale[0],dy=(i&2?-1:1)*scale[1];
-          const horizontal=c*dx-s*dy,vertical=s*dx+c*dy;
-          const across=sprite.groundPlane?-vertical:sp*vertical;
-          positions.push(position[0]+ch*horizontal+sh*across,position[1]+sh*horizontal-ch*across,
-            position[2]+(sprite.groundPlane?0:cp*vertical));
-        }
+      let offset=0;
+      for(const {start,end} of batches){
+        const {texture,blend}=sprites[start],count=(end-start)*6;
         gl.depthMask(blend===0); // 126BF0 enables writes for opaque packets.
         if(blend){
           gl.enable(gl.BLEND);
@@ -460,13 +490,14 @@ export class Renderer3D {
           gl.blendEquationSeparate(gl.FUNC_ADD,gl.FUNC_ADD);
           gl.blendFuncSeparate(gl.SRC_ALPHA,blend===2?gl.ONE:gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ZERO);
         }else gl.disable(gl.BLEND);
-        this.drawQuad({texture:resolve(texture),positions,uvs:[u,v,r,v,u,b,r,b],color},model,3);
+        this.draw(id,this.particleTransform,[1,1,1,1],resolve(texture),undefined,undefined,false,undefined,0,0,undefined,{count,offset});
+        offset+=count*Uint16Array.BYTES_PER_ELEMENT;
       }
     }finally{
       gl.uniform1i(this.preserveZeroAlpha,0);
       gl.blendEquation(gl.FUNC_ADD);gl.disable(gl.BLEND);gl.depthMask(true);
     }
-    return sprites.length;
+    return batches.length;
   }
   drawScreenBands(bands:readonly {from:number;to:number;alpha:number}[],width:number,height:number){
     return this.drawUiQuads(bands.map(({from,to,alpha})=>({positions:[0,from,width,from,0,to,width,to],
@@ -516,7 +547,7 @@ export class Renderer3D {
     try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,addressing.clampU?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,addressing.clampV?gl.CLAMP_TO_EDGE:gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.generateMipmap(gl.TEXTURE_2D);}catch(e){gl.deleteTexture(texture);throw e;}
     const id=this.nextId++;this.textures.set(id,texture);return id;
   }
-  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose,style?:NativeModelDrawStyle,fogged=false,light?:NativeModelLight,mapU=0,mapV=0,modelUvOffsets?:Float32Array):void{
+  draw(id:number,model:Float32Array,tint:readonly number[]=[1,0.38,0.66,1],texture?:number,skin?:SkinPose,style?:NativeModelDrawStyle,fogged=false,light?:NativeModelLight,mapU=0,mapV=0,modelUvOffsets?:Float32Array,indexRange?:{count:number;offset:number}):void{
     requireMatrix(model);if(tint.length!==4||tint.some(n=>!Number.isFinite(n)))throw new Error('Invalid material tint');
     const mesh=this.meshes.get(id);if(!mesh)throw new Error('Unknown GPU mesh');
     const gl=this.gl;gl.useProgram(this.program);gl.bindVertexArray(mesh.vao);gl.uniformMatrix4fv(this.model,false,model);gl.uniform4f(this.color,tint[0],tint[1],tint[2],tint[3]);
@@ -536,17 +567,18 @@ export class Renderer3D {
     }
     gl.uniform1i(this.skinned,skin?1:0);if(skin){if(skin.matrices.length!==256||skin.offsets.length!==48)throw new Error('Invalid skin palette');gl.uniformMatrix4fv(this.bones,false,skin.matrices);gl.uniform3fv(this.offsets,skin.offsets);}
     if(texture!==undefined&&!this.textures.has(texture))throw new Error('Unknown texture');gl.uniform1i(this.textured,texture===undefined?0:1);gl.uniform1i(this.sampler,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture===undefined?null:this.textures.get(texture)!);
+    const count=indexRange?.count??mesh.count,offset=indexRange?.offset??0;
     if(style){
       const sourceAlpha=style.blend!=='one-one';
       gl.enable(gl.BLEND);gl.depthMask(sourceAlpha&&style.depthWrite);gl.blendEquation(gl.FUNC_ADD);
       gl.blendFuncSeparate(sourceAlpha?gl.SRC_ALPHA:gl.ONE,style.blend==='alpha'?gl.ONE_MINUS_SRC_ALPHA:gl.ONE,gl.ONE,gl.ZERO);
       if(sourceAlpha)gl.uniform1i(this.preserveZeroAlpha,1);
-      try{gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);}
+      try{gl.drawElements(gl.TRIANGLES,count,mesh.type,offset);}
       finally{
         if(sourceAlpha)gl.uniform1i(this.preserveZeroAlpha,0);
         gl.disable(gl.BLEND);gl.depthMask(true);
       }
-    }else gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);
+    }else gl.drawElements(gl.TRIANGLES,count,mesh.type,offset);
     this.submittedDraws++;
   }
   /** 117A40 draws DXBC 64/65 immediately after the same model packet. */
@@ -598,7 +630,7 @@ export class Renderer3D {
       gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
     }
   }
-  release(id:number):void{const m=this.meshes.get(id);if(!m)return;const g=this.gl;g.deleteVertexArray(m.vao);g.deleteBuffer(m.vertices);g.deleteBuffer(m.elements);this.meshes.delete(id);if(id===this.uiMesh){this.uiMesh=undefined;this.uiVertices=undefined;}}
+  release(id:number):void{const m=this.meshes.get(id);if(!m)return;const g=this.gl;g.deleteVertexArray(m.vao);g.deleteBuffer(m.vertices);g.deleteBuffer(m.elements);this.meshes.delete(id);if(id===this.uiMesh){this.uiMesh=undefined;this.uiVertices=undefined;}if(id===this.particleMesh?.id)this.particleMesh=undefined;}
   /** A committed render packet may outlive its UI resource until the next tick. */
   pinTexture(id:number):void{
     if(!this.textures.has(id)||this.retiredTextures.has(id))throw Error('Cannot pin unavailable GPU texture');

@@ -22,6 +22,7 @@ type Particle<T>={emitter:Emitter<T>;emission:EmitterTrack;position:Point;origin
 export type NativeEmitterHandle={move:(position:Point,heading?:number,size?:number)=>void;stop:()=>void;alive:()=>boolean;cancelBeforeUpdate:()=>void};
 export type NativeParticleSprite<T>={texture:T;position:Point;angle:number;scale:Range;color:number[];
  atlas:AtlasFrame['rect'];blend:number;layer:number;batchParameters:number;groundPlane?:boolean};
+export const NATIVE_PARTICLE_CAPACITY=1024;
 export type NativeParticleCamera=NativeScreenProjection;
 type ParticleWorld={readonly yaw:number;floor:(x:number,y:number,z:number)=>number};
 
@@ -49,8 +50,7 @@ function presentationPoint(position:Point,origin:Point,heading:number):Point{
 
 /** 11F560 appends compatible adjacent sprites to a batch. 124B00 visits
  * buckets in order and consumes the most recently inserted batch first. */
-export function orderNativeParticleSprites<T>(sprites:readonly NativeParticleSprite<T>[]){
- if(sprites.length<2)return sprites;
+export function nativeParticleBatches<T>(sprites:readonly NativeParticleSprite<T>[]){
  const batches:{start:number;end:number;layer:number}[]=[];
  let start=0;
  for(let i=1;i<=sprites.length;i++){
@@ -60,8 +60,13 @@ export function orderNativeParticleSprites<T>(sprites:readonly NativeParticleSpr
   start=i;
  }
  batches.sort((a,b)=>a.layer-b.layer||b.start-a.start);
+ return batches;
+}
+
+export function orderNativeParticleSprites<T>(sprites:readonly NativeParticleSprite<T>[]){
+ if(sprites.length<2)return sprites;
  const ordered:NativeParticleSprite<T>[]=[];
- for(const {start,end} of batches)for(let i=start;i<end;i++)ordered.push(sprites[i]);
+ for(const {start,end} of nativeParticleBatches(sprites))for(let i=start;i<end;i++)ordered.push(sprites[i]);
  return ordered;
 }
 
@@ -134,10 +139,10 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
 export class NativeBpeRuntime<T>{
  // 06B280 allocates the native emitter and particle capacities together.
  readonly pools:NativeParticleResetState={emitterCapacity:256,emitterFlags:new Uint8Array(256),emitters:new Uint8Array(256*640),
-  emitterCount:0,particleCapacity:1024,particleBits:new Uint32Array(32),particleWords:new Uint16Array(1024),particleCount:0,
+  emitterCount:0,particleCapacity:NATIVE_PARTICLE_CAPACITY,particleBits:new Uint32Array(NATIVE_PARTICLE_CAPACITY/32),particleWords:new Uint16Array(NATIVE_PARTICLE_CAPACITY),particleCount:0,
   configuration0:0,configuration1:0,resetWork:()=>{this.emitters.fill(undefined);this.particles.fill(undefined);}};
  private readonly emitters=new Array<Emitter<T>|undefined>(256);
- private readonly particles=new Array<Particle<T>|undefined>(1024);
+ private readonly particles=new Array<Particle<T>|undefined>(NATIVE_PARTICLE_CAPACITY);
  private readonly recipes=new WeakMap<PreparedNativeEffect<T>,Track[]>();
  private emitterCursor=0;
  private trailTicks=0;

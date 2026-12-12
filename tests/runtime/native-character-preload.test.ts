@@ -231,6 +231,8 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
    assert.deepEqual(orderNativeParticleSprites(sprites),order);
    const draws:typeof resource.textures=[],alphaTest:number[]=[],depthWrites:boolean[]=[],uvs:number[]=[],wrap:string[]=[];
    const blendEquations:string[][]=[],blendFactors:string[][]=[];
+   const drawRanges:number[][]=[],vertexUploads:Float32Array[]=[];
+   let dynamicBuffers=0;
    const gl=new Proxy({},{get(_target,key:string){
     if(key===key.toUpperCase())return key;
     if(key.startsWith('create'))return ()=>({key});
@@ -240,7 +242,12 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
     if(key==='depthMask')return (enabled:boolean)=>depthWrites.push(enabled);
     if(key==='blendEquationSeparate')return (...equations:string[])=>blendEquations.push(equations);
     if(key==='blendFuncSeparate')return (...factors:string[])=>blendFactors.push(factors);
-    if(key==='bufferSubData')return (_target:string,_offset:number,data:Float32Array)=>uvs.push(data[3],data[4],data[54],data[55]);
+    if(key==='bufferData')return (_target:string,_data:unknown,usage:string)=>{if(usage==='DYNAMIC_DRAW')dynamicBuffers++;};
+    if(key==='bufferSubData')return (_target:string,_offset:number,data:Float32Array,start:number,length:number)=>{
+     vertexUploads.push(data.slice(start,start+length));
+     for(let i=start;i<start+length;i+=17)uvs.push(data[i+3],data[i+4]);
+    };
+    if(key==='drawElements')return (_mode:string,count:number,_type:string,offset:number)=>drawRanges.push([count,offset]);
     if(key==='texParameteri')return (_target:string,name:string,value:string)=>{if(name.startsWith('TEXTURE_WRAP_'))wrap.push(value);};
     return ()=>{};
    }}) as WebGL2RenderingContext;
@@ -253,10 +260,18 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
     depthWrites.length=0;
     assert.equal(renderer.drawParticleSprites(sprites,{yaw:0,pitch:0},texture=>{
      draws.push(texture);return textures.get(texture)!;
-    }),sprites.length);
-    assert.deepEqual(draws,order.map(sprite=>sprite.texture));
+    }),5);
+    assert.deepEqual(draws,[6,5,4,2,0].map(i=>sprites[i].texture));
+    assert.deepEqual(drawRanges,[[6,0],[6,12],[6,24],[12,36],[12,60]]);
+    assert.equal(renderer.drawCount,5);
+    assert.equal(vertexUploads.length,1);
+    assert.equal(vertexUploads[0].length,7*4*17);
+    for(const [i,sprite] of order.entries()){
+     const start=i*4*17;
+     assert.deepEqual([...vertexUploads[0].subarray(start+5,start+9)],sprite.color.map(Math.fround));
+    }
     assert.deepEqual(alphaTest,[1,0]);
-    assert.deepEqual(depthWrites,[...sprites.map(()=>false),true]);
+    assert.deepEqual(depthWrites,[false,false,false,false,false,true]);
     // The installed assets use modes 0–2. Exercise the native mode-3 flags with the same live quad.
     renderer.drawParticleSprites([{...sprites[0],blend:3}],{yaw:0,pitch:0},texture=>textures.get(texture)!);
     assert.deepEqual(blendEquations.at(-1),['FUNC_ADD','FUNC_ADD']);
@@ -265,8 +280,10 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
     runtime.start(shock,[0,0,0]);tick();
     const shockSprites=runtime.sprites({nativeViewProjection:projection,logicalWidth:960,logicalHeight:544});
     uvs.length=0;
-    assert.equal(renderer.drawParticleSprites(shockSprites,{yaw:0,pitch:0},texture=>textures.get(texture)!),shockSprites.length);
+    const shockDraws=renderer.drawParticleSprites(shockSprites,{yaw:0,pitch:0},texture=>textures.get(texture)!);
+    assert.ok(shockDraws>0&&shockDraws<=shockSprites.length);
     assert.ok(uvs.includes(263/256));
+    assert.equal(dynamicBuffers,1);
    }finally{renderer.dispose();}
    runtime.retire(shock);
    assert.deepEqual(runtime.sprites(),[]);
