@@ -2,6 +2,8 @@ import test from'node:test';import assert from'node:assert/strict';import{Charac
 import {existsSync} from 'node:fs';
 import {localCpkReader} from '../../tools/local-cpk-reader.ts';
 import {NativeActorModel} from '../../src/runtime/native-actor-pool.ts';
+import {NativeMapTable} from '../../src/runtime/native-map-table.ts';
+import {decodeBnmMap} from '../../src/runtime/bnm-map.ts';
 test('character attachment follows the parent bone and cascades GPU owner destruction',()=>{
  let next=0;const freed:number[]=[];const renderer={upload:()=>++next,release:(id:number)=>freed.push(id)}as unknown as Renderer3D;
  const world=new World3D(renderer),matrix=identityMatrix();matrix[12]=3;
@@ -48,7 +50,8 @@ test('Steam translucent model packets follow clip-W buckets and head insertion o
    decodeNativeBnc(await reader.bytes('data/_chr/'+name+'.bnc'))));
   const submitted:number[]=[];
   let geometry=0;
-  const renderer={upload:()=>++geometry,release:()=>{},begin:()=>{},draw:(id:number)=>submitted.push(id)} as unknown as Renderer3D;
+  const renderer={upload:()=>++geometry,release:()=>{},begin:()=>{},draw:(id:number)=>submitted.push(id),
+   drawMap:(_packet:unknown,id:number)=>submitted.push(id)} as unknown as Renderer3D;
   const world=new World3D(renderer),projection=identityMatrix();
   // A fixed view aimed along world X makes clip W directly observable.
   projection[3]=1;projection[15]=0;
@@ -82,6 +85,23 @@ test('Steam translucent model packets follow clip-W buckets and head insertion o
   submitted.length=0;
   world.prepareReusable();world.render(projection);
   assert.deepEqual(submitted,[farPacket.geometry,attached.geometry]);
+
+  const maps=new NativeMapTable(await reader.bytes('data/_dat/maps64.bnd'));
+  const decoded=decodeBnmMap(await reader.bytes('data/_map/'+maps.record(101).geometry),true);
+  const base=decoded.packets.find(packet=>packet.pass===0)!,transparent=decoded.packets.find(packet=>packet.pass===2)!;
+  const addMap=(id:number,packet:typeof base)=>{
+   const instance=world.add(id,world.upload(packet.geometry),identityMatrix());
+   instance.mapDraw=packet;instance.texture=packet.slot;
+   return instance.geometry;
+  };
+  const transparentMesh=addMap(10,transparent),baseMesh=addMap(11,base);
+  const opaque=new CharacterObject(world,warning,12,new Map([[0,1]]),true);
+  farPacket.blendedOrder!.bucket=6; // Exercise the map's LIFO tie contract.
+  submitted.length=0;
+  world.prepareReusable();
+  for(let i=0;i<2;i++)assert.equal(world.render(projection).mapDraws,2);
+  const mixed=[baseMesh,...opaque.instances.map(instance=>instance.geometry),transparentMesh,farPacket.geometry,attached.geometry];
+  assert.deepEqual(submitted,[...mixed,...mixed]);
   world.dispose();
  }finally{await reader.close();}
 });

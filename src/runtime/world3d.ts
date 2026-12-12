@@ -14,6 +14,16 @@ export type ModelInstance3D = {
   radialSurface?:NativeRadialSurface;
   materialUvOffsets?:Float32Array;
 };
+
+// 085350/11D140 put the ordinary world map in buckets 3, 4, 6 and 4096.
+// The authored map packet types currently use passes 0, 2 and 3.
+const mapBuckets={0:3,2:6,3:4096};
+function drawBucket(instance:ModelInstance3D){
+  if(instance.mapDraw)return mapBuckets[instance.mapDraw.pass];
+  return instance.style?instance.blendedOrder?.bucket??Infinity:3;
+}
+const drawKind=(instance:ModelInstance3D)=>instance.mapDraw?0:instance.style?2:1;
+
 /** Common runtime model ownership and render submission. Transforms are supplied
  * by recovered gameplay/pose adapters. Bone-specific attachment is not inferred.
  * A parent here denotes its supplied world transform (native full-matrix route).
@@ -22,9 +32,7 @@ export class World3D {
   private instances=new Map<number,ModelInstance3D>();
   private geometryRefs=new Map<number,number>();
   private pipeline=new ModelPipeline();
-  private ready:number[]=[];
-  private readonly blended:ModelInstance3D[]=[];
-  private readonly emptyReady:number[]=[];
+  private readonly ready:ModelInstance3D[]=[];
   private readonly reusablePass:ModelPass={prepared:[],unresolved:[]};
   readonly renderer:Renderer3D;
   constructor(renderer:Renderer3D){this.renderer=renderer;}
@@ -44,19 +52,21 @@ export class World3D {
   /** Hot render-loop route. The returned pass is reused by the next call;
    * callers retaining a snapshot should continue to use prepare(). */
   prepareReusable(mainFlags=0):ModelPass{this.clearPrepared();return this.publish(this.pipeline.prepareInto(mainFlags,this.reusablePass));}
-  private clearPrepared(){this.ready=this.emptyReady;this.blended.length=0;}
+  private clearPrepared(){this.ready.length=0;}
   private publish(pass:ModelPass){
-    this.ready=pass.prepared;
-    for(const id of this.ready){
+    for(const id of pass.prepared){
       const instance=this.instances.get(id);
-      if(instance?.style&&!instance.mapDraw)this.blended.push(instance);
+      if(instance)this.ready.push(instance);
     }
-    // 122BC0 walks buckets in ascending order. 119900 links the latest
-    // model at the bucket head but draws its material packets in file order.
-    this.blended.sort((a,b)=>{
-      const first=a.blendedOrder,second=b.blendedOrder;
-      if(first&&second)return first.bucket-second.bucket||second.sequence-first.sequence;
-      return Number(!first)-Number(!second);
+    // 124B00 visits ascending buckets. The map is enqueued after 1084C0's
+    // models by 002B70, placing it at the head of any shared bucket.
+    this.ready.sort((a,b)=>{
+      const bucketA=drawBucket(a),bucketB=drawBucket(b);
+      if(bucketA!==bucketB)return bucketA-bucketB;
+      const kind=drawKind(a)-drawKind(b);
+      if(kind)return kind;
+      // Preserve 119900's translucent model head insertion and material order.
+      return a.style&&b.style?(b.blendedOrder?.sequence??0)-(a.blendedOrder?.sequence??0):0;
     });
     return pass;
   }
@@ -71,29 +81,23 @@ export class World3D {
       mapDraws++;
     }
     beforeModels?.();
-    for(const id of this.ready){
-      const instance=this.instances.get(id);
-      if(!instance)continue;
-      const {geometry,world,tint,texture,skin,mapDraw,style}=instance;
-      if(!mapDraw){
-        if(style)continue;
-        this.renderer.draw(geometry,instance.presentationTransform??world,tint,texture,skin,undefined,false,instance.lighting,0,0,instance.materialUvOffsets);
-        if(skin)skinnedDraws++;
-        if(instance.radialSurface){
-          this.renderer.drawRadialSurface(geometry,instance.presentationTransform??world,instance.radialSurface,skin);
-          if(skin)skinnedDraws++;
-        }
+    for(const instance of this.ready){
+      const {geometry,world,presentationTransform,tint,texture,skin,mapDraw,style,lighting:light,materialUvOffsets,radialSurface}=instance;
+      if(mapDraw){
+        if(texture===undefined)throw new Error('Native map draw lost its texture');
+        this.renderer.drawMap(mapDraw,geometry,world,tint,texture,mapUvOffsets);
+        mapDraws++;
         continue;
       }
-      if(texture===undefined)throw Error('Native map draw lost its texture');
-      this.renderer.drawMap(mapDraw,geometry,world,tint,texture,mapUvOffsets);
-      mapDraws++;
-    }
-    for(const {geometry,world,presentationTransform,tint,texture,skin,style,materialUvOffsets,lighting} of this.blended){
+      const transform=presentationTransform??world;
       const nativeAlpha=style?.blend!=='one-one';
-      this.renderer.draw(geometry,presentationTransform??world,tint,texture,skin,style,false,
-        nativeAlpha?lighting:undefined,0,0,nativeAlpha?materialUvOffsets:undefined);
+      this.renderer.draw(geometry,transform,tint,texture,skin,style,false,
+        nativeAlpha?light:undefined,0,0,nativeAlpha?materialUvOffsets:undefined);
       if(skin)skinnedDraws++;
+      if(!style&&radialSurface){
+        this.renderer.drawRadialSurface(geometry,transform,radialSurface,skin);
+        if(skin)skinnedDraws++;
+      }
     }
     return {mapDraws,skinnedDraws};
   }
