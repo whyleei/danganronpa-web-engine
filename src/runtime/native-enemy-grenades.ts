@@ -52,11 +52,11 @@ type FlyingCharge={ticks:number;duration:number;effect:NativeEmitterHandle|undef
 type EnemyContactProjectile=ProjectileMomentum&{kind:'contact';body:ActorRef;holder:ActorRef|null;trail:NativeEmitterHandle|undefined;
  lift:number;delay:number;left:number;radius:number;hitKind:number;hitCue:number;damage:number;mask:number;previous:WorldPoint;charge?:FlyingCharge};
 type EnemyHazardSplash={kind:'splash';body:ActorRef;holder:null};
-type EnemyMine={kind:'mine';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;landing:WorldPoint;
+type EnemyMine={kind:'mine';body:ActorRef;holder:null;marker:ActorRef|null;source:ActorRef;landing:WorldPoint;
  damage:number;health:number;pendingHit:number|null;delay:number;phase:'rise'|'fall'|'settling'|'armed';
  phaseAngle:number;restZ:number;travel:number;scaleTicks:number};
 type ProjectileTrails={updates:number;trails:Array<{emitter:NativeEmitterHandle;left:number}|null>;nextTrail:number};
-type EnemyMissile=ProjectileTrails&{kind:'missile';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;target:ActorRef|null;
+type EnemyMissile=ProjectileTrails&{kind:'missile';body:ActorRef;holder:null;marker:ActorRef|null;source:ActorRef;target:ActorRef|null;
  damage:number;health:number;pendingHit:number|null;pitch:number;axisY:number;speed:number;blastRadius:number;
  left:number;scaleDuration:number;scaleTicks:number;targetScale:number;stopAtWall:boolean};
 type EnemyShell=ProjectileTrails&{kind:'shell';body:ActorRef;holder:null;marker:ActorRef;source:ActorRef;
@@ -133,9 +133,8 @@ export class NativeEnemyProjectilePool<T>{
   let marker:NativePoolActor|null=null;
   try{
    marker=this.pool.allocate(NATIVE_BOSS_MINE_MODELS[1],8);
-   if(!marker){this.pool.lifecycle.release(actor);return null;}
-   const {model,physics:body}=actor,shading=marker.model;
-   if(!model||!body||!shading)throw Error('Native 012EB0 mine model/body unavailable');
+   const {model,physics:body}=actor;
+   if(!model||!body)throw Error('Native 012EB0 mine model/body unavailable');
    this.placement.place(actor,origin,0);
    this.placement.heading(actor,owner.model.heading);
    model.flags|=0x42;
@@ -143,9 +142,14 @@ export class NativeEnemyProjectilePool<T>{
    body.flags=0x11;
    body.gravity=mul(body.gravity,.4);
    if(owner.physics){body.groundHeight=owner.physics.groundHeight;body.smoothedZ=body.groundHeight;model.groundHeight=body.groundHeight;}
-   shading.parent=model;shading.word(224,1);shading.flags|=1;
+   // 012EB0 registers the mine even if BA520 cannot allocate its marker.
+   if(marker){
+    const shading=marker.model;
+    if(!shading)throw Error('Native 012EB0 mine marker model unavailable');
+    shading.parent=model;shading.word(224,1);shading.flags|=1;
+   }
    this.entries[slot]={kind:'mine',body:{actor,generation:actor.allocationGeneration},holder:null,
-    marker:{actor:marker,generation:marker.allocationGeneration},source:{actor:owner,generation:owner.allocationGeneration},
+    marker:marker?actorRef(marker):null,source:actorRef(owner),
     landing:[...landing],damage,health:100,pendingHit:null,delay:10,phase:'rise',phaseAngle:0,restZ:0,travel:0,scaleTicks:0};
    this.next=(slot+1)%this.entries.length;
    return actor;
@@ -170,16 +174,18 @@ export class NativeEnemyProjectilePool<T>{
   let marker:NativePoolActor|null=null,launchEffect:NativeEmitterHandle|undefined;
   try{
    marker=this.pool.allocate(NATIVE_BOSS_MISSILE_MODELS[1],8);
-   if(!marker){this.pool.lifecycle.release(actor);return null;}
-   const model=actor.model!,body=actor.physics!,shading=marker.model!;
+   const model=actor.model!,body=actor.physics!;
    this.placement.place(actor,origin,0);
    this.placement.heading(actor,owner.model.heading);
    body.flags=0x13;body.groundHeight=0;body.contactFlags=0;body.verticalVelocity=0;
    actor.stageFlags&=~8;actor.word(1370,0);model.dword(248,model.u32(248)|0x80000000);
-   shading.parent=model;shading.word(224,0);shading.flags|=1;
+   if(marker){
+    const shading=marker.model!;
+    shading.parent=model;shading.word(224,0);shading.flags|=1;
+   }
    this.pool.applyMotionBounds(actor,NATIVE_BOSS_MISSILE_BOUNDS);
    launchEffect=this.contactEffects.start(72,origin,owner.model.heading);
-   this.entries[slot]={kind:'missile',body:actorRef(actor),holder:null,marker:actorRef(marker),source:actorRef(owner),target:target?actorRef(target):null,
+   this.entries[slot]={kind:'missile',body:actorRef(actor),holder:null,marker:marker?actorRef(marker):null,source:actorRef(owner),target:target?actorRef(target):null,
     damage,health:100,pendingHit:null,...missileAngles(direction),speed:f(target ? .25 : .5),blastRadius:target?1:3,
     left:90,scaleDuration:target?60:15,scaleTicks:0,targetScale:owner.model.scaleZ,stopAtWall:false,updates:0,trails:Array(32).fill(null),nextTrail:0};
    this.next=(slot+1)%this.entries.length;
@@ -517,9 +523,11 @@ export class NativeEnemyProjectilePool<T>{
    if(!this.live(entry.body)||(entry.holder&&!this.live(entry.holder))){this.release(entry);continue;}
    if(!map)throw Error('Native031610 projectile collision owner unavailable');
    if(entry.kind==='missile'){
-    if(!this.live(entry.marker)){this.release(entry);continue;}
-    const marker=entry.marker.actor;
-    applyNativeActorSurface(marker,marker,this.globals,map,this.floor,clock.integerDelta);
+    // 02E630 skips the marker update when 007240 did not allocate one.
+    if(entry.marker&&this.live(entry.marker)){
+     const marker=entry.marker.actor;
+     applyNativeActorSurface(marker,marker,this.globals,map,this.floor,clock.integerDelta);
+    }
     this.advanceBossMissile(entry,clock,pose);
     continue;
    }
@@ -757,7 +765,9 @@ export class NativeEnemyProjectilePool<T>{
    else if(!detonate)projectileImpact!(origin,selection,damage>0);
   }
   const mask=9,chainMask=0x4000;
-  for(const {actor:target,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,1.45,mask|chainMask,0,0)){
+  // 016FA0 writes 1.4 to +108 for 02FE60's proximity query.
+  // 02D7D0 uses the separate +112 radius below after detonation.
+  for(const {actor:target,impact} of nativeCapsuleContacts(this.pool.actors,actor,origin,origin,f(1.4),mask|chainMask,0,0)){
    if(target.flags&2||target.stageFlags&1)continue;
    detonate=true;
    if(!(target.flags&chainMask))continue;
@@ -826,7 +836,7 @@ export class NativeEnemyProjectilePool<T>{
   else if(entry.kind==='grenade'&&entry.effect&&this.live(entry.effect))this.pool.lifecycle.release(entry.effect.actor);
   else if(entry.kind==='mine'||entry.kind==='missile'||entry.kind==='shell'){
    if(entry.kind!=='mine')for(const trail of entry.trails)trail?.emitter.stop();
-   if(this.live(entry.marker))this.pool.lifecycle.release(entry.marker.actor);
+   if(entry.marker&&this.live(entry.marker))this.pool.lifecycle.release(entry.marker.actor);
   }
   if(this.live(entry.body))this.pool.lifecycle.release(entry.body.actor);
   this.entries[slot]=null;

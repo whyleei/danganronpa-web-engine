@@ -3231,7 +3231,8 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    await enemies.prepareBossMines();await shots.prepare();
    const source=pool.allocate(bodyModel)!,player=pool.allocate(1)!,weapon=pool.allocate(4,1)!;
    placement.place(source,boss.position,2);player.flags|=1;
-   const landing:WorldPoint=[boss.position[0],Math.fround(boss.position[1]+10),0];
+   const recipe=new DataView(boss.data.buffer,boss.data.byteOffset,boss.data.byteLength);
+   const landing:WorldPoint=[recipe.getFloat32(120,true),recipe.getFloat32(124,true),recipe.getFloat32(128,true)];
    const mine=enemies.launchBossMine(source,landing,40,pose,clock)!;
    const marker=[...actors.ordered()].find(a=>a.id===312)!;
    assert.equal(marker.model!.parent,mine.model);
@@ -3263,6 +3264,17 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
     return bounds;
    };
    const bounds=publishBounds(mine),muzzle=[bounds.ends[0]-.2,bounds.ends[1],(bounds.ends[2]+bounds.ends[5])/2];
+   // Supply a single vertical capsule just outside the proximity radius but
+   // within the former 1.45 probe. The real player radius is left intact.
+   placement.place(player,[landing[0]+2,landing[1],0],2);publishBounds(player);
+   const edge=landing[0]+player.f32(72)+1.425;
+   player.bytes[68]=1;
+   for(const [offset,z] of [[256,-1],[268,4]]){
+    player.float(offset,edge);player.float(offset+4,landing[1]);player.float(offset+8,z);
+   }
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.ok(actors.owns(mine));
+   assert.equal(player.stageFlags&8,0);
    placement.place(player,[mine.model!.position[0]+2.6,mine.model!.position[1],0],2);publishBounds(player);
    globals.aimingBody=pool.allocateBody()!;globals.aimingBody.halfX=.2;
    globals.byte(0x317360,1);globals.float(0x317398,4);globals.float(0x317378,40);
@@ -3297,6 +3309,21 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    enemies.updateControllers(0,clock,pose,motion);
    assert.ok(pair.every(actor=>!actors.owns(actor)));
    assert.equal(cues.filter(id=>id===NATIVE_BOSS_MINE_CUES[1]).length,3);
+
+   const reserved=[];
+   try{
+    for(let remaining=pool.actors.length-[...actors.ordered()].length;remaining>1;remaining--){
+     const slot=actors.take();assert.ok(slot);reserved.push(slot.actor);
+    }
+    const unmarked=enemies.launchBossMine(source,landing,40,pose,clock);
+    assert.ok(unmarked?.physics);
+    assert.ok(![...actors.ordered()].some(actor=>actor.id===312));
+    assert.equal(enemies.launchBossMine(source,landing,40,pose,clock),null);
+    enemies.updateControllers(0,clock,pose,motion);
+    assert.equal(unmarked.physics.pendingMovement[2],Math.fround(1.2));
+    enemies.clearProjectiles();
+    assert.equal(actors.owns(unmarked),false);
+   }finally{for(const actor of reserved)actors.release(actor);}
 
    // Shoot the real Big Bang Monokuma head model through the same registry.
    await resources.model(119);
@@ -3519,7 +3546,17 @@ test('Steam boss2 missiles and shells use posed launchers and the shared project
    assert.deepEqual(drops,[selectedDrop]);
    assert.ok([...actors.ordered()].some(actor=>actor.id===recipes.recipe(selectedDrop).modelId));
 
-   const straight=enemies.launchBossMissile(source,1,null,40,pose,clock)!;
+   const reserved=[];
+   for(let remaining=pool.actors.length-[...actors.ordered()].length;remaining>1;remaining--){
+    const slot=actors.take();assert.ok(slot);reserved.push(slot.actor);
+   }
+   let straight:NativePoolActor;
+   try{
+    const missile=enemies.launchBossMissile(source,1,null,40,pose,clock);
+    assert.ok(missile);
+    assert.ok(![...actors.ordered()].some(actor=>actor.id===269));
+    straight=missile;
+   }finally{for(const actor of reserved)actors.release(actor);}
    assert.deepEqual([...straight.model!.position],pose.bonePoint(source.model!,54,[0,0,0]));
    update();
    assert.ok(Math.abs(Math.hypot(...straight.physics!.pendingMovement)-.5)<.00001);
