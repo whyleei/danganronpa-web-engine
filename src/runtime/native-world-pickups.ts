@@ -20,6 +20,7 @@ export function nativePickupMarker(item:NativeItemRecipe){
 }
 
 export function nativePickupSupported(kind:number){return (kind>=1&&kind<=10)||(kind>=12&&kind<=14)||(kind>=16&&kind<=18);}
+export const NATIVE_PICKUP_FILE_BOX_CUE=23;
 export function nativePickupSkillEffect(item:NativeItemRecipe){return item.kind===19&&item.modelId===543?62:null;}
 export function nativePickupAssetsReady<T>(resources:NativeCharacterResources<T>,item:NativeItemRecipe){
  const marker=nativePickupMarker(item),skillEffect=nativePickupSkillEffect(item);
@@ -319,7 +320,7 @@ export class NativeWorldPickups<T>{
   if(kind===15){
    // 05E11F acknowledges the file box without scheduling 058100 collection.
    this.candidate=undefined;
-   this.bindings.play(23);
+   this.bindings.play(NATIVE_PICKUP_FILE_BOX_CUE);
    return;
   }
   const difficulty=this.bindings.difficulty();

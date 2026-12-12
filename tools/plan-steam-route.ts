@@ -43,7 +43,7 @@ import {NATIVE_BOSS_MISSILE_MODELS,NATIVE_BOSS_MISSILE_BOUNDS,NATIVE_BOSS_MISSIL
 import {NATIVE_BOSS2_BOOSTER_MODEL,NATIVE_BOSS2_BOOSTER_EFFECT,NATIVE_BOSS2_ARMOUR_IMPACT_EFFECT,NATIVE_BOSS2_ARMOUR_TRANSITION_EFFECT,NATIVE_BOSS2_DEFEAT_EFFECT,NATIVE_BOSS2_DANCE_EFFECT,NATIVE_BOSS2_DANCE_CUE,NATIVE_BOSS2_SCISSOR_EFFECT,NATIVE_BOSS2_BOOSTER_CUES,NATIVE_BOSS2_ACTION_CUES,NATIVE_BOSS2_RESCUE_CUE,NATIVE_BOSS2_RESCUE_EFFECT} from '../src/runtime/native-boss2-combat.ts';
 import {nativeBallEnemy,nativeControlEnemyStyle,nativeFlyingEnemy,nativeGrenadeEnemy,nativeOrdinaryEnemy,nativeScoutEnemy,NATIVE_BALL_CUES,NATIVE_BALL_FALL_MODEL,NATIVE_BALL_FALL_EFFECT,NATIVE_FLYING_CUES,NATIVE_FLYING_APPROACH_MODEL,NATIVE_SCOUT_ALARM_CUE,NATIVE_AUTHORED_WAIT_CUE,NATIVE_RAMPAGE_WAKE_MODEL,NATIVE_RAMPAGE_SWING_MODEL,NATIVE_RAMPAGE_CAPTURE_MODEL,NATIVE_RAMPAGE_CUES,NATIVE_ENEMY_NOTICE_MODEL} from '../src/runtime/native-character-spawn.ts';
 import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts';
-import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
+import {NATIVE_PICKUP_FILE_BOX_CUE,nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NATIVE_HIDDEN_KID_PAK,NATIVE_HIDDEN_KID_EFFECTS,NATIVE_HIDDEN_KID_CUES,nativeHiddenKidIcon} from '../src/runtime/native-hidden-kids.ts';
 import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,NativeOneShotGroups,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
@@ -282,7 +282,7 @@ try{
    const {strings,layout,texture}=NATIVE_PICKUP_NOTICE_FILES;
    add(strings,{format:'bin'});add(layout,{format:'bin'});add(texture,{format:'png'});
   }
-  const cues=item.kind===1?[20,807]:item.kind===2?[24]:item.kind>=16&&item.kind<=18?[21]:item.kind>=12&&item.kind<=14?[19,894]:item.kind>=3&&item.kind<=10?[19]:[];
+  const cues=item.kind===1?[20,807]:item.kind===2?[24]:item.kind>=16&&item.kind<=18?[21]:item.kind>=12&&item.kind<=14?[19,894]:item.kind>=3&&item.kind<=10?[19]:item.kind===11?[894]:item.kind===15?[NATIVE_PICKUP_FILE_BOX_CUE]:[];
   for(const id of cues)try{await cue(resolveNativeSe(sound,id),true);}
   catch(error){deferred.add('Pickup sound '+id+': '+(error instanceof Error?error.message:String(error)));}
  }
@@ -824,7 +824,6 @@ try{
     for(const id of items){
      const item=itemTable.recipe(id);
      await planPickup(item);
-     if(item.kind===11)await cue(resolveNativeSe(sound,894),true);
     }
     if(word(p)===0x25)for(const id of NATIVE_GACHA_CUES)await cue(resolveNativeSe(sound,id),true);
    }
