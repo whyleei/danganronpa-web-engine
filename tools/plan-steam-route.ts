@@ -44,7 +44,7 @@ import {nativeControlledPortrait} from '../src/runtime/native-ui-boot-tables.ts'
 import {nativeEnemyDropGroups,nativeEnemyDropDependencies,nativePickupMarker,nativePickupSkillEffect,nativePickupSupported} from '../src/runtime/native-world-pickups.ts';
 import {NATIVE_WCM_CONSOLE_CUE,NATIVE_WCM_MOVIES} from '../src/runtime/native-world-camera.ts';
 import {NATIVE_HIDDEN_KID_PAK,NATIVE_HIDDEN_KID_EFFECTS,NATIVE_HIDDEN_KID_CUES,nativeHiddenKidIcon} from '../src/runtime/native-hidden-kids.ts';
-import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
+import {NativeDialogueMovie,NATIVE_DIALOGUE_FILES,NATIVE_PICKUP_NOTICE_FILES,NativeOneShotGroups,nativeUiAudioCommands,nativeUiPak} from '../src/runtime/dialogue-window.ts';
 import {scriptName} from '../src/runtime/script-host.ts';
 import {nativeFlashResourcePath,nativeUiResourcePath} from '../src/runtime/native-ui-resource.ts';
 import {NATIVE_BALL_RESIDUE_TEXTURE} from '../src/runtime/native-player-aiming.ts';
@@ -106,6 +106,7 @@ try{
  const [maps,events,characters,models,effects]=await Promise.all(['maps','event','character','pchr','ptcl'].map(readTable));
  const tables=new NativeSceneTables(maps,events,characters,models),mapTable=new NativeMapTable(maps);
  add(NATIVE_DIALOGUE_FILES.names,{format:'bin'});
+ const oneShotGroups=new NativeOneShotGroups(await readTable('oneshot'));
  const params=await readTable('params'),flash=new NativeLinFlashTable(params);
  let skillRewardTable:NativeSkillValues|undefined;
  const archiveCatalogs=new Map<string,Uint8Array>();
@@ -830,6 +831,8 @@ try{
     if(opcode===0x7045&&word(p,4)<10000)await cue(resolveNativeSe(sound,1),true);
     if(opcode===0x7008&&p[0]!==255)await cue(resolveNativeBgm(sound,p[0]));
     if(opcode===0x7007&&p[0]!==99)await cue(resolveNativeVoice(sound,{speaker:p[0],bank:p[1],line:word(p,2)}));
+    if(opcode===0x7030&&word(p)===0x0a&&word(p,2)===76)
+     for(const {voice} of oneShotGroups.group(word(p,6)))if(voice)await cue(resolveNativeVoice(sound,voice));
     if(opcode===0x7009&&word(p)!==255)await cue(resolveNativeSe(sound,word(p)),true);
    }catch(error){deferred.add(name+'@'+offset+' audio: '+(error instanceof Error?error.message:String(error)));}
    if(opcode===0x7041)for(const id of Object.values(NATIVE_PRESSURE_GATE_CUES)){

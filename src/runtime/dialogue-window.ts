@@ -12,7 +12,7 @@ class Data {
  str(p:number,end:number){this.need(p,end-p);let at=p;while(at<end&&this.b[at])at++;if(at===end)throw new Error('Unterminated native UI label');return new TextDecoder().decode(this.b.subarray(p,at));}
 }
 export const NATIVE_DIALOGUE_VIEW={width:960,height:544,textX:51,textY:455} as const;
-export const NATIVE_DIALOGUE_FILES={window:'data/_flash/msg_pl.pak',name:'data/_flash/ha/msg_name.pak',indicator:'data/_flash/msg_icon.pak',autoIndicator:'data/_flash/msg_pl_auto.pak',names:'data/_scr/chr_name.bnu',fontRules:'data/_dat/Font_Rule64.bnd',fontNames:['FontNormal','FontDeco','FontKids']} as const;
+export const NATIVE_DIALOGUE_FILES={window:'data/_flash/msg_pl.pak',name:'data/_flash/ha/msg_name.pak',indicator:'data/_flash/msg_icon.pak',autoIndicator:'data/_flash/msg_pl_auto.pak',names:'data/_scr/chr_name.bnu',fontRules:'data/_dat/Font_Rule64.bnd',oneShotGroups:'data/_dat/oneshot64.bnd',fontNames:['FontNormal','FontDeco','FontKids']} as const;
 export function nativeUiPak(data:Uint8Array):Uint8Array[]{const d=new Data(data),count=d.u32(0);if(count<1||count>64)throw new Error('Invalid UI PAK count');d.need(4,count*4);const out:Uint8Array[]=[];let previous=4+count*4;for(let i=0;i<count;i++){const at=d.u32(4+4*i),end=i+1<count?d.u32(8+4*i):data.length;if(at<previous||end<at)throw new Error('Invalid UI PAK member range');d.need(at,end-at);out.push(data.subarray(at,end));previous=end;}return out;}
 /** 127ED0: Fs/Ff use DXGI28 (RGBA); FS/FF use DXGI87 (BGRA).
  * Header12, optional256-entry palette, then linear texels. This decoder
@@ -127,6 +127,50 @@ export function nativeScriptDialogueOrigin(sample:{x:number;y:number;nativeLineS
  const {x,y,nativeLineScale,centerSource}=sample;
  const left=centerSource===undefined?x:Math.trunc((width-layoutNativeDialogue(centerSource,rules,fonts,{baseRule:1}).maxWidth)/2);
  return {x:left,y,nativeLineScale,baseRule:1};
+}
+
+/** A3530 loads the Steam BND. B2C30 walks 40-byte rows and wraps at a negative speaker. */
+type OneShotGroupRow={speakerId:number;texts:readonly string[];voice:{speaker:number;bank:number;line:number;volume:number}|null};
+export class NativeOneShotGroups {
+ private readonly rows:(readonly OneShotGroupRow[]|null)[]=[];
+ constructor(bytes:Uint8Array){
+  const d=new Data(bytes),payloadEnd=d.u32(8),table=d.ptr(24),count=d.u32(32);
+  d.need(0,payloadEnd);
+  if(table<40||table+count*8>payloadEnd)throw new Error('Invalid native ONESHOT group table');
+  const decoder=new TextDecoder('utf-16le',{ignoreBOM:true});
+  for(let group=0;group<count;group++){
+   let at=d.ptr(table+8*group);
+   if(!at){this.rows.push(null);continue;}
+   if(at<table+count*8)throw new Error('Invalid native ONESHOT row pointer');
+   const rows:OneShotGroupRow[]=[];
+   while(at+40<=payloadEnd&&d.i16(at)>=0){
+    const speakerId=d.i16(at),line=d.i16(at+2),texts:string[]=[];
+    for(let lang=0;lang<4;lang++){
+     const start=d.ptr(at+8+lang*8);
+     let end=start;
+     if(!start||start%2)throw new Error('Invalid native ONESHOT text pointer');
+     while(end+2<=payloadEnd&&d.u16(end))end+=2;
+     if(end+2>payloadEnd)throw new Error('Unterminated native ONESHOT text');
+     texts.push(decoder.decode(bytes.subarray(start,end)));
+    }
+    rows.push({speakerId,texts,voice:line<0?null:{speaker:speakerId,bank:7,line,volume:100}});
+    at+=40;
+   }
+   if(at+2>payloadEnd||d.i16(at)>=0||!rows.length)throw new Error('Invalid native ONESHOT group terminator');
+   this.rows.push(rows);
+  }
+ }
+ group(group:number){
+  const rows=this.rows[group];
+  if(!rows)throw new Error('Native ONESHOT random group unavailable: '+group);
+  return rows;
+ }
+ select(group:number,language:number,random:(minimum:number,maximum:number)=>number){
+  const rows=this.group(group);
+  if(!Number.isInteger(language)||language<0||language>=4)throw new Error('Native ONESHOT language unavailable: '+language);
+  const {speakerId,texts,voice}=rows[random(100,1000)%rows.length];
+  return {speakerId,sourceText:texts[language],voice};
+ }
 }
 
 /** A3530/B2C30/AF430 use the position table and a separate portrait UV array. */

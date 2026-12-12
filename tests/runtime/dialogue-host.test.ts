@@ -1,8 +1,12 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {decodeLin} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';
+import {decodeLin,decodeLinInstructionAt,decodeLinInstructions,prepareLinArtifact,readPreparedLin} from '../../src/formats/lin.ts';import {LinMachine} from '../../src/runtime/lin-machine.ts';
 import {commitNativeDialogueCursor,DialogueHost,decodeDialogue,decodeDialogueTiming} from '../../src/runtime/dialogue-host.ts';
 import {bindNativeRuntimeStorage,NATIVE_RUNTIME_STORAGE_BYTES} from '../../src/runtime/native-runtime-storage.ts';
 import {syntheticLin,command as op} from '../fixtures/lin.ts';
+import {localCpkReader} from '../../tools/local-cpk-reader.ts';
+import {NATIVE_DIALOGUE_FILES,NativeOneShotGroups,NativeOneShotLayout} from '../../src/runtime/dialogue-window.ts';
+import {NativeRandom} from '../../src/runtime/native-random.ts';
+import {resolveNativeVoice} from '../../src/server/sound-cues.ts';
 function create(code:number[],texts:(string|null)[],host=new DialogueHost()){
  const vm=new LinMachine(decodeLin(syntheticLin(code,texts)),{work:new Int32Array(48),flags:new Uint32Array(64),host,scriptHost:true});
  const tick=(input={})=>host.update(32,input).hold?undefined:vm.run(256).event;return {host,vm,tick};
@@ -84,6 +88,56 @@ test('oneshot replacement releases earlier playback and ignores its late complet
  assert.deepEqual(released,[first.serial]);
  host.completeOneShotVoice(first.serial,'ended');
  assert.equal(host.currentOneShot?.voiceState,'pending');
+});
+test('Steam LIN random ONESHOT uses localized BND rows, the shared RNG and the existing ring',async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [table,layout,portraits,params,sound]=await Promise.all([
+   reader.bytes(NATIVE_DIALOGUE_FILES.oneShotGroups),reader.bytes('data/_scr/ONESHOT.bnl'),reader.bytes('data/_scr/cicon_uv.bnu'),
+   reader.bytes('data/_dat/params64.bnd'),reader.bytes('data/_dat/sound64.bnd'),
+  ]);
+  const groups=new NativeOneShotGroups(table),geometry=new NativeOneShotLayout(layout,portraits,params);
+  assert.deepEqual([1,2,3,4,5,6,7].map(group=>groups.group(group).length),[6,7,3,5,3,3,3]);
+  const fixed=(min:number,max:number)=>{assert.deepEqual([min,max],[100,1000]);return max;};
+  const fixedRow=groups.select(1,3,fixed);
+  assert.deepEqual(fixedRow.voice,{speaker:1,bank:7,line:23,volume:100});
+  assert.notEqual(fixedRow.sourceText,groups.select(1,0,fixed).sourceText);
+  assert.throws(()=>groups.select(0,3,()=>assert.fail('invalid group must not consume RNG')),/group unavailable/);
+  const cases=[['e51_000_001.lin',1],['e57_003_002.lin',2],['e50_006_001.lin',3],['e77_000_004.lin',5],['e77_000_004.lin',6],['e56_001_002.lin',7]] as const;
+  for(const [name,group] of cases){
+   for(const {voice} of groups.group(group)){
+    assert.ok(voice);
+    const cue=resolveNativeVoice(sound,voice);
+    assert.equal(cue.sheetId,0);
+    assert.ok(reader.index.assets.some(asset=>asset.path===cue.acbPath));
+   }
+   const source=await reader.bytes('data/_scr/ha/'+name);
+   for(const file of [decodeLin(source),readPreparedLin(prepareLinArtifact(source))]){
+    const commands=decodeLinInstructions(file),site=commands.find(c=>c.opcode===0x7030&&c.operands[1]===10&&c.operands[3]===76&&c.operands[7]===group);
+    assert.ok(site);
+    const jump=decodeLinInstructionAt(file,site.nextOffset),label=decodeLinInstructionAt(file,jump.nextOffset);
+    assert.equal(jump.opcode,0x701b);assert.equal(label.opcode,0x7018);assert.deepEqual(label.operands,jump.operands);
+    const random=NativeRandom.seeded(12),oracle=NativeRandom.seeded(12);
+    const playback:number[]=[],released:number[]=[];
+    const host=new DialogueHost({oneShotTicks:decodeDialogueTiming(params),oneShotLayout:(speaker,lines)=>geometry.row(speaker,lines),
+     oneShotRandom:id=>groups.select(id,3,random.inclusive),
+     onOneShotVoice:entry=>playback.push(entry.serial),onOneShotRelease:entry=>released.push(entry.serial)});
+    const enter=()=>new LinMachine(file,{entryOffset:site.offset,work:new Int32Array(48),flags:new Uint32Array(64),host,scriptHost:true});
+    const vm=enter(),expected=groups.select(group,3,oracle.inclusive);
+    assert.equal(vm.step().kind,'continue');assert.equal(vm.pc,label.nextOffset);
+    const active=host.currentOneShot!;
+    assert.equal(active.textIndex,-1);assert.equal(active.sourceText,expected.sourceText);
+    assert.equal(active.speakerId,expected.speakerId);assert.deepEqual(active.voice,expected.voice);
+    assert.equal(random.index,oracle.index);assert.deepEqual(playback,[]);
+    host.advanceOneShot(32);host.completeOneShotVoice(active.serial,'playing');
+    assert.deepEqual(playback,[active.serial]);
+    assert.equal(enter().step().kind,'continue');assert.deepEqual(released,[active.serial]);
+    assert.notEqual(host.currentOneShot?.serial,active.serial);
+    host.completeOneShotVoice(active.serial,'ended');
+    assert.equal(host.currentOneShot?.voiceState,'pending');
+   }
+  }
+ }finally{await reader.close();}
 });
 test('PARAMS64 duration fields follow relocated primary-array pointer and native scaling',()=>{
  const b=Buffer.alloc(1100);b.writeUInt32LE(3);b.writeBigUInt64LE(128n,24);b.writeUInt32LE(240,32);b.writeUInt32LE(296,128+872);b.writeUInt32LE(180,128+928);b.writeUInt32LE(240,128+932);assert.deepEqual(decodeDialogueTiming(b),[296,5760,7680]);const bad=Buffer.from(b);bad.writeBigUInt64LE(1000n,24);assert.throws(()=>decodeDialogueTiming(bad));

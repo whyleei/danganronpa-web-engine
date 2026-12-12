@@ -44,6 +44,7 @@ export type DialogueOptions={
  onOneShotVoice?:(entry:DialogueOneShot)=>void;
  onOneShotSound?:(entry:DialogueOneShot)=>void;
  oneShotReady?:()=>boolean;
+ oneShotRandom?:(group:number)=>{speakerId:number;sourceText:string;voice:DialogueOneShot['voice']};
  oneShotPaused?:()=>boolean;
  oneShotLayout?:(speaker:number,lineCount:number)=>{slideIn:number};
  onOneShotRelease?:(entry:DialogueOneShot)=>void;
@@ -231,17 +232,31 @@ export class DialogueHost implements LinHost {
  executeOneShot(c:LinInstruction,vm:LinMachine){
   if(c.opcode!==0x7030||word(c.operands)!==0x0a)return undefined;
   if(this.options.oneShotReady&&!this.options.oneShotReady())return {yield:true,nextOffset:c.offset};
-  const p=c.operands,speaker=word(p.subarray(2)),replace=word(p.subarray(4));if(speaker===76)throw new Error('Random-group oneshot not recovered');if(replace>1)throw new Error('Oneshot queue mode not recovered');
+  const p=c.operands,replace=word(p.subarray(4));
+  let speaker=word(p.subarray(2));
+  const randomGroup=speaker===76;
+  if(replace>1)throw new Error('Oneshot queue mode not recovered');
   const jump=decodeLinInstructionAt(vm.file,c.nextOffset);if(jump.opcode!==0x701b)throw new Error('Oneshot requires end-label jump');const label=word(jump.operands);let end=-1;
   for(let at=vm.file.bytecodeOffset,n=0;at<vm.file.bytecodeEnd&&n<100000;n++){const i=decodeLinInstructionAt(vm.file,at);if(i.opcode===0x7018&&word(i.operands)===label){end=i.nextOffset;break;}at=i.nextOffset;}
   if(end<=jump.nextOffset)throw new Error('Invalid oneshot block end');
   let voice:DialogueOneShot['voice']=null,sound:DialogueOneShot['sound']=null,textIndex=-1;
-  for(let at=jump.nextOffset,n=0;at<end&&n<64;n++){const i=decodeLinInstructionAt(vm.file,at),q=i.operands;at=i.nextOffset;if(i.opcode===0x7001){textIndex=word(q);break;}if(i.opcode===0x7007)voice={speaker:q[0],bank:q[1],line:word(q.subarray(2)),volume:q[4]};else if(i.opcode===0x7009)sound={id:word(q),volume:q[2]};else throw new Error('Unsupported command in oneshot block');}
-  const source=vm.file.texts[textIndex];if(typeof source!=='string')throw new Error('Oneshot has no source text');const parsed=decodeDialogue(source),text=parsed.glyphs.map(g=>g.value).join(''),lines=(text.match(/\n/g)??[]).length;
+  let source:string|null|undefined;
+  if(randomGroup){
+   if(!this.options.oneShotRandom)throw new Error('Native B2C30 ONESHOT group owner unavailable');
+   const row=this.options.oneShotRandom(word(p.subarray(6)));
+   speaker=row.speakerId;
+   voice=row.voice;
+   source=row.sourceText;
+  }else{
+   for(let at=jump.nextOffset,n=0;at<end&&n<64;n++){const i=decodeLinInstructionAt(vm.file,at),q=i.operands;at=i.nextOffset;if(i.opcode===0x7001){textIndex=word(q);break;}if(i.opcode===0x7007)voice={speaker:q[0],bank:q[1],line:word(q.subarray(2)),volume:q[4]};else if(i.opcode===0x7009)sound={id:word(q),volume:q[2]};else throw new Error('Unsupported command in oneshot block');}
+   source=vm.file.texts[textIndex];
+  }
+  if(typeof source!=='string')throw new Error('Oneshot has no source text');
+  const parsed=decodeDialogue(source),text=parsed.glyphs.map(g=>g.value).join(''),lines=(text.match(/\n/g)??[]).length;
   if(lines>2||!this.options.oneShotTicks)throw new Error('Oneshot native timing not supplied for line count '+lines);
   // B2C30 mode1 replaces the ring, except a repeated currently voiced request.
   const previous=this.currentOneShot;
-  if(replace&&previous?.voiceState==='playing'&&voice&&previous.voice&&voice.speaker===previous.voice.speaker&&voice.bank===previous.voice.bank&&voice.line===previous.voice.line){
+  if(!randomGroup&&replace&&previous?.voiceState==='playing'&&voice&&previous.voice&&voice.speaker===previous.voice.speaker&&voice.bank===previous.voice.bank&&voice.line===previous.voice.line){
    while(this.oneShots.length>1){const queued=this.oneShots.pop()!;this.options.onOneShotRelease?.(queued);}
    this.options.onOneShotCount?.(1);
    return {yield:false,nextOffset:end};

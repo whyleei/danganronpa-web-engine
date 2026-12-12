@@ -65,7 +65,7 @@ import {NativeHiddenKids} from './runtime/native-hidden-kids.js';
 import {releaseNativeSavedDialogue,writeNativeScriptFlag} from './runtime/native-script-globals.js';
 import {NativeGameUi,initializeNativeUiStaticState,nativeUiDeviceMode} from './runtime/native-ui-boot.js';import {NativeFlashTable} from './runtime/native-flash-table.js';
 import {NativePasswordPanel} from './runtime/native-password-panel.js';
-import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,nativeDialogueSpeakerStyle,NATIVE_DIALOGUE_FILES,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
+import {NativeUiResources,nativeUiResourcePath} from './runtime/native-ui-resource.js';import {decodeNativeUiTexture,nativeDialogueSpeakerStyle,NATIVE_DIALOGUE_FILES,NativeOneShotGroups,NativeOneShotLayout,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES} from './runtime/dialogue-window.js';
 import {NativeCharacterResources,NativeCharacterPreloader} from './runtime/native-character-preload.js';
 import {NativeActorPool} from './runtime/native-actor-pool.js';import {NativeActorPlacement,bindNativeArchiveObject,bindNativeDetectObject,bindNativeFlaggedObject,bindNativeStoryObject,bindNativePressureGate,nativeRectConfirm,sequenceNativeObjectMotion,NATIVE_ROLLING_OBJECT,NATIVE_SAVE_POINT} from './runtime/native-actor-placement.js';import {NativePlayerCreation} from './runtime/native-player-creation.js';import {NativePlayerCommand,NativeSavePositions} from './runtime/native-player-command.js';
 import {NativePlayerStartupGlobals,NativePlayerStateEntry,NATIVE_PLAYER_STARTUP_BYTES} from './runtime/native-player-state.js';
@@ -1167,7 +1167,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    if(eventFlash)linCutIn.advanceEventUi();
    linFlash.advanceModalEventUi(eventFlash);
   };
-  let oneShotLayout,oneShotTexture,submitOneShot;
+  let oneShotLayout,oneShotGroups,oneShotTexture,submitOneShot;
   let oneShotMedia,oneShotFailure,oneShotPresentations=0;
   function oneShotGeometry(){
    const entry=dialogue.currentOneShot;
@@ -1259,6 +1259,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return !!players.player&&c.kind==='live'&&!!c.actor.work[162];
    },
    oneShotPaused:()=>!!(globals.scriptFlags&0x40000),
+   oneShotRandom:group=>oneShotGroups.select(group,binding.scanMetadata.settingsByte,globals.random.inclusive),
    oneShotLayout:(speaker,lines)=>oneShotLayout.row(speaker,lines),
    onOneShotCount(count){
     globals.scriptFlags=((globals.scriptFlags&~0x20000)|(count?0x20000:0))>>>0;
@@ -1307,8 +1308,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    await shots.prepare();
    if(!characterResources.effects.has(NATIVE_PLAYER_HIT_EFFECT))await characterResources.effect(NATIVE_PLAYER_HIT_EFFECT);
    particleRuntime.prepare(playerHitEffect());
-   const [layout,portraits]=await Promise.all([loadOneShotLayout(),bytes('data/_scr/cicon_uv.bnu')]);
+   const [layout,portraits,groups]=await Promise.all([loadOneShotLayout(),bytes('data/_scr/cicon_uv.bnu'),bytes(NATIVE_DIALOGUE_FILES.oneShotGroups)]);
    oneShotLayout=new NativeOneShotLayout(layout,portraits,params);
+   oneShotGroups=new NativeOneShotGroups(groups);
    const path='data/_cg/cicon_uv.btx',slot=await uiResources.loadResolvedTexture(path,()=>loadUiAtlas(path),true);
    oneShotTexture=uiResources.textures.get(slot);
    const fontOwner=await NativeDialoguePresentation.loadResourceFonts(uiResources,{read:bytes,prepareAtlas:loadUiAtlas,extraRules:[11,12,17,31,34,35,36,37,38,39,55,60,61]});
