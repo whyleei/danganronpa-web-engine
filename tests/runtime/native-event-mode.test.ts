@@ -4182,7 +4182,7 @@ test('Steam Komaru chaser and Dance rounds share the projectile registry and hit
    assert.equal(near.workView.getInt16(80,true),nearHP);
    assert.deepEqual(enemyCues,[50030]);assert.deepEqual(shotCues,[89,98]);
    assert.ok(particles.uses(resources.effects.get(18)!));
-   const duration=Math.trunc(data.damage(game,4)*near.workView.getInt16(218,true)/100);
+   const duration=Math.trunc(30*Math.trunc(data.damage(game,4)/10)*near.workView.getInt16(218,true)/100);
    assert.ok(duration>0);
    for(let i=0;i<2*duration;i++){
     const sample={...clock};enemies.updateControllers(0,sample,pose,motion);
@@ -10819,6 +10819,9 @@ test('Steam POST_OBJ cart uses a Detect shot, attack markers and the collision m
      shots.fire(weapon,false,pose,clock);
      const projectile=pool.actors.find(a=>a.serial&&a.id===256)!;
      assert.ok(projectile);projectile.update!(projectile,clock);
+     // The native sweep starts at the stored shot coordinate, even when the
+     // physics body has a different position at the moment of contact.
+     if(selection===6)projectile.physics!.position[2]+=8;
      shots.collide(solver,[original],clock,{game:b.game,enemies:{offerStandardHit:fail}});
      assert.equal(shots.active,false);assert.equal(cart.u16(1370),selection);
      if(selection===6)assert.equal(cues.at(-1),100);

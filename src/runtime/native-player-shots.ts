@@ -229,6 +229,8 @@ export class NativePlayerShots<T>{
    const scale=rapid?f(.8):selection!==0?1:f((powered?this.data.value(392):g.readDword(0x313cf0,true))*f(.01)),work=actor.workView;
    if(selection===0)[44,48,52,56].forEach(at=>body.float(at,f(body.f32(at)*scale)));
    velocity.forEach((n,i)=>work.setFloat32(8+4*i,n,true));
+   // 0337D5–0337F1 initializes the sweep origin from the fired model.
+   for(let i=0;i<3;i++)work.setFloat32(32+4*i,round.position[i],true);
    work.setFloat32(48,f(probeRadius*scale),true);
    work.setFloat32(52,1,true);work.setInt32(56,index,true);work.setUint8(60,Number(powered));
    actor.word(1370,selection);
@@ -386,16 +388,20 @@ export class NativePlayerShots<T>{
    if(!model)throw Error('Native 0323E0 projectile model unavailable');
    if(body){
     const delta=body.pendingMovement.map(n=>f(n/substeps));
-    const radius=actor.workView.getFloat32(48,true);
+    const work=actor.workView,radius=work.getFloat32(48,true);
     for(let i=0;i<substeps;i++){
-     const from:WorldPoint=[...body.position],to:WorldPoint=from.map((n,j)=>f(n+delta[j])) as WorldPoint;
+     // 032523/032585 sweep the work coordinates even when FB350 adjusts the body.
+     const from:WorldPoint=[work.getFloat32(32,true),work.getFloat32(36,true),work.getFloat32(40,true)];
+     const to=from.map((n,j)=>f(n+delta[j])) as WorldPoint;
      for(let j=0;j<3;j++)body.pendingMovement[j]=delta[j];
      solver.advance(body,bodies,clock);
      for(let j=0;j<3;j++)model.position[j]=body.position[j];
      const contacts=[...nativeCapsuleContacts(this.pool.actors,actor,from,to,radius,0x1400,0,0x31)];
      if(contacts.length){
       if(!owners)throw Error('Native 0323E0 projectile hit owner unavailable');
-      const selection=actor.u16(1370),powered=!!actor.workView.getUint8(60),damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
+      const selection=actor.u16(1370),powered=selection===0&&!!work.getUint8(60);
+      let damage=powered?this.data.value(396):this.data.damage(owners.game,selection);
+      if(selection===4)damage=30*Math.trunc(damage/10); // 032605–032624 converts Dance to its native duration units.
       const bossContact=this.armouredBossContact(contacts,selection,owners.game);
       if(bossContact&&selection===3&&actor.id===256)body.contactFlags|=4;
       for(const {actor:target} of contacts){
@@ -448,6 +454,7 @@ export class NativePlayerShots<T>{
       for(let j=0;j<3;j++)model.position[j]=from[j];
       break;
      }
+     for(let j=0;j<3;j++)work.setFloat32(32+4*j,to[j],true);
     }
    }
    if(this.slots[index]===shot)this.moveVisual(shot,clock);
