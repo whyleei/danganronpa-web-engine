@@ -7,11 +7,11 @@ import type {NativeUiResource,NativeUiResources} from './native-ui-resource.ts';
 export const NATIVE_DIALOGUE_LOG_MOVIES=[['system_backlog.pak',28],['menu_scr.pak',27],['menu_bg.pak',28],['file_btnavi.pak',28]] as const;
 export const NATIVE_DIALOGUE_LOG_TABLES=['data/_scr/system_backlog.bnu','data/_flash/ha/navi_tx_uv.bnu'] as const;
 type Voice=NonNullable<ReturnType<NativeDialogueHistory['read']>['voice']>;
-type LogInput={up?:boolean;down?:boolean;direction?:number;confirm?:boolean;cancel?:boolean};
+type LogInput={up?:boolean;down?:boolean;direction?:number;held?:boolean;confirm?:boolean;cancel?:boolean};
 type Bindings={read:(path:string)=>Promise<Uint8Array>;buttonUv:()=>Uint8Array;device:()=>number;chapter:()=>number;
  fade:FadeState;palette:Uint32Array;enter:()=>()=>void;hideDialogue:()=>()=>void;setVisible:(visible:boolean)=>void;
- cue:(id:number)=>void;voice:(entry:Voice,signal:AbortSignal)=>Promise<void>;stopVoices:()=>void};
-type Session<T>={phase:'fade-out'|'loading'|'opening'|'browse'|'closing'|'release';release:()=>void;restore?:()=>void;
+ cue:(id:number)=>void;voice:(entry:Voice,signal:AbortSignal)=>Promise<void>;stopVoices:()=>void;skipCloseFade:()=>boolean};
+type Session<T>={phase:'fade-out'|'loading'|'opening'|'browse'|'boundary'|'fade-close'|'closing'|'release';release:()=>void;restore?:()=>void;
  records:NativeUiResource<T>[];ready:boolean;layout?:DataView;names?:Uint8Array;failure?:{cause:unknown};
  alpha:number;delay:number;top:number;selected:number;voice?:{key:string;cancel:AbortController}};
 const rowName=(head:string,n:number)=>head+'00'+n;
@@ -93,29 +93,49 @@ export class NativeDialogueLog<T>{
     b.setVisible(true);s.phase='opening';startFadeFromColor(b.fade,30,0,b.palette);
    }
   }else if(s.phase==='opening'){
-   s.alpha=Math.min(4096,s.alpha+4*delta);
-   if(s.alpha===4096&&(!panel.bytes[4]||panel.bytes[6])){nav.seekLabel('fl_wait_2');s.phase='browse';}
+   if(s.alpha<4096)s.alpha=Math.min(4096,s.alpha+4*delta);
+   else if(!panel.bytes[4]||panel.bytes[6]){nav.seekLabel('fl_wait_2');s.phase='browse';}
   }else if(s.phase==='browse'){
    const move=input.up?-1:input.down?1:Math.sign(input.direction??0)*4;
-   if(move){
-    const next=Math.min(Math.max(0,s.selected+move),this.history.count-1);
-    if(next===s.selected)b.cue(0);
-    else{s.selected=next;s.top=Math.max(Math.min(s.top,next),next-3);b.cue(5);}
-   }else if(input.confirm)this.playVoice(s);
+   if(move)this.move(s,move);
+   else if(input.confirm)this.playVoice(s);
    else if(input.cancel){
-    b.cue(4);b.stopVoices();s.voice?.cancel.abort();s.voice=undefined;
-    for(const record of [panel,background,scroll])record.seekLabel('fl_out');
-    nav.seekLabel('fl_out_2');s.phase='closing';
+    b.cue(4);
+    if(b.skipCloseFade())this.closePanel(s);
+    else{startFadeToColor(b.fade,30,0,b.palette,true);s.phase='fade-close';}
    }
+  }else if(s.phase==='boundary'){
+   if(!input.held&&!input.up&&!input.down&&!input.direction&&!input.confirm&&!input.cancel)s.phase='browse';
+  }else if(s.phase==='fade-close'){
+   if(!fadeBusy){background.visible(false);this.closePanel(s);}
   }else if(s.phase==='closing'){
-   s.alpha=Math.max(0,s.alpha-8*delta);
-   if(!s.alpha&&(!panel.bytes[4]||panel.bytes[6])){
-    for(const record of s.records)record.visible(false);
+   if(s.alpha>0)s.alpha=Math.max(0,s.alpha-8*delta);
+   else if(!panel.bytes[4]||panel.bytes[6]){
+    panel.visible(false);scroll.visible(false);
     s.phase='release';s.delay=5;
    }
   }else if(--s.delay<=0){this.clear();startFadeFromColor(b.fade,30,0,b.palette);}
   if(s.ready&&this.state===s&&s.phase!=='release')this.bindRows(s);
   return true;
+ }
+ // C2660 moves the selected row within its window before scrolling from an edge.
+ private move(s:Session<T>,amount:number){
+  const count=this.history.count,row=s.selected-s.top,lastRow=Math.min(3,count-1);
+  if(amount<0&&row>0){
+   s.selected=s.top+Math.max(0,row+amount);this.bindings.cue(5);return;
+  }
+  if(amount>0&&row<lastRow&&(count>=4||row+amount<=lastRow)){
+   s.selected=s.top+Math.min(lastRow,row+amount);this.bindings.cue(5);return;
+  }
+  const target=s.top+amount,top=Math.max(0,Math.min(Math.max(0,count-4),target));
+  s.top=top;s.selected=top+row;
+  if(target!==top){s.phase='boundary';this.bindings.cue(0);}
+  else this.bindings.cue(5);
+ }
+ private closePanel(s:Session<T>){
+  const [panel,scroll,,nav]=s.records;
+  this.bindings.stopVoices();s.voice?.cancel.abort();s.voice=undefined;
+  panel.seekLabel('fl_out');scroll.seekLabel('fl_out');nav.seekLabel('fl_out_2');s.phase='closing';
  }
  private playVoice(s:Session<T>){
   const voice=s.selected>=0?this.history.read(s.selected).voice:null;

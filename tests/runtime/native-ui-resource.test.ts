@@ -2039,7 +2039,7 @@ test('Steam dialogue wait opens the CPK history UI, scrolls, replays its voice a
    const text=file.texts[index];assert.ok(text!==null);
    history.setSpeaker(index===0?72:17);history.setVoice(17,0,index===4?2:-1);history.record(text);
   }
-  let decoded=0,locked=false,hidden=false,visible=false,geometry=0,stopVoices=0,delayLoad=false,resumeLoad:(()=>void)|undefined;
+  let decoded=0,locked=false,hidden=false,visible=false,geometry=0,stopVoices=0,delayLoad=false,skipCloseFade=false,resumeLoad:(()=>void)|undefined;
   const voice:{speaker:number;bank:number;line:number;signal:AbortSignal}[]=[],cues:number[]=[];
   const {owner,freed}=backend({worldFlags:()=>fade.worldFlags,load:async path=>{
    if(delayLoad)await new Promise<void>(resolve=>{resumeLoad=resolve;});
@@ -2052,7 +2052,7 @@ test('Steam dialogue wait opens the CPK history UI, scrolls, replays its voice a
    enter(){assert.equal(locked,false);locked=true;return ()=>{locked=false;};},
    hideDialogue(){hidden=true;return ()=>{hidden=false;};},setVisible:state=>{visible=state;},cue:id=>cues.push(id),
    voice:(entry,signal)=>{voice.push({...entry,signal});return new Promise(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));},
-   stopVoices:()=>{stopVoices++;},
+   stopVoices:()=>{stopVoices++;},skipCloseFade:()=>skipCloseFade,
   });
   const dialogue=new DialogueHost({windowState:dialogueWindow,onHistory:()=>log.open()});
   const wait=decodeLinInstructions(file).find(command=>command.opcode===0x700c&&command.offset>244);assert.ok(wait);
@@ -2089,10 +2089,21 @@ test('Steam dialogue wait opens the CPK history UI, scrolls, replays its voice a
    assert.deepEqual(fontChange.glyphs.map(glyph=>glyph.font),[2,rules.rule(1).font]);
    tick({confirm:true});tick({confirm:true});assert.equal(voice.length,1);
    assert.deepEqual([voice[0].speaker,voice[0].bank,voice[0].line],[17,0,2]);
-   tick({direction:-1});assert.equal(log.selection?.selected,1);assert.equal(log.selection?.top,1);
-   tick({up:true});assert.equal(log.selection?.selected,0);assert.equal(log.selection?.top,0);
+   tick({direction:-1});assert.deepEqual(log.selection,{phase:'browse',top:2,selected:2});
+   tick({direction:-1});assert.deepEqual(log.selection,{phase:'boundary',top:0,selected:0});
+   assert.equal(cues.at(-1),0);
+   tick({held:true,confirm:true});assert.equal(log.selection?.phase,'boundary');assert.equal(voice.length,1);
+   tick();assert.equal(log.selection?.phase,'browse');
+   tick({direction:1});assert.deepEqual(log.selection,{phase:'browse',top:0,selected:3});
+   tick({down:true});assert.deepEqual(log.selection,{phase:'browse',top:1,selected:4});
+   tick({direction:1});assert.deepEqual(log.selection,{phase:'boundary',top:2,selected:5});
+   tick();tick({direction:-1});tick({direction:-1});tick();
+   assert.deepEqual(log.selection,{phase:'browse',top:0,selected:0});
    tick({confirm:true});assert.equal(cues.at(-1),0);
-   tick({cancel:true});assert.ok(voice[0].signal.aborted);
+   tick({cancel:true});assert.equal(log.selection?.phase,'fade-close');assert.equal(fade.direction,1);
+   assert.equal(voice[0].signal.aborted,false);
+   for(let i=0;i<80&&log.selection?.phase==='fade-close';i++)tick();
+   assert.equal(log.selection?.phase,'closing');assert.ok(voice[0].signal.aborted);
    for(let i=0;i<300&&log.active;i++)tick();
    assert.ok(!log.active&&!visible&&!hidden&&!locked&&dialogue.waiting);
    assert.equal(vm.pc,wait.nextOffset);
@@ -2103,6 +2114,13 @@ test('Steam dialogue wait opens the CPK history UI, scrolls, replays its voice a
    log.clear();const beforeCancel=decoded;resumeLoad();
    for(let i=0;i<180&&(decoded===beforeCancel||decoded!==freed.length);i++)await delay(2);
    assert.ok(decoded>beforeCancel&&!hidden&&!locked&&!visible&&!log.active);
+   assert.equal(owner.textures.size,0);assert.equal(freed.length,decoded);
+   delayLoad=false;skipCloseFade=true;assert.ok(log.open());
+   for(let i=0;i<450&&log.selection?.phase!=='browse';i++){tick();await delay(2);}
+   assert.equal(log.selection?.phase,'browse');
+   tick({cancel:true});assert.equal(log.selection?.phase,'closing');assert.equal(fade.direction,0);
+   for(let i=0;i<300&&log.active;i++)tick();
+   assert.ok(!log.active&&!visible&&!hidden&&!locked);
    assert.equal(owner.textures.size,0);assert.equal(freed.length,decoded);
   }finally{log.clear();owner.dispose();}
  }finally{input.dispose();await reader.close();}

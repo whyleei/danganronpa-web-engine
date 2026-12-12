@@ -1203,6 +1203,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    device:deviceMode,chapter:()=>binding.game.nativeBoot.modeByte,buttonUv:()=>gameUi.buttonUv,
    fade:binding.fade,palette:readFadePalette(params),cue:playEffect,
    voice:(entry,signal)=>sound.voice(entry,{signal}),stopVoices:()=>modeCall(0xbdc80),
+   skipCloseFade:()=>!!(playerStartup.readWord(0x802be8)&0x80),
    enter(){
     const previous=binding.world.flags&0x8008010,resume=pauseScriptDialogue();
     setScriptModalControl(true);playerStartup.byte(0x76a41c,1);

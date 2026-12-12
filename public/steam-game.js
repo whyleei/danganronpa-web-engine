@@ -45,7 +45,8 @@ export async function prepareSteamGame(canvas,controller,notify,{loadCancelled}=
   },
   takeArchiveInput:()=>{
    const {up,down,upHeld,downHeld,sort}=menuInput;
-   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection,up,down,upHeld,downHeld,sort};
+   const held=dialogueAdvanceHeld||!!g.readWord(0x80352c)||g.readFloat(0x803520)!==0;
+   const sample={confirm:inputEdge,cancel:archiveCancel,direction:choiceDirection||archivePadDirection,up,down,upHeld,downHeld,sort,held};
    inputEdge=archiveCancel=false;choiceDirection=archivePadDirection=0;
    menuInput.sort=false;
    return sample;
