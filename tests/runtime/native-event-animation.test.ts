@@ -52,6 +52,52 @@ test('Steam EV596 consumes negative EVTMDL windows as separate terminal samples'
   }
  }finally{await reader.close();}
 });
+test('Steam sound and particle tracks do not extend event completion, while timed maps contribute to it',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const cases=[
+   {name:'e01_009_000',type:'OBJTYP_EVTSE',initialActive:6,finish:146,auxEnd:179},
+   {name:'e04_175_000',type:'OBJTYP_EVTPTC',initialActive:9,finish:60,auxEnd:69},
+   {name:'e05_090_000',type:'OBJTYP_DSOMAP',initialActive:22,finish:306,auxEnd:74},
+  ] as const;
+  for(const {name,type,initialActive,finish,auxEnd} of cases){
+   const raw=await reader.bytes('data/_evt/'+name+'.ev8');
+   for(const source of [raw,prepareEventArtifact(raw)]){
+    const resource=new NativeEventDataResource(1,1,source,null,new NativeEventScriptRegistry());
+    await resource.prepare();
+    const samples: {frame:number;flags:number}[]=[],ended:number[]=[],scripts:number[]=[];
+    let frame=0;
+    const timeline=new NativeEventTimeline(resource.file,{
+     dialogueBusy:()=>false,script:row=>{scripts.push(row.startFrame);},
+     animation:(row,sample)=>{if(row.type===type&&!sample.setup)samples.push({frame,flags:sample.flags});},
+     animationEnd:row=>{if(row.type===type)ended.push(row.endFrame);},
+    });
+    try{
+     timeline.start(32,frame);
+     assert.equal(timeline.activeCount,initialActive,name);
+     const tick=()=>{
+      if(timeline.limitTicks&&!timeline.progressCount)timeline.control(0);
+      return timeline.update(32,frame);
+     };
+     for(frame=1;frame<finish;frame++)assert.ok(tick()>0,`${name} ended at ${frame}`);
+     assert.equal(tick(),0,name);
+     assert.ok(samples.some(sample=>!(sample.flags&9)),name);
+     if(type!=='OBJTYP_DSOMAP'){
+      // The terminal update still pumps sound or particles before reporting zero.
+      assert.deepEqual(samples.at(-1),{frame:finish,flags:2});
+      assert.deepEqual(ended,[]);
+      assert.ok(timeline.progressCount>0);
+     }else{
+      assert.ok(samples[0].flags&8);
+      assert.deepEqual(ended,[auxEnd]);
+      assert.ok(samples.at(-1)!.flags&16);
+     }
+     if(type==='OBJTYP_EVTPTC')assert.deepEqual(scripts,[0,30]);
+    }finally{await resource.dispose();}
+   }
+  }
+ }finally{await reader.close();}
+});
 test('native curve distinguishes constant, normalized two-point and stored cubic coefficients',()=>{
  const b=new Uint8Array(1028),v=new DataView(b.buffer);v.setInt16(128,1,true);[3,4,5].forEach((n,i)=>v.setFloat32(132+128*i,n,true));assert.deepEqual(sampleNativeEventCurve(b,0,3,.7),[3,4,5]);
  v.setInt16(128,2,true);v.setFloat32(0,.25,true);v.setFloat32(4,.75,true);v.setFloat32(136,7,true);assert.equal(sampleNativeEventCurve(b,0,3,.5)[0],5,'native two-point path uses normalized time directly');

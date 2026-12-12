@@ -1,5 +1,10 @@
 # Sol 인수인계
 
+## Steam EV 컷신 종료 카운터
+
+- 라이브 Steam IDA에서 `086E70 → 04ECD0`이 각 task의 virtual `+24`가 갱신한 `CEvtHnd+80`을 반환하는 것을 확인했다. EVTSE의 `09B7B0`과 EVTPTC의 `06FEE0`은 카운터를 올리지 않는다. DSOMAP의 `06FD50`은 행 `+112 & 8`인 가시성 분기만 센다. 공통 타임라인에서 해당 트랙의 실행과 컷신 종료 대기를 분리했다.
+- `e01_009_000`, `e04_175_000`, `e05_090_000`의 Steam 원본·준비 EV에서 음원·입자 tail, MSCRIPT 시작 시점, DSOMAP 가시성 카운터를 Node로 확인했다. 집중 검사는 MSCRIPT 게이트 해제와 출력 기록 callback을 공급했다. 실제 브라우저의 화면과 음향은 미검증이다.
+
 ## Steam 보스 2의 플레이어 패배 연출
 
 - 라이브 Steam `04B410 → 04DC90/04F5B0`과 class 9의 `03E320@5488` 필드를 대조했다. 변형 10에서 원래 controller의 장갑 상태를 읽어 연출용 공격자의 부속 0만 유지하거나 반환한다. 기존 game-over task와 actor·model·motion 풀에서 EVENT1154/1155와 전용 clip 24/25를 준비한다.

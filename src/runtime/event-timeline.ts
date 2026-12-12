@@ -64,7 +64,10 @@ export class NativeEventTimeline {
     if((row as MScriptRecord).gate){this.timeControl.releaseRequested=false;this.limitTicks=32*row.endFrame;}
    }
    if(!script)this.callbacks.animation!(row as SceneAnimationRecord,{flags:2|(before?8:position>row.endFrame?16:0)|(initial?64:0),index:t.index,durationTicks:duration,elapsedTicks:elapsed,frozen:this.frozen,initial,setup:false});
-   this.activeCount++; // virtual+24 counts even the terminal sample
+   // 086E70 returns the counter written by each task's virtual +24.
+   // EVTSE/EVTPTC leave it alone. DSOMAP counts only its timed visibility rows.
+   if(script||row.type!=='OBJTYP_EVTSE'&&row.type!=='OBJTYP_EVTPTC'&&(row.type!=='OBJTYP_DSOMAP'||row.data[112]&8))
+    this.activeCount++;
    if(!before&&Math.trunc(elapsed/32)>row.endFrame-row.startFrame){if(!script)this.callbacks.animationEnd?.(row as SceneAnimationRecord);t.index++;if(t.index>=t.records.length){t.enabled=false;t.index=t.records.length-1;}}
   }
  }
