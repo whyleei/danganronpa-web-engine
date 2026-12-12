@@ -41,9 +41,11 @@ export class NativeEventTasks {
  private cameraPosition?:NativeEventCameraSample;
  private cameraTarget?:NativeEventCameraSample;
  private cameraPending=false;
+ private initialized=false;
  constructor(manager:NativeEventManager,scripts?:NativeEventScriptRegistry){this.manager=manager;this.scripts=scripts;}
  initialize(resource:NativeEventDataResource){
-  if(this.tasks.length)throw Error('Native EV tasks already initialized');
+  if(this.initialized)throw Error('Native EV tasks already initialized');
+  this.initialized=true;
   this.scripts?.clear();
   const points=resource.file.pointLists();
   for(const [chunk,c]of resource.file.chunks.entries()){
@@ -178,7 +180,13 @@ export class NativeEventTasks {
  }
  /** 04F9D0 virtual32 ->0701D0 virtual72 ->071710 frees task storage,
   * not actors themselves. The world actor owner retains those identities. */
- dispose(){for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type===39){v.setInt32(136,0,true);task.particleEmitters=undefined;}else if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.enemyGenerations=undefined;task.phase='disposed';task.active=false;task.current=null;}this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;}
+ dispose(){
+  for(const task of this.tasks){const v=new DataView(task.memory.buffer);if(task.type===39){v.setInt32(136,0,true);task.particleEmitters=undefined;}else if(task.type!==21&&task.type!==29)v.setInt32(112,0,true);if(task.type===29){v.setInt32(16,-1,true);task.group=-1;}task.rectangles=undefined;task.actors=null;task.objectSerials=undefined;task.enemyGenerations=undefined;task.phase='disposed';task.active=false;task.current=null;}
+  this.tasks.length=0;this.cameraPosition=this.cameraTarget=undefined;this.cameraPending=false;
+  // 04F9D0 clears 318670 only when an event header was installed.
+  if(this.initialized)this.scripts?.clear();
+  this.initialized=false;
+ }
 }
 /** 09E790 ->06C5D0 ->06E350. The06BCF0 actor factory is a REQUIRED owner.
  * Its returned actor is the same common actor/model/body object used by world.

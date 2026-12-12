@@ -9,6 +9,33 @@ export function recordNativeLinTextMetadata(metadata:NativeLinScanState['metadat
  else if(selector===0x4f)counts[2]++;
 }
 const word=(p:Uint8Array,i=0)=>p[i]*256+p[i+1];
+/** 09DDE0 and A03A0 use the same framed labels during dispatch and event exit. */
+export function nativeLinLabel(file:LinFile,id:number){
+ let pc=file.bytecodeOffset;
+ for(let n=0;pc<file.bytecodeEnd&&n<100000;n++){
+  const c=decodeLinInstructionAt(file,pc);
+  if(c.opcode===0x7018&&word(c.operands)===id)return c.nextOffset;
+  pc=c.nextOffset;
+ }
+ throw Error('Label missing or scan limit reached');
+}
+export function nativeLinCase(file:LinFile,pc:number,value:number){
+ const jump=decodeLinInstructionAt(file,pc);
+ if(jump.opcode!==0x701b)throw Error('Switch requires end-label jump');
+ const end=nativeLinLabel(file,word(jump.operands));
+ if(end<=jump.nextOffset)throw Error('Invalid switch end label');
+ let entry=end;
+ for(let at=jump.nextOffset,n=0;at<end&&n<100000;n++){
+  const c=decodeLinInstructionAt(file,at);
+  if(c.opcode===0x7037){
+   const id=word(c.operands);
+   if(id===value)return {end,entry:c.nextOffset};
+   if(id===65535)entry=c.nextOffset;
+  }
+  at=c.nextOffset;
+ }
+ return {end,entry};
+}
 function skip(file:LinFile,pc:number){if(pc+2>file.bytecodeEnd)throw Error('Truncated native conditional skip');const next=pc+(file.data[pc]===0x70&&file.data[pc+1]===0x4f?6:4);if(next>file.bytecodeEnd)throw Error('Truncated native conditional target');return next;}
 /** A0F70 is shared by execution AND AFB60 scanning. The scanner must consume
  * native work1 RNG draws and external queries, even when it only seeks an opcode. */

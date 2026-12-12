@@ -1,7 +1,7 @@
 import { decodeLinInstructionAt, type LinFile, type LinInstruction } from '../formats/lin.ts';
 import { copyBootState, resetBootModeZero,selectNativePlayerModel,writeNativeChaser, type NativeBootState } from './boot-state.ts';
 import {NATIVE_SCRIPT_DIALOGUE_FLAG,writeNativeScriptFlag,writeNativeScriptWork,type NativeScriptGlobals} from './native-script-globals.ts';
-import {nativeConditionalNext,type NativeLinScanState} from './native-lin-scan.ts';
+import {nativeConditionalNext,nativeLinCase,nativeLinLabel,type NativeLinScanState} from './native-lin-scan.ts';
 
 export type LinEvent =
   | { kind: 'continue'; offset: number; opcode: number }
@@ -82,28 +82,14 @@ export class LinMachine {
   }
   #flagId(id: number) { if (id >= this.flags.length * 32) throw new Error('Flag ID outside supported state'); }
   labelOffset(id: number): number {
-    let pc = this.file.bytecodeOffset;
-    for (let n = 0; pc < this.file.bytecodeEnd && n < 100000; n++) {
-      const instruction = decodeLinInstructionAt(this.file, pc);
-      if (instruction.opcode === 0x7018 && be16(instruction.operands) === id) return instruction.nextOffset;
-      pc = instruction.nextOffset;
-    }
-    throw new Error('Label missing or scan limit reached');
+    return nativeLinLabel(this.file,id);
   }
   #switch(index:number,pc:number):number {
     this.#workIndex(index);
     // A03A0: a following 701B points to the end label. Search only
     // framed 7037 cases before that label; FFFF is the default case.
-    const jump=decodeLinInstructionAt(this.file,pc);
-    if(jump.opcode!==0x701b)throw new Error('Switch requires end-label jump');
-    const end=this.labelOffset(be16(jump.operands));let fallback=end;
-    if(end<=jump.nextOffset)throw new Error('Invalid switch end label');
-    for(let at=jump.nextOffset,n=0;at<end&&n<100000;n++){
-      const c=decodeLinInstructionAt(this.file,at);
-      if(c.opcode===0x7037){const id=be16(c.operands);if(id===this.work[index])return this.#borrow(end,c.nextOffset);if(id===65535)fallback=c.nextOffset;}
-      at=c.nextOffset;
-    }
-    return fallback===end?end:this.#borrow(end,fallback);
+    const {end,entry}=nativeLinCase(this.file,pc,this.work[index]);
+    return entry===end?end:this.#borrow(end,entry);
   }
   #borrow(parentReturn:number,childEntry:number){if(this.#borrowedReturns.length>=7)throw new Error('Native script context stack overflow');this.#host?.pushBorrowedContext?.(parentReturn,childEntry);this.#borrowedReturns.push({returnOffset:parentReturn});return childEntry;}
   #returnBorrowed(){this.#host?.popBorrowedContext?.();this.#pc=this.#borrowedReturns.pop()!.returnOffset;}

@@ -26,6 +26,7 @@ export class NativeModeCleanup<T,C=T>{
  private ptr(p:number){const n=this.sound.getBigUint64(p,true);if(n>BigInt(this.sound.byteLength))throw Error('Native SOUND pointer outside source');return Number(n);}
  platform:NativePlayerStartupGlobals|null=null;
  clearScriptUi?:()=>void;
+ finishEventScripts?:(clearLin:()=>Promise<void>,current:()=>boolean)=>Promise<void>;
  releaseSongGauge?:()=>void;
  releaseMapSounds?:()=>void;
  releaseSoundSheet?:(sheet:number)=>void;
@@ -50,7 +51,17 @@ export class NativeModeCleanup<T,C=T>{
   this.releaseSoundSheet?.(previous);
   this.v.setInt32(STAGE_SHEET,-1,true);
  }
- call(address:number,..._args:number[]):void|Promise<void>{this.trace.push(address);const v=this.v,at=(p:number)=>p-0x760750;
+ finishEventExit(current=()=>true){
+  this.trace.push(0xa2b40);
+  const clearLin=()=>Promise.resolve(this.call(0xa3130));
+  if(this.finishEventScripts)return this.finishEventScripts(clearLin,current);
+  if(this.contexts.host.depth<8||this.contexts.eventScripts.rows.some(row=>row.state===1))
+   throw Error('Native A2B40 exit scan owner unavailable');
+  return clearLin().then(clearLin);
+ }
+ call(address:number,..._args:number[]):void|Promise<void>{
+  if(address===0xa2b40)return this.finishEventExit();
+  this.trace.push(address);const v=this.v,at=(p:number)=>p-0x760750;
   if(address===0x125f30){this.ui.synchronizeTextureDestruction();return;}
   if(address===0x2800){if(!this.platform)throw Error('Native002800 platform time owner unavailable');this.platform.dword(0x313be8,Math.max(this.platform.readDword(0x313be8,true),0));return;}
   if(address===0x7e8c0)return this.ui.prepareTemporaryName();
@@ -78,15 +89,6 @@ export class NativeModeCleanup<T,C=T>{
    if(count<0||count>2)throw Error('Native BB950 map sound marker count unavailable');
    for(let i=0;i<count;i++)if(v.getInt32(at(0x786248+4*i),true)!==-1)throw Error('Native BB950 live map sound handle unavailable');
    return;
-  }
-  if(address===0xa2b40){
-   if(this.contexts.host.depth<8)throw Error('Native A2B40 live LIN exit scan unavailable');
-   return (async()=>{
-    await this.call(0xa3130);
-    // A2EB7 enters the scan only after finding the first state-1 row.
-    if(this.contexts.eventScripts.rows.some(row=>row.state===1))throw Error('Native A2B40 pending MSCRIPT exit scan unavailable');
-    await this.call(0xa3130);
-   })();
   }
   if(address===0xa3130){
    return this.contexts.clearForMode({releaseScriptUi:this.clearScriptUi,mode:v.getInt32(at(0x7ebbac),true),modeFlags:v.getUint32(at(0x7ebbb4),true),texture:id=>{this.ui.releaseNativeTexture(id);},ui:id=>this.ui.releaseWithProtection(id),io:()=>{throw Error('Native10D800 live script IO release unavailable');},call:a=>{const r=this.call(a);if(r)throw Error('Native script cleanup async leaf unavailable');}});

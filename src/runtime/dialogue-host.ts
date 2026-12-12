@@ -2,6 +2,7 @@ import {decodeLinInstructionAt,type LinInstruction} from '../formats/lin.ts';
 import type {LinHost,LinMachine} from './lin-machine.ts';
 import {NATIVE_SCRIPT_DIALOGUE_FLAG,type NativeScriptGlobals} from './native-script-globals.ts';
 import {recordNativeLinTextMetadata} from './native-lin-scan.ts';
+import type {NativeDialogueHistory} from './native-dialogue-history.ts';
 
 export type DialogueColor='normal'|'yellow'|'blue'|'accent';
 export type DialogueRun={text:string;color:DialogueColor;sourceColor:number|null};
@@ -38,6 +39,7 @@ export type DialogueOptions={
  /** Native09DA90→E33A0 /09D810→E32F0/E3270/E3340 presentation calls. */
  onWindow?:(visible:boolean)=>void;
  onSpeaker?:(speaker:number,previous:number)=>void;
+ history?:Pick<NativeDialogueHistory,'setSpeaker'|'recordDisplayed'>;
  onWait?:()=>void;
  onAdvance?:(wasActive:boolean)=>void;
  autoAdvance?:{enabled:()=>boolean;allowed:()=>boolean;voiceBusy:()=>boolean;toggle:()=>void};
@@ -174,10 +176,11 @@ export class DialogueHost implements LinHost {
     }
     this.revision++;return {yield:true};
    }
-   case 0x7015:{const next=p[0]===72?-1:p[0];if(this.speakerActive?next!==this.speakerId:next>=0)this.options.onSpeaker?.(next,this.speakerActive?this.speakerId:-1);this.speakerActive=next>=0;this.speakerId=next;this.revision++;return {yield:true};}
+   case 0x7015:{const next=p[0]===72?-1:p[0];if(this.speakerActive?next!==this.speakerId:next>=0)this.options.onSpeaker?.(next,this.speakerActive?this.speakerId:-1);this.options.history?.setSpeaker(p[0]);this.speakerActive=next>=0;this.speakerId=next;this.revision++;return {yield:true};}
    case 0x7001:{if(this.openingTicks>0)return {yield:true,nextOffset:c.offset};
     const index=word(p),source=vm.file.texts[index];if(typeof source!=='string')throw new Error('Missing LIN dialogue text '+index);
     const parsed=decodeDialogue(source); // validate before publishing or advancing PC
+    this.options.history?.recordDisplayed(source);
     let prefix='';
     this.centered=false;
     if(this.scriptOnly){

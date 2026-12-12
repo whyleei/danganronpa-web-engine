@@ -49,4 +49,5 @@ export function bindNativeRuntimeStorage(memory:Uint8Array){
  * remains an explicit dependency of the native owner. */
 export function initializeNativeScriptStorage(globals:Uint8Array){
  if(globals.length!==SCRIPT_GLOBAL_BYTES)throw Error('Native script storage required');globals.fill(0,0,0x9cd0);const v=new DataView(globals.buffer,globals.byteOffset,globals.byteLength);v.setUint16(0,0x0801,true);v.setUint8(2,0xff);v.setUint32(0x767094-NATIVE_RUNTIME_STORAGE_BASE,1,true);
+ v.setInt32(0x769af0-NATIVE_RUNTIME_STORAGE_BASE,-1,true);
 }

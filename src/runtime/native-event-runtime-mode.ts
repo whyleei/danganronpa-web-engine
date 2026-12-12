@@ -31,7 +31,7 @@ export class NativeEventRuntimeMode {
  private prepareUiSubmission?:PrepareUiSubmission;
  private loadUiSubmission?:()=>Promise<UiSubmissionLease>;
  private uiSubmission?:UiSubmissionLease;
- private finishScripts?:()=>void|Promise<void>;
+ private finishScripts?:(current:()=>boolean)=>void|Promise<void>;
  private finishing?:Promise<void>;
  private finishReady=false;
  private finishError?:Error;
@@ -57,7 +57,7 @@ export class NativeEventRuntimeMode {
   prepareUiSubmission?:PrepareUiSubmission;
   loadUiSubmission?:()=>Promise<UiSubmissionLease>;
   call:(address:number,...args:number[])=>void;
-  finishScripts?:()=>void|Promise<void>;
+  finishScripts?:(current:()=>boolean)=>void|Promise<void>;
   openEventSkip?:()=>EventSkipChoice;
   pauseEventMovie?:()=>()=>void;
   stopEventMovie?:()=>void;
@@ -89,7 +89,8 @@ export class NativeEventRuntimeMode {
  private returnToPreviousMode(phase:number){
   if(phase===0){
    this.memory[39]=0;
-   const finish=this.finishScripts?this.finishScripts():this.call(0xa2b40,0);
+   const generation=this.generation;
+   const finish=this.finishScripts?this.finishScripts(()=>generation===this.generation):this.call(0xa2b40,0);
    if(finish)this.finishing=finish.then(()=>{this.finishReady=true;},error=>{this.finishError=new Error(error instanceof Error?error.message:String(error),{cause:error});});
    else this.finishReady=true;
   }else if(phase===1){

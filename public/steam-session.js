@@ -16,6 +16,8 @@ import {NATIVE_NOVEL_ENTRY_VOICE,NativeNovelMode} from './runtime/native-novel-m
 import {NativeSaveSlots,indexedNativeSaveStore,restoreNativeSave} from './runtime/native-save-slots.js';
 import {advanceNativeMovieStop,executeNativeMovieStop} from './runtime/native-movie.js';
 import {commitNativeDialogueCursor,DialogueHost,decodeDialogueTiming,NATIVE_DIALOGUE_ADVANCE_CUE,NATIVE_DIALOGUE_AUTO_CUE} from './runtime/dialogue-host.js';
+import {NativeDialogueHistory} from './runtime/native-dialogue-history.js';
+import {finishNativeEventScripts} from './runtime/native-event-exit.js';
 import {Renderer3D} from './runtime/renderer3d.js';
 import {NativeDialoguePresentation} from './native-dialogue-view.js';
 import {GameplayHost,NativeBgmVolume} from './runtime/gameplay-host.js';
@@ -1192,6 +1194,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
    return [{sourceText:entry.sourceText,x:row.textX,y:row.textY+slide,bucket:4105,baseRule:row.baseRule,opacity,lineSpacing:row.lineSpacing}];
   }
   const dialogueSpeakerStyle=nativeDialogueSpeakerStyle(params);
+  const dialogueHistory=new NativeDialogueHistory(binding.memory,id=>!dialogueSpeakerStyle(id).speakerAlternate);
   const dialogueOrigin=host=>({...dialogueSpeakerStyle(host.speakerId),...linFlash.resultTalkTextOrigin()});
   const preparePresentation=async()=>{
    await gameUi.prepareChoice();
@@ -1225,6 +1228,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   const autoDialogueAllowed=()=>!playerStartup.readByte(0x7670a4)&&!(globals.scriptFlags&0x10000);
   const dialogue=new DialogueHost({
    nativeGlobals:globals,windowState:binding.dialogueWindow,scriptText:binding.scanMetadata,
+   history:dialogueHistory,
    scriptIndicator:{show:(page,right,bottom)=>gameUi.showScriptDialogueIcon(page,right,bottom),hide:()=>gameUi.hideScriptDialogueIcon()},
    windowReady:dialoguePlayback.windowReady,
    suppressNormalWindow:dialoguePlayback.suppressNormalWindow,
@@ -1286,6 +1290,9 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   });
   const soundTable=await bytes('data/_dat/sound64.bnd');
   const cleanup=new NativeModeCleanup(binding.memory,soundTable,contexts,uiResources,actorPool,particles,()=>false);
+  cleanup.finishEventScripts=(clearLin,current)=>finishNativeEventScripts(contexts,binding.game,dialogueHistory,{
+   clearLin,current,hideWindow:alternate=>uiResources.setGlobalVisible(alternate?2:0,false),stopEffects:()=>sound?.stopEffects(),
+  });
   const listener=()=>[0x802cc4,0x802cc8,0x802ccc].map(readFloat);
   const mix=point=>nativeEventSoundMix(point,listener(),[0x802cf4,0x802cf8,0x802cfc].map(readFloat),
    Math.fround(combatParams.getInt32(combatParamBase+1268,true)/100));
@@ -1748,7 +1755,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
     return phase=>result.phase(phase);
    }
    if(mode!==1||submode!==1)throw Error('Native selected mode unsupported');
-   const ev=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{eventCamera:binding.eventCamera,host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:advanceEventUi,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advanceScriptWorld,beforeScriptDispatch:advanceScriptTimers,scriptUiPending,openEventSkip,pauseEventMovie,stopEventMovie,finishScripts:()=>modeCall(0xa2b40,0),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous},playback);
+   const ev=new NativeEventRuntimeMode(binding.memory,contexts,tables,binding.game,path=>bytes(path),{eventCamera:binding.eventCamera,host:()=>({execute:(c,m)=>gameUi.executeChoice(c,m)??executeGameplay(c,m),teardown:teardownLin}),updateModal:(delta,input)=>gameUi.updateChoice(delta,input),dialogueBusy:()=>!!memory.getUint16(0x76709b-0x760750,true),dialogue,takeDialogueInput,advanceUiPlayback:advanceEventUi,loadUiSubmission:preparePresentation,advanceScriptUi,afterScriptPump:advanceScriptWorld,beforeScriptDispatch:advanceScriptTimers,scriptUiPending,openEventSkip,pauseEventMovie,stopEventMovie,finishScripts:current=>cleanup.finishEventExit(current),call:(address,...args)=>{if(modeCall(address,...args))throw Error('Native EV synchronous leaf has async dependency');},requestMode:(m,s,f)=>modeQueue.request(m,s,f),previous:()=>modeQueue.previous},playback);
    installedMode=ev;
    modeStages.push({stage:'086C40-owner-created',depth:host.depth});
    return phase=>ev.phase(phase);

@@ -73,6 +73,8 @@ import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable,endNativeEventSound,native
 import {NativeEventFile,NativeItemTable,NativeLocalizedTextTable,NativeSceneTables} from '../../src/runtime/scene-data.ts';
 import {NativeBitmapFont,NativeFontRules,NativePickupNotice,NATIVE_PICKUP_NOTICE_FILES,layoutNativeDialogue} from '../../src/runtime/dialogue-window.ts';
 import {EventScriptSession} from '../../src/runtime/event-script-session.ts';
+import {NativeDialogueHistory} from '../../src/runtime/native-dialogue-history.ts';
+import {finishNativeEventScripts} from '../../src/runtime/native-event-exit.ts';
 import {NativeEventRuntimeMode} from '../../src/runtime/native-event-runtime-mode.ts';
 import {NativeEventPlayback} from '../../src/runtime/native-event-playback.ts';
 import {NativeEventTimeline} from '../../src/runtime/event-timeline.ts';
@@ -100,7 +102,7 @@ import {NativeArchiveReader,nativeArchiveReaderFiles,readNativeArchiveEntry,read
 import {NativeLinFlash,NativeLinFlashTable} from '../../src/runtime/native-lin-flash.ts';
 import {NativeFadeHost} from '../../src/runtime/native-fade-host.ts';
 import {setImmediate as flushIo} from 'node:timers/promises';
-import {decodeNativeUiTexture} from '../../src/runtime/dialogue-window.ts';
+import {decodeNativeUiTexture,nativeDialogueSpeakerStyle} from '../../src/runtime/dialogue-window.ts';
 import {createNativePlayerFixture} from '../fixtures/native-player.ts';
 import {DialogueHost} from '../../src/runtime/dialogue-host.ts';
 import {GameplayHost,NativeBgmVolume} from '../../src/runtime/gameplay-host.ts';
@@ -11794,14 +11796,16 @@ test('Steam event skip uses the CPK choice for mode return and movie-only skip',
  const reader=await localCpkReader(),load=(path:string)=>reader.bytes(path);
  let mode:NativeEventRuntimeMode|undefined;
  try{
-  const [events,strings,flash,fonts,params]=await Promise.all(['event','strings','FlashTexUV','Font_Rule','params'].map(name=>load(`data/_dat/${name}64.bnd`)));
+  const [events,strings,flash,fonts,params,sound]=await Promise.all(['event','strings','FlashTexUV','Font_Rule','params','sound'].map(name=>load(`data/_dat/${name}64.bnd`)));
   const localized=new NativeLocalizedTextTable(strings);
   const [prompt,yes,no]=[267,268,269].map(id=>localized.read(id,3));
   assert.ok(prompt&&yes&&no);
   for(const eventId of [64,65]){
   const {b,g,contexts,v,at}=fixture(1,0,{},name=>load('data/_scr/ha/'+name));
+  g.platformQuery=()=>2;
   await contexts.pop(0);
   v.setUint16(at(0x7ecad0),eventId,true);
+  [40,7,3].forEach((id,index)=>v.setUint16(at(0x7ecad2)+2*index,id,true));
   const globals=new NativePlayerStartupGlobals(b.memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
   initializeNativeUiStaticState(globals);
   globals.byte(0x2fcf68,1);
@@ -11810,6 +11814,11 @@ test('Steam event skip uses the CPK choice for mode return and movie-only skip',
    texture:async data=>{const decoded=decodeNativeUiTexture(data);return {width:decoded.width,height:decoded.height,resource:decoded};},
    releaseTexture:()=>{},occupied:()=>false});
   const gameUi=new NativeGameUi(ui,b.game,globals,new NativeFlashTable(flash),()=>2),rules=new NativeFontRules(fonts);
+  const style=nativeDialogueSpeakerStyle(params),history=new NativeDialogueHistory(b.memory,id=>!style(id).speakerAlternate);
+  const cleanup=new NativeModeCleanup(b.memory,sound,contexts,ui,createNativePlayerFixture().pool,new NativeBpeRuntime<never>(NativeRandom.seeded(0)).pools,()=>false);
+  cleanup.finishEventScripts=(clearLin,current)=>finishNativeEventScripts(contexts,b.game,history,{
+   clearLin,current,hideWindow:alternate=>ui.setGlobalVisible(alternate?2:0,false),stopEffects:()=>assert.fail('Unexpected skipped sound stop'),
+  });
   const fail=()=>assert.fail('Unrelated choice or LIN dispatch');
   const cues:number[]=[],leaves:number[]=[],released:boolean[]=[],requests:number[][]=[];
   let input:{advance?:boolean;choiceDirection?:number}={},finishes=0,opens=0;
@@ -11845,7 +11854,7 @@ test('Steam event skip uses the CPK choice for mode return and movie-only skip',
     if(address===0xf2410)gameUi.advanceAcceptedEventChoiceOutro(rate);
     if(address===0xf24a0)gameUi.resetChoiceForEventExit();
    },
-   async finishScripts(){finishes++;await contexts.pop(0);},
+   async finishScripts(current){finishes++;await cleanup.finishEventExit(current);},
    requestMode:(...args)=>requests.push(args),previous:()=>({mode:1,submode:0})
   });
   const ev=mode;
@@ -11945,11 +11954,104 @@ test('Steam event skip uses the CPK choice for mode return and movie-only skip',
    assert.equal(contexts.host.depth,8);
    assert.equal(gameUi.choiceStatus,null);
    assert.deepEqual(requests,[[1,0,1024]]);
+   assert.deepEqual([0,2,4].map(offset=>v.getUint16(at(0x7b972c)+offset,true)),[40,7,3]);
+   assert.equal(v.getUint16(at(0x7ba296),true),4); // Keyboard-only line and three unconditional lines.
+   for(let i=0;i<4;i++)assert.equal(v.getInt16(at(0x7ba298)+776*i,true),72);
+   assert.equal(cleanup.trace.filter(address=>address===0xa3130).length,2);
   }
   assert.deepEqual(cues,[2,5,2]);
   await ev.dispose();mode=undefined;
   }
  }finally{await mode?.dispose();await reader.close();}
+});
+
+test('Steam A2B40 scans pending MSCRIPT cases on canonical original and prepared LIN contexts',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const params=await reader.bytes('data/_dat/params64.bnd'),style=nativeDialogueSpeakerStyle(params);
+  const assets=await Promise.all(['e04_175_000','e05_090_000'].map(async name=>({name,
+   ev:await reader.bytes(`data/_evt/${name}.ev8`),lin:await reader.bytes(`data/_scr/ha/${name}.lin`),
+  })));
+  for(const {name,ev,lin} of assets)for(const prepared of [false,true]){
+   let loads=0;
+   const {b,h,contexts,v,at}=fixture(1,0,{},async filename=>{
+    assert.equal(filename,name+'.lin');loads++;
+    return prepared?readPreparedLin(prepareLinArtifact(lin)):lin;
+   });
+   await contexts.pop();
+   const resource=new NativeEventDataResource(1,0,prepared?prepareEventArtifact(ev):ev,null,contexts.eventScripts);
+   await resource.prepare();contexts.activeEvent=resource;
+   const history=new NativeDialogueHistory(b.memory,id=>!style(id).speakerAlternate);
+   const steps:{work:number;depth:number;alternate:boolean;voice:number}[]=[];
+   let clears=0;
+   try{
+    await finishNativeEventScripts(contexts,b.game,history,{
+     clearLin:()=>contexts.clearForMode({mode:1,modeFlags:0,releaseScriptUi:()=>{clears++;},
+      texture:()=>assert.fail('Unexpected skipped texture'),ui:()=>assert.fail('Unexpected skipped UI'),
+      io:()=>assert.fail('Unexpected skipped I/O'),call:()=>{},
+     }),
+     hideWindow:alternate=>steps.push({alternate,work:b.game.work[6],depth:h.depth,voice:v.getInt32(at(0x769b00),true)}),
+     stopEffects:()=>assert.fail('Unexpected skipped sound stop'),
+    });
+    assert.equal(clears,2);assert.equal(loads,1);assert.equal(h.depth,8);
+    assert.strictEqual(contexts.activeEvent,resource);assert.ok(resource.ready);
+    assert.equal(b.game.work[6],0);
+    const cases=steps.filter(step=>step.depth===6&&step.alternate);
+    assert.deepEqual(cases.map(step=>step.work),name==='e04_175_000'?[1,0]:[1,2,0]);
+    assert.equal(v.getUint16(at(0x7ba296),true),name==='e04_175_000'?3:0);
+    if(name==='e05_090_000'){
+     assert.equal(b.game.work[0],960);assert.equal(cases[1].voice,35);
+    }
+   }finally{await resource.dispose();}
+   assert.equal(contexts.eventScripts.rows.length,0);
+  }
+  const {ev,lin}=assets[0];
+  let started!:()=>void,resume!:(bytes:Uint8Array)=>void;
+  const loading=new Promise<void>(resolve=>{started=resolve;});
+  const pending=new Promise<Uint8Array>(resolve=>{resume=resolve;});
+  const {b,h,contexts,v,at}=fixture(1,0,{},()=>{started();return pending;});
+  await contexts.pop();
+  const resource=new NativeEventDataResource(1,0,ev,null,contexts.eventScripts);
+  await resource.prepare();
+  try{
+   let current=true;
+   const finish=finishNativeEventScripts(contexts,b.game,new NativeDialogueHistory(b.memory,id=>!style(id).speakerAlternate),{
+    current:()=>current,
+    clearLin:async()=>{while(h.depth<8)await contexts.pop();},
+    hideWindow:()=>assert.fail('Cancelled LIN already executed'),stopEffects:()=>assert.fail('Unexpected skipped sound stop'),
+   });
+   await loading;current=false;resume(lin);
+   await assert.rejects(finish,/cancelled by context change/);
+   assert.equal(h.depth,8);assert.equal(b.game.work[6],0);assert.equal(v.getUint16(at(0x7ba296),true),0);
+  }finally{await resource.dispose();}
+ }finally{await reader.close();}
+});
+
+test('Steam dialogue history pairs actual voice coordinates and preserves the saved ring boundary',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [raw,params]=await Promise.all(['data/_scr/ha/e00_005_000.lin','data/_dat/params64.bnd'].map(path=>reader.bytes(path)));
+  const file=readPreparedLin(prepareLinArtifact(raw)),style=nativeDialogueSpeakerStyle(params);
+  const {b,g,v,at}=fixture();
+  const history=new NativeDialogueHistory(b.memory,id=>!style(id).speakerAlternate);
+  const dialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow,history});
+  const gameplay=new GameplayHost({nativeVoice:{memory:b.memory,busy:()=>false},voice:async()=>{}});
+  const vm=new LinMachine(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
+  const row=at(0x7ba298)+776*255;
+  v.setUint16(at(0x7ba294),255,true);v.setUint16(at(0x7ba296),255,true);
+  dialogue.execute(decodeLinInstructionAt(file,227),vm);
+  gameplay.execute(decodeLinInstructionAt(file,230),vm);
+  dialogue.execute(decodeLinInstructionAt(file,244),vm);
+  assert.deepEqual([0,2,4,6].map(offset=>v.getInt16(row+offset,true)),[17,17,0,2]);
+  const text=new TextDecoder('utf-16le').decode(b.memory.subarray(row+8,row+776)).split('\0')[0];
+  assert.equal(text.split('\n').length,3);
+  assert.ok(text.includes(style(17).speakerAlternate?'#R06#.':'#R02#.'));
+  assert.ok(!text.includes('<CLT'));
+  assert.equal(v.getInt32(at(0x769b00),true),-1);
+  assert.equal(v.getUint16(at(0x7ba294),true),0);
+  assert.equal(v.getUint16(at(0x7ba296),true),256);
+  assert.ok(dialogue.active&&dialogue.revealing);
+ }finally{await reader.close();}
 });
 
 test('Steam assisted skip stops only the live movie or advances the existing exit task without opening a choice',async()=>{
