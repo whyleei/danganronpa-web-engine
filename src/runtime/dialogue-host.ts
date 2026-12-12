@@ -177,7 +177,7 @@ export class DialogueHost implements LinHost {
     }
     this.revision++;return {yield:true};
    }
-   case 0x7015:{const next=p[0]===72?-1:p[0];if(this.speakerActive?next!==this.speakerId:next>=0)this.options.onSpeaker?.(next,this.speakerActive?this.speakerId:-1);this.options.history?.setSpeaker(p[0]);this.speakerActive=next>=0;this.speakerId=next;this.revision++;return {yield:true};}
+   case 0x7015:{const next=p[0]===72?-1:p[0];if(this.speakerActive?next!==this.speakerId:next>=0)this.options.onSpeaker?.(next,this.speakerActive?this.speakerId:-1);this.options.history?.setSpeaker(next);this.speakerActive=next>=0;this.speakerId=next;this.revision++;return {yield:true};}
    case 0x7001:{if(this.openingTicks>0)return {yield:true,nextOffset:c.offset};
     const index=word(p),source=vm.file.texts[index];if(typeof source!=='string')throw new Error('Missing LIN dialogue text '+index);
     const parsed=decodeDialogue(source); // validate before publishing or advancing PC

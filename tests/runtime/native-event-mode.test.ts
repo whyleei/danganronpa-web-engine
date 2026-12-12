@@ -12039,7 +12039,7 @@ test('Steam A2B40 scans pending MSCRIPT cases on canonical original and prepared
 test('Steam dialogue history pairs actual voice coordinates and preserves the saved ring boundary',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
-  const [raw,params]=await Promise.all(['data/_scr/ha/e00_005_000.lin','data/_dat/params64.bnd'].map(path=>reader.bytes(path)));
+  const [raw,params,narratorRaw]=await Promise.all(['data/_scr/ha/e00_005_000.lin','data/_dat/params64.bnd','data/_scr/ha/e00_000_200.lin'].map(path=>reader.bytes(path)));
   const file=readPreparedLin(prepareLinArtifact(raw)),style=nativeDialogueSpeakerStyle(params);
   const {b,g,v,at}=fixture();
   const history=new NativeDialogueHistory(b.memory,id=>!style(id).speakerAlternate);
@@ -12060,6 +12060,16 @@ test('Steam dialogue history pairs actual voice coordinates and preserves the sa
   assert.equal(v.getUint16(at(0x7ba294),true),0);
   assert.equal(v.getUint16(at(0x7ba296),true),256);
   assert.ok(dialogue.active&&dialogue.revealing);
+  for(const narration of [decodeLin(narratorRaw),readPreparedLin(prepareLinArtifact(narratorRaw))]){
+   const narratorVm=new LinMachine(narration,{host:dialogue,work:b.game.work,flags:b.game.flags,nativeGlobals:g,stateOwnership:'shared'});
+   const speaker=decodeLinInstructionAt(narration,43),line=decodeLinInstructionAt(narration,49);
+   assert.deepEqual([speaker.opcode,speaker.operands[0],line.opcode],[0x7015,72,0x7001]);
+   dialogue.execute(speaker,narratorVm);
+   assert.equal(dialogue.speakerId,-1);assert.equal(v.getInt32(at(0x769af0),true),-1);
+   dialogue.execute(line,narratorVm);
+   const last=history.read(255);
+   assert.equal(last.speaker,72);assert.equal(last.voice,null);assert.ok(last.sourceText.includes('#R09#.'));
+  }
  }finally{await reader.close();}
 });
 
