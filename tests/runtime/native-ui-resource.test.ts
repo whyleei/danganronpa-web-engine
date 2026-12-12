@@ -2094,6 +2094,9 @@ test('Steam dialogue wait opens the CPK history UI, scrolls, replays its voice a
    assert.equal(cues.at(-1),0);
    tick({held:true,confirm:true});assert.equal(log.selection?.phase,'boundary');assert.equal(voice.length,1);
    tick();assert.equal(log.selection?.phase,'browse');
+   tick({down:true});tick({down:true});
+   tick({direction:1});assert.deepEqual(log.selection,{phase:'boundary',top:0,selected:2});
+   tick();tick({direction:-1});
    tick({direction:1});assert.deepEqual(log.selection,{phase:'browse',top:0,selected:3});
    tick({down:true});assert.deepEqual(log.selection,{phase:'browse',top:1,selected:4});
    tick({direction:1});assert.deepEqual(log.selection,{phase:'boundary',top:2,selected:5});

@@ -120,12 +120,15 @@ export class NativeDialogueLog<T>{
  }
  // C2660 moves the selected row within its window before scrolling from an edge.
  private move(s:Session<T>,amount:number){
-  const count=this.history.count,row=s.selected-s.top,lastRow=Math.min(3,count-1);
+  const count=this.history.count,row=s.selected-s.top;
   if(amount<0&&row>0){
    s.selected=s.top+Math.max(0,row+amount);this.bindings.cue(5);return;
   }
-  if(amount>0&&row<lastRow&&(count>=4||row+amount<=lastRow)){
-   s.selected=s.top+Math.min(lastRow,row+amount);this.bindings.cue(5);return;
+  if(amount>0&&row<3){
+   if(this.history.hasPhysicalEntry(row+amount)){
+    s.selected=s.top+Math.min(3,row+amount);this.bindings.cue(5);
+   }else{s.phase='boundary';this.bindings.cue(0);}
+   return;
   }
   const target=s.top+amount,top=Math.max(0,Math.min(Math.max(0,count-4),target));
   s.top=top;s.selected=top+row;

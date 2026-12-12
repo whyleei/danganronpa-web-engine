@@ -15,6 +15,14 @@ export class NativeDialogueHistory {
   this.view.setInt32(VOICE,speaker,true);this.view.setInt32(VOICE+4,bank,true);this.view.setInt32(VOICE+8,line,true);
  }
  get count(){return this.view.getUint16(HEADER+2,true);}
+ /** C2660's downward page check addresses the saved array directly. */
+ hasPhysicalEntry(slot:number){
+  const count=this.count,next=this.view.getUint16(HEADER,true);
+  if(!Number.isInteger(slot)||slot<0||slot>=CAPACITY||count>CAPACITY||next>=CAPACITY)
+   throw Error('Native dialogue history slot outside saved ring');
+  const first=(next-count+CAPACITY)%CAPACITY;
+  return (slot-first+CAPACITY)%CAPACITY<count&&this.view.getInt16(ROWS+slot*ROW_BYTES,true)!==-1000;
+ }
  /** C2300 starts at the newest four entries, using the saved ring cursor. */
  read(index:number){
   const count=this.count,next=this.view.getUint16(HEADER,true);
