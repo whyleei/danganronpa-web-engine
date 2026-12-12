@@ -419,6 +419,25 @@ test('A8180 cancellation releases a borrowed load and makes its owned slot reusa
  await contexts.pop(0);assert.equal(releases,2);
 });
 
+test('a borrowed 7022 cancelled before open does not leave a failed slot in the parent',async()=>{
+ const {b,contexts}=fixture(1,0);
+ contexts.borrow(contexts.pc);
+ let reject!: (error:Error)=>void;
+ const bytes=new Promise<NativeEventDataResource>((_,fail)=>{reject=fail;});
+ const load=contexts.loadEvent(7,()=>bytes,undefined,true);
+ const failed=assert.rejects(load,/EV read failed/);
+ assert.equal(contexts.eventsAt(7)[0].id,7);
+ await contexts.pop(0);
+ reject(Error('EV read failed'));
+ await failed;
+ assert.deepEqual(contexts.events[0],{id:0,flags:0});
+ assert.equal(b.world.flags&0x100000,0);
+ let releases=0;
+ await contexts.loadEvent(7,async()=>({flags:0,prepare:async()=>{},dispose:()=>{releases++;}}),undefined,true);
+ assert.equal(contexts.events[0].id,7);
+ await contexts.pop(0);assert.equal(releases,1);
+});
+
 test('Steam 7022 prepares late EV tasks in owned and borrowed LIN contexts',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

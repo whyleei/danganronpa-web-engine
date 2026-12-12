@@ -332,8 +332,8 @@ export class NativeScriptContexts {
     }
    }
   }catch(error){
-   if(!valid()&&event.resource){
-    try{await event.resource.dispose();}
+   if(!valid()){
+    try{await event.resource?.dispose();}
     finally{if(this.frames[owned]===frame&&frame.events[slot].id===id)this.writeEvent(owned,slot,{id:0,flags:0});}
    }else (frame.eventFailures??=new Map()).set(id,error);
    throw error;
