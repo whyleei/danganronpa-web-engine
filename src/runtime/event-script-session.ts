@@ -93,7 +93,7 @@ export class EventScriptSession {
     }return undefined;},
     readFlag:id=>host.readFlag?.(id),
     pushBorrowedContext:(resume,entry)=>{if(this.stackFull)throw new Error('Native event script context stack overflow');if(contexts)contexts.borrowExecution(resume,entry);else host.pushBorrowedContext?.(resume,entry);},
-    popBorrowedContext:()=>{if(contexts)contexts.popBorrowedExecution();else host.popBorrowedContext?.();},resetContexts:()=>host.resetContexts?.(),teardown:host.teardown
+    popBorrowedContext:()=>contexts?contexts.popBorrowedExecution():host.popBorrowedContext?.(),resetContexts:()=>host.resetContexts?.(),teardown:host.teardown
    };
    const machine=new LinMachine(file,{...this.scriptState,stateOwnership:'shared',host:routed,scriptHost:true});if(contexts)contexts.bindExecution(machine,host);else{if(machine.nativeGlobals)initializeNativeLinLoad(machine.nativeGlobals);this.stack.push({machine,host,script:ids});}started(machine);this.phase='running';
   }).catch(e=>{if(token===this.generation){this.phase='faulted';this.error=(e as Error).message;}});

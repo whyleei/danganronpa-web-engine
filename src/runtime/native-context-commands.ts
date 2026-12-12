@@ -146,10 +146,10 @@ export class NativeContextCommands {
  readonly contexts:NativeScriptContexts;private tables:NativeSceneTables;private scan:NativeLinScanState;private load:(path:string)=>Promise<Uint8Array>;private actors:CharacterPlacementOwner;private manager:NativeEventManager;
  constructor(contexts:NativeScriptContexts,tables:NativeSceneTables,scan:NativeLinScanState,load:(path:string)=>Promise<Uint8Array>,actors:CharacterPlacementOwner,manager:NativeEventManager){if(manager===undefined)throw Error('Native event manager owner required');this.manager=manager;this.contexts=contexts;this.tables=tables;this.scan=scan;this.load=load;this.actors=actors;}
  private async loadEvent(id:number,prepareBeforeDispatch:boolean){
-  let rewind:number|undefined;
-  await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),e=>{
-   registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan);
-   rewind=this.contexts.pc;
+  const caller=this.contexts.host.depth;let rewind:number|undefined;
+  await this.contexts.loadEvent(id,n=>loadNativeEventResource(this.tables,n,this.load,this.manager,this.contexts.eventScripts),(e,depth)=>{
+   registerNativeEventCallbacks(this.contexts,e,e.resource as NativeEventDataResource,this.scan,depth);
+   if(depth===caller)rewind=this.contexts.pcAt(depth);
   },prepareBeforeDispatch);
   return rewind;
  }

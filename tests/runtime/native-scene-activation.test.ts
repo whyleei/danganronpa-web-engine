@@ -27,6 +27,19 @@ test('switch execution borrows the canonical VM and returns to the parent PC wit
  await ctx.pop();
  assert.equal(released,1);
 });
+test('7011 resumes the canonical parent PC after A8450 rewinds it',async()=>{
+ const {b,g,ctx,file,host,scan}=fixture([...op(0x7023,0,7),...op(0x701b,0,8),...op(0x7024,51,2),...op(0x7018,0,8),...op(0x7011)]);
+ const childEntry=decodeLinInstructions(file).at(-1)!.offset;
+ const session=new ScriptSession(file,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,entryOffset:childEntry},host,async()=>file);
+ session.machine.enterBorrowed(childEntry);
+ const resource=new NativeEventDataResource(7,4,rect());
+ await ctx.loadEvent(7,async()=>resource,(event,depth)=>{registerNativeEventCallbacks(ctx,event,resource,scan,depth);});
+ assert.equal(ctx.pc,childEntry);assert.equal(ctx.pcAt(7),file.bytecodeOffset);
+ assert.equal(session.update()?.kind,'yield');
+ assert.equal(host.depth,7);assert.equal(session.machine.pc,file.bytecodeOffset);
+ assert.equal(ctx.pc,file.bytecodeOffset);assert.equal(ctx.callbacks.length,1);
+ await ctx.pop();assert.equal(resource.ready,false);
+});
 test('owned pop waits for pending IO before disposing resources',async()=>{const {ctx,host}=fixture(op(0x7025));let finish!:()=>void,disposed=false;await ctx.loadEvent(1,async()=>({flags:0,prepare:async()=>{},dispose:()=>{disposed=true;}}));ctx.setPendingIo(new Promise<void>(r=>finish=r));const task=ctx.pop();assert.equal(host.depth,8);assert.equal(disposed,false);finish();await task;assert.equal(disposed,true);});
 test('event slot4 capacity, duplicate identity and missing callback owners are explicit',async()=>{const {ctx,g}=fixture(op(0x7025));let calls=0;const create=async()=>{calls++;return {flags:0,prepare:async()=>{},dispose:()=>{}};};for(let i=1;i<=4;i++)await ctx.loadEvent(i,create);await ctx.loadEvent(2,create);assert.equal(calls,4);await assert.rejects(()=>ctx.loadEvent(5,create),/capacity4/);const f=fixture(op(0x7025));f.g.world.flags=0x100000;await assert.rejects(()=>f.ctx.loadEvent(1,async()=>({flags:4,prepare:async()=>{},dispose:()=>{}})),/A8450/);assert.equal(g.world.flags,0);});
 test('A5590 uses native opcode pass order and reloads owned context, preserving party',async()=>{const commands=[...op(0x7030,0,0x1f,0,2,0,0,0,0),...op(0x7027,0,1,1),...op(0x7022,0,1),...op(0x7025)],{ctx,b,scan,host}=fixture(commands),calls:number[]=[];b.game.nativeBoot.playerModelId=9;b.game.chaserSlots.set([7,8]);const handlers=new Map([0x7022,0x7027].map(n=>[n,()=>{assert.equal(b.game.nativeBoot.playerModelId,5);calls.push(n);}] as const));const pre=new NativeScenePrepass(ctx,b.game,scan,{handlers});await pre.run();assert.deepEqual(calls,[0x7022,0x7027]);assert.equal(NATIVE_PREPASS_OPCODES.length,16);assert.equal(b.game.nativeBoot.playerModelId,9);assert.deepEqual([...b.game.chaserSlots],[7,8]);assert.equal(host.depth,7);assert.equal(ctx.pc,ctx.file.bytecodeOffset);assert.deepEqual(ctx.coordinates,[4,2,3]);});

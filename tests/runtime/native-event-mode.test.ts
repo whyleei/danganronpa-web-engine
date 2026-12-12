@@ -419,12 +419,12 @@ test('A8180 cancellation releases a borrowed load and makes its owned slot reusa
  await contexts.pop(0);assert.equal(releases,2);
 });
 
-test('Steam 7022 prepares late owned EV tasks before the next VM command',{skip:!existsSync('dataset.local.json')},async()=>{
+test('Steam 7022 prepares late EV tasks in owned and borrowed LIN contexts',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{
   const [table,source]=await Promise.all([reader.bytes('data/_dat/event64.bnd'),reader.bytes('data/_scr/ha/e77_000_004.lin')]);
   const tables=new NativeSceneTables(table,table,table,table);
-  for(const [pc,id] of [[2545,379],[1353,991]] as const){
+  for(const [pc,id,borrowed] of [[2545,379,false],[1353,991,false],[1353,991,true]] as const){
    const file=id===991?readPreparedLin(prepareLinArtifact(source)):decodeLin(source);
    const c=decodeLinInstructionAt(file,pc);
    assert.equal(c.opcode,0x7022);assert.equal(c.operands[0]*256+c.operands[1],id);
@@ -437,18 +437,29 @@ test('Steam 7022 prepares late owned EV tasks before the next VM command',{skip:
    const host=new NativeContextCommands(contexts,tables,{work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata},
     async name=>{assert.equal(name,path);reads++;return pending;},
     {create:()=>assert.fail('7022 must not spawn actors'),tag:()=>{}},null);
-   const vm=new LinMachine(file,{host,stateOwnership:'shared',work:b.game.work,flags:b.game.flags,nativeGlobals:g});
+   const initial={host,stateOwnership:'shared' as const,work:b.game.work,flags:b.game.flags,nativeGlobals:g};
+   const vm=borrowed?new ScriptSession(file,{...initial,entryOffset:pc},h,async()=>file).machine:new LinMachine(file,initial);
    const run=()=>{vm.enterBorrowed(pc);return vm.step();};
-   assert.equal(run().kind,'yield');assert.equal(vm.pc,pc);assert.equal(contexts.events[0].flags,1);
+   assert.equal(run().kind,'yield');assert.equal(vm.pc,pc);assert.equal(contexts.eventsAt(7)[0].flags,1);
+   if(borrowed){
+    assert.equal(h.depth,6);assert.equal(contexts.events[0].id,0);
+    assert.equal(contexts.pcAt(7),pc);assert.equal(b.world.flags&0x100000,0x100000);
+   }
    resolve(bytes);await host.settled();assert.equal(host.preparationError,null);
    const event=contexts.events[0].resource as NativeEventDataResource;
    assert.ok(event.ready&&event.runtime.tasks.some(task=>task.active));
    assert.equal(contexts.events[0].flags,0);assert.equal(b.world.flags,0);
-   assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,id===991?file.bytecodeOffset:c.nextOffset);
-   if(id===991)assert.ok(contexts.callbacks.some(entry=>entry.eventId===id));
+   assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,id===991&&!borrowed?file.bytecodeOffset:c.nextOffset);
+   if(id===991)assert.ok(contexts.callbacksAt(7).some(entry=>entry.eventId===id));
+   if(borrowed){
+    assert.equal(contexts.pcAt(7),file.bytecodeOffset);
+    assert.deepEqual(contexts.callbacks,[]);
+    assert.equal(contexts.events[0].resource,contexts.eventsAt(7)[0].resource);
+   }
    assert.equal(run().kind,'yield');await host.settled();
    assert.equal(vm.step().kind,'yield');assert.equal(vm.pc,c.nextOffset);
    assert.equal(contexts.events[0].resource,event);assert.equal(reads,1);
+   if(borrowed){await contexts.pop(0);await contexts.pop(0);assert.equal(event.ready,true);}
    await contexts.pop(0);assert.equal(event.ready,false);
   }
  }finally{await reader.close();}

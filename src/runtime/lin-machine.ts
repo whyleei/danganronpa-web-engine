@@ -13,7 +13,7 @@ export type LinEvent =
   | { kind: 'return'; offset:number }
   | { kind: 'teardown'; offset:number }
   | { kind: 'blocked'; offset: number; opcode?: number; reason: string };
-export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():void;resetContexts?():void;teardown?():void|Promise<void> };
+export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():number|void;resetContexts?():void;teardown?():void|Promise<void> };
 type BorrowedWrapper={enter:()=>void;leave:()=>void;phase:'enter'|'body'|'leave'};
 type BorrowedFrame={returnOffset:number;wrapper?:BorrowedWrapper};
 export type LinInitialState = { work: Int32Array; flags: Uint32Array; chaserSlots?: Uint16Array; nativeBoot?: NativeBootState; nativeGlobals?:NativeScriptGlobals;stateOwnership?:'copy'|'shared';scriptHost?: boolean; host?: LinHost; entryOffset?:number };
@@ -92,7 +92,11 @@ export class LinMachine {
     return entry===end?end:this.#borrow(end,entry);
   }
   #borrow(parentReturn:number,childEntry:number){if(this.#borrowedReturns.length>=7)throw new Error('Native script context stack overflow');this.#host?.pushBorrowedContext?.(parentReturn,childEntry);this.#borrowedReturns.push({returnOffset:parentReturn});return childEntry;}
-  #returnBorrowed(){this.#host?.popBorrowedContext?.();this.#pc=this.#borrowedReturns.pop()!.returnOffset;}
+  #returnBorrowed(){
+    const parentPc=this.#host?.popBorrowedContext?.();
+    const frame=this.#borrowedReturns.pop()!;
+    this.#pc=parentPc??frame.returnOffset;
+  }
   step(): LinEvent {
     if (this.#pending) return this.#pending;
     const wrapper=this.#borrowedReturns.at(-1)?.wrapper;
