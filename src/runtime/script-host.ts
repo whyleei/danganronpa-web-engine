@@ -136,7 +136,7 @@ export class ScriptSession {
         execute:(c,m)=>commands?.execute(c,m),readFlag:id=>commands?.readFlag?.(id),
         suspended:()=>commands?.suspended?.()??false,resetContexts:()=>commands?.resetContexts?.(),
         teardown:commands?.teardown,
-        pushBorrowedContext:(resume,entry)=>owner.borrowExecution(resume,entry),
+        pushBorrowedContext:(resume,entry,sourceDepth)=>owner.borrowExecution(resume,entry,sourceDepth),
         popBorrowedContext:()=>owner.popBorrowedExecution()
       };
     }

@@ -13,9 +13,10 @@ export type LinEvent =
   | { kind: 'return'; offset:number }
   | { kind: 'teardown'; offset:number }
   | { kind: 'blocked'; offset: number; opcode?: number; reason: string };
-export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number):void;popBorrowedContext?():number|void;resetContexts?():void;teardown?():void|Promise<void> };
+export type LinHost = { execute(instruction: LinInstruction, machine: LinMachine): { nextOffset?: number; yield: boolean; teardown?:true } | undefined; suspended?():boolean; readFlag?(id: number): number | undefined;pushBorrowedContext?(resume:number,entry:number,sourceDepth?:number):void;popBorrowedContext?():number|void;resetContexts?():void;teardown?():void|Promise<void> };
 type BorrowedWrapper={enter:()=>void;leave:()=>void;phase:'enter'|'body'|'leave'};
-type BorrowedFrame={returnOffset:number;wrapper?:BorrowedWrapper};
+type BorrowedFrame={file:LinFile;returnOffset:number;wrapper?:BorrowedWrapper};
+type BorrowedSource={depth:number;file:LinFile};
 export type LinInitialState = { work: Int32Array; flags: Uint32Array; chaserSlots?: Uint16Array; nativeBoot?: NativeBootState; nativeGlobals?:NativeScriptGlobals;stateOwnership?:'copy'|'shared';scriptHost?: boolean; host?: LinHost; entryOffset?:number };
 const be16 = (bytes: Uint8Array, p = 0) => bytes[p] * 256 + bytes[p + 1];
 
@@ -24,7 +25,7 @@ const be16 = (bytes: Uint8Array, p = 0) => bytes[p] * 256 + bytes[p + 1];
  * about the original new-game state. Movie/dialog/camera host integration is separate.
  */
 export class LinMachine {
-  readonly file: LinFile;
+  #file: LinFile;
   readonly work: Int32Array;
   readonly flags: Uint32Array;
   readonly chaserSlots?: Uint16Array;
@@ -44,7 +45,7 @@ export class LinMachine {
     if (!(initial.work instanceof Int32Array) || initial.work.length !== 48 || !(initial.flags instanceof Uint32Array) || initial.flags.length !== 64) throw new Error('Explicit state requires 48 int32 work values and 2048 flag bits');
     if (initial.chaserSlots !== undefined && (!(initial.chaserSlots instanceof Uint16Array) || initial.chaserSlots.length !== 2)) throw new Error('Chaser state requires exactly two uint16 slots');
     if(initial.stateOwnership!==undefined&&!['copy','shared'].includes(initial.stateOwnership))throw Error('Invalid LIN state ownership');const shared=initial.stateOwnership==='shared';
-    this.file = file; this.work = shared?initial.work:initial.work.slice(); this.flags = shared?initial.flags:initial.flags.slice(); this.#pc = initial.entryOffset??file.bytecodeOffset;
+    this.#file = file; this.work = shared?initial.work:initial.work.slice(); this.flags = shared?initial.flags:initial.flags.slice(); this.#pc = initial.entryOffset??file.bytecodeOffset;
     if(initial.entryOffset!==undefined)decodeLinInstructionAt(file,this.#pc);
     this.chaserSlots = shared?initial.chaserSlots:initial.chaserSlots?.slice();
     if(initial.nativeBoot)copyBootState(initial.nativeBoot);
@@ -52,6 +53,7 @@ export class LinMachine {
     this.nativeGlobals=initial.nativeGlobals;
     this.#conditionalState={work:this.work,flags:this.flags,nativeGlobals:this.nativeGlobals,readFlag:id=>this.#host?.readFlag?.(id)};
   }
+  get file() { return this.#file; }
   get pc() { return this.#pc; }
   get contextDepth() { return 1+this.#borrowedReturns.length; }
   get pending() { return this.#pending; }
@@ -62,14 +64,16 @@ export class LinMachine {
     if(this.#pending||line.opcode!==0x7001||this.#pc<line.nextOffset)throw Error('Native AEEB0 profile line is no longer resumable');
     this.#pc=line.nextOffset;
   }
-  /** A7DD0/AFA80 and A6840 share the active script and resource slots.
+  /** A7DD0/AFA80 use the current file. A6840 can use another owned LIN.
    * A pending native terminal wait may be interrupted; active I/O may not. */
-  enterBorrowed(entryOffset:number,wrapper?:Pick<BorrowedWrapper,'enter'|'leave'>):()=>boolean {
+  enterBorrowed(entryOffset:number,wrapper?:Pick<BorrowedWrapper,'enter'|'leave'>,source?:BorrowedSource):()=>boolean {
     if(this.#pending&&this.#pending.kind!=='boundary')throw new Error('Script is not interruptible');
-    let at=this.file.bytecodeOffset,found=false;
-    while(at<this.file.bytecodeEnd){if(at===entryOffset){found=true;break;}at=decodeLinInstructionAt(this.file,at).nextOffset;}
+    if(source&&!this.#host?.pushBorrowedContext)throw Error('Native A6840 source context owner unavailable');
+    const file=source?.file??this.file;
+    let at=file.bytecodeOffset,found=false;
+    while(at<file.bytecodeEnd){if(at===entryOffset){found=true;break;}at=decodeLinInstructionAt(file,at).nextOffset;}
     if(!found)throw new Error('Event entry is not a LIN command boundary');
-    const child=this.#borrow(this.#pc,entryOffset);this.#pending=undefined;this.#pc=child;
+    const child=this.#borrow(this.#pc,entryOffset,source);this.#pending=undefined;this.#pc=child;
     const frame=this.#borrowedReturns.at(-1)!;
     if(wrapper)frame.wrapper={...wrapper,phase:'enter'};
     return ()=>this.#borrowedReturns.includes(frame);
@@ -91,10 +95,17 @@ export class LinMachine {
     const {end,entry}=nativeLinCase(this.file,pc,this.work[index]);
     return entry===end?end:this.#borrow(end,entry);
   }
-  #borrow(parentReturn:number,childEntry:number){if(this.#borrowedReturns.length>=7)throw new Error('Native script context stack overflow');this.#host?.pushBorrowedContext?.(parentReturn,childEntry);this.#borrowedReturns.push({returnOffset:parentReturn});return childEntry;}
+  #borrow(parentReturn:number,childEntry:number,source?:BorrowedSource){
+    if(this.#borrowedReturns.length>=7)throw new Error('Native script context stack overflow');
+    this.#host?.pushBorrowedContext?.(parentReturn,childEntry,source?.depth);
+    this.#borrowedReturns.push({file:this.file,returnOffset:parentReturn});
+    if(source)this.#file=source.file;
+    return childEntry;
+  }
   #returnBorrowed(){
     const parentPc=this.#host?.popBorrowedContext?.();
     const frame=this.#borrowedReturns.pop()!;
+    this.#file=frame.file;
     this.#pc=parentPc??frame.returnOffset;
   }
   step(): LinEvent {

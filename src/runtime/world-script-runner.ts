@@ -13,7 +13,7 @@ export class WorldScriptRunner {
  private adapters:ScriptRunnerAdapters;private task?:Promise<void>;private generation=0;
  constructor(file:LinFile,ids:[number,number,number],initial:Omit<LinInitialState,'host'>,adapters:ScriptRunnerAdapters){if(initial.nativeGlobals?.contextOwner)throw Error('Legacy WorldScriptRunner cannot own canonical native contexts');this.adapters=adapters;this.frames.push(this.frame(file,ids,initial));}
  private frame(file:LinFile,ids:[number,number,number],initial:Omit<LinInitialState,'host'>):ScriptFrame{
-  const host=this.adapters.createHost(),routed:LinHost={execute:(c,m)=>host.execute(c,m),readFlag:id=>host.readFlag?.(id),pushBorrowedContext:(resume,entry)=>{if(this.depth>=8)throw new Error('Native script context stack overflow');host.pushBorrowedContext?.(resume,entry);},popBorrowedContext:()=>host.popBorrowedContext?.(),resetContexts:()=>host.resetContexts?.()};
+  const host=this.adapters.createHost(),routed:LinHost={execute:(c,m)=>host.execute(c,m),readFlag:id=>host.readFlag?.(id),pushBorrowedContext:(resume,entry,sourceDepth)=>{if(this.depth>=8)throw new Error('Native script context stack overflow');host.pushBorrowedContext?.(resume,entry,sourceDepth);},popBorrowedContext:()=>host.popBorrowedContext?.(),resetContexts:()=>host.resetContexts?.()};
   const machine=new LinMachine(file,{...initial,stateOwnership:'shared',host:routed,scriptHost:true});if(machine.nativeGlobals)initializeNativeLinLoad(machine.nativeGlobals);return {machine,host,ids};
  }
  get machine(){return this.frames.at(-1)!.machine;}

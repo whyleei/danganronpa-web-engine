@@ -1016,6 +1016,53 @@ test('Steam 7030/48 and 703E share the real shop task and actor lifecycle',{skip
  }finally{await reader.close();}
 });
 
+test('Steam A6840 executes an older NPC and story LIN with the current VM',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const read=(path:string)=>reader.bytes(path);
+  const [source,callerSource,eventTable]=await Promise.all(['data/_scr/ha/e99_000_001.lin','data/_scr/ha/e00_000_200.lin','data/_dat/event64.bnd'].map(read));
+  const file=readPreparedLin(prepareLinArtifact(source)),caller=decodeLin(callerSource);
+  const {b,g,h,contexts}=fixture(1,0,{},async()=>caller);
+  await contexts.pop();h.commit([99,0,1],file);contexts.attachCurrent(file);
+  const tables=new NativeSceneTables(eventTable,eventTable,eventTable,eventTable),scan={work:b.game.work,flags:b.game.flags,nativeGlobals:g,metadata:b.scanMetadata};
+  const commands=new NativeContextCommands(contexts,tables,scan,read,{create:()=>assert.fail('Borrowing must reuse EV actors'),tag:()=>{}},null);
+  b.world.flags=0x100000;await commands.event(4);b.world.flags=0;
+  const ev=contexts.events[0].resource as NativeEventDataResource;
+  const npc=decodeLinInstructionAt(file,1062),story=decodeLinInstructionAt(file,1095);
+  assert.equal(npc.opcode,0x702d);assert.equal(story.opcode,0x7045);
+  const npcEntry=contexts.captureActorDialogue(readLinArgumentBlock(file,npc).jump.nextOffset);
+  const storyEntry=readLinArgumentBlock(file,story).jump.nextOffset;
+  const sourcePc=contexts.pc,callerPc=376;
+  assert.equal(decodeLinInstructionAt(caller,callerPc).opcode,0x7025);
+  await contexts.pushOwned([0,0,200]);
+  const dialogue=new DialogueHost({nativeGlobals:g,windowState:b.dialogueWindow});
+  const session=new ScriptSession(caller,{...scan,entryOffset:callerPc,host:{execute:(c,m)=>dialogue.execute(c,m)??commands.execute(c,m)}},h,async()=>caller);
+  const vm=session.machine;
+  const tick=(advance=false)=>{
+   if(!dialogue.updateScript(32,{advance}).hold)session.update(32);
+   g.textDelay=Math.max(0,g.textDelay-32);
+  };
+  assert.equal(session.update(32)?.kind,'boundary');
+  for(const [kind,textIndex] of [['npc',12],['story',13]] as const){
+   const control:boolean[]=[];
+   const active=kind==='npc'?npcEntry.enter()?.active:contexts.callStoryObject(npcEntry.depth,storyEntry,value=>control.push(value));
+   assert.ok(active);assert.equal(active(),true);assert.equal(h.depth,5);assert.equal(contexts.execution?.machine,vm);
+   assert.equal(vm.file,file);assert.deepEqual(contexts.execution?.script,[99,0,1]);
+   assert.equal(contexts.events[0].resource,ev);assert.equal(contexts.eventsAt(6)[0].resource,undefined);
+   assert.deepEqual(contexts.callbacks,[]);
+   for(let i=0;i<240&&!dialogue.canAdvance;i++)tick();
+   assert.ok(dialogue.canAdvance);assert.equal(dialogue.sourceText,file.texts[textIndex]);
+   tick(true);for(let i=0;i<16&&active();i++)tick();
+   assert.equal(active(),false);assert.equal(h.depth,6);assert.equal(vm.file,caller);assert.equal(vm.pc,callerPc);
+   assert.deepEqual(contexts.execution?.script,[0,0,200]);assert.equal(contexts.pcAt(7),sourcePc);
+   assert.deepEqual(control,kind==='story'?[true,false]:[]);
+   assert.equal(ev.ready,true);assert.equal(session.update(32)?.kind,'boundary');
+  }
+  await contexts.pop();assert.equal(ev.ready,true);
+  await contexts.pop();assert.equal(ev.ready,false);assert.equal(npcEntry.available(),false);
+ }finally{await reader.close();}
+});
+
 test('Steam 702D borrows the actual NPC dialogue only after player confirmation and returns to its parent',{skip:!existsSync('dataset.local.json')},async()=>{
  const reader=await localCpkReader();
  try{

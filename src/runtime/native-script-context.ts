@@ -85,16 +85,23 @@ export class NativeScriptContexts {
   this.frame().worldCallback=trigger;
   this.view.setInt32(this.at()+128,trigger.action,true);
  }
- /** A6840 with a3=0. The NPC keeps a reference to the source context,
-  * and borrows a slot only when that context's VM can be interrupted. */
+ /** A6840 follows the saved depth past borrowed frames to its LIN owner. */
+ private actorSourceDepth(depth:number){
+  this.at(depth);
+  for(let d=depth;d<8;d++)if(this.frames[d]&&!this.view.getUint8(this.at(d)+28))return d;
+  throw Error('Native A6840 source LIN context unavailable');
+ }
+ /** A6840 with a3=0. The NPC records its source LIN and borrows it while
+  * that owner is alive and the current VM can be interrupted. */
  captureActorDialogue(offset:number){
-  const depth=this.host.depth,ownedDepth=this.ownerDepth(),owner=this.frame(ownedDepth);
+  const depth=this.host.depth,ownedDepth=this.actorSourceDepth(depth),owner=this.frame(ownedDepth);
+  if(this.file!==owner.file)throw Error('Native A6840 NPC source LIN does not own its entry');
   const available=()=>this.frames[ownedDepth]===owner&&!owner.closing;
   return {depth,offset,available,enter:()=>{
-   const current=this.host.depth,execution=this.execution;
-   if(!available()||!execution||this.ownerDepth()!==ownedDepth||execution.machine.file!==owner.file)return null;
+   const execution=this.execution;
+   if(!available()||!execution)return null;
    if(execution.machine.pending&&execution.machine.pending.kind!=='boundary'||execution.host.suspended?.())return null;
-   const active=execution.machine.enterBorrowed(offset),slotDepth=this.host.depth,slot=this.frame();
+   const active=execution.machine.enterBorrowed(offset,undefined,{depth:ownedDepth,file:owner.file}),slotDepth=this.host.depth,slot=this.frame();
    this.globals.scriptFlags=(this.globals.scriptFlags|0x4000)>>>0;
    return {depth:slotDepth,active:()=>this.frames[slotDepth]===slot&&active()};
   }};
@@ -103,12 +110,13 @@ export class NativeScriptContexts {
   * The wrappers use the same update path without extra file or EV owners. */
  callStoryObject(depth:number,offset:number,setControl:(paused:boolean)=>void){
   const current=this.host.depth,execution=this.execution;
-  if(!execution||current<3||this.frame(depth).file!==execution.machine.file)
+  if(!execution||current<3)
    throw Error('Native A6840 story LIN context unavailable');
+  const source=this.actorSourceDepth(depth),file=this.fileAt(source);
   const active=execution.machine.enterBorrowed(offset,{
    enter:()=>{setControl(true);this.globals.scriptFlags=(this.globals.scriptFlags&~0x4000)>>>0;},
    leave:()=>setControl(false),
-  });
+  },{depth:source,file});
   this.globals.scriptFlags=(this.globals.scriptFlags|0x4000)>>>0;
   const borrowed=this.frame();
   return ()=>this.frames[current-1]===borrowed&&active();
@@ -177,16 +185,16 @@ export class NativeScriptContexts {
   this.setDepth(7);
  }
  private writeEvent(depth:number,index:number,event:NativeContextEvent){const at=this.at(depth)+56+index*16;this.view.setUint16(at+8,event.id,true);this.view.setUint16(at+10,event.flags,true);this.frame(depth).events[index]={...event};}
- borrow(entryOffset:number){const parent=this.host.depth;if(parent<=0||parent>=8)throw Error('Native script context stack overflow');const frame=this.frame(),source=this.at(parent);if(entryOffset<frame.file.bytecodeOffset||entryOffset>frame.file.bytecodeEnd)throw Error('Invalid native borrowed entry');const depth=parent-1,target=this.at(depth);this.setDepth(depth);this.host.state.globals.copyWithin(target,source,source+STRIDE);this.frames[depth]={file:frame.file,events:frame.events.map(e=>({...e})),io:frame.io};this.view.setUint32(target+16,entryOffset,true);this.view.setUint32(target+3208,0,true);this.view.setUint8(target+28,1);}
+ borrow(entryOffset:number,sourceDepth=this.host.depth){const parent=this.host.depth;if(parent<=0||parent>=8)throw Error('Native script context stack overflow');const frame=this.frame(sourceDepth),source=this.at(sourceDepth);if(frame.closing||sourceDepth<parent||entryOffset<frame.file.bytecodeOffset||entryOffset>frame.file.bytecodeEnd)throw Error('Invalid native borrowed entry');const depth=parent-1,target=this.at(depth);this.setDepth(depth);this.host.state.globals.copyWithin(target,source,source+STRIDE);this.frames[depth]={file:frame.file,events:frame.events.map(e=>({...e})),io:frame.io};this.view.setUint32(target+16,entryOffset,true);this.view.setUint32(target+3208,0,true);this.view.setUint8(target+28,1);}
  /** A03A0 borrows the parent file and VM execution with a distinct PC slot.
   * A5B30 drops only this slot; the parent retains its release callback. */
- borrowExecution(resume:number,entry:number){
+ borrowExecution(resume:number,entry:number,sourceDepth=this.host.depth){
   const depth=this.host.depth,{file,execution}=this.frame();
   if(!execution||!Number.isInteger(resume)||resume<file.bytecodeOffset||resume>file.bytecodeEnd)throw Error('Native switch parent execution invalid');
-  this.borrow(entry);
+  this.borrow(entry,sourceDepth);
   this.view.setUint32(this.at(depth)+16,resume,true);
-  this.frame().execution={...execution,released:undefined};
-  this.frame().worldCallback=this.frame(depth).worldCallback;
+  this.frame().execution={...execution,script:this.coordinates,released:undefined};
+  this.frame().worldCallback=this.frame(sourceDepth).worldCallback;
  }
  popBorrowedExecution(){
   const depth=this.host.depth,at=this.at(),f=this.frame();
