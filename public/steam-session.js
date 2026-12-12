@@ -708,6 +708,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   placedEnemies=new NativePlacedEnemies(playerCreation,{
    callbacksEnabled:()=>!!playerStartup.readByte(0x3173d0),
    placement,tables,characters,loadTuning:()=>bytes('data/_dat/enemy64.bnd'),surfaceGlobals:playerStartup,
+   boss12Flag:(id,value)=>writeNativeScriptFlag(binding.game.flags,id,value,globals),
    boss2:{arenaOrigin:()=>publisher.activeMetadata?.bossArenaOrigin()??null,
     dialogueWork:()=>binding.game.work[9],
     flag:(id,value)=>writeNativeScriptFlag(binding.game.flags,id,value,globals),

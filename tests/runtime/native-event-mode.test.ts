@@ -3194,9 +3194,11 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
  const reader=await localCpkReader();
  try{
   const read=(path:string)=>reader.bytes(path),paths=new Set(reader.index.assets.map(asset=>asset.path));
-  const [maps,events,characters,models,effects,tuning,kotodama,params]=await Promise.all(
-   ['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)));
-  const tables=new NativeSceneTables(maps,events,characters,models),{b}=fixture(1,0),game=b.game;
+  const [maps,events,characters,models,effects,tuning,kotodama,params,choices,aiCharacters,aiActions]=await Promise.all([
+   ...['maps','event','character','pchr','ptcl','enemy','kotodama','params'].map(name=>read(`data/_dat/${name}64.bnd`)),
+   ...['Choice','Char','Action'].map(name=>read(`data/_dat/AIData${name}Tbl64.bnd`)),
+  ]);
+  const tables=new NativeSceneTables(maps,events,characters,models),{b,g,h,contexts}=fixture(1,0),game=b.game;
   const map=new NativeMapCollision(await read('data/_map/'+tables.map(108).file),1000);
   const event=new NativeEventFile(await read('data/_evt/'+tables.event(1126).file));
   const boss=event.placements().find(row=>row.type==='character')!;
@@ -3218,6 +3220,9 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
   const shots=new NativePlayerShots(pool,globals,data,particles,placement,id=>cues.push(id),id=>cues.push(id),id=>publishedFlags.push(id),random,bigBangTuning);
   const enemies=new NativePlacedEnemies(factory,{placement,tables,characters,current:()=>true,collision:()=>map,loadTuning:async()=>tuning,
    surfaceGlobals:globals,contactProjectileSpread:1,
+   boss12Flag:(id,value)=>writeNativeScriptFlag(game.flags,id,value,g),
+   loadAi:async()=>({selection:new NativeAiSelection(choices,aiCharacters,aiActions),random:NativeRandom.seeded(9),
+    difficulty:()=>0,levelSetting:()=>0,maximumHealth:()=>3,scanDisabled:()=>false}),
    grenadeEffects:{enemyDamage:0,explode:unexpected,sound:id=>cues.push(id)},
    enemyEffect:(id,position,heading)=>particles.start(resources.effects.get(id)!,position,heading),
    projectileImpact:(position,selection,damaging)=>{
@@ -3235,8 +3240,60 @@ test('Steam boss mines and Big Bang armour and weak points receive real weapon r
    assert.equal([...actors.ordered()].length,0);
    for(const id of [1,4,256])await resources.model(id);
    await shots.prepare();
-   const source=pool.allocate(bodyModel)!,player=pool.allocate(1)!,weapon=pool.allocate(4,1)!;
-   placement.place(source,boss.position,2);player.flags|=1;
+   const player=pool.allocate(1)!;player.flags|=1;player.characterId=1;
+   const playerRow=event.placements().find(row=>row.type==='player'&&row.group===1)!;
+   placement.place(player,playerRow.position,2);actors.players.player=player;
+   const lin=decodeLin(await read('data/_scr/ha/e84_002_005.lin'));
+   const spawn=decodeLinInstructions(lin).find(ins=>ins.opcode===0x7027)!;
+   await contexts.pop();h.commit([84,2,5],lin);contexts.attachCurrent(lin);
+   const commands=new NativeContextCommands(contexts,tables,{work:game.work,flags:game.flags,nativeGlobals:g,metadata:b.scanMetadata},read,
+    {create:(record,chunk,current)=>enemies.create(record,chunk,current),discard:actor=>enemies.discard(actor),tag:tagNativePlacedActor},null);
+   commands.bindDirectedEnemies(actors);
+   b.world.flags|=0x100000;
+   try{await commands.event(1126);}finally{b.world.flags&=~0x100000;}
+   const vm=new LinMachine(lin,{host:commands,work:game.work,flags:game.flags,nativeGlobals:g,stateOwnership:'shared'});
+   vm.enterBorrowed(spawn.offset);
+   assert.equal(vm.step().kind,'yield');await commands.settled();
+   const result=vm.step();assert.equal(result.kind,'continue',JSON.stringify(result));
+   assert.equal(vm.pc,spawn.nextOffset);
+   const controller=actors.players.controllers[0];
+   assert.ok(controller?.actor instanceof NativePoolActor);
+   const placed=controller.actor;
+   assert.equal(placed.characterId,76);assert.equal(actors.placedCount,1);
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(placed.workView.getInt16(190,true),31);
+   assert.equal(game.flags[1492>>>5]>>>(1492&31)&1,1);
+   assert.ok(cues.includes(529));
+   const rotors=[...actors.ordered()].filter((actor):actor is NativePoolActor=>actor instanceof NativePoolActor&&actor.id>=106&&actor.id<=116);
+   assert.equal(rotors.length,11);
+   assert.equal(rotors.filter(actor=>actor.model?.channels?.[0]?.clip===1).length,3);
+   assert.ok(rotors.every(actor=>actor.model?.parent===placed.model));
+   enemies.updateControllers(0,clock,pose,motion);
+   assert.equal(placed.workView.getInt16(190,true),46);
+   for(let tick=0;tick<62;tick++){
+    if(tick>0)enemies.updateControllers(0,clock,pose,motion);
+    for(const actor of actors.ordered())if(actor instanceof NativePoolActor&&actor.model){
+     actor.model.flags&=~0x1000;motion.update(actor.model,clock);
+    }
+    enemies.updateControllers(1,clock,pose,motion);
+    enemies.updateControllers(2,clock,pose,motion);
+   }
+   assert.equal(placed.model!.channels[0]!.clip,0);
+   for(const rotor of rotors){
+    pose.evaluate(rotor.model!,clock);
+    assert.ok(pose.bonePoint(rotor.model!,0,[0,0,0]).every(Number.isFinite));
+   }
+   assert.throws(()=>enemies.updateControllers(0,clock,pose,motion),/Native 13610 class 12 action selection unavailable: 15$/);
+   await contexts.pop();
+   assert.ok(actors.owns(placed)); // The placed controller belongs to the world, beyond the LIN lease.
+   actors.releaseController(0);
+   const survivors=[...actors.ordered()];
+   assert.equal(survivors.length,1);assert.equal(survivors[0],player);
+   assert.equal(actors.players.controllerCount,0);
+   actors.players.player=null;
+   cues.length=0;
+   const source=pool.allocate(bodyModel)!,weapon=pool.allocate(4,1)!;
+   placement.place(source,boss.position,2);
    const recipe=new DataView(boss.data.buffer,boss.data.byteOffset,boss.data.byteLength);
    const landing:WorldPoint=[recipe.getFloat32(120,true),recipe.getFloat32(124,true),recipe.getFloat32(128,true)];
    const mine=enemies.launchBossMine(source,landing,40,pose,clock)!;
