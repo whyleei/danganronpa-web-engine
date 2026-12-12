@@ -104,8 +104,9 @@ export function nativeBpeSpriteTracks<T>(resource:PreparedNativeEffect<T>):Track
     const frame=animation.timing.subarray(at,at+8);
     if(frame.length!==8||!frame[2]||!frame[3]||frame[6]>3||
        duration>32767)throw Error('Native BPE unsupported SPA frame');
-    // FE91B–FE987 crops the UVs by one texel on each side and keeps the authored size.
-    return {duration,frame:{rect:[frame[0]+1,frame[1]+1,frame[2]-2,frame[3]-2],size:[frame[2],frame[3]],blend:frame[6],layer:frame[7]}};
+    // FE91B–FE987 crops the UVs by one texel. FF11C adds the SPA key's
+    // bucket offset to the emitter's base bucket, independently of the atlas frame.
+    return {duration,frame:{rect:[frame[0]+1,frame[1]+1,frame[2]-2,frame[3]-2],size:[frame[2],frame[3]],blend:frame[6],layer:key[row+18]}};
    });
   });
   const keys:Key[]=[];

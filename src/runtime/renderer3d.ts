@@ -456,8 +456,9 @@ export class Renderer3D {
         gl.depthMask(blend===0); // 126BF0 enables writes for opaque packets.
         if(blend){
           gl.enable(gl.BLEND);
-          gl.blendEquationSeparate(blend===3?gl.FUNC_REVERSE_SUBTRACT:gl.FUNC_ADD,gl.FUNC_ADD);
-          gl.blendFuncSeparate(gl.SRC_ALPHA,blend===1?gl.ONE_MINUS_SRC_ALPHA:gl.ONE,gl.ONE,gl.ZERO);
+          // 11E490 forwards code 3 as flags 1|2; 126BF0 gives bit 1 priority.
+          gl.blendEquationSeparate(gl.FUNC_ADD,gl.FUNC_ADD);
+          gl.blendFuncSeparate(gl.SRC_ALPHA,blend===2?gl.ONE:gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ZERO);
         }else gl.disable(gl.BLEND);
         this.drawQuad({texture:resolve(texture),positions,uvs:[u,v,r,v,u,b,r,b],color},model,3);
       }

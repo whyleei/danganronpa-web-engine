@@ -222,14 +222,15 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
    for(let i=0;i<8;i++)tick();
    const projection=identityMatrix();
    const sprites=runtime.sprites({nativeViewProjection:projection,logicalWidth:960,logicalHeight:544});
-   assert.deepEqual(sprites.map(sprite=>sprite.layer),[4,4,4,4,4,4,5]);
+   assert.deepEqual(sprites.map(sprite=>sprite.layer),[0,0,0,0,0,0,0]);
    assert.deepEqual(sprites.map(sprite=>sprite.batchParameters),[0xff82,0xff82,0,0,0xff82,0,0xff7b]);
    assert.equal(sprites[0].texture,sprites[1].texture);
    assert.equal(sprites[2].texture,sprites[3].texture);
    assert.notEqual(sprites[0].texture,sprites[2].texture);
-   const order=[5,4,2,3,0,1,6].map(i=>sprites[i]);
+   const order=[6,5,4,2,3,0,1].map(i=>sprites[i]);
    assert.deepEqual(orderNativeParticleSprites(sprites),order);
    const draws:typeof resource.textures=[],alphaTest:number[]=[],depthWrites:boolean[]=[],uvs:number[]=[],wrap:string[]=[];
+   const blendEquations:string[][]=[],blendFactors:string[][]=[];
    const gl=new Proxy({},{get(_target,key:string){
     if(key===key.toUpperCase())return key;
     if(key.startsWith('create'))return ()=>({key});
@@ -237,6 +238,8 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
     if(key==='getUniformLocation')return (_program:unknown,name:string)=>name;
     if(key==='uniform1i')return (name:string,value:number)=>{if(name==='preserveZeroAlpha')alphaTest.push(value);};
     if(key==='depthMask')return (enabled:boolean)=>depthWrites.push(enabled);
+    if(key==='blendEquationSeparate')return (...equations:string[])=>blendEquations.push(equations);
+    if(key==='blendFuncSeparate')return (...factors:string[])=>blendFactors.push(factors);
     if(key==='bufferSubData')return (_target:string,_offset:number,data:Float32Array)=>uvs.push(data[3],data[4],data[54],data[55]);
     if(key==='texParameteri')return (_target:string,name:string,value:string)=>{if(name.startsWith('TEXTURE_WRAP_'))wrap.push(value);};
     return ()=>{};
@@ -254,6 +257,10 @@ test('Steam BPE flame sprites keep adjacent batch order and submit later batches
     assert.deepEqual(draws,order.map(sprite=>sprite.texture));
     assert.deepEqual(alphaTest,[1,0]);
     assert.deepEqual(depthWrites,[...sprites.map(()=>false),true]);
+    // The installed assets use modes 0–2. Exercise the native mode-3 flags with the same live quad.
+    renderer.drawParticleSprites([{...sprites[0],blend:3}],{yaw:0,pitch:0},texture=>textures.get(texture)!);
+    assert.deepEqual(blendEquations.at(-1),['FUNC_ADD','FUNC_ADD']);
+    assert.deepEqual(blendFactors.at(-1),['SRC_ALPHA','ONE_MINUS_SRC_ALPHA','ONE','ZERO']);
     runtime.retire(resource);
     runtime.start(shock,[0,0,0]);tick();
     const shockSprites=runtime.sprites({nativeViewProjection:projection,logicalWidth:960,logicalHeight:544});
