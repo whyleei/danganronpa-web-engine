@@ -330,7 +330,8 @@ test('Steam weapons 0–6 contact an EVENT209 console and specialized targets',{
    g.byte(0x317360,1);
    g.float(0x317380,data.value(80)*.01);g.float(0x3173a0,data.value(144)*.001);
    shoot();
-   assert.equal(consoleActor.u16(1368),data.damage(state.game,4));
+   // 032605 converts Dance to duration before 0328A5 writes the object hit.
+   assert.equal(consoleActor.u16(1368),30*Math.trunc(data.damage(state.game,4)/10));
    assert.equal(consoleActor.u16(1370),4);
    assert.deepEqual(impacts.slice(-2).map(hit=>hit.id),[89,106]);
    for(const id of [17,19])assert.ok(particles.uses(resources.effects.get(id)!));
