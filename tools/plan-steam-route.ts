@@ -13,7 +13,8 @@ import {NATIVE_PLAYER_FINISHER_CUES} from '../src/runtime/native-player-finisher
 import {nativeEventMotionSoundCues} from '../src/runtime/native-event-motion-sound.ts';
 import {NATIVE_TRANSITION_SOUND,NativeEventSoundTable} from '../src/runtime/native-event-sound.ts';
 import {nativeEventEffectNameBytes} from '../src/runtime/native-event-particle.ts';
-import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_RESULT_TALK_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn,nativeScriptHelpFile} from '../src/runtime/native-lin-flash.ts';
+import {NativeLinFlashTable,NATIVE_KOTODAMA_CUT_IN_FILES,NATIVE_SONG_GAUGE_FILE,NATIVE_RESULT_TALK_FILE,NATIVE_CONTROLLER_CHOICE_CUES,NATIVE_LIN_FINISHER_PAK,NATIVE_PUZZLE_CLEAR_CUE,NATIVE_PUZZLE_CLEAR_FLASH_CUE,nativeControllerChoiceUvFiles,nativeKotodamaCutIn} from '../src/runtime/native-lin-flash.ts';
+import {nativeScriptHelpFile} from '../src/runtime/native-help-flash.ts';
 import {isNativeChapterJudgment,NATIVE_CHAPTER_COMMENTARY,NATIVE_CHAPTER_JUDGMENT_CUES,NATIVE_CHAPTER_RESULT_RESOURCES} from '../src/runtime/native-chapter-judgment.ts';
 import {NATIVE_SAVE_BACKGROUNDS,NATIVE_SAVE_SLOT_CUES} from '../src/runtime/native-save-slots.ts';
 import {NATIVE_COUNTDOWN_ATLAS,NATIVE_COUNTDOWN_CUES,NATIVE_COUNTDOWN_LAYOUT} from '../src/runtime/native-script-countdown.ts';
@@ -633,12 +634,15 @@ try{
     const specialized=nativeResultRoseCutInFile(id)??nativeScriptHelpFile(id);
     const controller=id>=1029&&id<=1032;
     if(id<133||id===1000||id===1001||id===1018||id===1019||kotodama||specialized||controller){
-     const file=flash.file(id),localized=nativeFlashResourcePath(file,28,3);
      const tables=controller?nativeControllerChoiceUvFiles(id):kotodama?NATIVE_KOTODAMA_CUT_IN_FILES:[];
      const uv=tables.map(file=>nativeUiResourcePath(file,18,3));
-     const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
-     add(path,{format:'bin'},uv);
-     if(specialized||controller)await flashAudio(path);
+     const files=id===1041?[flash.file(id),flash.file(id,2)]:[flash.file(id)];
+     for(const file of files){
+      const localized=nativeFlashResourcePath(file,28,3);
+      const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
+      add(path,{format:'bin'},uv);
+      if(specialized||controller)await flashAudio(path);
+     }
      for(const path of uv)add(path,{format:'bin'});
      const cues=controllerChoice?NATIVE_CONTROLLER_CHOICE_CUES:kotodama?[72,1026]:id===1001?[1026,1032]:id===1000?[1026]:[];
      for(const se of cues){
@@ -820,8 +824,13 @@ try{
     if(word(p)===0x25)for(const id of NATIVE_GACHA_CUES)await cue(resolveNativeSe(sound,id),true);
    }
    if(opcode===0x7030&&word(p)===0x42&&word(p,4)){
-    const number=String(word(p,2)).padStart(3,'0');
-    add(nativeFlashResourcePath('help_'+number+'.pak',28,3),{format:'bin'});
+    const id=1033+word(p,2);
+    for(const file of new Set([nativeScriptHelpFile(id),nativeScriptHelpFile(id,2)])){
+     if(!file)throw Error('Steam help Flash ID outside range: '+id);
+     const localized=nativeFlashResourcePath(file,28,3);
+     const path=available.has(localized)?localized:nativeFlashResourcePath(file,27,3);
+     add(path,{format:'bin'});await flashAudio(path);
+    }
    }
    if(opcode===0x7030&&word(p)===0x47&&word(p,6)===100)for(const {file} of nativeResultFlashRecipe(word(p,4)).layers){
     const path=nativeFlashResourcePath(file,27,3);add(path,{format:'bin'});

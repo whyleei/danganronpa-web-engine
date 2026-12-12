@@ -2068,6 +2068,95 @@ test('Steam 7006 runs the five original help movies and the device-specific inst
   }finally{flash.clear();owner.dispose();}
  }finally{await reader.close();}
 });
+test('Steam help overlays borrow the shared Flash slot and bind the original device atlases',{skip:!existsSync('dataset.local.json')},async()=>{
+ const reader=await localCpkReader();
+ try{
+  const [params,buttonUv,rawHelp]=await Promise.all(['data/_dat/params64.bnd','data/_flash/bt_ico_uv_pc.bnu',
+   'data/_scr/ha/e41_000_000.lin'].map(path=>reader.bytes(path)));
+  const paths=new Set(reader.index.assets.map(asset=>asset.path)),loaded:string[]=[];
+  const {memory,game}=bindNativeRuntimeStorage(new Uint8Array(NATIVE_RUNTIME_STORAGE_BYTES));
+  const g=new NativePlayerStartupGlobals(memory,new Uint8Array(NATIVE_PLAYER_STARTUP_BYTES),null);
+  let decoded=0,device=0,resumeLoad:(()=>void)|undefined,delayLoad=false;
+  const {owner,freed}=backend({load:async path=>{
+   loaded.push(path);
+   if(delayLoad)await new Promise<void>(resolve=>{resumeLoad=resolve;});
+   return reader.bytes(path);
+  },texture:async bytes=>{
+   const {width,height}=decodeNativeUiTexture(bytes);return {width,height,resource:++decoded};
+  }});
+  const flash=new NativeLinFlash(owner,g,params,async path=>paths.has(path),{
+   interruptWorldCamera:()=>assert.fail('Unexpected help camera interruption'),pauseOneShot:()=>assert.fail('Unexpected help voice pause'),
+   playCue:()=>assert.fail('Unexpected help cue'),deviceMode:()=>device,helpButtonUv:()=>buttonUv,
+  });
+  const ui=new NativeGameUi(owner,game,g,new NativeFlashTable(params),()=>device);
+  ui.bindHelpOverlay(id=>flash.openHelpOverlay(id));
+  const waitForRecord=async()=>{
+   for(let i=0;i<1000&&!g.readDword(0x76a0fc);i++){await delay(2);flash.advance();}
+   return owner.get(g.readDword(0x76a0fc));
+  };
+  try{
+   for(const sample of [
+    {id:1033,device:0,file:'000',name:'i_bt_circle',uv:[200,0]},
+    {id:1034,device:1,file:'001',name:'i_bt_circle',slot:3},
+    {id:1036,device:2,file:'003',name:'i_bt_udlr',slot:4,uv:[150,100]},
+    {id:1038,device:1,file:'005',name:'i_bt_udlr',slot:4,uv:[128,182]},
+    {id:1040,device:0,file:'007',name:'i_bt_circle',slot:2,uv:[50,0]},
+    {id:1041,device:1,file:'008',name:'i_bt_circle_003',slot:3,uv:[50,0]},
+    {id:1041,device:2,file:'008_ky',name:'i_bt_circle_003',slot:2,uv:[144,104]},
+   ]){
+    device=sample.device;
+    const lease=flash.openHelpOverlay(sample.id);
+    assert.equal(g.readDword(0x76a0f8),1);
+    assert.throws(()=>flash.openHelpOverlay(sample.id),/already owned/);
+    const record=await waitForRecord();
+    assert.equal(loaded.at(-1),'data/_flash/ha/help_'+sample.file+'.pak');
+    assert.strictEqual(record,lease.resource());
+    const clip=record.names.get(sample.name);
+    assert.ok(clip,sample.name);
+    if(sample.slot!==undefined)assert.equal(clip.v.getInt16(16,true),record.textureSlot(sample.slot));
+    if(sample.uv)assert.deepEqual([clip.v.getUint16(28,true),clip.v.getUint16(30,true)],sample.uv);
+    lease.release();
+    assert.equal(owner.textures.size,0);
+   }
+   for(const file of [decodeLin(rawHelp),readPreparedLin(prepareLinArtifact(rawHelp))]){
+    device=2;
+    const run=(entryOffset:number)=>{
+     const vm=new LinMachine(file,{work:game.work,flags:game.flags,stateOwnership:'shared',entryOffset,host:{execute:c=>ui.executeHelp(c)}});
+     assert.equal(vm.run().event.kind,'yield');
+     assert.equal(vm.pc,entryOffset+10);
+    };
+    run(681);
+    const record=await waitForRecord();
+    for(let i=0;i<300&&ui.helpStatus?.phase!=='waiting';i++){
+     flash.advance();ui.advanceHelp();owner.advanceDisplayPass(0);owner.advanceDisplayPass(1);
+    }
+    assert.equal(ui.helpStatus?.phase,'waiting');
+    assert.equal(ui.helpStatus?.handle,record.id);
+    assert.equal(record.v.getUint32(288,true),4105);
+    assert.equal(g.readByte(0x76a41c),0);
+    run(1309);
+    const countdown=[];
+    for(let i=0;i<300&&ui.helpStatus;i++){
+     flash.advance();ui.advanceHelp();owner.advanceDisplayPass(0);owner.advanceDisplayPass(1);
+     const remaining=g.readByte(0x76a104);
+     if(remaining)countdown.push(remaining);
+    }
+    assert.deepEqual(countdown,[5,4,3,2,1]);
+    assert.equal(ui.helpStatus,null);
+    assert.ok(!flash.owns(4));assert.equal(owner.textures.size,0);
+   }
+   delayLoad=true;
+   assert.ok(ui.executeHelp(decodeLinInstructionAt(decodeLin(rawHelp),681))?.yield);
+   await delay(5);assert.ok(resumeLoad);
+   const beforeCancel=decoded;
+   ui.releaseHelp();resumeLoad();
+   for(let i=0;i<100&&(decoded===beforeCancel||freed.length!==decoded);i++)await delay(2);
+   assert.ok(decoded>beforeCancel);
+   assert.ok(!flash.owns(4));assert.equal(g.readDword(0x76a0f8),0);
+   assert.equal(owner.textures.size,0);assert.equal(freed.length,decoded);
+  }finally{ui.dispose();flash.clear();owner.dispose();}
+ }finally{await reader.close();}
+});
 test('actual Steam LIN 7006 puzzle and kids cut-ins use their native timing, tracks and cleanup',{skip:!existsSync('dataset.local.json')},async t=>{
  const doc=Object.assign(new EventTarget(),{querySelector:()=>null});
  const pad={connected:false,axes:[0,0,0,0],buttons:Array.from({length:17},()=>({pressed:false}))};

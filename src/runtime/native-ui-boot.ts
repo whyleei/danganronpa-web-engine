@@ -9,6 +9,7 @@ import type {NativeRandom} from './native-random.ts';
 import {writeNativeScriptFlag} from './native-script-globals.ts';
 import {nativeSpeakerRect,type NativeFontRules} from './dialogue-window.ts';
 import {JENO_FILES,JENO_NAMES,LEVEL_BINDINGS,MONO_FILES,MONO_BINDINGS,MONO_ORDERS,MONO_UV,KOTODAMA_COLORS,nativeControlledPortrait} from './native-ui-boot-tables.ts';
+import type {NativeHelpOverlayLease} from './native-lin-flash.ts';
 const view=(b:Uint8Array)=>new DataView(b.buffer,b.byteOffset,b.length);
 type ChoiceBindings={
  lock:()=>(cancelled:boolean)=>void;hud:(visible:boolean)=>void;interruptCamera:()=>void;
@@ -17,19 +18,6 @@ type ChoiceBindings={
 type ChoicePhase='lock'|'hide-hud'|'delay'|'capture'|'opening'|'waiting'|'accepted'|'closing'|'finish'|'show-hud'|'unlock';
 type ChoiceText={prompt:string;options:readonly string[];flag:number|null};
 const uv=(b:Uint8Array,n:number):readonly[number,number]=>{if(n<0||16*n+4>b.length)throw Error('Native HUD BCT outside source');const v=view(b);return [v.getUint16(n*16,true),v.getUint16(n*16+2,true)];};
-const HELP_TEXTURES={
- 1:[
-  ['i_base_001',0,0,0],['i_base_002',0,0,0],['i_base_003',0,0,0],
-  ['i_tx_003',1,0,32],['i_tx_002',1,0,64],['i_tx_000',1,0,96],
-  ['i_bt_r',2,64,150],['i_bt_stk_r',2,200,50]
- ],
- 3:[
-  ['i_base_000',0,0,0],['i_base_001',0,0,0],['i_base_002',0,0,0],['i_base_003',0,0,0],['i_base_004',0,0,0],
-  ['i_tx_003',1,0,32],['i_tx_002',1,128,0],['i_tx_001',1,0,96],['i_tx_000',1,0,0],
-  ['i_bt_circle',2,0,0],['i_bt_l',2,0,150],['i_bt_r',2,64,150],['i_bt_udlr',2,0,100],
-  ['i_help_tx_004',1,0,64],['i_tx_005',1,0,128],['i_tx_006',1,0,96]
- ]
-} as const;
 /** Known .data initializer, not a successful HUD boot or a synthesized query. */
 export function initializeNativeUiStaticState(g:NativePlayerStartupGlobals){g.external.setUint8(0x2fcf68-NATIVE_PLAYER_STARTUP_BASE,1);}
 /** 116F90's actual selector over82A8FF; zero is not keyboard's return value. */
@@ -85,93 +73,77 @@ export class NativeGameUi<T>{
   unlock?:(cancelled:boolean)=>void;hudHidden:boolean;activeBit:boolean;started:boolean;alpha:number;chapterSave:boolean;bucket:number;skipEvent:boolean;
   shop:boolean;inlineShop:boolean;closingStarted:boolean;
  };
- private help?:{id:number;handle:number;phase:'loading'|'ready'|'opening'|'waiting'|'closing'|'release';releaseTicks:number;error?:unknown};
+ private openHelpOverlay?:(id:number)=>NativeHelpOverlayLease<T>;
+ private help?:{id:number;lease:NativeHelpOverlayLease<T>;phase:'loading'|'opening'|'waiting'|'closing'|'release'};
  private nextHelp:number|null=null;
- get helpStatus(){const help=this.help;return help?{id:help.id,phase:help.phase,handle:help.handle}:null;}
+ bindHelpOverlay(open:(id:number)=>NativeHelpOverlayLease<T>){
+  if(this.openHelpOverlay)throw Error('Native ADF80 help Flash owner already bound');
+  this.openHelpOverlay=open;
+ }
+ get helpStatus(){const help=this.help;return help?{id:help.id,phase:help.phase,handle:help.lease.resource()?.id??-1}:null;}
  /** 09F570/42, slot four of the help overlay table. The normal world
   * keeps ticking while the ADF80 resource is in flight. */
  executeHelp(command:LinInstruction){
   const p=command.operands;
   if(command.opcode!==0x7030||p[0]!==0||p[1]!==0x42)return undefined;
   const id=p[2]*256+p[3],open=p[4]*256+p[5]!==0;
-  if(open&&id!==0&&id!==1&&id!==3)throw Error('Native A9400 help binding unavailable: '+id);
+  if(open&&id>32)throw Error('Native A9400 help binding outside range: '+id);
   const current=this.help;
   if(open){
-   if(current?.phase==='loading'||current?.phase==='ready')throw Error('Native ADF80 help replacement is still preparing');
-   this.globals.dword(0x76a100,1033+id);
-   this.globals.byte(0x76a41c,1);
+   if(current?.phase==='loading')throw Error('Native ADF80 help replacement is still preparing');
    if(!current)this.loadHelp(id);
-   else this.nextHelp=id;
+   else{this.nextHelp=id;this.globals.byte(0x76a41c,1);}
   }
-  if(current&&current.handle>0&&current.phase!=='closing'&&current.phase!=='release'){
-   this.r(current.handle).seekLabel('fl_out');
+  const record=current?.lease.resource();
+  if(record&&current&&current.phase!=='closing'&&current.phase!=='release'){
+   record.seekLabel('fl_out');
    current.phase='closing';
   }
   return {yield:true};
  }
  private loadHelp(id:number){
-  const help:NonNullable<NativeGameUi<T>['help']>={id,handle:-1,phase:'loading',releaseTicks:0};
-  this.help=help;
-  void this.ui.load(`help_${String(id).padStart(3,'0')}.pak`,28).then(handle=>{
-   if(this.help!==help||this.closed){this.ui.release(handle);return;}
-   help.handle=handle;help.phase='ready';
-  },error=>{if(this.help===help)help.error=error;});
+  this.live();
+  if(!this.openHelpOverlay)throw Error('Native ADF80 help Flash owner unavailable');
+  this.help={id,lease:this.openHelpOverlay(1033+id),phase:'loading'};
+  this.globals.byte(0x76a41c,1);
  }
  advanceHelp(){
   const help=this.help;
   if(!help)return;
-  if(help.error)throw Error('Native ADF80 help resource preparation failed',{cause:help.error});
-  if(help.phase==='loading')return;
-  const record=this.r(help.handle),g=this.globals,done=!record.bytes[4]||!!record.bytes[6];
-  if(help.phase==='ready'){
-   // A9400's resource-local bindings apply before A86D0 substitutes the input atlas.
-   if(help.id===0)record.uv('i_bt_circle',200,0);
-   else if(help.id===1||help.id===3){
-    for(const [label,index,x,y] of HELP_TEXTURES[help.id]){
-     record.texture(label,record.textureSlot(index));
-     record.uv(label,x,y);
-    }
-    if(help.id===1){
-     if(!this.buttonUv)throw Error('Native A9400 button UV owner unavailable');
-     record.texture('i_bt_circle',record.textureSlot(2));
-     record.uv('i_bt_circle',...uv(this.buttonUv,4));
-     record.texture('i_tx_001',record.textureSlot(1));
-     record.uv('i_tx_001',0,0);
-     record.uv('i_bt_r',...uv(this.buttonUv,15));
-    }
-   }
-   const device=this.device();
-   if(device===1||device===2){
-    const slot=record.textureSlot(device===1?3:4);
-    for(const label of ['i_bt_l','i_bt_r','i_bt_udlr','i_bt_stk_r','i_bt_circle',
-     'i_bt_circle_004','i_bt_circle_003','i_bt_circle_002','i_bt_circle_001','i_bt_circle_000'])record.texture(label,slot);
-    if(device===2&&help.id!==1){record.uv('i_bt_r',192,182);record.uv('i_bt_l',192,214);}
-    if(device===2&&help.id===3)record.uv('i_bt_udlr',150,100);
-   }
+  const record=help.lease.resource();
+  if(!record)return;
+  const g=this.globals,done=!record.bytes[4]||!!record.bytes[6];
+  if(help.phase==='loading'){
    record.v.setUint32(288,4105,true);
    record.visible(true);record.seekLabel('fl_in');
-   g.dword(0x76a0fc,help.handle);g.byte(0x76a105,1);
+   g.byte(0x76a105,1);
    help.phase='opening';
   }else if(help.phase==='opening'&&done){
    record.seekLabel('fl_wait');
    g.byte(0x76a41c,0);
    help.phase='waiting';
   }else if(help.phase==='closing'&&done){
+   record.bytes[4]=0;
    record.visible(false);
    g.byte(0x76a105,0);
-   help.releaseTicks=5;
+   g.byte(0x76a104,5);
    help.phase='release';
-  }else if(help.phase==='release'&&!--help.releaseTicks){
-   const next=this.nextHelp;
-   this.releaseHelp();
-   if(next!==null){g.dword(0x76a100,1033+next);g.byte(0x76a41c,1);this.loadHelp(next);}
+  }else if(help.phase==='release'){
+   const remaining=g.readByte(0x76a104)-1;
+   g.byte(0x76a104,remaining);
+   if(remaining===0){
+    const next=this.nextHelp;
+    this.releaseHelp();
+    if(next!==null)this.loadHelp(next);
+   }
   }
  }
  releaseHelp(){
-  if(this.help&&this.help.handle>0)this.ui.release(this.help.handle);
+  const help=this.help;
+  if(!help)return;
   this.help=undefined;this.nextHelp=null;
-  for(const address of [0x76a0fc,0x76a100])this.globals.dword(address,0);
   for(const address of [0x76a105,0x76a41c])this.globals.byte(address,0);
+  help.lease.release();
  }
  lastChoice:{selected:0|1;flag:number|null;value:number|null}|null=null;
  get choiceStatus(){const c=this.choice;return c?{phase:c.phase,selected:c.selected,flag:c.choice.flag}:null;}

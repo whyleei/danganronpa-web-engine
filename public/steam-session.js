@@ -265,6 +265,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   let previousControllerControl=0;
   linFlash=new NativeLinFlash(uiResources,playerStartup,params,assetExists,{
    interruptWorldCamera:()=>worldCamera.requestEnd(),pauseOneShot:paused=>sound?.pauseOneShots(paused),playCue:playEffect,deviceMode,
+   helpButtonUv:()=>gameUi?.buttonUv,
    takeFinisherInput,resultBonus:takeDialogueInput?{
     confirm:()=>takeDialogueInput().advance,clearActiveLine:()=>dialogue.clearActiveLine(),
    }:undefined,
@@ -315,7 +316,7 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
   disposeActors=()=>{publisher.stopMapSounds();placedEnemies?.clearProjectiles();placedEnemies?.clearFloorShocks();placedEnemies?.clearRescueVoices();releaseNativePlayActors(actors,particles);characterResources.dispose();};
   onProgress('공통 HUD와 플레이어 상태를 준비하는 중입니다.');
   const flashTable=new NativeFlashTable(await bytes('data/_dat/FlashTexUV64.bnd'));
-  initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,flashTable,deviceMode);gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
+  initializeNativeUiStaticState(playerStartup);initializeNativeCameraStaticState(playerStartup);playerStartup.dword(0x2e43e4,-1);gameUi=new NativeGameUi(uiResources,binding.game,playerStartup,flashTable,deviceMode);gameUi.bindHelpOverlay(id=>linFlash.openHelpOverlay(id));gameUi.kotodamaData=kotodamaData;healthHud=gameUi.health;await gameUi.prepare();
   const recordTrophy=id=>playerStartup.recordTrophy(id);
   const itemGrantBindings={kotodama:kotodamaData,maximumHealth:()=>nativeMaximumHealth(params,binding.game,skillRows)<<16>>16,
    maximumBattery:()=>nativeMaximumBattery(params,binding.game,skillRows)<<16>>16,
@@ -1410,10 +1411,8 @@ export async function createSteamSession({canvas,controller,input=false,diagnost
       throw Error('Native 09FC2F tentacle mode owner unavailable');
      return requestNativeTentacleMode(c,contexts,binding.game,modeQueue);
     }
-    if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4))
+    if(c.opcode===0x7030&&c.operands[0]===0&&c.operands[1]===0x42&&linFlash.owns(4)&&!gameUi.helpStatus)
      throw Error('Native ADF80 help slot already owned by 7006');
-    if(c.opcode===0x7006&&c.operands[0]===4&&gameUi.helpStatus)
-     throw Error('Native 09C410 flash slot already owned by help');
     return shop.execute(c)??gameUi.executeChoice(c,m)??gameUi.executeHelp(c)??dialogue.execute(c,m)??executeGameplay(c,m);
   };
   function makePlaySession(entryOffset){

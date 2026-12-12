@@ -2,6 +2,7 @@ import {decodeLinInstructionAt,readLinArgumentBlock,type LinFile,type LinInstruc
 import type {NativeFlashTable} from './native-flash-table.ts';
 import type {NativePlayerStartupGlobals} from './native-player-state.ts';
 import {nativeFlashResourcePath,type NativeUiGeometry,type NativeUiResource,type NativeUiResources} from './native-ui-resource.ts';
+import {bindNativeHelpFlash,nativeScriptHelpFile,showNativeHelpFlash} from './native-help-flash.ts';
 import {initializeNativeResultFlash,initializeNativeResultRoseCutIn,nativeResultFlashRecipe,nativeResultRoseCutInFile,type NativeResultFlashLayer} from './native-result-flash.ts';
 import {NativeTaskStack,type NativeTaskCallback} from './native-task-stack.ts';
 import type {NativePoolActor} from './native-actor-pool.ts';
@@ -21,7 +22,8 @@ const KOREAN_SWAPS:Readonly<Record<number,readonly (readonly [number,number])[]>
  40:[[12,17],[3,18]],67:[[12,15]],77:[[1,8],[0,9]],78:[[0,4]],79:[[0,4]],
  80:[[0,7],[1,8]],82:[[6,10]],84:[[9,12]]
 };
-type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:'owned'|'nested';kotodamaUv?:readonly Uint8Array[];controllerUv?:readonly Uint8Array[]};
+type FlashSlot<T>={id:number;resource?:NativeUiResource<T>;prepared?:NativeUiResource<T>;error?:unknown;pausedOneShot?:'owned'|'nested';kotodamaUv?:readonly Uint8Array[];controllerUv?:readonly Uint8Array[];help?:boolean;helpOverlay?:boolean};
+export type NativeHelpOverlayLease<T>={resource:()=>NativeUiResource<T>|undefined;release:()=>void};
 type SavePrompt={prompt:string;options:readonly [string,string]};
 /** AF040 selects two prompt rows and two button rows from STRINGS64. */
 export function readNativeSavePrompt(source:Uint8Array,language:number):SavePrompt{
@@ -59,7 +61,7 @@ type ControllerChoiceBindings={
 };
 type CutInBindings={
  interruptWorldCamera:()=>void;pauseOneShot:(paused:boolean)=>void;playCue:(id:number)=>void;
- deviceMode?:()=>number;controllerChoice?:ControllerChoiceBindings;takeFinisherInput?:()=>boolean;
+ deviceMode?:()=>number;helpButtonUv?:()=>Uint8Array|null;controllerChoice?:ControllerChoiceBindings;takeFinisherInput?:()=>boolean;
  resultBonus?:{confirm:()=>boolean;clearActiveLine:()=>void};
 };
 type PuzzleBindings={
@@ -111,47 +113,6 @@ const KOTODAMA_CUT_IN_ATLASES=[
  ['ktdm_ef_uv_000.bct',['alpha_add_ktdm_ef']],
 ] as const;
 export const NATIVE_KOTODAMA_CUT_IN_FILES=KOTODAMA_CUT_IN_ATLASES.map(([file])=>file);
-/** A9400's bindings for the five help IDs used by the Steam LIN corpus. */
-const SCRIPT_HELP_ATLAS:Readonly<Record<number,readonly (readonly [string,number,number?,number?])[]>>={
- 1035:[
-  ["i_01",1,0,0],
-  ["i_lr_l1",0,385,129],
-  ["i_vita_000",0,0,0],
-  ["i_02",2,0,0],
-  ["i_lr_r",0,449,129],
-  ["i_lr_2",0,385,129],
-  ["i_03",3,0,0],
-  ["i_00",4,0,0],
-  ["alpha_add_red_gamen_000",0,385,0],
-  ["alpha_add_key_zyuuzi",0,385,64],
-  ["alpha_add_key_bt",0,449,0],
- ],
- 1039:[
-  ["i_01",1,0,0],
-  ["i_vita_000",0,0,0],
-  ["alpha_add_key_bt",0,385,0],
-  ["alpha_add_key_bt2",0,385,0],
-  ["i_lr_l1",0,385,33],
- ],
- 1042:[
-  ["i_yazirusi",1],
- ],
- 1049:[
-  ["i_yazirusi",3],
- ],
- 1065:[
-  ["i_01",1,0,0],
-  ["i_vita_000",0,0,0],
-  ["i_02",2,0,0],
-  ["alpha_add_red_gamen_000",0,385,0],
-  ["alpha_add_key_zyuuzi",0,385,64],
-  ["alpha_add_key_bt",0,449,0],
- ],
-};
-const SCRIPT_HELP_HIDE=["i_lr_l1","i_vita_000","i_lr_r","i_lr_2","alpha_add_red_gamen_000","alpha_add_key_zyuuzi","alpha_add_key_bt","alpha_add_key_bt2"];
-export function nativeScriptHelpFile(id:number){return SCRIPT_HELP_ATLAS[id]?`help_${String(id-1033).padStart(3,'0')}.pak`:undefined;}
-
-
 export class NativeLinFlashTable{
  private readonly names:DataView;
  private readonly base:number;
@@ -171,14 +132,14 @@ export class NativeLinFlashTable{
   if(end<=0)throw Error('Native PARAMS64 flash name unterminated');
   return new TextDecoder('ascii',{fatal:true}).decode(bytes.subarray(0,end));
  }
- file(id:number){
+ file(id:number,device=0){
   if(id===1000)return 'pzl_clr.pak';
   if(id===1001)return 'kids_cutin.pak';
   if(id===1018)return 'result_mousou.pak';
   if(id===RESULT_BONUS_MOVIE)return 'result_bonus_window.pak';
   const controller=controllerMovie(id);if(controller)return controller+'.pak';
   const rose=nativeResultRoseCutInFile(id);if(rose)return rose;
-  const help=nativeScriptHelpFile(id);if(help)return help;
+  const help=nativeScriptHelpFile(id,device);if(help)return help;
   if(nativeKotodamaCutIn(id))return 'ktdm_get.pak';
   if(id>=133)throw Error('Native A8D00 special flash entry unavailable: '+id);
   return this.name(id+1)+'.pak';
@@ -391,7 +352,9 @@ export class NativeLinFlash<T>{
   return this.kotodamaUv;
  }
  private begin(slot:number,id:number){
-  const file=this.table.file(id),at=BASE+16*slot,state:FlashSlot<T>={id};
+  const at=BASE+16*slot,state:FlashSlot<T>={id};
+  state.help=!!nativeScriptHelpFile(id);
+  const file=this.table.file(id,state.help?this.cutIn?.deviceMode?.():undefined);
   if((isCutIn(id)||nativeKotodamaCutIn(id))&&!this.cutIn)throw Error('Native A8D00 cut-in callbacks unavailable');
   this.release(slot);
   this.slots[slot]=state;
@@ -409,7 +372,7 @@ export class NativeLinFlash<T>{
   this.globals.dword(at+8,id);
   if(id===RESULT_BONUS_MOVIE&&slot===RESULT_BONUS_SLOT&&this.chapterResult){
    state.prepared=this.chapterResult.bonus;
-   return;
+   return state;
   }
   void this.exists(nativeFlashResourcePath(file,28,3)).then(async localized=>{
    if(this.slots[slot]!==state)return;
@@ -421,6 +384,18 @@ export class NativeLinFlash<T>{
     else this.ui.release(handle);
    });
   }).catch(error=>{if(this.slots[slot]===state)state.error=error;});
+  return state;
+ }
+ /** ADF80 loads help through the same A8D00 slot as ordinary LIN Flash. */
+ openHelpOverlay(id:number):NativeHelpOverlayLease<T>{
+  const slot=4,at=BASE+16*slot;
+  if(!nativeScriptHelpFile(id))throw Error('Native ADF80 help ID outside range');
+  if(this.slots[slot]||this.globals.readDword(at)||this.globals.readDword(at+4))
+   throw Error('Native ADF80 help Flash slot already owned');
+  const state=this.begin(slot,id);
+  state.helpOverlay=true;
+  return {resource:()=>this.slots[slot]===state?state.resource:undefined,
+   release:()=>{if(this.slots[slot]===state)this.release(slot);}};
  }
  /** A5580 starts the shared A8D00 load. The actor waits for A86D0 to publish it. */
  prepareDoorCutIn(){this.begin(0,1000);}
@@ -443,6 +418,7 @@ export class NativeLinFlash<T>{
   const p=command.operands,slot=p[0],id=p[1]*256+p[2],mode=p[3],at=BASE+16*slot;
   if(slot>=this.slots.length)throw Error('Native 09C410 flash work slot unavailable');
   const state=this.slots[slot],record=state?.resource;
+  if(state?.helpOverlay)throw Error('Native 09C410 flash slot owned by the help overlay');
   if(!state&&this.globals.readDword(at+4,true)>0)throw Error('Native 09C410 flash slot owned by another UI task');
   if(this.globals.readDword(at,true)>0)return {yield:true,nextOffset:command.offset};
   if(id>=1002&&id<=1013)return {yield:false}; // 2FE3D0 special table guard.
@@ -461,16 +437,7 @@ export class NativeLinFlash<T>{
   }
   if(id===1000)record.order(640);
   if(id===1018)record.order(800);
-  if(SCRIPT_HELP_ATLAS[id]){
-   // 09C410 hides console overlays before every playback. 1065 also selects
-   // the platform-specific instruction sheet through 116F90.
-   if(id===1065){
-    const mode=this.cutIn?.deviceMode?.();
-    if(mode===undefined)throw Error('Native 09C410 help input device owner unavailable');
-    if(mode===1||mode===2)record.texture('i_01',record.textureSlot(mode===1?3:4));
-   }
-   for(const name of SCRIPT_HELP_HIDE)record.visibleName(name,false);
-  }
+  if(state.help)showNativeHelpFlash(record,id,this.cutIn?.deviceMode?.());
   if(id===1001)this.cutIn!.playCue(1032);
   else{
    const kotodama=nativeKotodamaCutIn(id);
@@ -1004,10 +971,7 @@ export class NativeLinFlash<T>{
     try{
      for(const [from,to] of KOREAN_SWAPS[state.id]??[])record.swapTextures(from,to);
      if(nativeResultRoseCutInFile(state.id))initializeNativeResultRoseCutIn(record,state.id);
-     for(const [name,index,x,y] of SCRIPT_HELP_ATLAS[state.id]??[]){
-      record.texture(name,record.textureSlot(index));
-      if(x!==undefined&&y!==undefined)record.uv(name,x,y);
-     }
+     if(state.help)bindNativeHelpFlash(record,state.id,this.cutIn?.deviceMode?.()??0,this.cutIn?.helpButtonUv?.());
      if(state.kotodamaUv){
       const offset=(state.id-1021)*16;
       for(const [i,[,labels]] of KOTODAMA_CUT_IN_ATLASES.entries()){
@@ -1031,6 +995,8 @@ export class NativeLinFlash<T>{
    if(!state.resource)continue;
    const closing=this.globals.readByte(at+12);
    if(closing){
+    // AC400 owns the help overlay's close countdown on the same slot.
+    if(state.helpOverlay)continue;
     this.globals.byte(at+12,closing-1);
     if(closing===1)this.release(slot);
    }else{
